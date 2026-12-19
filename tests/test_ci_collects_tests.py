@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", "__pycache__", ".generated"}
+SKIP_DIRS = {".git", ".venv", "node_modules", "target", "build", "dist", "__pycache__", ".generated"}
 # Archived research, never run (kept for history; see lab/history/README).
 ARCHIVE = ("lab/history/",)
 # Test files that no CI command runs, each with the reason. Empty on purpose.
