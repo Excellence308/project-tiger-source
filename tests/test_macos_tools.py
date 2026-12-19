@@ -247,8 +247,9 @@ class MacOsHostedScriptTests(unittest.TestCase):
         self.assertIn("unset D1_NET_CONTAINED D1_NET_HOSTS D1_NET_LOW_PORT_OFFSET", emu)
         self.assertIn("grep -v '^D1_PLAYER_NAME='", emu)
         self.assertIn("set_npid", emu)
-        self.assertIn("shadnet_npid", _func(self.sh, "set_npid"))
-        self.assertIn("shadnet_npid=npid", _func(self.sh, "cmd_config"))
+        self.assertIn("update_users_json", _func(self.sh, "set_npid"))
+        self.assertIn("update_users_json", _func(self.sh, "cmd_config"))
+        self.assertIn("shadnet_npid=npid", _func(self.sh, "update_users_json"))
         self.assertIn("A-Za-z0-9_-]{3,16}", _func(self.sh, "set_npid"))
         # the profile hosted uses is the launcher's session base, as on Linux
         self.assertIn('"$D1_SRC/tools/launcher/session-base.env" "$out/profile"', _func(self.sh, "cmd_hosted"))

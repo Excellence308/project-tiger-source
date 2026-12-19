@@ -252,6 +252,68 @@ cmd_net_down() {
     say "ok: lab address, redirects and the port setting removed"
 }
 
+# Sign user 1000 in to the local shadNet in $EMU_USER/users.json under $1 (default D1Guardian). Creates the file with
+# the fork's default four-user layout (UserManager::CreateDefaultUsers in src/core/user_manager.cpp, matching
+# Update-D1EmulatorUsers in tools/ps4_setup/D1Paths.ps1) when missing; keeps every other user and key when present.
+# Prints "created", "updated" or "unchanged" and never prints the Guardian name.
+update_users_json() {
+    local npid="${1:-D1Guardian}"
+    mkdir -p "$EMU_USER"
+    python3 -I - "$EMU_USER/users.json" "$npid" <<'PY'
+import json, pathlib, sys
+p, npid = pathlib.Path(sys.argv[1]), sys.argv[2]
+exists = p.exists()
+if exists:
+    try:
+        u = json.loads(p.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"{p} is not valid JSON ({e}); not changed")
+    if not isinstance(u, dict):
+        raise SystemExit(f"{p} is not a JSON object; not changed")
+else:
+    u = {
+        "Users": {
+            "commit_hash": "",
+            "user": [
+                {
+                    "user_id": 1000 + i,
+                    "user_color": i + 1,
+                    "user_name": f"shadPS4-{i + 1}" if i else "shadPS4",
+                    "player_index": i + 1,
+                    "shadnet_npid": "",
+                    "shadnet_password": "",
+                    "shadnet_token": "",
+                    "shadnet_email": "",
+                    "shadnet_enabled": False,
+                    "np_country": "us",
+                    "np_language": "en",
+                    "np_age": 30,
+                    "np_date_of_birth": "1994-01-01",
+                }
+                for i in range(4)
+            ],
+        }
+    }
+users_obj = u.get("Users")
+user_list = users_obj.get("user") if isinstance(users_obj, dict) else None
+target = next((e for e in user_list if isinstance(e, dict) and e.get("user_id") == 1000), None) if isinstance(user_list, list) else None
+if target is None:
+    raise SystemExit(f"{p} has no user 1000; not changed")
+# "d1-local" is a fixed local-only placeholder for the loopback shadNet, not a secret
+want = dict(shadnet_enabled=True, shadnet_npid=npid, shadnet_password="d1-local")
+changed = not exists
+for k, v in want.items():
+    if target.get(k) != v or type(target.get(k)) is not type(v):
+        target[k] = v
+        changed = True
+if not changed:
+    print("unchanged")
+else:
+    p.write_text(json.dumps(u, indent=4) + "\n", encoding="utf-8")
+    print("updated" if exists else "created")
+PY
+}
+
 cmd_config() {
     need D1_SRC
     # A current shadPS4 is CLI-only and writes no config until it plays a game: start from an empty one (the emulator fills in
@@ -263,10 +325,10 @@ cmd_config() {
     [[ -f "$EMU_USER/users.json" ]] && cp "$EMU_USER/users.json" "$EMU_USER/users.json.d1-backup-$stamp"
     local npid=D1Guardian   # the Guardian's name, as the launcher passes it: 3 to 16 letters, digits, _ or -
     [[ "${D1_PLAYER_NAME:-}" =~ ^[A-Za-z0-9_-]{3,16}$ ]] && npid="$D1_PLAYER_NAME"
-    D1_WIDTH="${D1_WIDTH:-}" D1_HEIGHT="${D1_HEIGHT:-}" python3 -I - "$EMU_USER" "$D1_SRC/tools/ps4_setup/shadps4-config.d1.json" "$npid" <<'PY'
+    D1_WIDTH="${D1_WIDTH:-}" D1_HEIGHT="${D1_HEIGHT:-}" python3 -I - "$EMU_USER" "$D1_SRC/tools/ps4_setup/shadps4-config.d1.json" <<'PY'
 import json, os, sys, pathlib
-user, tmpl, npid = pathlib.Path(sys.argv[1]), json.load(open(sys.argv[2])), sys.argv[3]
-cfg_p = user / "config.json"; cfg = json.loads(cfg_p.read_text())
+user, tmpl = pathlib.Path(sys.argv[1]), json.load(open(sys.argv[2]))
+cfg_p = user / "config.json"; cfg = json.loads(cfg_p.read_text(encoding="utf-8-sig"))
 for sec, kv in tmpl.items():
     cfg.setdefault(sec, {}).update(kv)
 w, h = os.environ.get("D1_WIDTH", ""), os.environ.get("D1_HEIGHT", "")
@@ -278,23 +340,18 @@ else:
 gen = cfg.get("General", {})
 for k in tmpl.get("Network", {}):   # the network keys live in Network only
     gen.pop(k, None)
-cfg_p.write_text(json.dumps(cfg, indent=4) + "\n")
-users_p = user / "users.json"
-if users_p.exists():
-    u = json.loads(users_p.read_text())
-    for e in u.get("Users", {}).get("user", []):
-        if e.get("user_id") == 1000:
-            # "d1-local" is a fixed local-only placeholder for the loopback shadNet, not a secret
-            e.update(shadnet_enabled=True, shadnet_npid=npid, shadnet_password="d1-local")
-    users_p.write_text(json.dumps(u, indent=4) + "\n")
-    print("ok: users.json user 1000 signs in to the local shadNet")
-else:
-    print("NOTE: no users.json yet; start the emulator once, then run config again")
+cfg_p.write_text(json.dumps(cfg, indent=4) + "\n", encoding="utf-8")
 print("ok: config.json network keys set (local shadNet 127.0.0.1:31313, UPnP off)")
 for home in range(1000, 1004):   # skips the first-run Save Migration question
     for sub in ("savedata", "trophy", "inputs"):
         (user / "home" / str(home) / sub).mkdir(parents=True, exist_ok=True)
 PY
+    local ustate; ustate="$(update_users_json "$npid")"
+    if [[ "$ustate" == created ]]; then
+        say "ok: created users.json; user 1000 signs in to the local shadNet"
+    else
+        say "ok: users.json user 1000 signs in to the local shadNet"
+    fi
     say "backups: $EMU_USER/*.d1-backup-$stamp"
 }
 
@@ -343,20 +400,12 @@ stop_leftovers() { # $1 = the servers' folder
 }
 
 # The Guardian name this run signs in as: D1_PLAYER_NAME when it is 3 to 16 letters, digits, _ or -, else D1Guardian (what D1Paths.ps1
-# -Npid does on Windows). It goes into the emulator's users.json (user 1000) at every start; the name is never printed.
+# -Npid does on Windows). It goes into the emulator's users.json (user 1000) at every start (creating users.json when missing and
+# ensuring user 1000 signs in to the local shadNet); the name is never printed.
 set_npid() {
     local npid=D1Guardian
     [[ "${D1_PLAYER_NAME:-}" =~ ^[A-Za-z0-9_-]{3,16}$ ]] && npid="$D1_PLAYER_NAME"
-    [[ -f "$EMU_USER/users.json" ]] || return 0
-    python3 -I - "$EMU_USER/users.json" "$npid" <<'PY' || say "note: the Guardian name could not be set in users.json"
-import json, pathlib, sys
-p, npid = pathlib.Path(sys.argv[1]), sys.argv[2]
-u = json.loads(p.read_text()); changed = False
-for e in u.get("Users", {}).get("user", []):
-    if e.get("user_id") == 1000 and e.get("shadnet_npid") != npid:
-        e["shadnet_npid"] = npid; changed = True
-if changed: p.write_text(json.dumps(u, indent=4) + "\n")
-PY
+    update_users_json "$npid" >/dev/null || say "note: the Guardian name could not be set in users.json"
 }
 
 # The client patch to start with: $PATCH, or with D1_FPS60=1 the 60 Hz one made the same way (AppVer matched to the base+update dump).
@@ -871,7 +920,10 @@ cmd_status() {
     else
         say "emulator: not found (set D1_EMU to the folder holding shadps4; linux/README.md says how to build it)"
     fi
-    say "emulator user folder: $EMU_USER$( [[ -f "$EMU_USER/config.json" ]] && echo " (config.json present)" || echo " (no config.json yet: start the emulator once)" )"
+    local cfg_st="config.json missing" usr_st="users.json missing"
+    [[ -f "$EMU_USER/config.json" ]] && cfg_st="config.json present"
+    [[ -f "$EMU_USER/users.json" ]] && usr_st="users.json present"
+    say "emulator user folder: $EMU_USER ($cfg_st, $usr_st$( [[ -f "$EMU_USER/config.json" && -f "$EMU_USER/users.json" ]] || echo "; run d1-linux.sh config" ))"
     local f; for f in "$ELF" "$MANIFEST" "$PATCH"; do [[ -f "$f" ]] && say "ok: $f" || say "missing: $f"; done
     local kf="missing"; for f in "$CONF_DIR/tester-key" "$CONF_DIR/tester-key.txt"; do [[ -s "$f" ]] && kf="present"; done
     local ru="asked of the project's API"; [[ -n "$(read_relay_url)" ]] && ru="set in launcher.env"   # only whether it is there, never its value
