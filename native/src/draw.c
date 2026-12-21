@@ -327,7 +327,6 @@ static struct {
     u64 vram_slab_size;
     int vram_ok;
     u64 vram_entries, vram_bytes, vram_vb_hits, vram_ib_hits, vram_promotions, vram_evictions, vram_invalidations;
-    u64 vram_frame_promoted;
     _Atomic int vram_rechecks;
 } D = {.m = PTHREAD_MUTEX_INITIALIZER};
 
@@ -1268,7 +1267,6 @@ void d1_draw_frame(void) {
     atomic_fetch_add_explicit(&D.frame_id, 1, memory_order_relaxed);
     atomic_store_explicit(&D.tex_rechecks, 0, memory_order_relaxed);
     atomic_store_explicit(&D.vram_rechecks, 0, memory_order_relaxed);
-    D.vram_frame_promoted = 0;
 }
 
 // why: 1 interrupt, 2 end of submission (no wait: the GPU runs it while the game goes on),
@@ -2152,7 +2150,12 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
 // staggered 500 ms content-hash checks.
 #define VRAM_HT_CAP 4096
 #define VRAM_HT_MASK (VRAM_HT_CAP - 1)
+#define VRAM_PROM_CAP 2048
+#define VRAM_CAND_SETS 2048
+#define VRAM_CAND_MASK (VRAM_CAND_SETS - 1)
 #define VRAM_PROMOTE_PER_FRAME (32ull << 20)
+#define VRAM_HASH_OPS_PER_FRAME 24
+#define VRAM_HASH_BYTES_PER_FRAME (4ull << 20)
 #define VRAM_RECHECK_PER_FRAME 16
 #define VRAM_RETIRE_CAP 2048
 #define VRAM_INV_CAP 512
@@ -2163,26 +2166,61 @@ typedef struct VramSpan {
     struct VramSpan* next;
 } VramSpan;
 
+// Tier 1: promoted-only DEVICE_LOCAL slab entries (<= VRAM_PROM_CAP live entries, <50% load).
 typedef struct {
     u64 base;         // 0 = empty, ~0ull = tombstone
     u64 bytes;
     u64 slab_off;
-    u64 slab_size;    // 0 = candidate only; > 0 = promoted in DEVICE_LOCAL slab
+    u64 slab_size;
     u64 hash;
-    u64 last_frame;
     u64 last_used;
     u64 checked;
     u64 last_tl;
-    u32 seen_frames;
 } VramBuf;
+
+// Compact sorted interval index over promoted entries only (augmented with prefix_max_end
+// for O(log N) IB sub-range containment and bounded invalidation scans).
+typedef struct {
+    u64 base;
+    u64 end;
+    u64 prefix_max_end;
+    u64 slab_off;
+    u32 ht_idx;
+} VramProm;
+
+// Tier 2: O(1) 2-way set-associative candidate filter (never pollutes g_vram_ht or bloom).
+typedef struct {
+    u64 base;
+    u64 bytes;
+    u64 hash;
+    u64 last_frame;
+    u64 cool_until;
+    u16 seen_frames;
+    u16 hashed;
+} VramCand;
+
+typedef struct {
+    u64 base, end, slab_off;
+    u32 ht_idx;
+    u64 gen;
+} VramIbMru;
 
 static VramBuf g_vram_ht[VRAM_HT_CAP];
 static u32 g_vram_used, g_vram_tombs;
+static VramProm g_vram_prom[VRAM_PROM_CAP];
+static u32 g_vram_nprom;
+static VramCand g_vram_cand[VRAM_CAND_SETS][2];
+static VramIbMru g_vram_ib_mru[4];
+static u32 g_vram_ib_mru_next;
+static u64 g_vram_budget_fid;
+static u64 g_vram_frame_promoted;
+static u32 g_vram_frame_hash_ops;
+static u64 g_vram_frame_hash_bytes;
 static VramSpan* g_vram_free;
 static struct { u64 off, size, tl; } g_vram_retire[VRAM_RETIRE_CAP];
 static int g_vram_nretire;
 static u64 g_vram_lo = ~0ull, g_vram_hi;
-static u64 g_vram_bloom[1024];  // 64K bits over 64 KiB pages of promoted entries
+static u64 g_vram_bloom[1024];  // 64K bits over 64 KiB pages of PROMOTED entries only
 
 // Leaf-locked CPU write invalidation ring (called from hle_kernel.c, which may hold mem_lock;
 // NEVER acquires D.m or vk.lock here to prevent AB-BA deadlocks).
@@ -2211,6 +2249,45 @@ static inline u32 vram_hash(u64 base, u64 bytes) {
     return (u32)(h >> (64 - 12)) & VRAM_HT_MASK;
 }
 
+static inline u32 vram_cand_set(u64 base, u64 bytes) {
+    u64 h = (base >> 2) * 0x9E3779B97F4A7C15ull ^ (bytes * 0xff51afd7ed558ccdull);
+    return (u32)(h >> (64 - 11)) & VRAM_CAND_MASK;
+}
+
+// Fast content fingerprint for VB/IB mutation detection: full scan up to 16 KiB, and
+// head(16) + tail(8) + 64 evenly-spaced 8-byte samples (704 bytes, <150 ns) for larger buffers.
+static u64 vram_buf_hash(const u8* p, u64 n) {
+    u64 h = n * 0x9E3779B97F4A7C15ull;
+    if (n < 8) return h;
+    if (n <= (16u << 10)) {
+        u64 a = h, b = ~h, v;
+        for (u64 i = 0; i < n / 8; i++) {
+            memcpy(&v, p + i * 8, 8);
+            a = (a ^ v) * 0xff51afd7ed558ccdull;
+            b += v;
+        }
+        return a ^ (b * 0x9E3779B97F4A7C15ull);
+    }
+    u64 v;
+    for (int i = 0; i < 16; i++) {
+        memcpy(&v, p + (u64)i * 8, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull;
+        h ^= h >> 29;
+    }
+    for (int i = 0; i < 8; i++) {
+        memcpy(&v, p + n - 64 + (u64)i * 8, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull;
+        h ^= h >> 29;
+    }
+    for (int i = 0; i < 64; i++) {
+        u64 o = (n - 8) * (u64)i / 63;
+        memcpy(&v, p + o, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
 static void vram_bloom_add(u64 a, u64 b) {
     if (a < g_vram_lo) g_vram_lo = a;
     if (b > g_vram_hi) g_vram_hi = b;
@@ -2220,14 +2297,55 @@ static void vram_bloom_add(u64 a, u64 b) {
     }
 }
 
-static int vram_bloom_maybe(u64 a, u64 len) {
-    if (!g_vram_used || a >= g_vram_hi || a + len <= g_vram_lo) return 0;
+static inline int vram_bloom_maybe(u64 a, u64 len) {
+    if (!g_vram_nprom || a >= g_vram_hi || a + len <= g_vram_lo) return 0;
     if (len > (1u << 20)) return 1;
     for (u64 pg = a >> 16; pg <= (a + len - 1) >> 16; pg++) {
         u32 bit = dma_bit(pg);
         if ((g_vram_bloom[bit >> 6] >> (bit & 63)) & 1) return 1;
     }
     return 0;
+}
+
+static void vram_prom_recompute_prefix(u32 start) {
+    u64 mx = start > 0 ? g_vram_prom[start - 1].prefix_max_end : 0;
+    for (u32 i = start; i < g_vram_nprom; i++) {
+        if (g_vram_prom[i].end > mx) mx = g_vram_prom[i].end;
+        g_vram_prom[i].prefix_max_end = mx;
+    }
+}
+
+static void vram_prom_insert(u64 base, u64 end, u64 slab_off, u32 ht_idx) {
+    if (g_vram_nprom >= VRAM_PROM_CAP) return;
+    u32 lo = 0, hi = g_vram_nprom;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (g_vram_prom[mid].base < base) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < g_vram_nprom)
+        memmove(&g_vram_prom[lo + 1], &g_vram_prom[lo], (size_t)(g_vram_nprom - lo) * sizeof g_vram_prom[0]);
+    g_vram_prom[lo] = (VramProm){base, end, end, slab_off, ht_idx};
+    g_vram_nprom++;
+    vram_prom_recompute_prefix(lo);
+}
+
+static void vram_prom_remove_idx(u32 ht_idx, u64 base) {
+    u32 lo = 0, hi = g_vram_nprom;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (g_vram_prom[mid].base < base) lo = mid + 1;
+        else hi = mid;
+    }
+    for (u32 i = lo; i < g_vram_nprom && g_vram_prom[i].base == base; i++) {
+        if (g_vram_prom[i].ht_idx == ht_idx) {
+            if (i + 1 < g_vram_nprom)
+                memmove(&g_vram_prom[i], &g_vram_prom[i + 1], (size_t)(g_vram_nprom - i - 1) * sizeof g_vram_prom[0]);
+            g_vram_nprom--;
+            vram_prom_recompute_prefix(i);
+            return;
+        }
+    }
 }
 
 static void vram_slab_free_now(u64 off, u64 size) {
@@ -2311,17 +2429,21 @@ static void vram_ht_rehash(void) {
     memcpy(tmp, g_vram_ht, sizeof tmp);
     memset(g_vram_ht, 0, sizeof g_vram_ht);
     g_vram_used = 0; g_vram_tombs = 0;
+    g_vram_nprom = 0;
     g_vram_lo = ~0ull; g_vram_hi = 0;
     memset(g_vram_bloom, 0, sizeof g_vram_bloom);
+    g_vram_gen++;
     for (u32 i = 0; i < VRAM_HT_CAP; i++) {
-        if (!tmp[i].base || tmp[i].base == ~0ull) continue;
+        if (!tmp[i].base || tmp[i].base == ~0ull || !tmp[i].slab_size) continue;
         u32 idx = vram_hash(tmp[i].base, tmp[i].bytes);
         for (u32 step = 0; step < VRAM_HT_CAP; step++) {
-            VramBuf* e = &g_vram_ht[(idx + step) & VRAM_HT_MASK];
+            u32 slot = (idx + step) & VRAM_HT_MASK;
+            VramBuf* e = &g_vram_ht[slot];
             if (!e->base) {
                 *e = tmp[i];
                 g_vram_used++;
                 vram_bloom_add(e->base, e->base + e->bytes);
+                vram_prom_insert(e->base, e->base + e->bytes, e->slab_off, slot);
                 break;
             }
         }
@@ -2329,8 +2451,11 @@ static void vram_ht_rehash(void) {
 }
 
 static void vram_drop_entry(VramBuf* e, int is_invalidation) {
+    u32 ht_idx = (u32)(e - g_vram_ht);
+    u64 base = e->base;
     if (e->slab_size) {
         vram_slab_retire(e->slab_off, e->slab_size, e->last_tl);
+        vram_prom_remove_idx(ht_idx, base);
         if (D.vram_entries) D.vram_entries--;
         if (D.vram_bytes >= e->slab_size) D.vram_bytes -= e->slab_size;
         g_vram_gen++;
@@ -2344,23 +2469,31 @@ static void vram_drop_entry(VramBuf* e, int is_invalidation) {
 }
 
 static void vram_cache_invalidate_all(void) {
-    if (!g_vram_used) return;
-    for (u32 i = 0; i < VRAM_HT_CAP; i++)
-        if (g_vram_ht[i].base && g_vram_ht[i].base != ~0ull)
-            vram_drop_entry(&g_vram_ht[i], 1);
+    if (!g_vram_nprom) return;
+    while (g_vram_nprom > 0)
+        vram_drop_entry(&g_vram_ht[g_vram_prom[g_vram_nprom - 1].ht_idx], 1);
     vram_ht_rehash();
 }
 
 static void vram_cache_invalidate(u64 a, u64 len) {
     if (!D.vram_ok || !len || !vram_bloom_maybe(a, len)) return;
     u64 end = a + len;
-    for (u32 i = 0; i < VRAM_HT_CAP; i++) {
-        VramBuf* e = &g_vram_ht[i];
-        if (!e->base || e->base == ~0ull) continue;
-        if (a < e->base + e->bytes && e->base < end)
-            vram_drop_entry(e, 1);
+    // Scan only promoted entries with base < end (using prefix_max_end to stop early from right).
+    u32 lo = 0, hi = g_vram_nprom;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (g_vram_prom[mid].base < end) lo = mid + 1;
+        else hi = mid;
     }
-    if (g_vram_tombs >= VRAM_HT_CAP / 4) vram_ht_rehash();
+    int dropped = 0;
+    for (int i = (int)lo - 1; i >= 0; i--) {
+        if (g_vram_prom[i].prefix_max_end <= a) break;
+        if (g_vram_prom[i].end > a) {
+            vram_drop_entry(&g_vram_ht[g_vram_prom[i].ht_idx], 1);
+            dropped = 1;
+        }
+    }
+    if (dropped && g_vram_tombs >= VRAM_HT_CAP / 4) vram_ht_rehash();
 }
 
 static void vram_drain_cpu_invalidations(void) {
@@ -2385,7 +2518,7 @@ static inline void vram_poll_cpu_invalidations(void) {
         vram_drain_cpu_invalidations();
 }
 
-static VramBuf* vram_ht_find(u64 base, u64 bytes) {
+static inline VramBuf* vram_ht_find(u64 base, u64 bytes) {
     u32 idx = vram_hash(base, bytes);
     for (u32 step = 0; step < VRAM_HT_CAP; step++) {
         VramBuf* e = &g_vram_ht[(idx + step) & VRAM_HT_MASK];
@@ -2395,42 +2528,32 @@ static VramBuf* vram_ht_find(u64 base, u64 bytes) {
     return NULL;
 }
 
-static VramBuf* vram_ht_insert(u64 base, u64 bytes) {
+static VramBuf* vram_ht_insert_promoted(u64 base, u64 bytes, u64 slab_off, u64 slab_size, u64 hash) {
     if (g_vram_tombs >= VRAM_HT_CAP / 4) vram_ht_rehash();
-    if (g_vram_used >= VRAM_HT_CAP / 2) {
-        // Reclaim oldest unpromoted candidate before giving up.
-        int victim = -1;
-        for (u32 i = 0; i < VRAM_HT_CAP; i++) {
-            VramBuf* e = &g_vram_ht[i];
-            if (e->base && e->base != ~0ull && !e->slab_size &&
-                (victim < 0 || e->last_used < g_vram_ht[victim].last_used))
-                victim = (int)i;
-        }
-        if (victim < 0) return NULL;
-        vram_drop_entry(&g_vram_ht[victim], 0);
-        if (g_vram_tombs >= VRAM_HT_CAP / 4) vram_ht_rehash();
-    }
+    if (g_vram_used >= VRAM_PROM_CAP) return NULL;
     u32 idx = vram_hash(base, bytes);
-    VramBuf* tomb = NULL;
+    u32 tomb_slot = ~0u;
     for (u32 step = 0; step < VRAM_HT_CAP; step++) {
-        VramBuf* e = &g_vram_ht[(idx + step) & VRAM_HT_MASK];
+        u32 slot = (idx + step) & VRAM_HT_MASK;
+        VramBuf* e = &g_vram_ht[slot];
         if (!e->base) {
-            if (tomb) { e = tomb; g_vram_tombs--; }
-            memset(e, 0, sizeof *e);
-            e->base = base; e->bytes = bytes;
+            if (tomb_slot != ~0u) { slot = tomb_slot; e = &g_vram_ht[slot]; g_vram_tombs--; }
+            *e = (VramBuf){base, bytes, slab_off, slab_size, hash, D.now, D.now, D.tl_val + 1};
             g_vram_used++;
             vram_bloom_add(base, base + bytes);
+            vram_prom_insert(base, base + bytes, slab_off, slot);
             return e;
         }
-        if (e->base == ~0ull && !tomb) tomb = e;
+        if (e->base == ~0ull && tomb_slot == ~0u) tomb_slot = slot;
     }
-    if (tomb) {
+    if (tomb_slot != ~0u) {
+        VramBuf* e = &g_vram_ht[tomb_slot];
         g_vram_tombs--;
-        memset(tomb, 0, sizeof *tomb);
-        tomb->base = base; tomb->bytes = bytes;
+        *e = (VramBuf){base, bytes, slab_off, slab_size, hash, D.now, D.now, D.tl_val + 1};
         g_vram_used++;
         vram_bloom_add(base, base + bytes);
-        return tomb;
+        vram_prom_insert(base, base + bytes, slab_off, tomb_slot);
+        return e;
     }
     return NULL;
 }
@@ -2462,7 +2585,7 @@ static int vram_verify_entry(VramBuf* e) {
     if (atomic_load_explicit(&D.vram_rechecks, memory_order_relaxed) >= VRAM_RECHECK_PER_FRAME) return 1;
     atomic_fetch_add_explicit(&D.vram_rechecks, 1, memory_order_relaxed);
     if (!d1_mem_valid || !d1_mem_valid(e->base, e->bytes) ||
-        tex_sum((const u8*)(uintptr_t)e->base, e->bytes) != e->hash) {
+        vram_buf_hash((const u8*)(uintptr_t)e->base, e->bytes) != e->hash) {
         vram_drop_entry(e, 1);
         return 0;
     }
@@ -2470,40 +2593,59 @@ static int vram_verify_entry(VramBuf* e) {
     return 1;
 }
 
-static VramBuf* vram_lookup_or_promote(u64 base, u64 bytes) {
-    if (!D.vram_ok || !d1vk_extra2_ok()) return NULL;
-    vram_poll_cpu_invalidations();
-    VramBuf* e = vram_ht_find(base, bytes);
-    if (e && e->slab_size) {
-        if (!vram_verify_entry(e)) return NULL;
-        e->last_used = D.now;
-        e->last_tl = D.tl_val + 1;
-        return e;
-    }
-    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
-    if (!vram_eligible(base, bytes, &sb, &soff)) return NULL;
+// Track unpromoted candidates in the O(1) 2-way filter and promote static ones after 3 frames.
+static VramBuf* vram_cand_touch_or_promote(u64 base, u64 bytes) {
+    if (bytes < 4096 || bytes > (16u << 20) || base < 0x10000) return NULL;
     u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
-    if (!e) {
-        e = vram_ht_insert(base, bytes);
-        if (!e) return NULL;
-        e->hash = tex_sum((const u8*)(uintptr_t)base, bytes);
-        e->last_frame = fid;
-        e->seen_frames = 1;
-        e->last_used = D.now;
-        e->checked = D.now;
+    if (fid != g_vram_budget_fid) {
+        g_vram_budget_fid = fid;
+        g_vram_frame_promoted = 0;
+        g_vram_frame_hash_ops = 0;
+        g_vram_frame_hash_bytes = 0;
+    }
+    u32 set = vram_cand_set(base, bytes);
+    VramCand* ways = g_vram_cand[set];
+    VramCand* c = NULL;
+    if (ways[0].base == base && ways[0].bytes == bytes) c = &ways[0];
+    else if (ways[1].base == base && ways[1].bytes == bytes) c = &ways[1];
+    if (!c) {
+        // First time seen: record without hashing or calling vram_eligible() (~5 ns).
+        c = (!ways[0].base || ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
+        *c = (VramCand){base, bytes, 0, fid, 0, 1, 0};
         return NULL;
     }
-    e->last_used = D.now;
-    if (e->last_frame == fid) return NULL;
-    u64 h = tex_sum((const u8*)(uintptr_t)base, bytes);
-    e->last_frame = fid;
-    if (h != e->hash) {
-        e->hash = h;
-        e->seen_frames = 1;
+    if (c->last_frame == fid) return NULL;
+    c->last_frame = fid;
+    if (fid < c->cool_until) return NULL;
+    if (g_vram_frame_hash_ops >= VRAM_HASH_OPS_PER_FRAME ||
+        g_vram_frame_hash_bytes >= VRAM_HASH_BYTES_PER_FRAME)
+        return NULL;
+    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
+    if (!vram_eligible(base, bytes, &sb, &soff)) {
+        c->cool_until = fid + 60;
+        c->seen_frames = 1;
+        c->hashed = 0;
         return NULL;
     }
-    if (++e->seen_frames < 3) return NULL;
-    if (D.vram_frame_promoted + bytes > VRAM_PROMOTE_PER_FRAME) return NULL;
+    g_vram_frame_hash_ops++;
+    g_vram_frame_hash_bytes += bytes <= (16u << 10) ? bytes : 704;
+    u64 h = vram_buf_hash((const u8*)(uintptr_t)base, bytes);
+    if (!c->hashed) {
+        c->hash = h;
+        c->hashed = 1;
+        c->seen_frames = 2;
+        return NULL;
+    }
+    if (h != c->hash) {
+        c->hash = h;
+        c->seen_frames = 1;
+        c->hashed = 0;
+        c->cool_until = fid + 60;
+        return NULL;
+    }
+    if (++c->seen_frames < 3) return NULL;
+    if (g_vram_frame_promoted + bytes > VRAM_PROMOTE_PER_FRAME) return NULL;
+    if (g_vram_nprom >= VRAM_PROM_CAP) return NULL;
     // Promote into DEVICE_LOCAL VRAM slab.
     u64 done = dma_done_tl();
     vram_slab_reclaim(done);
@@ -2511,16 +2653,20 @@ static VramBuf* vram_lookup_or_promote(u64 base, u64 bytes) {
     while (vram_slab_alloc(bytes, &off, &sz) != 0) {
         // Evict LRU promoted entry whose last_tl <= done (never evict entries used < 1 s ago).
         int victim = -1;
-        for (u32 i = 0; i < VRAM_HT_CAP; i++) {
-            VramBuf* c = &g_vram_ht[i];
-            if (c->base && c->base != ~0ull && c->slab_size && c->last_tl <= done &&
-                D.now - c->last_used >= 1000000000ull &&
-                (victim < 0 || c->last_used < g_vram_ht[victim].last_used))
+        for (u32 i = 0; i < g_vram_nprom; i++) {
+            VramBuf* e = &g_vram_ht[g_vram_prom[i].ht_idx];
+            if (e->last_tl <= done && D.now - e->last_used >= 1000000000ull &&
+                (victim < 0 || e->last_used < g_vram_ht[g_vram_prom[victim].ht_idx].last_used))
                 victim = (int)i;
         }
         if (victim < 0) return NULL;
-        vram_drop_entry(&g_vram_ht[victim], 0);
+        vram_drop_entry(&g_vram_ht[g_vram_prom[victim].ht_idx], 0);
         vram_slab_reclaim(done);
+    }
+    VramBuf* e = vram_ht_insert_promoted(base, bytes, off, sz, h);
+    if (!e) {
+        vram_slab_free_now(off, sz);
+        return NULL;
     }
     end_rendering();
     if (D.buf_wr_stage) {
@@ -2536,16 +2682,25 @@ static VramBuf* vram_lookup_or_promote(u64 base, u64 bytes) {
     vkCmdCopyBuffer(D.cb, sb, D.vram_slab, 1, &cp);
     D.buf_wr_stage |= VK_PIPELINE_STAGE_2_COPY_BIT;
     D.buf_wr_access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    e->slab_off = off;
-    e->slab_size = sz;
-    e->checked = D.now;
-    e->last_tl = D.tl_val + 1;
     D.vram_entries++;
     D.vram_bytes += sz;
     D.vram_promotions++;
-    D.vram_frame_promoted += bytes;
-    vram_bloom_add(e->base, e->base + e->bytes);
+    g_vram_frame_promoted += bytes;
+    c->base = 0;  // Clear candidate slot now that it lives in Tier 1.
     return e;
+}
+
+static inline VramBuf* vram_lookup_or_promote(u64 base, u64 bytes) {
+    if (!D.vram_ok || !d1vk_extra2_ok()) return NULL;
+    vram_poll_cpu_invalidations();
+    VramBuf* e = vram_ht_find(base, bytes);
+    if (e) {
+        if (!vram_verify_entry(e)) return NULL;
+        e->last_used = D.now;
+        e->last_tl = D.tl_val + 1;
+        return e;
+    }
+    return vram_cand_touch_or_promote(base, bytes);
 }
 
 static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va) {
@@ -2556,34 +2711,77 @@ static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va) {
     return 1;
 }
 
+static inline void vram_ib_mru_store(u64 base, u64 end, u64 slab_off, u32 ht_idx) {
+    u32 slot = g_vram_ib_mru_next++ & 3u;
+    g_vram_ib_mru[slot] = (VramIbMru){base, end, slab_off, ht_idx, g_vram_gen};
+}
+
 static int vram_ib_lookup(u64 index_addr, u64 bytes, VkBuffer* out_buf, u64* out_off) {
     if (!D.vram_ok || !d1vk_extra2_ok() || !bytes) return 0;
     vram_poll_cpu_invalidations();
-    // 1) Check exact (index_addr, bytes) entry (also tracks & promotes >= 4 KiB IBs).
-    if (bytes >= 4096 && bytes <= (16u << 20)) {
-        VramBuf* e = vram_lookup_or_promote(index_addr, bytes);
-        if (e) {
+    u64 end = index_addr + bytes;
+    if (end < index_addr) return 0;
+    // 1) Fast 4-slot MRU cache of recently hit promoted IB ranges.
+    u64 gen = g_vram_gen;
+    for (int i = 0; i < 4; i++) {
+        VramIbMru* m = &g_vram_ib_mru[i];
+        if (m->gen == gen && index_addr >= m->base && end <= m->end) {
+            VramBuf* e = &g_vram_ht[m->ht_idx];
+            if (!vram_verify_entry(e)) break;
+            e->last_used = D.now;
+            e->last_tl = D.tl_val + 1;
+            *out_buf = D.vram_slab;
+            *out_off = m->slab_off + (index_addr - m->base);
+            D.vram_ib_hits++;
+            return 1;
+        }
+    }
+    // 2) Exact promoted hash hit.
+    VramBuf* e = vram_ht_find(index_addr, bytes);
+    if (e) {
+        if (vram_verify_entry(e)) {
+            e->last_used = D.now;
+            e->last_tl = D.tl_val + 1;
+            vram_ib_mru_store(e->base, e->base + e->bytes, e->slab_off, (u32)(e - g_vram_ht));
             *out_buf = D.vram_slab;
             *out_off = e->slab_off;
             D.vram_ib_hits++;
             return 1;
         }
     }
-    // 2) Check if [index_addr, index_addr + bytes) is contained inside an already-promoted slab entry.
-    if (D.vram_entries && vram_bloom_maybe(index_addr, bytes)) {
-        u64 end = index_addr + bytes;
-        for (u32 i = 0; i < VRAM_HT_CAP; i++) {
-            VramBuf* e = &g_vram_ht[i];
-            if (e->base && e->base != ~0ull && e->slab_size &&
-                index_addr >= e->base && end <= e->base + e->bytes) {
-                if (!vram_verify_entry(e)) continue;
-                e->last_used = D.now;
-                e->last_tl = D.tl_val + 1;
+    // 3) O(log N) sub-range containment in sorted promoted intervals (bloom-guarded).
+    if (g_vram_nprom && vram_bloom_maybe(index_addr, bytes)) {
+        u32 lo = 0, hi = g_vram_nprom;
+        while (lo < hi) {
+            u32 mid = (lo + hi) >> 1;
+            if (g_vram_prom[mid].base <= index_addr) lo = mid + 1;
+            else hi = mid;
+        }
+        for (int i = (int)lo - 1; i >= 0; i--) {
+            if (g_vram_prom[i].prefix_max_end < end) break;
+            if (g_vram_prom[i].end >= end) {
+                u32 ht_idx = g_vram_prom[i].ht_idx;
+                VramBuf* pe = &g_vram_ht[ht_idx];
+                if (!vram_verify_entry(pe)) break;  // entry dropped, g_vram_prom shifted
+                pe->last_used = D.now;
+                pe->last_tl = D.tl_val + 1;
+                vram_ib_mru_store(pe->base, pe->base + pe->bytes, pe->slab_off, ht_idx);
                 *out_buf = D.vram_slab;
-                *out_off = e->slab_off + (index_addr - e->base);
+                *out_off = pe->slab_off + (index_addr - pe->base);
                 D.vram_ib_hits++;
                 return 1;
             }
+        }
+    }
+    // 4) Not yet promoted: track/promote >= 4 KiB IBs via O(1) candidate filter.
+    if (bytes >= 4096 && bytes <= (16u << 20)) {
+        e = vram_cand_touch_or_promote(index_addr, bytes);
+        if (e) {
+            vram_ib_mru_store(e->base, e->base + e->bytes, e->slab_off, (u32)(e - g_vram_ht));
+            *out_buf = D.vram_slab;
+            *out_off = e->slab_off;
+            D.vram_ib_hits++;
+            return 1;
         }
     }
     return 0;
