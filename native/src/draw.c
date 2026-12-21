@@ -12,6 +12,9 @@
 //    quad lists are turned into triangle lists.
 #define _GNU_SOURCE
 #include <sys/mman.h>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #include <unistd.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -25,22 +28,31 @@
 #include "vk_int.h"
 
 #define MAX_TARGETS 512
+#define TG_HASH_CAP 2048  // open-addressed address table (>= 4 * MAX_TARGETS)
 #define MAX_SAMPLERS 128
 #define MAX_WRITES 4096
-#define UPLOAD_SIZE (32u << 20)
-#define NSLOT 4  // batches that may be on the GPU at once
+#define NSLOT 12  // batches that may be on the GPU at once
+#define UPLOAD_SIZE (48u << 20)
 #define MAX_SETS 8192  // descriptor sets per batch
 #define SLOT_UPLOAD (UPLOAD_SIZE / NSLOT)
-// Shadow copies of descriptor tables the constant engine dumps: one copy per dump, so each draw
-// reads the table as it was when the draw was recorded, without breaking render passes to order
-// writes. They live at a GPU address the game doesn't use (just under the 32 GiB page-table limit).
-#define SHADOW_VA 0x7F8000000ull
-#define SHADOW_SIZE (128u << 20)
+// Shadow copies of descriptor tables and flattened loads: live at a GPU address the game
+// doesn't use, ending right at the 32 GiB page-table limit (0x800000000).
+#define SHADOW_VA 0x7F4000000ull
+#define SHADOW_SIZE (192u << 20)
 #define SLOT_SHADOW (SHADOW_SIZE / NSLOT)
 #define MAX_ACTIVE 512
-// staging for texture uploads, per batch
+// Staging ring for texture uploads, shared dynamically across all in-flight batches
 #define TEX_STAGE (192u << 20)
-#define SLOT_TSTAGE (TEX_STAGE / NSLOT)
+#define TEX_STAGE_MAX_ONE (TEX_STAGE / 2)
+
+// Sub-allocated device-local memory handle for VK_IMAGE_TILING_OPTIMAL images (textures and
+// render targets). Never shared with linear buffers so bufferImageGranularity is always honored.
+typedef struct {
+    VkDeviceMemory mem;
+    VkDeviceSize off;
+    VkDeviceSize size;
+    int chunk;  // >= 0: index in g_vm_chunks[]; -1: dedicated vkAllocateMemory
+} ImgMem;
 
 typedef struct {
     u64 addr;
@@ -48,8 +60,9 @@ typedef struct {
     u32 kw, kh;        // size from the target's pitch, part of how it's identified
     VkFormat fmt;
     int depth;
+    int addr_next;     // intrusive chain for targets sharing the same guest addr (-1 = end)
     VkImage img;
-    VkDeviceMemory mem;
+    ImgMem mem;
     VkImageView view;  // attachment / sampled view (depth targets: the depth aspect)
     VkImageView aview, sview;  // depth+stencil targets: both aspects (attachment), stencil only (uint reads)
     u64 saddr;         // depth targets: the stencil buffer's address (DB_STENCIL_*_BASE)
@@ -59,7 +72,7 @@ typedef struct {
     u64 wstamp;        // when it was last drawn into (global order)
     // a copy of the top-left corner, for textures that describe a smaller image than the target
     VkImage sub_img;
-    VkDeviceMemory sub_mem;
+    ImgMem sub_mem;
     VkImageView sub_view;
     u32 sub_w, sub_h;
     u64 sub_gen;
@@ -68,7 +81,7 @@ typedef struct {
     u32 layers;
     VkImageView lview[64];  // attachment view of each layer
     VkImage vol_img;        // the same layers as a 3D image, for 3D texture reads
-    VkDeviceMemory vol_mem;
+    ImgMem vol_mem;
     VkImageView vol_view;
     u64 vol_gen;
     u32 vol_depth;
@@ -76,7 +89,7 @@ typedef struct {
     // the first row as a 1D image, for shaders that read the target as a 1D texture (the game
     // reads GPU-computed shadow-cascade data this way)
     VkImage row_img;
-    VkDeviceMemory row_mem;
+    ImgMem row_mem;
     VkImageView row_view;
     VkFormat row_fmt;
     u64 row_gen;
@@ -85,12 +98,18 @@ typedef struct {
     // depth targets: a copy of the stencil as R8_UINT, for shaders that read it as a texture
     // (often while the same buffer is attached, which Vulkan leaves undefined)
     VkImage s8_img;
-    VkDeviceMemory s8_mem;
+    ImgMem s8_mem;
     VkImageView s8_view;
     u32 s8_w, s8_h;
     u64 s8_gen;
     int s8_fresh;
 } Target;
+
+typedef struct {
+    u64 addr;    // 0 = empty, ~0ull = tombstone
+    int head;    // first Target index in D.tg[] at this addr (-1 = none)
+    int newest;  // Target index with highest stamp at this addr (-1 = none)
+} TgAddrEnt;
 
 typedef struct {
     void *vs, *gs, *ps;
@@ -101,17 +120,19 @@ typedef struct {
 } PipeKey;
 _Static_assert(sizeof(PipeKey) % 8 == 0, "PipeKey is hashed as 64-bit words");
 
-typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; } Garbage;
+typedef struct { VkImage img; ImgMem mem; VkImageView view; } Garbage;
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cb;
     VkFence fence;
     VkDescriptorPool dpool;
+    int ds_used;           // descriptor sets allocated from dpool in this batch
     int pending;           // submitted, not yet known to be finished
     VkQueryPool qp;        // GPU timestamps at the batch's start and end
     int timed;
-    Garbage garbage[1024];  // released once this batch has finished
-    int ngarbage;
+    u64 ts_end;            // texture staging ring watermark to reclaim on retire
+    Garbage* garbage;      // released once this batch has finished
+    int ngarbage, gcap;
     // for a report if the GPU gets stuck on this batch
     u64 tl, first_draw, ndraw, big_n;
     u64 recent[8][2];  // VS, PS of the last draws
@@ -121,6 +142,7 @@ typedef struct {
 static struct {
     int ok;
     VkDevice dev;
+    VkPhysicalDeviceMemoryProperties mprops;
     pthread_mutex_t m;
     Slot slot[NSLOT];
     int cur;
@@ -131,20 +153,27 @@ static struct {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout pl;
     VkDescriptorPool dpool;
+    // per-batch bound pipeline / descriptor set cache
+    VkPipeline last_pipe;
+    VkDescriptorSet last_bound_set;
     // the current pass
     Target* pass_color[8];
     u32 pass_slice[8];
     Target* pass_depth;
     VkExtent2D pass_extent;
-    // targets
+    // targets + O(1) address hash table + compact depth target index
     Target tg[MAX_TARGETS];
+    TgAddrEnt tg_ht[TG_HASH_CAP];
+    int tg_tombstones;
+    int depth_tg[64];
+    int ndepth_tg;
     u64 stamp_ctr, wctr, alias_copies;
     VkBuffer alias_buf;
     VkDeviceMemory alias_mem;
     VkDeviceSize alias_size;
     int ntg;
-    Garbage garbage[1024];  // released by the current batch's targets
-    int ngarbage;
+    Garbage* garbage;  // released by the current batch's targets/textures
+    int ngarbage, gcap;
     // pipelines
     struct PipeEnt { PipeKey key; VkPipeline p; u32 h; int used; struct PipeJob* job; } *pt;  // open-addressed hash table
     u64 pipe_async, pipe_cached, pipe_skips, pipe_sync;
@@ -161,14 +190,15 @@ static struct {
     // samplers
     struct { u64 key; VkSampler s; } smp[MAX_SAMPLERS];
     int nsmp;
-    // upload ring (converted index buffers)
+    // upload ring (converted index buffers & staged CP/DMA writes)
     VkBuffer up_buf;
     VkDeviceMemory up_mem;
     u8* up_map;
     u32 up_off, up_end;
-    // shadow copies
+    // shadow copies & flattened descriptor blocks
     VkBuffer sh_buf;
     VkDeviceMemory sh_mem;
+    VkDeviceAddress sh_dev;  // GPU device address of D.sh_buf (for direct-BDA flat loads)
     u8* sh_map;
     int sh_ok;
     u32 sh_off, sh_end;
@@ -199,32 +229,237 @@ static struct {
     u64 w_slot, w_dma, w_tex, w_draw, n_snap, n_snapcopy, snap_bytes, fl_ns_wait;
     int bar_tail;                       // the last command recorded is a full memory barrier
     u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, depth_bounds_draws, partial_clears, depth_grown;
-    VkDescriptorSet last_set; u64 last_set_batch; int last_nw; u32 last_bind[64]; VkDescriptorImageInfo last_ii[64];
     u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad;
     struct { u64 base, nb, batch, gen; u32 bytes; } snapc[4096];  // buffers copied in this batch (gen: the table dump copied from)
-    struct { u64 a, s, batch; u32 len; } cec[4096];           // last snap-free table copy per address
+    struct { u64 a, s, batch, hash; u32 len; } cec[4096];    // last snap-free table copy per address
     int async_irq;
     int tsok;
     // stats
     u64 draws, skipped, flushes, region_copies, restart_rewrites;
     u64 cs_copies;
+    u64 vk_allocs, vk_suballocs;
     char skip_reason[256];
     // textures read from game memory (see "textures" below)
     VkBuffer ts_buf;
     VkDeviceMemory ts_mem;
     u8* ts_map;
-    u32 ts_off, ts_end;
+    u64 ts_write, ts_read;  // monotonic byte cursors into the TEX_STAGE circular ring
     int tex_on, bc_ok;
     VkFormat dfmt;  // depth targets: D32_SFLOAT_S8_UINT when the GPU has it
     int has_stencil;
     VkImage ph_uimg; VkDeviceMemory ph_umem; VkImageView ph_uview;  // 1x1 zero, unsigned int: placeholder for integer textures
     u64 now;  // time of the current draw
+    _Atomic int tex_rechecks;  // periodic tex_sum re-checks done this frame
     u64 tex_dyn, tex_dyn_at, vram_room;  // limit from the GPU's free memory, when it was measured
     int mem_budget_ok;
     u64 tex_stale;
     u64 tex_uploads, tex_reuploads, tex_deferred, tex_evicted, tex_bytes, tex_budget, tex_upload_bytes;
     char tex_unsupported[256];
 } D = {.m = PTHREAD_MUTEX_INITIALIZER};
+
+// ------------------------------------------------------------------------------------------
+// Host-cached memory selection & device-local optimal-image sub-allocator.
+// NVIDIA enforces maxMemoryAllocationCount = 4096; sub-allocating device-local optimal images
+// into 64 MiB chunks keeps total vkAllocateMemory count < 100 even with 8,192 live textures.
+static u32 find_host_cached_mem(u32 bits) {
+    const VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    for (u32 i = 0; i < D.mprops.memoryTypeCount; i++) {
+        if (!(bits & (1u << i))) continue;
+        VkMemoryPropertyFlags f = D.mprops.memoryTypes[i].propertyFlags;
+        if ((f & cached) == cached && !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) return i;
+    }
+    for (u32 i = 0; i < D.mprops.memoryTypeCount; i++) {
+        if (!(bits & (1u << i))) continue;
+        if ((D.mprops.memoryTypes[i].propertyFlags & cached) == cached) return i;
+    }
+    return d1vk_find_mem(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+}
+
+#define VM_CHUNK_SIZE (64u << 20)
+#define VM_MAX_SUBALLOC (VM_CHUNK_SIZE / 2)
+#define VM_MAX_CHUNKS 256
+
+typedef struct VmSpan {
+    VkDeviceSize off;
+    VkDeviceSize size;
+    struct VmSpan* next;
+} VmSpan;
+
+typedef struct {
+    VkDeviceMemory mem;
+    u32 mem_type;
+    VkDeviceSize total;
+    VkDeviceSize used;
+    u32 allocs;
+    VmSpan* free_list;  // address-ordered, coalesced free spans
+} VmChunk;
+
+static VmChunk g_vm_chunks[VM_MAX_CHUNKS];
+
+// Caller holds D.m. Allocates device-local memory for a VK_IMAGE_TILING_OPTIMAL image.
+static int img_mem_alloc(const VkMemoryRequirements* mr, ImgMem* out) {
+    memset(out, 0, sizeof *out);
+    u32 mtype = d1vk_find_mem(mr->memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (mtype == ~0u || !mr->size) return -1;
+    VkDeviceSize align = mr->alignment ? mr->alignment : 1;
+    VkDeviceSize size = mr->size;
+
+    // Large images (> 32 MiB) use a dedicated Vulkan allocation to avoid chunk fragmentation.
+    if (size > VM_MAX_SUBALLOC) {
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, size, mtype};
+        if (vkAllocateMemory(D.dev, &ai, NULL, &out->mem) != VK_SUCCESS) return -1;
+        out->off = 0;
+        out->size = size;
+        out->chunk = -1;
+        D.vk_allocs++;
+        return 0;
+    }
+
+    // Best-fit search across existing chunks of the same memory type.
+    int best_c = -1;
+    VmSpan *best_prev = NULL, *best_sp = NULL;
+    VkDeviceSize best_off = 0, best_waste = ~0ull;
+    for (int ci = 0; ci < VM_MAX_CHUNKS; ci++) {
+        VmChunk* c = &g_vm_chunks[ci];
+        if (!c->mem || c->mem_type != mtype || c->total - c->used < size) continue;
+        VmSpan* prev = NULL;
+        for (VmSpan* sp = c->free_list; sp; prev = sp, sp = sp->next) {
+            VkDeviceSize aligned = (sp->off + align - 1) & ~(align - 1);
+            VkDeviceSize pad = aligned - sp->off;
+            if (pad + size <= sp->size) {
+                VkDeviceSize waste = sp->size - size;
+                if (waste < best_waste) {
+                    best_c = ci; best_prev = prev; best_sp = sp; best_off = aligned; best_waste = waste;
+                    if (waste == 0) goto carve;
+                }
+            }
+        }
+    }
+
+    if (best_c < 0) {
+        // Allocate a new 64 MiB chunk in the first free slot.
+        int slot = -1;
+        for (int ci = 0; ci < VM_MAX_CHUNKS; ci++)
+            if (!g_vm_chunks[ci].mem) { slot = ci; break; }
+        if (slot >= 0) {
+            VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, VM_CHUNK_SIZE, mtype};
+            VkDeviceMemory mem = VK_NULL_HANDLE;
+            if (vkAllocateMemory(D.dev, &ai, NULL, &mem) == VK_SUCCESS) {
+                VmSpan* sp = malloc(sizeof *sp);
+                if (!sp) {
+                    vkFreeMemory(D.dev, mem, NULL);
+                    return -1;
+                }
+                sp->off = 0; sp->size = VM_CHUNK_SIZE; sp->next = NULL;
+                g_vm_chunks[slot] = (VmChunk){mem, mtype, VM_CHUNK_SIZE, 0, 0, sp};
+                D.vk_allocs++;
+                best_c = slot; best_prev = NULL; best_sp = sp; best_off = 0;
+                goto carve;
+            }
+        }
+        // Fallback to dedicated allocation if VRAM cannot fit a 64 MiB chunk or chunk table is full.
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, size, mtype};
+        if (vkAllocateMemory(D.dev, &ai, NULL, &out->mem) != VK_SUCCESS) return -1;
+        out->off = 0; out->size = size; out->chunk = -1;
+        D.vk_allocs++;
+        return 0;
+    }
+
+carve: {
+        VmChunk* c = &g_vm_chunks[best_c];
+        VkDeviceSize sp_end = best_sp->off + best_sp->size;
+        VkDeviceSize alloc_end = best_off + size;
+        VkDeviceSize pad = best_off - best_sp->off;
+        VkDeviceSize tail = sp_end - alloc_end;
+        if (pad > 0 && tail > 0) {
+            VmSpan* tail_sp = malloc(sizeof *tail_sp);
+            if (!tail_sp) return -1;
+            tail_sp->off = alloc_end;
+            tail_sp->size = tail;
+            tail_sp->next = best_sp->next;
+            best_sp->size = pad;
+            best_sp->next = tail_sp;
+        } else if (pad > 0) {
+            best_sp->size = pad;
+        } else if (tail > 0) {
+            best_sp->off = alloc_end;
+            best_sp->size = tail;
+        } else {
+            if (best_prev) best_prev->next = best_sp->next;
+            else c->free_list = best_sp->next;
+            free(best_sp);
+        }
+        c->used += size;
+        c->allocs++;
+        out->mem = c->mem;
+        out->off = best_off;
+        out->size = size;
+        out->chunk = best_c;
+        D.vk_suballocs++;
+        return 0;
+    }
+}
+
+// Caller holds D.m. Returns sub-allocated memory to its chunk and coalesces adjacent spans.
+static void img_mem_free(ImgMem* m) {
+    if (!m->mem) return;
+    if (m->chunk < 0) {
+        vkFreeMemory(D.dev, m->mem, NULL);
+        if (D.vk_allocs) D.vk_allocs--;
+        memset(m, 0, sizeof *m);
+        return;
+    }
+    VmChunk* c = &g_vm_chunks[m->chunk];
+    VkDeviceSize off = m->off, size = m->size;
+    VmSpan* prev = NULL;
+    VmSpan* cur = c->free_list;
+    while (cur && cur->off < off) { prev = cur; cur = cur->next; }
+
+    int merge_prev = prev && (prev->off + prev->size == off);
+    int merge_next = cur && (off + size == cur->off);
+    if (merge_prev && merge_next) {
+        prev->size += size + cur->size;
+        prev->next = cur->next;
+        free(cur);
+    } else if (merge_prev) {
+        prev->size += size;
+    } else if (merge_next) {
+        cur->off = off;
+        cur->size += size;
+    } else {
+        VmSpan* sp = malloc(sizeof *sp);
+        if (sp) {
+            sp->off = off; sp->size = size; sp->next = cur;
+            if (prev) prev->next = sp;
+            else c->free_list = sp;
+        }
+    }
+    if (c->used >= size) c->used -= size;
+    if (c->allocs) c->allocs--;
+    if (D.vk_suballocs) D.vk_suballocs--;
+
+    // Keep at most one empty spare chunk per memory type; release extras back to Vulkan so
+    // VK_EXT_memory_budget immediately reflects reclaimed VRAM after evictions.
+    if (c->allocs == 0) {
+        int other_empty = 0;
+        for (int ci = 0; ci < VM_MAX_CHUNKS; ci++) {
+            if (ci != m->chunk && g_vm_chunks[ci].mem && g_vm_chunks[ci].mem_type == c->mem_type && g_vm_chunks[ci].allocs == 0) {
+                other_empty = 1;
+                break;
+            }
+        }
+        if (other_empty) {
+            while (c->free_list) { VmSpan* nx = c->free_list->next; free(c->free_list); c->free_list = nx; }
+            vkFreeMemory(D.dev, c->mem, NULL);
+            c->mem = VK_NULL_HANDLE;
+            c->total = c->used = 0;
+            if (D.vk_allocs) D.vk_allocs--;
+        }
+    }
+    memset(m, 0, sizeof *m);
+}
 
 static void skip(const char* why) {
     D.skipped++;
@@ -325,11 +560,16 @@ static void slot_retire(Slot* sl) {
     if (r) { d1_log("[draw] the GPU did not finish a batch (%d); rendering stops", r); D.ok = 0; }
     vkResetFences(D.dev, 1, &sl->fence);
     vkResetCommandPool(D.dev, sl->pool, 0);
-    vkResetDescriptorPool(D.dev, sl->dpool, 0);
+    if (sl->ds_used > 0) {
+        vkResetDescriptorPool(D.dev, sl->dpool, 0);
+        sl->ds_used = 0;
+    }
+    if (sl->ts_end > D.ts_read) D.ts_read = sl->ts_end;
+    sl->ts_end = 0;
     for (int i = 0; i < sl->ngarbage; i++) {
-        vkDestroyImageView(D.dev, sl->garbage[i].view, NULL);
-        vkDestroyImage(D.dev, sl->garbage[i].img, NULL);
-        vkFreeMemory(D.dev, sl->garbage[i].mem, NULL);
+        if (sl->garbage[i].view) vkDestroyImageView(D.dev, sl->garbage[i].view, NULL);
+        if (sl->garbage[i].img) vkDestroyImage(D.dev, sl->garbage[i].img, NULL);
+        if (sl->garbage[i].mem.mem) img_mem_free(&sl->garbage[i].mem);
     }
     sl->ngarbage = 0;
     sl->pending = 0;
@@ -340,7 +580,11 @@ static int any_pending(void) {
 }
 static void wait_idle_locked(void) {
     for (int i = 0; i < NSLOT; i++) slot_retire(&D.slot[(D.cur + i) % NSLOT]);
-    if (!D.recording) { D.ndma = 0; D.dma_lo = ~0ull; D.dma_hi = 0; memset(D.dma_bd, 0, sizeof D.dma_bd); memset(D.dma_ba, 0, sizeof D.dma_ba); D.dma_big = 0; }
+    if (!D.recording) {
+        D.ts_read = D.ts_write;
+        D.ndma = 0; D.dma_lo = ~0ull; D.dma_hi = 0;
+        memset(D.dma_bd, 0, sizeof D.dma_bd); memset(D.dma_ba, 0, sizeof D.dma_ba); D.dma_big = 0;
+    }
 }
 
 static int g_dyn_ok;  // the dynamic-state cache below is valid for the command buffer
@@ -351,14 +595,13 @@ static void begin_batch(void) {
     slot_retire(sl);
     D.cb = sl->cb; D.pool = sl->pool; D.fence = sl->fence; D.dpool = sl->dpool;
     D.bar_tail = 0;
-    D.last_set = VK_NULL_HANDLE;
+    D.last_pipe = VK_NULL_HANDLE;
+    D.last_bound_set = VK_NULL_HANDLE;
     sl->first_draw = D.draws; sl->ndraw = 0; sl->big_n = 0;
     D.up_off = (u32)D.cur * SLOT_UPLOAD;
     D.up_end = D.up_off + SLOT_UPLOAD;
     D.sh_off = (u32)D.cur * SLOT_SHADOW;
     D.sh_end = D.sh_off + SLOT_SHADOW;
-    D.ts_off = (u32)D.cur * SLOT_TSTAGE;
-    D.ts_end = D.ts_off + SLOT_TSTAGE;
     for (int i = 0; i < MAX_ACTIVE; i++)  // copies in this slot's space are about to be overwritten
         if (D.act[i].len && D.act[i].slot == D.cur) D.act[i].slot = -1;  // dead: found, but not used
     pthread_mutex_lock(d1vk_lock());
@@ -367,7 +610,7 @@ static void begin_batch(void) {
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(D.cb, &bi);
     g_dyn_ok = 0;
-    D.recording = 1;
+    __atomic_store_n(&D.recording, 1, __ATOMIC_RELEASE);
     D.rendering = 0;
     memset(D.pass_color, 0, sizeof D.pass_color);
     D.pass_depth = NULL;
@@ -422,8 +665,7 @@ static int dump_buffer(Dump* d, VkDeviceSize size) {
     if (vkCreateBuffer(D.dev, &bi, NULL, &d->buf)) return -1;
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(D.dev, d->buf, &mr);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size,
-                               d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, find_host_cached_mem(mr.memoryTypeBits)};
     if (vkAllocateMemory(D.dev, &ai, NULL, &d->mem)) { vkDestroyBuffer(D.dev, d->buf, NULL); return -1; }
     vkBindBufferMemory(D.dev, d->buf, d->mem, 0);
     if (vkMapMemory(D.dev, d->mem, 0, VK_WHOLE_SIZE, 0, &d->map)) return -1;
@@ -632,9 +874,17 @@ static void flush_locked_mode_(int wait) {
         Slot* sl = &D.slot[D.cur];
         if (sl->timed) vkCmdWriteTimestamp(D.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, sl->qp, 1);
         vkEndCommandBuffer(D.cb);
-        memcpy(sl->garbage, D.garbage, D.ngarbage * sizeof D.garbage[0]);
-        sl->ngarbage = D.ngarbage;
-        D.ngarbage = 0;
+        if (D.ngarbage > 0) {
+            if (sl->gcap < D.ngarbage) {
+                Garbage* ng = realloc(sl->garbage, (size_t)D.ngarbage * sizeof *ng);
+                if (ng) { sl->garbage = ng; sl->gcap = D.ngarbage; }
+            }
+            int mv = D.ngarbage <= sl->gcap ? D.ngarbage : sl->gcap;
+            if (mv > 0) memcpy(sl->garbage, D.garbage, (size_t)mv * sizeof D.garbage[0]);
+            sl->ngarbage = mv;
+            D.ngarbage = 0;
+        }
+        sl->ts_end = D.ts_write;
         u64 tv = D.tl_val + 1;
         VkTimelineSemaphoreSubmitInfo tsi = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &tv};
         VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, D.tl ? &tsi : NULL, 0, NULL, NULL, 1, &D.cb, D.tl ? 1 : 0, D.tl ? &D.tl : NULL};
@@ -645,7 +895,7 @@ static void flush_locked_mode_(int wait) {
         pthread_mutex_unlock(d1vk_lock());
         if (r) { d1_log("[draw] submit failed: %d (rendering stops)", r); D.ok = 0; }
         else sl->pending = 1;
-        D.recording = 0;
+        __atomic_store_n(&D.recording, 0, __ATOMIC_RELEASE);
         D.flushes++;
         D.cur = (D.cur + 1) % NSLOT;
     }
@@ -654,6 +904,9 @@ static void flush_locked_mode_(int wait) {
     if (wait) wait_idle_locked();
 }
 static void flush_locked(void) { flush_locked_mode(1); }
+
+int d1_draw_has_pending(void) { return __atomic_load_n(&D.recording, __ATOMIC_ACQUIRE); }
+void d1_draw_frame(void) { atomic_store_explicit(&D.tex_rechecks, 0, memory_order_relaxed); }
 
 // why: 1 interrupt, 2 end of submission (no wait: the GPU runs it while the game goes on),
 // 3 DMA copy, 0 other
@@ -751,6 +1004,19 @@ static void dump_note(u64 a, u64 len);
 static int g_ndumps;
 static u64 in_dump(u64 a, u64* end);
 static u64 g_unflat_draws, g_flat_draws;
+static inline u64 hash_bytes(const void* p, u64 len) {
+    const u8* b = (const u8*)p;
+    u64 h = 0xcbf29ce484222325ull ^ (len * 0x9E3779B97F4A7C15ull);
+    u64 i = 0;
+    for (; i + 8 <= len; i += 8) {
+        u64 w;
+        memcpy(&w, b + i, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+    }
+    for (; i < len; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+    return h ^ (h >> 33);
+}
+static u8 g_ce_tmp[0xC000];  // cached RAM scratch for snap_vsharp() before streaming to D.sh_map
 int d1_draw_ce_dump(u64 addr, const void* src, u64 len) {
     if (!D.ok || !D.sh_ok || !len || !d1vk_extra_ok()) return 0;
     // Flattened shaders took their copy of the tables when their draws were recorded: the
@@ -772,22 +1038,30 @@ int d1_draw_ce_dump(u64 addr, const void* src, u64 len) {
     // The same table dumped again unchanged in this batch (common: per-draw dumps of shared
     // tables): point at the copy made last time instead of copying and scanning it again.
     u32 ch = (u32)((addr * 0x9E3779B97F4A7C15ull) >> 52);
+    u64 shash = hash_bytes(src, len);
     u64 s;
     if (D.cec[ch].a == addr && D.cec[ch].len == len && D.cec[ch].batch == D.flushes + 1 &&
-        !memcmp(D.sh_map + (D.cec[ch].s - SHADOW_VA), src, len)) {
+        D.cec[ch].hash == shash && !memcmp(D.sh_map + (D.cec[ch].s - SHADOW_VA), src, len)) {
         s = D.cec[ch].s;
         D.ce_same++;
     } else {
         if ((u64)D.sh_off + need > D.sh_end) { D.ce_fail++; pthread_mutex_unlock(&D.m); return 0; }
-        memcpy(D.sh_map + D.sh_off, src, len);
         s = SHADOW_VA + D.sh_off;
-        u8* copy = D.sh_map + D.sh_off;
+        u32 off = D.sh_off;
         D.sh_off += need;
-        // buffer descriptors in the table that point into a command stream get their own copies
+        // Buffer descriptors in the table that point into a command stream get their own copies.
+        // Run snap_vsharp() in L1-cached scratch RAM before streaming sequentially to D.sh_map.
         int snaps = 0;
-        if (g_nstreams && !(len & 3))
-            for (u64 o = 0; o + 16 <= len; o += 16) snaps += snap_vsharp((u32*)(copy + o));
-        if (!snaps) { D.cec[ch].a = addr; D.cec[ch].len = (u32)len; D.cec[ch].s = s; D.cec[ch].batch = D.flushes + 1; }
+        if (g_nstreams && !(len & 3) && len <= sizeof g_ce_tmp) {
+            memcpy(g_ce_tmp, src, len);
+            for (u64 o = 0; o + 16 <= len; o += 16) snaps += snap_vsharp((u32*)(g_ce_tmp + o));
+            memcpy(D.sh_map + off, g_ce_tmp, len);
+        } else {
+            memcpy(D.sh_map + off, src, len);
+            if (g_nstreams && !(len & 3))
+                for (u64 o = 0; o + 16 <= len; o += 16) snaps += snap_vsharp((u32*)(D.sh_map + off + o));
+        }
+        if (!snaps) { D.cec[ch].a = addr; D.cec[ch].len = (u32)len; D.cec[ch].s = s; D.cec[ch].batch = D.flushes + 1; D.cec[ch].hash = shash; }
         else D.cec[ch].a = 0;
     }
     // newest copy wins at lookup (the ring is searched newest first), so older overlapping
@@ -857,51 +1131,6 @@ static void streams_bounds(void) {
         if (g_streams[i].b > g_shi) g_shi = g_streams[i].b;
     }
 }
-// A buffer descriptor (V#) at v whose memory is inside a command stream: copy that memory into
-// the shadow ring now and point the descriptor at the copy. Needs D.m held.
-static int snap_vsharp(u32* v) {
-    // a buffer descriptor: type bits 0, a destination swizzle, a sane record count (pointer
-    // pairs in user data can otherwise look like one)
-    if ((v[3] >> 30) || !(v[3] & 7) || v[2] > 0x1000000) return 0;
-    u64 base = v[0] | (u64)(v[1] & 0xffff) << 32;
-    if (!base || (base & 3)) return 0;
-    D.n_snap++;
-    u64 room = in_stream(base), gen = 0;
-    if (!room && g_ndumps) {
-        u64 end = 0;
-        gen = in_dump(base, &end);
-        if (!gen) return 0;
-        room = end - base;  // at least what the dump wrote; more if the memory after it is valid
-    }
-    if (!room) return 0;
-    if (D.ndma && dma_dst_overlap(base, 16)) return 0;  // a DMA copy into it is still to run
-    u32 stride = (v[1] >> 16) & 0x3fff;
-    u64 bytes = (u64)v[2] * (stride ? stride : 1);
-    if (!bytes) return 0;
-    if (bytes > 65536) bytes = 65536;
-    if (bytes > room && !(gen && d1_mem_valid(base, bytes))) bytes = room;
-    // Stream memory doesn't change within a batch (the game reuses it only after a fence that
-    // needs the batch to have run), so one copy per buffer per batch is enough.
-    u32 h = (u32)((base * 0x9E3779B97F4A7C15ull) >> 52);
-    u64 nb;
-    if (D.snapc[h].base == base && D.snapc[h].batch == D.flushes + 1 && D.snapc[h].gen == gen && bytes <= D.snapc[h].bytes) {
-        nb = D.snapc[h].nb;
-        D.snap_reuse++;
-    } else {
-        u32 need = (u32)((bytes + 63) & ~63ull);
-        if ((u64)D.sh_off + need > D.sh_end) { D.snap_fail++; return 0; }  // stream memory: the command processor just read it
-        memcpy(D.sh_map + D.sh_off, (const void*)(uintptr_t)base, bytes);
-        D.n_snapcopy++; D.snap_bytes += bytes;
-        nb = SHADOW_VA + D.sh_off;
-        D.sh_off += need;
-        D.snapc[h].base = base; D.snapc[h].nb = nb; D.snapc[h].bytes = (u32)bytes; D.snapc[h].batch = D.flushes + 1; D.snapc[h].gen = gen;
-    }
-    if (gen) D.dump_snaps++;
-    v[0] = (u32)nb;
-    v[1] = (v[1] & 0xffff0000u) | (u32)((nb >> 32) & 0xffff);
-    D.cb_snaps++;
-    return 1;
-}
 // Memory the constant engine dumped tables (and constants) into. The game reuses it for later
 // draws, often within one batch, so a buffer a draw reads there is copied when the draw is
 // recorded (snap_vsharp), the way command-stream buffers are. Only this thread uses these.
@@ -910,31 +1139,102 @@ static struct { u64 a, b, gen, nb, batch; } g_dumps[NDUMPS];  // nb: our copy of
 static int g_dump_head, g_ndumps;
 static u64 g_dump_gen, g_dump_ins, g_dlo = ~0ull, g_dhi;
 static u64 g_dbloom[1024];  // 64K bits over 256-byte granules
-// An index over the dumps by 256-byte granule: each bucket keeps the newest few dumps touching
-// its granule, so a lookup no longer walks the whole ring (thousands of entries, for every
-// pointer that passed the Bloom filter). A bucket that lost entries (taken over by another
-// granule, or more dumps than it holds) sends the lookup back to the full walk.
+// Open-addressed hash index keyed by 256-byte granule (g = a >> 8). Each bucket fits in one
+// 64-byte cache line, tracks inline [lo, hi] byte bounds within the granule, prunes dead and
+// subsumed dumps on insert, and uses linear probing so distinct granules never evict each other.
 #define DIDX_BITS 15
-#define DIDX_N 4
-static struct { u64 g; u32 k[DIDX_N], gen[DIDX_N]; u8 n, over, evicted; } g_didx[1 << DIDX_BITS];
+#define DIDX_CAP (1u << DIDX_BITS)
+#define DIDX_N 6
+typedef struct {
+    u64 g;            // 256-byte granule (a >> 8); 0 = empty
+    u32 gen[DIDX_N];
+    u16 k[DIDX_N];
+    u8 lo[DIDX_N];    // inclusive start byte offset within granule [0..255]
+    u8 hi[DIDX_N];    // inclusive end byte offset within granule [0..255]
+    u8 n;
+    u8 over;          // 1 only if > DIDX_N non-subsumed live dumps coexist in this granule
+} DidxBucket;
+_Static_assert(sizeof(DidxBucket) == 64, "DidxBucket fits in one cache line");
+static DidxBucket g_didx[DIDX_CAP];
+static u32 g_didx_used;
+static int g_didx_overflow;
 static u64 g_didx_hits, g_didx_walks;
 static inline u32 didx_bucket(u64 g) { return (u32)((g * 0x9E3779B97F4A7C15ull) >> (64 - DIDX_BITS)); }
+
 static void didx_add(int k) {
-    for (u64 g = g_dumps[k].a >> 8; g <= (g_dumps[k].b - 1) >> 8; g++) {
-        typeof(g_didx[0])* e = &g_didx[didx_bucket(g)];
-        if (e->g != g) {
-            if (e->n) e->evicted = 1;
-            e->g = g; e->n = 0;
-            e->over = e->evicted;  // the granule may have had entries here before it was taken over
+    if (g_didx_overflow) return;
+    u64 a = g_dumps[k].a, b = g_dumps[k].b;
+    u64 g0 = a >> 8, g1 = (b - 1) >> 8;
+    u32 gen = (u32)g_dumps[k].gen;
+    for (u64 g = g0; g <= g1; g++) {
+        if (!g) continue;
+        u8 nlo = (g == g0) ? (u8)(a & 255) : 0;
+        u8 nhi = (g == g1) ? (u8)((b - 1) & 255) : 255;
+        u32 idx = didx_bucket(g);
+        DidxBucket* e = NULL;
+        for (u32 step = 0; step < DIDX_CAP; step++) {
+            DidxBucket* c = &g_didx[(idx + step) & (DIDX_CAP - 1)];
+            if (c->g == g) { e = c; break; }
+            if (c->g == 0) {
+                if (g_didx_used >= (DIDX_CAP * 7) / 8) { g_didx_overflow = 1; return; }
+                c->g = g; c->n = 0; c->over = 0;
+                g_didx_used++;
+                e = c;
+                break;
+            }
         }
-        if (e->n == DIDX_N) e->over = 1;
-        int m = e->n < DIDX_N ? e->n : DIDX_N - 1;
-        memmove(&e->k[1], &e->k[0], m * sizeof e->k[0]);
-        memmove(&e->gen[1], &e->gen[0], m * sizeof e->gen[0]);
-        e->k[0] = (u32)k; e->gen[0] = (u32)g_dumps[k].gen;
-        if (e->n < DIDX_N) e->n++;
+        if (!e) { g_didx_overflow = 1; return; }
+        // Compact out expired entries and older entries completely shadowed by [nlo, nhi].
+        // Since g_dumps is a strict FIFO ring, older entries always expire before k does.
+        u8 keep = 0;
+        for (u8 i = 0; i < e->n; i++) {
+            u16 ok = e->k[i];
+            if ((u32)g_dumps[ok].gen != e->gen[i]) continue;
+            if (nlo <= e->lo[i] && nhi >= e->hi[i]) continue;
+            if (keep != i) {
+                e->k[keep] = ok;
+                e->gen[keep] = e->gen[i];
+                e->lo[keep] = e->lo[i];
+                e->hi[keep] = e->hi[i];
+            }
+            keep++;
+        }
+        if (keep == DIDX_N) {
+            e->over = 1;
+            keep = DIDX_N - 1;
+        }
+        for (int i = keep; i > 0; i--) {
+            e->k[i] = e->k[i - 1];
+            e->gen[i] = e->gen[i - 1];
+            e->lo[i] = e->lo[i - 1];
+            e->hi[i] = e->hi[i - 1];
+        }
+        e->k[0] = (u16)k;
+        e->gen[0] = gen;
+        e->lo[0] = nlo;
+        e->hi[0] = nhi;
+        e->n = keep + 1;
     }
 }
+
+static void dump_rebuild_index(void) {
+    g_dump_ins = 0;
+    g_didx_used = 0;
+    g_didx_overflow = 0;
+    g_dlo = ~0ull;
+    g_dhi = 0;
+    memset(g_dbloom, 0, sizeof g_dbloom);
+    memset(g_didx, 0, sizeof g_didx);
+    for (int j = g_ndumps; j >= 1; j--) {  // oldest first, so each bucket ends newest first
+        int i = (g_dump_head - j + NDUMPS) % NDUMPS;
+        u64 a = g_dumps[i].a, b = g_dumps[i].b;
+        if (a < g_dlo) g_dlo = a;
+        if (b > g_dhi) g_dhi = b;
+        for (u64 g = a >> 8; g <= (b - 1) >> 8; g++) { u32 x = act_bit(g); g_dbloom[x >> 6] |= 1ull << (x & 63); }
+        didx_add(i);
+    }
+}
+
 static void dump_note(u64 a, u64 len) {
     if (!len) return;
     int k = g_dump_head;
@@ -943,15 +1243,8 @@ static void dump_note(u64 a, u64 len) {
     if (g_ndumps < NDUMPS) g_ndumps++;
     if (a < g_dlo) g_dlo = a;
     if (a + len > g_dhi) g_dhi = a + len;
-    if (++g_dump_ins >= 4 * NDUMPS) {  // drop the bits (and index entries) of entries since overwritten
-        g_dump_ins = 0;
-        memset(g_dbloom, 0, sizeof g_dbloom);
-        memset(g_didx, 0, sizeof g_didx);
-        for (int j = g_ndumps; j >= 1; j--) {  // oldest first, so each bucket ends newest first
-            int i = (g_dump_head - j + NDUMPS) % NDUMPS;
-            for (u64 g = g_dumps[i].a >> 8; g <= (g_dumps[i].b - 1) >> 8; g++) { u32 x = act_bit(g); g_dbloom[x >> 6] |= 1ull << (x & 63); }
-            didx_add(i);
-        }
+    if (++g_dump_ins >= 2 * NDUMPS || g_didx_used >= (DIDX_CAP * 3) / 4) {
+        dump_rebuild_index();
     } else {
         for (u64 g = a >> 8; g <= (a + len - 1) >> 8; g++) { u32 x = act_bit(g); g_dbloom[x >> 6] |= 1ull << (x & 63); }
         didx_add(k);
@@ -962,17 +1255,25 @@ static void dump_note(u64 a, u64 len) {
 static int dump_find(u64 a) {
     if (a < g_dlo || a >= g_dhi) return -1;
     { u32 x = act_bit(a >> 8); if (!((g_dbloom[x >> 6] >> (x & 63)) & 1)) return -1; }
-    u64 g = a >> 8;
-    typeof(g_didx[0])* e = &g_didx[didx_bucket(g)];
-    int walk;
-    if (e->g == g) {
-        for (int i = 0; i < e->n; i++) {
-            u32 k = e->k[i];
-            if ((u32)g_dumps[k].gen == e->gen[i] && a >= g_dumps[k].a && a < g_dumps[k].b) { g_didx_hits++; return (int)k; }
+    if (__builtin_expect(!g_didx_overflow, 1)) {
+        u64 g = a >> 8;
+        u8 off = (u8)(a & 255);
+        u32 idx = didx_bucket(g);
+        for (u32 step = 0; step < DIDX_CAP; step++) {
+            const DidxBucket* e = &g_didx[(idx + step) & (DIDX_CAP - 1)];
+            if (e->g == 0) return -1;  // empty slot: granule not present, zero walk!
+            if (e->g == g) {
+                for (u8 i = 0; i < e->n; i++) {
+                    if (off >= e->lo[i] && off <= e->hi[i]) {
+                        u32 k = e->k[i];
+                        if ((u32)g_dumps[k].gen == e->gen[i]) { g_didx_hits++; return (int)k; }
+                    }
+                }
+                if (!e->over) return -1;
+                break;  // rare overflow bucket: fall through to exact scan
+            }
         }
-        walk = e->over;
-    } else walk = e->evicted;
-    if (!walk) return -1;
+    }
     g_didx_walks++;
     for (int j = 1; j <= g_ndumps; j++) {
         int k = (g_dump_head - j + NDUMPS) % NDUMPS;
@@ -987,24 +1288,72 @@ static u64 in_dump(u64 a, u64* end) {
     *end = g_dumps[k].b;
     return g_dumps[k].gen;
 }
+
+// A buffer descriptor (V#) at v whose memory is inside a command stream or CE dump: copy that
+// memory into the shadow ring now and point the descriptor at the copy. Needs D.m held.
+static int snap_vsharp(u32* v) {
+    // a buffer descriptor: type bits 0, a destination swizzle, a sane record count (pointer
+    // pairs in user data can otherwise look like one)
+    u32 w3 = v[3], w2 = v[2];
+    if ((w3 >> 30) || !(w3 & 7) || w2 > 0x1000000) return 0;
+    u32 w0 = v[0], w1 = v[1];
+    u64 base = w0 | (u64)(w1 & 0xffff) << 32;
+    if (!base || (base & 3)) return 0;
+    D.n_snap++;
+    u64 room = (base >= g_slo && base < g_shi) ? in_stream(base) : 0;
+    u64 gen = 0;
+    if (!room) {
+        if (!g_ndumps || base < g_dlo || base >= g_dhi) return 0;
+        u64 end = 0;
+        gen = in_dump(base, &end);
+        if (!gen) return 0;
+        room = end - base;  // at least what the dump wrote; more if the memory after it is valid
+    }
+    if (D.ndma && dma_dst_overlap(base, 16)) return 0;  // a DMA copy into it is still to run
+    u32 stride = (w1 >> 16) & 0x3fff;
+    u64 bytes = (u64)w2 * (stride ? stride : 1);
+    if (!bytes) return 0;
+    if (bytes > 65536) bytes = 65536;
+    // Stream/dump memory doesn't change within a batch for the same generation, so one copy per
+    // buffer per batch is enough; check snapc before calling d1_mem_valid on oversized reads.
+    u32 h = (u32)(((base >> 2) * 0x9E3779B97F4A7C15ull) >> 52);
+    u64 nb;
+    if (D.snapc[h].base == base && D.snapc[h].batch == D.flushes + 1 && D.snapc[h].gen == gen && bytes <= D.snapc[h].bytes) {
+        nb = D.snapc[h].nb;
+        D.snap_reuse++;
+    } else {
+        if (bytes > room && !(gen && d1_mem_valid(base, bytes))) bytes = room;
+        u32 need = (u32)((bytes + 63) & ~63ull);
+        if ((u64)D.sh_off + need > D.sh_end) { D.snap_fail++; return 0; }
+        memcpy(D.sh_map + D.sh_off, (const void*)(uintptr_t)base, bytes);
+        D.n_snapcopy++; D.snap_bytes += bytes;
+        nb = SHADOW_VA + D.sh_off;
+        D.sh_off += need;
+        D.snapc[h].base = base; D.snapc[h].nb = nb; D.snapc[h].bytes = (u32)bytes; D.snapc[h].batch = D.flushes + 1; D.snapc[h].gen = gen;
+    }
+    if (gen) D.dump_snaps++;
+    v[0] = (u32)nb;
+    v[1] = (w1 & 0xffff0000u) | (u32)((nb >> 32) & 0xffff);
+    D.cb_snaps++;
+    return 1;
+}
+
 static void snap_user_vsharps(u32* u) {
     if ((!g_nstreams && !g_ndumps) || !D.sh_ok) return;
     for (int i = 0; i + 3 < 16; i++)
         if (snap_vsharp(&u[i])) i += 3;
 }
 
-// User data with 64-bit pointers into a dumped table: point them at the draw's own copy.
 // User data with 64-bit pointers into memory a table dump went to: shaders read it at GPU time
 // (some build buffer descriptors from such a pointer), by when later dumps may have overwritten
 // it. The first draw that points at a dump copies it (as it is now, which is what the dump wrote)
 // and later draws pointing at the same dump use that copy.
-static int dump_index(u64 a) { return dump_find(a); }
 static void redirect_user_dumps(u32* u) {
     if (!g_ndumps) return;
     for (int i = 0; i + 1 < 16; i++) {
         u64 v = u[i] | (u64)u[i + 1] << 32;
-        if (!v || (v >> 40)) continue;
-        int k = dump_index(v);
+        if (v < g_dlo || v >= g_dhi) continue;
+        int k = dump_find(v);
         if (k < 0) continue;
         if (g_dumps[k].batch != D.flushes + 1 || !g_dumps[k].nb) {
             u64 len = g_dumps[k].b - g_dumps[k].a;
@@ -1258,25 +1607,107 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
 }
 
 // ------------------------------------------------------------------------------------------
-// render targets
-static u64 g_tg_bloom[64];  // 4096 bits; set for every address a target ever used
-static inline u32 tg_bloom_bit(u64 addr) { return (u32)((addr >> 8) * 0x9E3779B1u >> 20) & 4095; }
-static inline int tg_maybe(u64 addr) { u32 b = tg_bloom_bit(addr); return (g_tg_bloom[b >> 6] >> (b & 63)) & 1; }
-static Target* find_target(u64 addr) {
-    if (!tg_maybe(addr)) return NULL;
-    Target* best = NULL;
-    for (int i = 0; i < D.ntg; i++)
-        if (D.tg[i].addr == addr && (!best || D.tg[i].stamp > best->stamp)) best = &D.tg[i];
-    return best;
-}
-static void retire_image(VkImage img, VkDeviceMemory mem, VkImageView view) {
-    if (!img && !view) return;
-    if (D.ngarbage < 1024) {
-        D.garbage[D.ngarbage].img = img;
-        D.garbage[D.ngarbage].mem = mem;
-        D.garbage[D.ngarbage].view = view;
-        D.ngarbage++;
+// render targets (O(1) open-addressed address index + per-address shape chain)
+static inline u32 tg_hash(u64 addr) { return (u32)(((addr >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - 11)) & (TG_HASH_CAP - 1); }
+
+static TgAddrEnt* tg_ht_find(u64 addr) {
+    if (!addr) return NULL;
+    u32 idx = tg_hash(addr);
+    for (u32 step = 0; step < TG_HASH_CAP; step++) {
+        TgAddrEnt* e = &D.tg_ht[(idx + step) & (TG_HASH_CAP - 1)];
+        if (e->addr == addr) return e;
+        if (e->addr == 0) return NULL;
     }
+    return NULL;
+}
+
+static void tg_ht_rebuild(void);
+static TgAddrEnt* tg_ht_get_or_insert(u64 addr) {
+    if (D.tg_tombstones >= TG_HASH_CAP / 4) tg_ht_rebuild();
+    u32 idx = tg_hash(addr);
+    TgAddrEnt* first_tomb = NULL;
+    for (u32 step = 0; step < TG_HASH_CAP; step++) {
+        TgAddrEnt* e = &D.tg_ht[(idx + step) & (TG_HASH_CAP - 1)];
+        if (e->addr == addr) return e;
+        if (e->addr == ~0ull) { if (!first_tomb) first_tomb = e; continue; }
+        if (e->addr == 0) {
+            if (first_tomb) { e = first_tomb; D.tg_tombstones--; }
+            e->addr = addr; e->head = -1; e->newest = -1;
+            return e;
+        }
+    }
+    if (first_tomb) { D.tg_tombstones--; first_tomb->addr = addr; first_tomb->head = -1; first_tomb->newest = -1; return first_tomb; }
+    return NULL;
+}
+
+static void tg_ht_rebuild(void) {
+    memset(D.tg_ht, 0, sizeof D.tg_ht);
+    D.tg_tombstones = 0;
+    for (int i = 0; i < D.ntg; i++) {
+        D.tg[i].addr_next = -1;
+        if (!D.tg[i].addr) continue;
+        TgAddrEnt* e = tg_ht_get_or_insert(D.tg[i].addr);
+        if (!e) continue;
+        D.tg[i].addr_next = e->head;
+        e->head = i;
+        if (e->newest < 0 || D.tg[i].stamp > D.tg[e->newest].stamp) e->newest = i;
+    }
+}
+
+static void tg_ht_unlink(int idx) {
+    u64 addr = D.tg[idx].addr;
+    if (!addr) return;
+    TgAddrEnt* e = tg_ht_find(addr);
+    if (!e) return;
+    int* pp = &e->head;
+    while (*pp >= 0) {
+        if (*pp == idx) { *pp = D.tg[idx].addr_next; break; }
+        pp = &D.tg[*pp].addr_next;
+    }
+    D.tg[idx].addr_next = -1;
+    if (e->head < 0) {
+        e->addr = ~0ull;
+        e->newest = -1;
+        D.tg_tombstones++;
+    } else if (e->newest == idx) {
+        int best = e->head;
+        for (int cur = D.tg[best].addr_next; cur >= 0; cur = D.tg[cur].addr_next)
+            if (D.tg[cur].stamp > D.tg[best].stamp) best = cur;
+        e->newest = best;
+    }
+}
+
+static void depth_tg_add(int idx) {
+    for (int i = 0; i < D.ndepth_tg; i++) if (D.depth_tg[i] == idx) return;
+    if (D.ndepth_tg < 64) D.depth_tg[D.ndepth_tg++] = idx;
+}
+static void depth_tg_remove(int idx) {
+    for (int i = 0; i < D.ndepth_tg; i++)
+        if (D.depth_tg[i] == idx) { D.depth_tg[i] = D.depth_tg[--D.ndepth_tg]; return; }
+}
+
+static Target* find_target(u64 addr) {
+    TgAddrEnt* e = tg_ht_find(addr);
+    return (e && e->newest >= 0) ? &D.tg[e->newest] : NULL;
+}
+
+static void garbage_push(VkImage img, ImgMem mem, VkImageView view) {
+    if (!img && !view && !mem.mem) return;
+    if (D.ngarbage >= D.gcap) {
+        int ncap = D.gcap ? D.gcap * 2 : 256;
+        Garbage* ng = realloc(D.garbage, (size_t)ncap * sizeof *ng);
+        if (!ng) return;
+        D.garbage = ng;
+        D.gcap = ncap;
+    }
+    D.garbage[D.ngarbage++] = (Garbage){img, mem, view};
+}
+
+static void retire_image(VkImage* img, ImgMem* mem, VkImageView* view) {
+    garbage_push(*img, *mem, *view);
+    *img = VK_NULL_HANDLE;
+    memset(mem, 0, sizeof *mem);
+    *view = VK_NULL_HANDLE;
 }
 
 static int make_image(Target* t) {
@@ -1288,34 +1719,40 @@ static int make_image(Target* t) {
     CK(vkCreateImage(D.dev, &ii, NULL, &t->img));
     VkMemoryRequirements mr;
     vkGetImageMemoryRequirements(D.dev, t->img, &mr);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-    CK(vkAllocateMemory(D.dev, &ai, NULL, &t->mem));
-    CK(vkBindImageMemory(D.dev, t->img, t->mem, 0));
+    if (img_mem_alloc(&mr, &t->mem)) { vkDestroyImage(D.dev, t->img, NULL); t->img = VK_NULL_HANDLE; return -1; }
+    if (vkBindImageMemory(D.dev, t->img, t->mem.mem, t->mem.off)) {
+        vkDestroyImage(D.dev, t->img, NULL); t->img = VK_NULL_HANDLE;
+        img_mem_free(&t->mem);
+        return -1;
+    }
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->img, VK_IMAGE_VIEW_TYPE_2D, t->fmt, {0},
                                 {t->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    CK(vkCreateImageView(D.dev, &vi, NULL, &t->view));
+    if (vkCreateImageView(D.dev, &vi, NULL, &t->view)) goto fail;
     if (t->depth && t->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT) {
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-        CK(vkCreateImageView(D.dev, &vi, NULL, &t->aview));
+        if (vkCreateImageView(D.dev, &vi, NULL, &t->aview)) goto fail;
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
-        CK(vkCreateImageView(D.dev, &vi, NULL, &t->sview));
+        if (vkCreateImageView(D.dev, &vi, NULL, &t->sview)) goto fail;
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
     }
     if (t->layers > 1)
         for (u32 l = 0; l < t->layers; l++) {
             vi.subresourceRange.baseArrayLayer = l;
-            CK(vkCreateImageView(D.dev, &vi, NULL, &t->lview[l]));
+            if (vkCreateImageView(D.dev, &vi, NULL, &t->lview[l])) goto fail;
         }
     t->fresh = 1;
     return 0;
+fail:
+    for (u32 l = 0; l < t->layers && l < 64; l++) { if (t->lview[l]) { vkDestroyImageView(D.dev, t->lview[l], NULL); t->lview[l] = VK_NULL_HANDLE; } }
+    if (t->sview) { vkDestroyImageView(D.dev, t->sview, NULL); t->sview = VK_NULL_HANDLE; }
+    if (t->aview) { vkDestroyImageView(D.dev, t->aview, NULL); t->aview = VK_NULL_HANDLE; }
+    if (t->view) { vkDestroyImageView(D.dev, t->view, NULL); t->view = VK_NULL_HANDLE; }
+    if (t->img) { vkDestroyImage(D.dev, t->img, NULL); t->img = VK_NULL_HANDLE; }
+    img_mem_free(&t->mem);
+    return -1;
 }
 static void retire_view(VkImageView v) {
-    if (v && D.ngarbage < 1024) {
-        D.garbage[D.ngarbage].img = VK_NULL_HANDLE;
-        D.garbage[D.ngarbage].mem = VK_NULL_HANDLE;
-        D.garbage[D.ngarbage].view = v;
-        D.ngarbage++;
-    }
+    if (v) garbage_push(VK_NULL_HANDLE, (ImgMem){0}, v);
 }
 
 // The game reuses the same memory for differently shaped targets within a frame (transient
@@ -1379,10 +1816,10 @@ static void carry_alias(Target* from, Target* to) {
 static void promote_layers(Target* t, u32 need) {
     u32 nl = need <= 32 ? 32 : 64;
     Target old = *t;
-    t->img = VK_NULL_HANDLE; t->view = VK_NULL_HANDLE; t->aview = t->sview = VK_NULL_HANDLE;
+    t->img = VK_NULL_HANDLE; memset(&t->mem, 0, sizeof t->mem); t->view = VK_NULL_HANDLE; t->aview = t->sview = VK_NULL_HANDLE;
     memset(t->lview, 0, sizeof t->lview);
     t->layers = nl;
-    t->vol_img = VK_NULL_HANDLE; t->vol_view = VK_NULL_HANDLE; t->vol_mem = VK_NULL_HANDLE;
+    t->vol_img = VK_NULL_HANDLE; t->vol_view = VK_NULL_HANDLE; memset(&t->vol_mem, 0, sizeof t->vol_mem);
     if (make_image(t)) { *t = old; return; }
     if (!old.fresh) {
         end_rendering();
@@ -1393,10 +1830,10 @@ static void promote_layers(Target* t, u32 need) {
         vkCmdCopyImage(D.cb, old.img, VK_IMAGE_LAYOUT_GENERAL, t->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         memory_barrier();
     }
-    retire_image(old.img, old.mem, old.view);
+    retire_image(&old.img, &old.mem, &old.view);
     retire_view(old.aview);
     retire_view(old.sview);
-    retire_image(old.vol_img, old.vol_mem, old.vol_view);
+    retire_image(&old.vol_img, &old.vol_mem, &old.vol_view);
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
     t->gen++;
 }
@@ -1408,7 +1845,7 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
     Target old = *t;
     t->w = ew > t->w ? ew : t->w;
     t->h = eh > t->h ? eh : t->h;
-    t->img = VK_NULL_HANDLE; t->view = VK_NULL_HANDLE; t->aview = t->sview = VK_NULL_HANDLE;
+    t->img = VK_NULL_HANDLE; memset(&t->mem, 0, sizeof t->mem); t->view = VK_NULL_HANDLE; t->aview = t->sview = VK_NULL_HANDLE;
     memset(t->lview, 0, sizeof t->lview);
     if (make_image(t)) { *t = old; return; }
     if (!old.fresh) {
@@ -1420,7 +1857,7 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
         vkCmdCopyImage(D.cb, old.img, VK_IMAGE_LAYOUT_GENERAL, t->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         memory_barrier();
     }
-    retire_image(old.img, old.mem, old.view);
+    retire_image(&old.img, &old.mem, &old.view);
     retire_view(old.aview);
     retire_view(old.sview);
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
@@ -1434,35 +1871,43 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
     if (!eh || eh > h) eh = h;
     if (layers < 1) layers = 1;
     if (layers > 64) layers = 64;
-    if (!w || !h || w > 16384 || h > 16384 || fmt == VK_FORMAT_UNDEFINED) return NULL;
-    Target* newest = find_target(addr);
-    for (int i = 0; i < D.ntg; i++) {
-        Target* t = &D.tg[i];
-        if (t->addr == addr && t->kw == w && t->kh == h && t->fmt == fmt && t->depth == depth) {
+    if (!addr || !w || !h || w > 16384 || h > 16384 || fmt == VK_FORMAT_UNDEFINED) return NULL;
+    TgAddrEnt* ent = tg_ht_find(addr);
+    Target* newest = (ent && ent->newest >= 0) ? &D.tg[ent->newest] : NULL;
+    for (int idx = ent ? ent->head : -1; idx >= 0; idx = D.tg[idx].addr_next) {
+        Target* t = &D.tg[idx];
+        if (t->kw == w && t->kh == h && t->fmt == fmt && t->depth == depth) {
             if (t->layers < layers) promote_layers(t, layers);
             if (ew > t->w || eh > t->h) grow_extent(t, ew, eh);
             if (newest && newest != t && newest->wstamp > t->wstamp) carry_alias(newest, t);
             t->stamp = ++D.stamp_ctr;
+            ent->newest = idx;
             return t;
         }
     }
+    int slot_idx;
     Target* t;
-    if (D.ntg < MAX_TARGETS) t = &D.tg[D.ntg++];
-    else {  // full: replace the least recently used
-        t = &D.tg[0];
+    if (D.ntg < MAX_TARGETS) {
+        slot_idx = D.ntg++;
+        t = &D.tg[slot_idx];
+    } else {  // full: replace the least recently used
+        slot_idx = 0;
         for (int i = 1; i < D.ntg; i++)
-            if (D.tg[i].stamp < t->stamp) t = &D.tg[i];
-        retire_image(t->img, t->mem, t->view);
+            if (D.tg[i].stamp < D.tg[slot_idx].stamp) slot_idx = i;
+        t = &D.tg[slot_idx];
+        tg_ht_unlink(slot_idx);
+        if (t->depth) depth_tg_remove(slot_idx);
+        retire_image(&t->img, &t->mem, &t->view);
         retire_view(t->aview);
         retire_view(t->sview);
-        retire_image(t->sub_img, t->sub_mem, t->sub_view);
-        retire_image(t->vol_img, t->vol_mem, t->vol_view);
-        retire_image(t->row_img, t->row_mem, t->row_view);
-        t->row_img = VK_NULL_HANDLE;
-        retire_image(t->s8_img, t->s8_mem, t->s8_view);
+        retire_image(&t->sub_img, &t->sub_mem, &t->sub_view);
+        retire_image(&t->vol_img, &t->vol_mem, &t->vol_view);
+        retire_image(&t->row_img, &t->row_mem, &t->row_view);
+        retire_image(&t->s8_img, &t->s8_mem, &t->s8_view);
         for (u32 l = 0; l < t->layers && l < 64; l++) retire_view(t->lview[l]);
     }
     memset(t, 0, sizeof *t);
+    t->addr_next = -1;
     {   // the first targets made, with the sizes they come from (for resolution problems)
         static int logged;
         if (logged < 80 && (w >= 512 || h >= 512)) {
@@ -1472,7 +1917,6 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
         }
     }
     t->addr = addr;
-    { u32 b = tg_bloom_bit(addr); g_tg_bloom[b >> 6] |= 1ull << (b & 63); }
     t->kw = w;
     t->kh = h;
     t->w = ew;
@@ -1482,6 +1926,13 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
     t->layers = layers;
     t->stamp = ++D.stamp_ctr;
     if (make_image(t)) { t->addr = 0; return NULL; }
+    TgAddrEnt* nent = tg_ht_get_or_insert(addr);
+    if (nent) {
+        t->addr_next = nent->head;
+        nent->head = slot_idx;
+        nent->newest = slot_idx;
+    }
+    if (depth) depth_tg_add(slot_idx);
     if (newest && newest->wstamp) carry_alias(newest, t);
     return t;
 }
@@ -1505,17 +1956,17 @@ static VkImageView target_region_view(Target* tg, u32 tw, u32 th) {
     if (tw > tg->w) tw = tg->w;
     if (th > tg->h) th = tg->h;
     if (!tg->sub_img || tg->sub_w != tw || tg->sub_h != th) {
-        retire_image(tg->sub_img, tg->sub_mem, tg->sub_view);
-        tg->sub_img = VK_NULL_HANDLE;
+        retire_image(&tg->sub_img, &tg->sub_mem, &tg->sub_view);
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, tg->fmt, {tw, th, 1}, 1, 1,
                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
         if (vkCreateImage(D.dev, &ii, NULL, &tg->sub_img)) { tg->sub_img = VK_NULL_HANDLE; return tg->view; }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(D.dev, tg->sub_img, &mr);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(D.dev, &ai, NULL, &tg->sub_mem)) { vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; return tg->view; }
-        vkBindImageMemory(D.dev, tg->sub_img, tg->sub_mem, 0);
+        if (img_mem_alloc(&mr, &tg->sub_mem)) { vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; return tg->view; }
+        if (vkBindImageMemory(D.dev, tg->sub_img, tg->sub_mem.mem, tg->sub_mem.off)) {
+            vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; img_mem_free(&tg->sub_mem); return tg->view;
+        }
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, tg->sub_img, VK_IMAGE_VIEW_TYPE_2D, tg->fmt, {0},
                                     {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         vkCreateImageView(D.dev, &vi, NULL, &tg->sub_view);
@@ -1855,6 +2306,9 @@ static struct PipeJob *g_pj_head, *g_pj_tail;
 static int g_pj_queued;
 static void* pipe_worker(void* arg) {
     (void)arg;
+#ifndef _WIN32
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
     for (;;) {
         pthread_mutex_lock(&g_pj_m);
         while (!g_pj_head) pthread_cond_wait(&g_pj_c, &g_pj_m);
@@ -1876,7 +2330,8 @@ static int pipe_async(void) {
     on = getenv("D1_SYNC_PIPELINES") == NULL;
     if (!on) { d1_log("[draw] D1_SYNC_PIPELINES: pipelines are built when first needed, on the GPU thread (old way)"); return on; }
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    int n = ncpu > 6 ? (int)(ncpu - 4) : 2;
+    int n = ncpu <= 8 ? 2 : (int)(ncpu - 4);
+    if (n < 2) n = 2;
     if (n > 4) n = 4;
     int started = 0;
     for (int i = 0; i < n; i++) {
@@ -1912,7 +2367,7 @@ static VkPipeline get_pipeline(const PipeKey* k) {
         return slot->p;
     }
     slot->key = *k; slot->h = h; slot->used = 1; slot->p = VK_NULL_HANDLE; slot->job = NULL;
-    D.npipes++;
+    __atomic_fetch_add(&D.npipes, 1, __ATOMIC_RELEASE);
     if (pipe_async()) {
         if (d1vk_cache_control() && create_pipeline(k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &slot->p) == VK_SUCCESS) {
             D.pipe_cached++;
@@ -1968,10 +2423,7 @@ static VkSampler get_sampler(const u32 s[4]) {
 // A layered target read as a 3D texture: copy its layers into a 3D image when they changed.
 static VkImageView target_volume_view(Target* tg, u32 depth) {
     if (depth > tg->layers) depth = tg->layers;
-    if (tg->vol_img && tg->vol_depth != depth) {
-        retire_image(tg->vol_img, tg->vol_mem, tg->vol_view);
-        tg->vol_img = VK_NULL_HANDLE;
-    }
+    if (tg->vol_img && tg->vol_depth != depth) retire_image(&tg->vol_img, &tg->vol_mem, &tg->vol_view);
     if (!tg->vol_img) {
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_3D, tg->fmt, {tg->w, tg->h, depth}, 1, 1,
                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
@@ -1979,9 +2431,10 @@ static VkImageView target_volume_view(Target* tg, u32 depth) {
         if (vkCreateImage(D.dev, &ii, NULL, &tg->vol_img)) { tg->vol_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(D.dev, tg->vol_img, &mr);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(D.dev, &ai, NULL, &tg->vol_mem)) { vkDestroyImage(D.dev, tg->vol_img, NULL); tg->vol_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
-        vkBindImageMemory(D.dev, tg->vol_img, tg->vol_mem, 0);
+        if (img_mem_alloc(&mr, &tg->vol_mem)) { vkDestroyImage(D.dev, tg->vol_img, NULL); tg->vol_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
+        if (vkBindImageMemory(D.dev, tg->vol_img, tg->vol_mem.mem, tg->vol_mem.off)) {
+            vkDestroyImage(D.dev, tg->vol_img, NULL); tg->vol_img = VK_NULL_HANDLE; img_mem_free(&tg->vol_mem); return VK_NULL_HANDLE;
+        }
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, tg->vol_img, VK_IMAGE_VIEW_TYPE_3D, tg->fmt, {0},
                                     {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         vkCreateImageView(D.dev, &vi, NULL, &tg->vol_view);
@@ -2011,10 +2464,8 @@ static VkImageView target_row_view(Target* tg, const u32 t[8], int arr) {
     if (!f || blk > 1 || tg->depth || bpe != fmt_bytes(tg->fmt)) return VK_NULL_HANDLE;
     u32 w = (t[2] & 0x3fff) + 1;
     if (w > tg->w) w = tg->w;
-    if (tg->row_img && (tg->row_w != w || tg->row_fmt != f || tg->row_arr != arr)) {
-        retire_image(tg->row_img, tg->row_mem, tg->row_view);
-        tg->row_img = VK_NULL_HANDLE;
-    }
+    if (tg->row_img && (tg->row_w != w || tg->row_fmt != f || tg->row_arr != arr))
+        retire_image(&tg->row_img, &tg->row_mem, &tg->row_view);
     if (!tg->row_img) {
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_1D, f, {w, 1, 1}, 1, 1,
                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
@@ -2022,13 +2473,14 @@ static VkImageView target_row_view(Target* tg, const u32 t[8], int arr) {
         if (vkCreateImage(D.dev, &ii, NULL, &tg->row_img)) { tg->row_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(D.dev, tg->row_img, &mr);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(D.dev, &ai, NULL, &tg->row_mem)) { vkDestroyImage(D.dev, tg->row_img, NULL); tg->row_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
-        vkBindImageMemory(D.dev, tg->row_img, tg->row_mem, 0);
+        if (img_mem_alloc(&mr, &tg->row_mem)) { vkDestroyImage(D.dev, tg->row_img, NULL); tg->row_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
+        if (vkBindImageMemory(D.dev, tg->row_img, tg->row_mem.mem, tg->row_mem.off)) {
+            vkDestroyImage(D.dev, tg->row_img, NULL); tg->row_img = VK_NULL_HANDLE; img_mem_free(&tg->row_mem); return VK_NULL_HANDLE;
+        }
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, tg->row_img, arr ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D, f, {0},
                                     {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         if (vkCreateImageView(D.dev, &vi, NULL, &tg->row_view)) {
-            vkDestroyImage(D.dev, tg->row_img, NULL); vkFreeMemory(D.dev, tg->row_mem, NULL); tg->row_img = VK_NULL_HANDLE; return VK_NULL_HANDLE;
+            vkDestroyImage(D.dev, tg->row_img, NULL); img_mem_free(&tg->row_mem); tg->row_img = VK_NULL_HANDLE; return VK_NULL_HANDLE;
         }
         tg->row_fresh = 1;
         tg->row_gen = ~0ull;
@@ -2196,15 +2648,32 @@ void d1_draw_capture_save(const char* dir) {
 typedef struct Tex {
     u32 key[7];  // T# words 0-5 and the resource type
     VkImage img;
-    VkDeviceMemory mem;
+    ImgMem mem;
     VkImageView view;
     u64 addr, size, sum, checked, used, bytes;
     u64 wr_tl;  // GPU batch (timeline value) that last wrote this memory
     int next, live;
 } Tex;
 static Tex g_tex[MAX_TEX];
+static struct { u64 a, b; } g_tex_span[MAX_TEX];  // compact 16B spans for fast tex_note_write()
+static u64 g_tex_lo = ~0ull, g_tex_hi;
+static u64 g_tex_bloom[1024];  // 64K bits over 64 KiB pages covered by uploaded textures
 static int g_tex_head[TEX_HASH], g_tex_free = -1, g_ntex, g_tex_inited;
 static u8 g_morton[64];
+
+static void tex_span_note(int idx, u64 a, u64 size) {
+    u64 b = a + size;
+    g_tex_span[idx].a = a;
+    g_tex_span[idx].b = b;
+    if (a < g_tex_lo) g_tex_lo = a;
+    if (b > g_tex_hi) g_tex_hi = b;
+    if (size <= (64ull << 20)) {
+        for (u64 pg = a >> 16; pg <= (b - 1) >> 16; pg++) {
+            u32 bit = dma_bit(pg);
+            g_tex_bloom[bit >> 6] |= 1ull << (bit & 63);
+        }
+    }
+}
 
 static void tex_init(void) {
     if (g_tex_inited) return;
@@ -2382,8 +2851,9 @@ static u64 tex_sum(const u8* p, u64 n) {
 }
 
 static void tex_free(Tex* x) {
-    retire_image(x->img, x->mem, x->view);
-    x->img = VK_NULL_HANDLE; x->mem = VK_NULL_HANDLE; x->view = VK_NULL_HANDLE;
+    int idx = (int)(x - g_tex);
+    if (idx >= 0 && idx < MAX_TEX) g_tex_span[idx].b = 0;
+    retire_image(&x->img, &x->mem, &x->view);
     D.tex_bytes -= x->bytes;
     x->bytes = 0;
 }
@@ -2481,14 +2951,18 @@ static int tex_upload(Tex* x, const u32 t[8], u32 type, const TexLayout* L, cons
     return r;
 }
 static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, const u8* src) {
-    // staging space in this batch: what doesn't fit waits for a later batch
+    // staging space in the circular ring: what doesn't fit waits for a later batch
     u64 need = 0;
     for (u32 l = 0; l < L->levels; l++) {
         u32 lw = L->w >> l ? L->w >> l : 1, lh = L->h >> l ? L->h >> l : 1;
         need += (u64)((lw + L->blk - 1) / L->blk) * ((lh + L->blk - 1) / L->blk) * L->bpe * (L->vol ? L->dep[l] : L->slices) + 16;
     }
-    if (need > SLOT_TSTAGE) return -1;
-    if (D.ts_off + need > D.ts_end) { D.tex_deferred++; return -2; }
+    need = (need + 15) & ~15ull;
+    if (need > TEX_STAGE_MAX_ONE) return -1;
+    u32 pos = (u32)(D.ts_write % TEX_STAGE);
+    u64 pad = (pos + need > TEX_STAGE) ? (TEX_STAGE - pos) : 0;
+    if ((D.ts_write - D.ts_read) + pad + need > TEX_STAGE) { D.tex_deferred++; return -2; }
+    u64 start_off = pad ? 0 : pos;
     if (!x->img) {
         tex_evict(need);
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, L->cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
@@ -2498,9 +2972,10 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         if (vkCreateImage(D.dev, &ii, NULL, &x->img)) { x->img = VK_NULL_HANDLE; return -1; }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(D.dev, x->img, &mr);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(D.dev, &ai, NULL, &x->mem)) { vkDestroyImage(D.dev, x->img, NULL); x->img = VK_NULL_HANDLE; return -1; }
-        vkBindImageMemory(D.dev, x->img, x->mem, 0);
+        if (img_mem_alloc(&mr, &x->mem)) { vkDestroyImage(D.dev, x->img, NULL); x->img = VK_NULL_HANDLE; return -1; }
+        if (vkBindImageMemory(D.dev, x->img, x->mem.mem, x->mem.off)) {
+            vkDestroyImage(D.dev, x->img, NULL); x->img = VK_NULL_HANDLE; img_mem_free(&x->mem); return -1;
+        }
         u32 base = (t[3] >> 12) & 0xf;
         if (base >= L->levels) base = 0;
         u32 ba = (type == 13 || type == 12) ? t[5] & 0x1fff : 0;
@@ -2514,11 +2989,12 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         x->bytes = mr.size;
         D.tex_bytes += mr.size;
         x->live = 1;
+        tex_span_note((int)(x - g_tex), x->addr, x->size);
     }
     end_rendering();  // copies can't happen inside a render pass; the draw starts a new one
     image_barrier(x->img, 0);
     VkBufferImageCopy rg[16];
-    u64 o = D.ts_off;
+    u64 o = start_off;
     for (u32 l = 0; l < L->levels; l++) {
         u32 lw = L->w >> l ? L->w >> l : 1, lh = L->h >> l ? L->h >> l : 1;
         u32 ew = (lw + L->blk - 1) / L->blk, eh = (lh + L->blk - 1) / L->blk;
@@ -2538,14 +3014,16 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
             o += (u64)ew * eh * L->bpe;
         }
     }
-    D.tex_upload_bytes += o - D.ts_off;
-    D.ts_off = (u32)o;
+    u64 used = (o - start_off + 15) & ~15ull;
+    D.tex_upload_bytes += used;
+    D.ts_write += pad + used;
     vkCmdCopyBufferToImage(D.cb, D.ts_buf, x->img, VK_IMAGE_LAYOUT_GENERAL, L->levels, rg);
     memory_barrier();
     return 0;
 }
 
-#define TEX_CHECK_NS 250000000ull  // how often a texture's memory is looked at again
+#define TEX_CHECK_NS 250000000ull  // base re-check interval (staggered per texture up to ~518 ms)
+#define TEX_RECHECK_PER_FRAME 16   // cap periodic CPU-mutation re-hashes per frame
 static VkImageView texture_upload_view(const u32 t[8], u32 type) {
     if (!D.tex_on || !d1_mem_valid) return VK_NULL_HANDLE;
     if (type != 8 && type != 9 && type != 10 && type != 11 && type != 12 && type != 13) return VK_NULL_HANDLE;
@@ -2560,11 +3038,17 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
     Tex* x = NULL;
     for (int i = g_tex_head[hb]; i >= 0; i = g_tex[i].next)
         if (!memcmp(g_tex[i].key, key, sizeof key)) { x = &g_tex[i]; break; }
-    // fast path: known texture, looked at recently
+    // fast path: known texture, looked at recently (staggered interval avoids 250 ms burst stalls)
     if (x) {
         if (!x->size) return VK_NULL_HANDLE;  // known unusable
         x->used = D.now;
-        if (x->img && D.now - x->checked < TEX_CHECK_NS) return x->view;
+        if (x->img && x->checked) {
+            u64 jitter = ((u64)(uintptr_t)x * 0x9E3779B97F4A7C15ull) >> 36;  // 0..~268 ms
+            if (D.now - x->checked < TEX_CHECK_NS + jitter) return x->view;
+            // Periodic check: cap per frame so re-hashing never hitches (dirty checked==0 always runs)
+            if (atomic_load_explicit(&D.tex_rechecks, memory_order_relaxed) >= TEX_RECHECK_PER_FRAME) return x->view;
+            atomic_fetch_add_explicit(&D.tex_rechecks, 1, memory_order_relaxed);
+        }
     }
     TexLayout L;
     int lr = tex_layout(t, type, &L);
@@ -2623,9 +3107,23 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
 
 // game memory changed through the GPU: textures there are checked again on next use
 static void tex_note_write(u64 a, u64 len) {
-    if (len < 4096) return;
-    for (int i = 0; i < g_ntex; i++)
-        if (g_tex[i].live && g_tex[i].img && g_tex[i].addr < a + len && a < g_tex[i].addr + g_tex[i].size) { g_tex[i].checked = 0; g_tex[i].wr_tl = D.tl_val + 1; }
+    if (len < 4096 || !g_ntex || a >= g_tex_hi || a + len <= g_tex_lo) return;
+    if (len <= (1u << 20)) {
+        int maybe = 0;
+        for (u64 pg = a >> 16; pg <= (a + len - 1) >> 16; pg++) {
+            u32 bit = dma_bit(pg);
+            if ((g_tex_bloom[bit >> 6] >> (bit & 63)) & 1) { maybe = 1; break; }
+        }
+        if (!maybe) return;
+    }
+    u64 end = a + len;
+    for (int i = 0; i < g_ntex; i++) {
+        u64 tb = g_tex_span[i].b;
+        if (tb && g_tex_span[i].a < end && a < tb) {
+            g_tex[i].checked = 0;
+            g_tex[i].wr_tl = D.tl_val + 1;
+        }
+    }
 }
 
 static VkBuffer g_s8_buf;
@@ -2633,19 +3131,18 @@ static VkDeviceMemory g_s8_mem;
 static VkDeviceSize g_s8_size;
 static VkImageView stencil_copy_view(Target* tg) {
     VkDeviceSize need = (VkDeviceSize)tg->w * tg->h;
-    if (tg->s8_img && (tg->s8_w != tg->w || tg->s8_h != tg->h)) {
-        retire_image(tg->s8_img, tg->s8_mem, tg->s8_view);
-        tg->s8_img = VK_NULL_HANDLE; tg->s8_view = VK_NULL_HANDLE; tg->s8_mem = VK_NULL_HANDLE;
-    }
+    if (tg->s8_img && (tg->s8_w != tg->w || tg->s8_h != tg->h))
+        retire_image(&tg->s8_img, &tg->s8_mem, &tg->s8_view);
     if (!tg->s8_img) {
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_R8_UINT, {tg->w, tg->h, 1}, 1, 1,
                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
         if (vkCreateImage(D.dev, &ii, NULL, &tg->s8_img)) { tg->s8_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(D.dev, tg->s8_img, &mr);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
-        if (vkAllocateMemory(D.dev, &ai, NULL, &tg->s8_mem)) { vkDestroyImage(D.dev, tg->s8_img, NULL); tg->s8_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
-        vkBindImageMemory(D.dev, tg->s8_img, tg->s8_mem, 0);
+        if (img_mem_alloc(&mr, &tg->s8_mem)) { vkDestroyImage(D.dev, tg->s8_img, NULL); tg->s8_img = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
+        if (vkBindImageMemory(D.dev, tg->s8_img, tg->s8_mem.mem, tg->s8_mem.off)) {
+            vkDestroyImage(D.dev, tg->s8_img, NULL); tg->s8_img = VK_NULL_HANDLE; img_mem_free(&tg->s8_mem); return VK_NULL_HANDLE;
+        }
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, tg->s8_img, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8_UINT, {0},
                                     {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         vkCreateImageView(D.dev, &vi, NULL, &tg->s8_view);
@@ -2719,9 +3216,11 @@ static VkImageView texture_view(const GcnResource* r, const u32 t[8]) {
         u64 base = (((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8) & ((1ull << 40) - 1);
         // several depth targets (one per size) can share the address: the newest is the live one
         Target* best = NULL;
-        for (int i = 0; i < D.ntg; i++)
-            if (D.tg[i].depth && D.tg[i].saddr == base && D.tg[i].sview && !D.tg[i].fresh && r->is_int && (!best || D.tg[i].stamp > best->stamp))
-                best = &D.tg[i];
+        for (int i = 0; i < D.ndepth_tg; i++) {
+            Target* dt = &D.tg[D.depth_tg[i]];
+            if (dt->saddr == base && dt->sview && !dt->fresh && r->is_int && (!best || dt->stamp > best->stamp))
+                best = dt;
+        }
         if (best) {
             VkImageView v = stencil_copy_view(best);
             return v ? v : best->sview;
@@ -2882,11 +3381,40 @@ int d1_draw_flatten(void) {
 }
 // The per-draw block of a stage's flattened loads (GcnFlat): read now, as the command processor
 // sees memory at this point. Returns its guest address (0 if the shader has none).
-// The last block made for a shader in this batch: when the next draw's loads read the same
-// values, it reuses that block (and the buffer copies already made for it).
-static struct { const ShaderEnt* e; u64 batch, ga, dgen; u32* raw; u32 cap; } g_fc[4096];
+// 2-way set-associative per-shader cache with 64-bit content hashing: avoids collisions when
+// shaders alternate constant sets within a batch, and skips memcmp on hash mismatch.
+#define FC_BUCKETS 2048
+#define FC_WAYS 2
+typedef struct {
+    const ShaderEnt* e;
+    u64 batch, ga, dgen, raw_hash;
+    u32* raw;
+    u32 cap;
+} FcEnt;
+static struct { FcEnt way[FC_WAYS]; u8 lru; } g_fc[FC_BUCKETS];
 static u32 g_flat_tmp[4096];
 static u64 g_flat_reuse;
+
+// 256-entry per-batch descriptor-set hash cache (replaces the 1-entry last_set cache).
+#define DSCACHE_SIZE 256
+typedef struct {
+    u64 batch;
+    u64 hash;
+    VkDescriptorSet set;
+    int nw;
+    u32 bind[BIND_COUNT];
+    VkDescriptorImageInfo ii[BIND_COUNT];
+} DsCacheEnt;
+static DsCacheEnt g_dscache[DSCACHE_SIZE];
+
+static inline u64 hash_desc_set(int nw, const u32* bind, const VkDescriptorImageInfo* ii) {
+    u64 h = 0xcbf29ce484222325ull ^ ((u64)nw << 32);
+    for (int i = 0; i < nw; i++) {
+        h = (h ^ bind[i]) * 0x100000001b3ull;
+        h = (h ^ (u64)(uintptr_t)ii[i].imageView ^ ((u64)(uintptr_t)ii[i].sampler << 1)) * 0x100000001b3ull;
+    }
+    return h ^ (h >> 33);
+}
 // the dynamic state last set in the command buffer being recorded (GPU thread only)
 typedef struct {
     VkViewport vp;
@@ -2936,67 +3464,119 @@ static void dyn_apply(const DynState* n) {
 
 static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     if (!e || !e->nflat || !D.sh_ok) return 0;
-    u32 need = (e->flat_dwords * 4 + 63) & ~63u;
-    if (e->flat_dwords > 4096) return 0;
-    u32* blk = g_flat_tmp;  // the values are read here first
+    u32 dwords = e->flat_dwords;
+    if (dwords > 4096) return 0;
+    u32 bytes = dwords * 4u;
+    u32 need = (bytes + 63u) & ~63u;
+    u32* blk = g_flat_tmp;  // assembled and snapped entirely in L1-cached RAM
+    int has_dma = D.ndma != 0;
+    // Cache the last resolved multi-level pointer to avoid redundant pointer-chain derefs
+    int last_user = -1, last_nl = 0;
+    u32 last_o0 = 0, last_o1 = 0;
+    u64 last_p = 0;
+    int last_ok = 0;
     for (int i = 0; i < e->nflat; i++) {
         const GcnFlat* f = &e->flat[i];
         u32* out = blk + f->at;
-        u64 p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
+        u64 a;
         int ok = 1;
-        for (int l = 0; l + 1 < f->ref.nlevels && ok; l++) {
-            u64 a = p + f->ref.offs[l], pv = 0;
-            if (!(ok = d1_mem_valid(a, 8))) break;
-            dma_read_locked(a, &pv, 8);
-            p = pv & 0xffffffffffull;
+        if (f->ref.nlevels == 1) {
+            u64 p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
+            a = p + f->ref.offs[0];
+        } else {
+            int nl = f->ref.nlevels;
+            u64 p;
+            if (f->ref.user == last_user && nl == last_nl && f->ref.offs[0] == last_o0 &&
+                (nl < 3 || f->ref.offs[1] == last_o1)) {
+                p = last_p;
+                ok = last_ok;
+            } else {
+                p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
+                for (int l = 0; l + 1 < nl && ok; l++) {
+                    u64 pa = p + f->ref.offs[l], pv = 0;
+                    if (!(ok = d1_mem_valid(pa, 8))) break;
+                    if (has_dma) dma_read_locked(pa, &pv, 8);
+                    else memcpy(&pv, (const void*)(uintptr_t)pa, 8);
+                    p = pv & 0xffffffffffull;
+                }
+                last_user = f->ref.user; last_nl = nl;
+                last_o0 = f->ref.offs[0]; last_o1 = nl >= 3 ? f->ref.offs[1] : 0;
+                last_p = p; last_ok = ok;
+            }
+            a = p + f->ref.offs[nl - 1];
         }
-        u64 a = p + f->ref.offs[f->ref.nlevels - 1];
-        if (ok && d1_mem_valid(a, f->dwords * 4ull)) dma_read_locked(a, out, f->dwords * 4ull);
-        else memset(out, 0, f->dwords * 4u);  // the GPU would have read the zero page
+        u64 flen = (u64)f->dwords * 4ull;
+        if (ok && d1_mem_valid(a, flen)) {
+            if (has_dma) dma_read_locked(a, out, flen);
+            else memcpy(out, (const void*)(uintptr_t)a, flen);
+        } else {
+            memset(out, 0, flen);  // the GPU would have read the zero page
+        }
     }
-    u32 h = (u32)(((uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 52);
-    if (g_fc[h].e == e && g_fc[h].batch == D.flushes + 1 && g_fc[h].raw && (!g_fc[h].dgen || g_fc[h].dgen == g_dump_gen) &&
-        !memcmp(g_fc[h].raw, blk, e->flat_dwords * 4u)) {
-        g_flat_reuse++;
-        return g_fc[h].ga;
+
+    u64 batch = D.flushes + 1;
+    u64 rh = hash_bytes(blk, bytes);
+    u32 bi = (u32)(((uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 53) & (FC_BUCKETS - 1);
+    typeof(g_fc[0])* bkt = &g_fc[bi];
+    for (int w = 0; w < FC_WAYS; w++) {
+        FcEnt* ent = &bkt->way[w];
+        if (ent->e == e && ent->batch == batch && ent->raw_hash == rh && ent->raw &&
+            (!ent->dgen || ent->dgen == g_dump_gen) && !memcmp(ent->raw, blk, bytes)) {
+            bkt->lru = (u8)(w ^ 1);
+            g_flat_reuse++;
+            return ent->ga;
+        }
     }
+
     if ((u64)D.sh_off + need > D.sh_end) { D.flat_bad++; return 0; }
-    if (g_fc[h].cap < e->flat_dwords) {
-        free(g_fc[h].raw);
-        g_fc[h].raw = malloc(e->flat_dwords * 4u);
-        g_fc[h].cap = g_fc[h].raw ? e->flat_dwords : 0;
+    // Pick victim way: prefer an empty or stale-batch slot, else LRU
+    int victim = bkt->lru;
+    for (int w = 0; w < FC_WAYS; w++) {
+        if (!bkt->way[w].e || bkt->way[w].batch != batch) { victim = w; break; }
     }
-    if (g_fc[h].raw) {
-        memcpy(g_fc[h].raw, blk, e->flat_dwords * 4u);
-        g_fc[h].e = e; g_fc[h].batch = D.flushes + 1;
-    } else g_fc[h].e = NULL;
-    memcpy(D.sh_map + D.sh_off, blk, e->flat_dwords * 4u);
-    blk = (u32*)(D.sh_map + D.sh_off);
-    u64 ga = SHADOW_VA + D.sh_off;
-    D.sh_off += need;
-    g_fc[h].ga = ga;
-    // buffer descriptors pointing into command-stream memory: copy that memory now
-    // (and into table-dump memory, which the game reuses: then this block is only reused while
-    // no later dump happened)
-    g_fc[h].dgen = 0;
+    bkt->lru = (u8)(victim ^ 1);
+    FcEnt* ent = &bkt->way[victim];
+    if (ent->cap < dwords) {
+        free(ent->raw);
+        ent->raw = malloc(bytes);
+        ent->cap = ent->raw ? dwords : 0;
+    }
+    if (ent->raw) {
+        memcpy(ent->raw, blk, bytes);  // save raw pre-snap values for future cache hits
+        ent->e = e; ent->batch = batch; ent->raw_hash = rh;
+    } else {
+        ent->e = NULL;
+    }
+
+    // Snap V# descriptors IN PLACE on L1-cached g_flat_tmp BEFORE streaming to D.sh_map,
+    // completely eliminating read-back stalls on mapped GPU memory.
+    ent->dgen = 0;
     if (g_nstreams || g_ndumps) {
         u64 before = D.dump_snaps;
         for (int i = 0; i < e->nvsh; i++) snap_vsharp(blk + e->vsh[i]);
-        if (D.dump_snaps != before) g_fc[h].dgen = g_dump_gen;
+        if (D.dump_snaps != before) ent->dgen = g_dump_gen;
     }
+
+    // Reserve shadow space AFTER snap_vsharp (which may allocate shadow copies for V# targets).
+    if ((u64)D.sh_off + need > D.sh_end) { D.flat_bad++; ent->e = NULL; return 0; }
+    u64 ga = SHADOW_VA + D.sh_off;
+    memcpy(D.sh_map + D.sh_off, blk, bytes);
+    D.sh_off += need;
+    ent->ga = ga;
     D.flat_fills++;
-    D.flat_dwords_total += e->flat_dwords;
+    D.flat_dwords_total += dwords;
     return ga;
 }
 
-static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di) {
+static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps,
+                               const DrawInfo* di, const DescCache* dcache) {
     if (!D.ok) return;
     pthread_mutex_lock(&D.m);
     g_holding = 1;
     D.draws++;
     D.now = now_ns();
     begin_batch();
-    if (D.recording && (u64)D.sh_off + ((vs ? vs->flat_dwords : 0) + (ps ? ps->flat_dwords : 0)) * 4ull + (4u << 20) > D.sh_end) {
+    if (D.recording && (u64)D.sh_off + ((vs ? vs->flat_dwords : 0) + (ps ? ps->flat_dwords : 0)) * 4ull + (2u << 20) > D.sh_end) {
         // this batch's copy space is nearly used up: run it and go on in a fresh one
         D.why[7]++;
         flush_locked_mode(0);
@@ -3040,15 +3620,13 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     for (int i = 0; i < 8; i++) any_color |= col[i] != NULL;
     if (!any_color && !dep) { skip("no render target"); goto out; }
 
-    ensure_pass(col, slice, dep);
-
-    // depth / stencil clear through DB_RENDER_CONTROL: clear instead of drawing
-    // A stencil clear honours DB_STENCILREFMASK's write mask: with a partial mask (the character
-    // screen clears only bit 4, keeping the "lit" bit 5) it becomes a draw that replaces the
-    // masked bits, since vkCmdClearAttachments can't mask.
+    // depth / stencil clear through DB_RENDER_CONTROL: clear instead of drawing.
+    // Normal draws defer ensure_pass() until AFTER texture/descriptor binding so uploads and
+    // region/stencil copies do not open and immediately tear down an empty render pass.
     int sclear = 0;
     if (dep && (ctx[0x000] & 2) && dep->aview && ((ctx[0x10C] >> 16) & 0xff) != 0xff && !any_color) sclear = 1;
     if (dep && (ctx[0x000] & 3)) {
+        ensure_pass(col, slice, dep);
         VkImageAspectFlags asp = ((ctx[0x000] & 1) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | ((ctx[0x000] & 2) && dep->aview && !sclear ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
         if (sclear && !((ctx[0x10C] >> 16) & 0xff)) sclear = 0;  // nothing to write
         if (asp) {
@@ -3114,8 +3692,9 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     if (!pipe && g_pipe_pending) { D.pipe_skips++; D.skipped--; skip("pipeline still being built"); goto out; }
     if (!pipe) { skip("pipeline"); goto out; }
 
-    // descriptors: the images and samplers first, then a set for them. A draw that binds the same
-    // ones as the draw before (common: many draws per material) reuses that draw's set.
+    // descriptors: the images and samplers first, then a set for them. Reuse T# descriptors
+    // already fetched by render.c's image_sig(), and look up the binding set in a 256-entry
+    // per-batch hash cache so alternating materials don't reallocate descriptor sets.
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkDescriptorImageInfo ii[BIND_COUNT];
     u32 bind[BIND_COUNT];
@@ -3127,10 +3706,18 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
         ShaderEnt* e = stages[s];
         if (!e) continue;
         DescCtx dc = {users[s]};
+        int have_cached = dcache && dcache->valid[s];
         for (int i = 0; i < e->nimages && nw < BIND_COUNT; i++) {
-            u32 t[8] = {0};
-            d1_desc_value(&dc, &e->images[i].ref, 8, t);
-            ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, texture_view(&e->images[i], t), VK_IMAGE_LAYOUT_GENERAL};
+            u32 t[8];
+            const u32* tp;
+            if (have_cached && i < STAGE_MAX_RES) {
+                tp = dcache->img[s][i];
+            } else {
+                memset(t, 0, sizeof t);
+                d1_desc_value(&dc, &e->images[i].ref, 8, t);
+                tp = t;
+            }
+            ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, texture_view(&e->images[i], tp), VK_IMAGE_LAYOUT_GENERAL};
             bind[nw] = (u32)e->images[i].binding;
             dtype[nw] = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             nw++;
@@ -3145,29 +3732,37 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
         }
     }
     if (!D.recording) { skip("batch ended while binding textures"); goto out; }
-    if (D.last_set && D.last_set_batch == D.flushes && D.last_nw == nw && !memcmp(D.last_bind, bind, nw * sizeof bind[0]) &&
-        same_images(D.last_ii, ii, nw)) {
-        set = D.last_set;
-        D.ds_reuse++;
-    } else {
-        VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, D.dpool, 1, &D.dsl};
-        if (vkAllocateDescriptorSets(D.dev, &dai, &set)) {
-            // this batch's sets are used up: submit it (without waiting for the GPU) and redo the
-            // draw in the next one
-            D.ds_full++;
-            flush_locked_mode(0);
-            g_holding = 0; pthread_mutex_unlock(&D.m);
-            d1_draw_execute(ctx, sh, uc, vs, ps, di);
-            return;
+    {
+        u64 ds_batch = D.flushes + 1;
+        u64 dsh = hash_desc_set(nw, bind, ii);
+        DsCacheEnt* ce = &g_dscache[dsh & (DSCACHE_SIZE - 1)];
+        if (ce->set && ce->batch == ds_batch && ce->hash == dsh && ce->nw == nw &&
+            !memcmp(ce->bind, bind, (size_t)nw * sizeof bind[0]) && same_images(ce->ii, ii, nw)) {
+            set = ce->set;
+            D.ds_reuse++;
+        } else {
+            VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, D.dpool, 1, &D.dsl};
+            if (vkAllocateDescriptorSets(D.dev, &dai, &set)) {
+                // this batch's sets are used up: submit it (without waiting for the GPU) and redo the
+                // draw in the next one
+                D.ds_full++;
+                flush_locked_mode(0);
+                g_holding = 0; pthread_mutex_unlock(&D.m);
+                d1_draw_execute(ctx, sh, uc, vs, ps, di, dcache);
+                return;
+            }
+            D.slot[D.cur].ds_used++;
+            D.ds_new++;
+            VkWriteDescriptorSet wr[BIND_COUNT];
+            for (int i = 0; i < nw; i++)
+                wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, bind[i], 0, 1, dtype[i], &ii[i], NULL, NULL};
+            if (nw) vkUpdateDescriptorSets(D.dev, (u32)nw, wr, 0, NULL);
+            ce->set = set; ce->batch = ds_batch; ce->hash = dsh; ce->nw = nw;
+            if (nw) {
+                memcpy(ce->bind, bind, (size_t)nw * sizeof bind[0]);
+                memcpy(ce->ii, ii, (size_t)nw * sizeof ii[0]);
+            }
         }
-        D.ds_new++;
-        VkWriteDescriptorSet wr[BIND_COUNT];
-        for (int i = 0; i < nw; i++)
-            wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, bind[i], 0, 1, dtype[i], &ii[i], NULL, NULL};
-        if (nw) vkUpdateDescriptorSets(D.dev, (u32)nw, wr, 0, NULL);
-        D.last_set = set; D.last_set_batch = D.flushes; D.last_nw = nw;
-        memcpy(D.last_bind, bind, nw * sizeof bind[0]);
-        memcpy(D.last_ii, ii, nw * sizeof ii[0]);
     }
 
     // index data
@@ -3234,11 +3829,17 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
         }
     }
 
-    ensure_pass(col, slice, dep);  // again: copying a texture region above may have ended it
+    ensure_pass(col, slice, dep);  // start/continue the pass once all copies and texture uploads are done
 
-    // fixed-function state
-    vkCmdBindPipeline(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    vkCmdBindDescriptorSets(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pl, 0, 1, &set, 0, NULL);
+    // fixed-function state (skip redundant pipeline & descriptor-set binds within the batch)
+    if (pipe != D.last_pipe) {
+        vkCmdBindPipeline(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        D.last_pipe = pipe;
+    }
+    if (set != D.last_bound_set) {
+        vkCmdBindDescriptorSets(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pl, 0, 1, &set, 0, NULL);
+        D.last_bound_set = set;
+    }
     u8 push[GCN_PUSH_SIZE];
     u64 table = d1vk_mem_table();
     memcpy(push, &table, 8);
@@ -3256,8 +3857,12 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
             if (fv) flat_compare(vs, (const u32*)(D.sh_map + (fv - SHADOW_VA)), uv, "VS");
             if (fp) flat_compare(ps, (const u32*)(D.sh_map + (fp - SHADOW_VA)), up, "PS");
         }
-        memcpy(push + GCN_PUSH_VS_FLAT, &fv, 8);
-        memcpy(push + GCN_PUSH_PS_FLAT, &fp, 8);
+        // Direct-BDA hook: when gcn_translate enables direct_flat=1, convert guest shadow VA to
+        // direct GPU device address via: fv_bda = fv ? D.sh_dev + (fv - SHADOW_VA) : 0;
+        u64 fv_push = fv;
+        u64 fp_push = fp;
+        memcpy(push + GCN_PUSH_VS_FLAT, &fv_push, 8);
+        memcpy(push + GCN_PUSH_PS_FLAT, &fp_push, 8);
     }
     vkCmdPushConstants(D.cb, D.pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, GCN_PUSH_SIZE, push);
     u32 vte = ctx[0x206];
@@ -3524,12 +4129,15 @@ static void pcache_open(void) {
     if (D.pcache) d1_log("[draw] pipeline cache: %s (%zu KB loaded)", D.pcache_path, len / 1024);
     free(data);
 }
+static pthread_mutex_t g_pcache_m = PTHREAD_MUTEX_INITIALIZER;
 static void pcache_save(void) {
-    if (!D.pcache || D.npipes == D.pipes_saved) return;
+    pthread_mutex_lock(&g_pcache_m);
+    int np = __atomic_load_n(&D.npipes, __ATOMIC_ACQUIRE);
+    if (!D.pcache || np == D.pipes_saved) { pthread_mutex_unlock(&g_pcache_m); return; }
     size_t n = 0;
-    if (vkGetPipelineCacheData(D.dev, D.pcache, &n, NULL) || !n) return;
+    if (vkGetPipelineCacheData(D.dev, D.pcache, &n, NULL) || !n) { pthread_mutex_unlock(&g_pcache_m); return; }
     void* buf = malloc(n);
-    if (!buf) return;
+    if (!buf) { pthread_mutex_unlock(&g_pcache_m); return; }
     if (!vkGetPipelineCacheData(D.dev, D.pcache, &n, buf)) {
         char tmp[540];
         snprintf(tmp, sizeof tmp, "%s.tmp", D.pcache_path);
@@ -3537,15 +4145,17 @@ static void pcache_save(void) {
         if (f) {
             int ok = fwrite(buf, 1, n, f) == n;
             ok &= fclose(f) == 0;
-            if (ok && !rename(tmp, D.pcache_path)) D.pipes_saved = D.npipes;
+            if (ok && !rename(tmp, D.pcache_path)) D.pipes_saved = np;
         }
     }
     free(buf);
+    pthread_mutex_unlock(&g_pcache_m);
 }
 
 int d1_draw_init(void) {
     if (getenv("D1_NO_DRAW")) { d1_log("[draw] draws are not executed (D1_NO_DRAW)"); return 0; }
     D.dev = d1vk_device();
+    vkGetPhysicalDeviceMemoryProperties(d1vk_physical(), &D.mprops);
     for (int i = 0; i < NSLOT; i++) {
         Slot* sl = &D.slot[i];
         VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, d1vk_queue_family()};
@@ -3589,13 +4199,12 @@ int d1_draw_init(void) {
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, MAX_SETS, 2, ps};
     for (int i = 0; i < NSLOT; i++) CK(vkCreateDescriptorPool(D.dev, &dpi, NULL, &D.slot[i].dpool));
     D.dpool = D.slot[0].dpool;
-    // upload ring
+    // upload ring (CPU-cached host memory so dma_read_upto never stalls on WC reads)
     VkBufferCreateInfo ubi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, UPLOAD_SIZE, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
     CK(vkCreateBuffer(D.dev, &ubi, NULL, &D.up_buf));
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(D.dev, D.up_buf, &mr);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size,
-                               d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, find_host_cached_mem(mr.memoryTypeBits)};
     CK(vkAllocateMemory(D.dev, &ai, NULL, &D.up_mem));
     CK(vkBindBufferMemory(D.dev, D.up_buf, D.up_mem, 0));
     CK(vkMapMemory(D.dev, D.up_mem, 0, UPLOAD_SIZE, 0, (void**)&D.up_map));
@@ -3651,7 +4260,7 @@ int d1_draw_init(void) {
         if (!D.tex_on) d1_log("[draw] no staging memory for textures: they show as grey");
         else if (!D.bc_ok) d1_log("[draw] this GPU can't sample BC-compressed images: most textures show as grey");
     }
-    // shadow copies: host-visible, addressable by shaders through the page table
+    // shadow copies: CPU-cached host-visible memory, addressable by shaders through the page table
     if (!getenv("D1_NO_SHADOW")) {
         VkBufferCreateInfo sbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, SHADOW_SIZE,
                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_SHARING_MODE_EXCLUSIVE};
@@ -3659,12 +4268,12 @@ int d1_draw_init(void) {
         VkMemoryAllocateFlagsInfo saf = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
         if (vkCreateBuffer(D.dev, &sbi, NULL, &D.sh_buf) == VK_SUCCESS) {
             vkGetBufferMemoryRequirements(D.dev, D.sh_buf, &smr);
-            VkMemoryAllocateInfo sai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &saf, smr.size,
-                                        d1vk_find_mem(smr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+            VkMemoryAllocateInfo sai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &saf, smr.size, find_host_cached_mem(smr.memoryTypeBits)};
             if (vkAllocateMemory(D.dev, &sai, NULL, &D.sh_mem) == VK_SUCCESS && vkBindBufferMemory(D.dev, D.sh_buf, D.sh_mem, 0) == VK_SUCCESS &&
                 vkMapMemory(D.dev, D.sh_mem, 0, SHADOW_SIZE, 0, (void**)&D.sh_map) == VK_SUCCESS) {
                 VkBufferDeviceAddressInfo da = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, D.sh_buf};
-                d1vk_set_extra_map(SHADOW_VA, SHADOW_SIZE, vkGetBufferDeviceAddress(D.dev, &da));
+                D.sh_dev = vkGetBufferDeviceAddress(D.dev, &da);
+                d1vk_set_extra_map(SHADOW_VA, SHADOW_SIZE, D.sh_dev);
                 D.sh_ok = d1vk_extra_ok();
             }
         }
@@ -3703,8 +4312,8 @@ void d1_draw_stats(void) {
         d1_log("[draw] flattened draws: %lu, %lu with loads left reading tables from memory; %lu table dumps tracked, %lu buffers read from that memory copied at draws, %lu dumps copied for user-data pointers; table dumps %s",
                g_flat_draws, g_unflat_draws, D.ce_snaps, D.dump_snaps, D.dump_copies, flat_dump_mode() >= 2 ? "copied per dump (D1_FLAT_DUMP=copy)" : flat_dump_mode() == 1 ? "tracked: buffers read there are copied at each draw (default)" : "not looked at (D1_FLAT_DUMP=0)");
     if (D.tex_on)
-        d1_log("[tex] %d textures, %lu MB on the GPU (GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled; not handled (dfmt/nfmt/tile/type): %s",
-               g_ntex, D.tex_bytes >> 20, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,
+        d1_log("[tex] %d textures, %lu MB on the GPU (%lu Vulkan memory allocs for %lu sub-allocated images; GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled; not handled (dfmt/nfmt/tile/type): %s",
+               g_ntex, D.tex_bytes >> 20, D.vk_allocs, D.vk_suballocs, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,
                D.tex_unsupported[0] ? D.tex_unsupported : "-");
     u64 t = now_ns(), span = t - D.t_last;
     if (span > 0) {
@@ -3727,8 +4336,9 @@ void d1_draw_stats(void) {
     pcache_save();
 }
 
-void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di) {
+void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps,
+                     const DrawInfo* di, const DescCache* dcache) {
     u64 t0 = now_ns();
-    draw_execute_inner(ctx, sh, uc, vs, ps, di);
+    draw_execute_inner(ctx, sh, uc, vs, ps, di, dcache);
     D.rec_ns += now_ns() - t0;  // includes waits for a free batch slot (those are also in wait_ns)
 }

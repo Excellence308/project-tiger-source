@@ -29,6 +29,7 @@ typedef struct ShaderEnt {
     u32 fdwords;
     int dead;
     u64 link;  // PS: hash of its input setup
+    u64 checked_epoch;  // last code-validity epoch this entry passed code_same()
     struct ShaderEnt* canon;  // the same code translated before at another address: its module is shared
     void* module;  // VkShaderModule, made on first draw
 } ShaderEnt;
@@ -53,9 +54,26 @@ typedef struct {
 typedef struct { const u32* user; } DescCtx;
 int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]);
 
+// Pre-fetched T# descriptors from render.c's image_sig(), reused in draw.c without re-chasing pointers.
+typedef struct {
+    u32 img[2][STAGE_MAX_RES][8];
+    u8 valid[2];
+} DescCache;
+
+// PS input linkage dirty generation (bumped by hle_gpu.c when SPI_PS_INPUT_CNTL / ENA / ADDR change)
+extern u64 d1_ps_link_gen;
+
+// render.c helpers
+int d1_render_has_pending(void);
+void d1_render_bump_code_epoch(void);
+void d1_render_poll_summary(void);
+
 // draw.c
-void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di);
+void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di,
+                     const DescCache* dcache);
 void d1_draw_flush(void);
+int d1_draw_has_pending(void);
+void d1_draw_frame(void);
 int d1_draw_ce_dump(u64 addr, const void* src, u64 len);
 void d1_draw_note_stream(u64 addr, u64 bytes);
 int d1_draw_cp_write(u64 addr, const void* src, u64 len, int label);

@@ -32,6 +32,19 @@ static char g_gaps[1024];
 static u64 g_unflat_shaders, g_flat_shaders;
 static u64 g_draws, g_drawable, g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_summary_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic u64 g_code_epoch = 1;
+static _Atomic int g_summary_due;
+
+extern u64 d1_mem_maps_gen(void);
+extern void d1_log_flush(void);
+
+void d1_render_bump_code_epoch(void) {
+    atomic_fetch_add_explicit(&g_code_epoch, 1, memory_order_release);
+}
+static inline u64 current_code_epoch(void) {
+    return atomic_load_explicit(&g_code_epoch, memory_order_acquire) + d1_mem_maps_gen();
+}
 
 static int enabled(void) {
     static int e = -1;
@@ -97,11 +110,12 @@ static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
 // seen (GCN reads the dimension from the T# at run time). One shader can be drawn with a 1D
 // texture and later with a 2D one (the UI quad shader: a 1x1 white texture, then icons), so
 // each set of types gets its own translation: 4 bits per image, the T# type and int/float.
-static u64 image_sig(const GcnResource* im, int n, const u32* user) {
+// Also fills out_t[i] when non-NULL so draw.c can reuse the already-fetched T# descriptors.
+static u64 image_sig(const GcnResource* im, int n, const u32* user, u32 out_t[STAGE_MAX_RES][8]) {
     DescCtx dc = {user};
     u64 sig = 0;
-    for (int i = 0; i < n && i < 16; i++) {
-        u32 d[8];
+    for (int i = 0; i < n && i < STAGE_MAX_RES; i++) {
+        u32 d[8] = {0};
         u32 type = 9, is_int = 0;
         if (!desc_value(&dc, &im[i].ref, 8, d)) {
             type = d[3] >> 28;
@@ -109,6 +123,7 @@ static u64 image_sig(const GcnResource* im, int n, const u32* user) {
             is_int = nfmt == 4 || nfmt == 5;
             if (type < 8) type = 9;
         }
+        if (out_t) memcpy(out_t[i], d, 32);
         sig |= (u64)(((type - 8) & 7) | is_int << 3) << (4 * i);
     }
     return sig;
@@ -120,11 +135,15 @@ static u64 res_sig(const ShaderEnt* e) {
 }
 
 static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u64 key);
-static ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl) {
+static ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, DescCache* dcache) {
     ShaderEnt* e = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, ~0ull);
     if (!e || e->status == ST_FAIL || !e->nimages) return e;
-    u64 sig = image_sig(e->images, e->nimages, user);
-    if (sig == e->sig) return e;
+    int sidx = stage == GCN_STAGE_PS ? 1 : 0;
+    u64 sig = image_sig(e->images, e->nimages, user, dcache ? dcache->img[sidx] : NULL);
+    if (sig == e->sig) {
+        if (dcache) dcache->valid[sidx] = 1;
+        return e;
+    }
     ShaderEnt* v = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, sig);
     return v ? v : e;
 }
@@ -147,24 +166,35 @@ static int code_same(const ShaderEnt* e) {
 }
 // A pixel shader's translation depends on how the vertex shader's outputs feed it
 // (SPI_PS_INPUT_CNTL) and which inputs are enabled: part of its identity.
+// Cached against d1_ps_link_gen (bumped by hle_gpu.c when SPI_PS_INPUT_* change).
 static u64 ps_link(u32 ps_ena, u32 ps_addr, const u32* ps_cntl) {
     if (!ps_cntl) return 0;
+    static u64 last_gen = ~0ull, last_hash;
+    static u32 last_ena, last_addr;
+    static const u32* last_ptr;
+    u64 gen = d1_ps_link_gen;
+    if (gen == last_gen && ps_ena == last_ena && ps_addr == last_addr && ps_cntl == last_ptr) return last_hash;
     u64 h = 0xcbf29ce484222325ull ^ ps_ena ^ ((u64)ps_addr << 32);
     for (int i = 0; i < 32; i++) h = (h ^ ps_cntl[i]) * 0x100000001b3ull;
-    return h | 1;
+    h |= 1;
+    last_gen = gen; last_ena = ps_ena; last_addr = ps_addr; last_ptr = ps_cntl; last_hash = h;
+    return h;
 }
 static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u64 key) {
     u64 link = ps_link(ps_ena, ps_addr, ps_cntl);
     ShaderEnt* e = lookup(addr, fetch, stage, key, link);
     if (!e) return NULL;
-    if (e->addr && !code_same(e)) {
+    u64 epoch = current_code_epoch();
+    if (e->addr) {
+        if (e->checked_epoch == epoch) return e;
+        if (code_same(e)) { e->checked_epoch = epoch; return e; }
         // a different shader now sits at this address: retire this translation, make a new one
         e->dead = 1;
         g_stale++;
         e = lookup(addr, fetch, stage, key, link);
         if (!e) return NULL;
+        if (e->addr) { e->checked_epoch = epoch; return e; }
     }
-    if (e->addr) return e;
     if (key != ~0ull) g_variants++;
     {   // distinct shader addresses, to tell how many translations are only other pairings
         static u64 seen[1 << 17];
@@ -205,6 +235,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
                 *e = *c0;
                 e->addr = keep.addr; e->fetch = keep.fetch;
                 e->dead = 0;
+                e->checked_epoch = epoch;
                 e->canon = c0->canon ? c0->canon : c0;
                 code_samples(addr, n, e->chk, 16);
                 if (fn) code_samples(fetch, fn, e->fchk, 4);
@@ -274,6 +305,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
     e->fdwords = fn;
     if (fn) code_samples(fetch, fn, e->fchk, 4);
     e->sig = res_sig(e);
+    e->checked_epoch = epoch;
     if (ch && e->status != ST_FAIL && g_ncontent < CONTENT * 3 / 4)
         for (u32 i = (u32)(ch >> 47) & (CONTENT - 1);; i = (i + 1) & (CONTENT - 1))
             if (!g_content[i].e) { g_content[i].e = e; g_content[i].h = ch; g_ncontent++; break; }
@@ -300,6 +332,9 @@ static u64 sh_addr(const u32* sh, u32 pgm) { return (u64)sh[pgm] << 8 | (u64)(sh
 // Called by the command processor at each draw, with the current register file.
 void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* drawinfo) {
     if (!enabled()) return;
+    DescCache dcache;
+    dcache.valid[0] = 0;
+    dcache.valid[1] = 0;
     pthread_mutex_lock(&g_lock);
     g_draws++;
     g_frame_draws++;
@@ -312,19 +347,13 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
     if (fetch && !d1_mem_valid(fetch, 16)) fetch = 0;
     ShaderEnt *ve = NULL, *pe = NULL;
     int ok = 1;
-    if (vs) { ve = translate(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL); ok &= ve && ve->status == ST_OK; }
+    if (vs) { ve = translate(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL, &dcache); ok &= ve && ve->status == ST_OK; }
     else ok = 0;
-    if (ps) { pe = translate(ps, 0, GCN_STAGE_PS, ps_user, ctx[0x1B3], ctx[0x1B4], &ctx[0x191]); ok &= pe && pe->status == ST_OK; }
+    if (ps) { pe = translate(ps, 0, GCN_STAGE_PS, ps_user, ctx[0x1B3], ctx[0x1B4], &ctx[0x191], &dcache); ok &= pe && pe->status == ST_OK; }
     if (ok) { g_drawable++; g_frame_drawable++; }
-    pthread_mutex_unlock(&g_lock);
-    if (ok && drawinfo) d1_draw_execute(ctx, sh, uc, ve, pe, drawinfo);
-    pthread_mutex_lock(&g_lock);
-
-    // texture census: every 8-dword T# that user data points straight at is skipped here; we
-    // look at the descriptor tables the PS reads through its first pointer (common layout)
-    // Display buffer tiling: the first draw into a display buffer tells us
+    // Display buffer tiling: the first draw into a display buffer tells us (checked while g_lock is already held)
     static int logged_display;
-    if (!logged_display) {
+    if (__builtin_expect(!logged_display, 0)) {
         u64 rt0 = (u64)ctx[0x318] << 8;
         int di = d1_video_display_index(rt0);
         if (di >= 0 && (ctx[0x08E] & 0xf)) {
@@ -336,6 +365,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
         }
     }
     pthread_mutex_unlock(&g_lock);
+    if (ok && drawinfo) d1_draw_execute(ctx, sh, uc, ve, pe, drawinfo, &dcache);
 }
 
 // Texture descriptors a pixel shader uses, from its translation's resource list. Kept separate
@@ -367,19 +397,28 @@ void d1_render_flush(void) {
 void d1_render_flush_why(int why) {
     if (enabled()) d1_draw_flush_why(why);
 }
+int d1_render_has_pending(void) { return enabled() ? d1_draw_has_pending() : 0; }
 u64 d1_render_flush_async(void) { return enabled() ? d1_draw_flush_async() : 0; }
 void d1_render_wait_done(u64 v) { if (enabled()) d1_draw_wait_done(v); }
 void d1_render_gpu_write(u64 addr, u64 len) {
-    if (enabled()) d1_draw_note_gpu_write(addr, len);
+    if (enabled()) { d1_draw_note_gpu_write(addr, len); d1_render_bump_code_epoch(); }
 }
-int d1_render_dma(u64 dst, u64 src, u64 n, int fill, u32 val) { return enabled() ? d1_draw_dma(dst, src, n, fill, val) : 0; }
+int d1_render_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
+    if (!enabled()) return 0;
+    int r = d1_draw_dma(dst, src, n, fill, val);
+    if (r) d1_render_bump_code_epoch();
+    return r;
+}
 void d1_render_dma_read(u64 a, void* out, u64 len) {
     if (enabled()) d1_draw_dma_read(a, out, len);
     else memcpy(out, (const void*)(uintptr_t)a, len);
 }
 int d1_render_dma_overlap(u64 a, u64 len) { return enabled() ? d1_draw_dma_overlap(a, len) : 0; }
 int d1_render_cp_write(u64 addr, const void* src, u64 len) {
-    return enabled() ? d1_draw_cp_write(addr, src, len, 0) : 0;
+    if (!enabled()) return 0;
+    int r = d1_draw_cp_write(addr, src, len, 0);
+    if (r) d1_render_bump_code_epoch();
+    return r;
 }
 int d1_render_ce_dump(u64 addr, const void* src, u64 len) {
     return enabled() ? d1_draw_ce_dump(addr, src, len) : 0;
@@ -486,16 +525,24 @@ void d1_draw_stats(void);
 
 void d1_render_frame(void) {
     if (!enabled()) return;
+    d1_render_bump_code_epoch();
+    d1_draw_frame();
     pthread_mutex_lock(&g_lock);
     g_last_draws = g_frame_draws;
     g_last_drawable = g_frame_drawable;
     g_frame_draws = g_frame_drawable = 0;
     static time_t last;
     time_t now = time(NULL);
-    int report = now - last >= 10;
-    if (report) last = now;
+    if (now - last >= 10) {
+        last = now;
+        atomic_store_explicit(&g_summary_due, 1, memory_order_release);
+    }
     pthread_mutex_unlock(&g_lock);
-    if (report) d1_render_summary();
+}
+
+void d1_render_poll_summary(void) {
+    if (!enabled()) return;
+    if (atomic_exchange_explicit(&g_summary_due, 0, memory_order_acq_rel)) d1_render_summary();
 }
 
 
@@ -568,6 +615,7 @@ static void thread_cpu_stats(void) {
 
 void d1_render_summary(void) {
     if (!enabled()) return;
+    pthread_mutex_lock(&g_summary_lock);
     pthread_mutex_lock(&g_lock);
     d1_log("[render] shaders translated: VS %lu ok / %lu with gaps / %lu failed, PS %lu / %lu / %lu "
            "(%.1f ms total); last frame %lu draws, %lu with both shaders translated",
@@ -598,4 +646,6 @@ void d1_render_summary(void) {
         }
     }
     pthread_mutex_unlock(&g_lock);
+    d1_log_flush();
+    pthread_mutex_unlock(&g_summary_lock);
 }
