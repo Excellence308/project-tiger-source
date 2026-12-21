@@ -215,6 +215,7 @@ typedef struct {
     u64 tg_gen;
     u32 cc_mode, tmask, scr_w, scr_h;
     u32 zinfo, zbase, sbase, dsz;
+    int dep_needed;
     u32 cb[8][5];
     Target* col[8];
     u32 slice[8];
@@ -417,6 +418,7 @@ static struct {
     u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, dump_user_skipped, depth_bounds_draws, partial_clears, depth_grown;
     u64 stencil_native, bar_cmds, bar_imgs;
     u64 pb_targets, pb_use, pb_feedback, pb_tb_bar, pb_buf_wr, pb_closed;
+    u64 dep_detached, dep_preserved;
     u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad, vsharp_direct, vsh_cache_hits;
     struct { u64 base, nb, batch, gen; u32 bytes; } snapc[4096];  // buffers copied in this batch (gen: the table dump copied from)
     struct { u64 a, s, batch, hash; u32 len; } cec[4096];    // last snap-free table copy per address
@@ -4470,9 +4472,8 @@ static VkImageView target_region_view(Target* tg, u32 tw, u32 th, u32 sw, int* i
         VkImageAspectFlags asp = tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         VkImageCopy rg = {{asp, 0, 0, 1}, {0, 0, 0}, {asp, 0, 0, 1}, {0, 0, 0}, {tw, th, 1}};
         vkCmdCopyImage(D.cb, tg->img, tg->state.layout, tg->sub_img, tg->sub_state.layout, 1, &rg);
-        BarList bl2 = {0};
-        img_use(&bl2, tg->sub_img, &tg->sub_state, full_asp, IMG_SAMPLE_GFX);
-        bar_flush(&bl2);
+        // Leave tg->sub_img in IMG_XFER_DST so ensure_pass() coalesces its IMG_SAMPLE_GFX
+        // transition into the single pre-pass barrier.
         tg->sub_gen = tg->gen;
         D.region_copies++;
     }
@@ -5059,9 +5060,7 @@ static VkImageView target_volume_view(Target* tg, u32 depth) {
         VkImageCopy rg = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, depth}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
                           {tg->w, tg->h, depth}};
         vkCmdCopyImage(D.cb, tg->img, tg->state.layout, tg->vol_img, tg->vol_state.layout, 1, &rg);
-        BarList bl2 = {0};
-        img_use(&bl2, tg->vol_img, &tg->vol_state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLE_GFX);
-        bar_flush(&bl2);
+        // ensure_pass() coalesces the IMG_XFER_DST -> IMG_SAMPLE_GFX transition.
         tg->vol_gen = tg->gen;
     }
     return tg->vol_view;
@@ -5112,9 +5111,7 @@ static VkImageView target_row_view(Target* tg, const u32 t[8], int arr) {
         tg->rec_batch = D.flushes + 1;
         VkImageCopy rg = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, 1, 1}};
         vkCmdCopyImage(D.cb, tg->img, tg->state.layout, tg->row_img, tg->row_state.layout, 1, &rg);
-        BarList bl2 = {0};
-        img_use(&bl2, tg->row_img, &tg->row_state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLE_GFX);
-        bar_flush(&bl2);
+        // ensure_pass() coalesces the IMG_XFER_DST -> IMG_SAMPLE_GFX transition.
         tg->row_gen = tg->gen;
         D.tex_row_copies++;
     }
@@ -5691,9 +5688,8 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
     D.tex_upload_bytes += used;
     D.ts_write += pad + used;
     vkCmdCopyBufferToImage(D.cb, D.ts_buf, x->img, x->state.layout, L->levels, rg);
-    BarList bl2 = {0};
-    img_use(&bl2, x->img, &x->state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLE_GFX);
-    bar_flush(&bl2);
+    // Leave x->img in IMG_XFER_DST so ensure_pass() coalesces all uploaded textures'
+    // IMG_XFER_DST -> IMG_SAMPLE_GFX transitions into one pre-pass barrier.
     return 0;
 }
 
@@ -5867,9 +5863,7 @@ static VkImageView stencil_copy_view(Target* tg) {
             VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             vkCmdClearColorImage(D.cb, tg->s8_img, tg->s8_state.layout, &cv, 1, &rg);
         }
-        BarList bl4 = {0};
-        img_use(&bl4, tg->s8_img, &tg->s8_state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_SAMPLE_GFX);
-        bar_flush(&bl4);
+        // ensure_pass() coalesces the IMG_XFER_DST -> IMG_SAMPLE_GFX transition.
         tg->s8_gen = tg->gen;
         D.stencil_copies++;
     }
@@ -6307,9 +6301,18 @@ static void compute_pass_use(Target* const col[8], const int col_sampled[8], Tar
                 want_dep_use = IMG_DEPTH_ATT_S_RO;
             else if (D.pass_dep_use == IMG_DEPTH_GENERAL)
                 want_dep_use = IMG_DEPTH_GENERAL;
-        } else if (!depth_written && !stencil_written && layout_opt() &&
-                   dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
-            want_dep_use = IMG_DEPTH_RO;
+        } else if (layout_opt()) {
+            if (!depth_written && !stencil_written &&
+                dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+                want_dep_use = IMG_DEPTH_RO;
+            } else if (!depth_written && d1vk_sep_ds_layout() &&
+                       (dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL ||
+                        (stencil_written && dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL))) {
+                want_dep_use = IMG_DEPTH_RO_S_ATT;
+            } else if (!stencil_written && d1vk_sep_ds_layout() &&
+                       dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL) {
+                want_dep_use = IMG_DEPTH_ATT_S_RO;
+            }
         }
     }
     *want_dep_use_out = want_dep_use;
@@ -6667,6 +6670,23 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     return ga;
 }
 
+static int keep_unused_depth(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("D1_KEEP_UNUSED_DEPTH");
+        on = e && *e && strcmp(e, "0");
+        if (on) d1_log("[draw] D1_KEEP_UNUSED_DEPTH=1: keeping unused depth/stencil attachments bound");
+    }
+    return on;
+}
+
+// On GCN, DB_DEPTH_CONTROL bit 0 = STENCIL_ENABLE, bit 1 = Z_ENABLE (bit 2 Z_WRITE_ENABLE has no
+// effect when Z_ENABLE == 0), bit 3 = DEPTH_BOUNDS_ENABLE; DB_RENDER_CONTROL bits 0..1 = depth /
+// stencil clear. When none are set and color targets exist, the depth attachment is untouched.
+static inline int gcn_dep_needed(u32 dctl, u32 db_rc) {
+    return ((dctl & 0xBu) != 0) || ((db_rc & 3u) != 0);
+}
+
 static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps,
                                const DrawInfo* di, const DescCache* dcache, u64 now) {
     if (!D.ok) return;
@@ -6697,13 +6717,16 @@ retry:
     Target* dep = NULL;
     u32 zinfo = ctx[0x010], dctl = ctx[0x200];
     u32 zbase = ctx[0x012], sbase = ctx[0x015], dsz = ctx[0x016];
+    int dep_needed = gcn_dep_needed(dctl, ctx[0x000]);
+    int keep_dep = keep_unused_depth();
     int any_color = 0;
     int tg_cache_hit = 0;
     if (draw_cache_on() && D.last_tg.valid && D.last_tg.tg_gen == D.tg_gen &&
         D.last_tg.cc_mode == cc_mode && D.last_tg.tmask == tmask &&
         D.last_tg.scr_w == scr_w && D.last_tg.scr_h == scr_h &&
         D.last_tg.zinfo == zinfo && D.last_tg.zbase == zbase &&
-        D.last_tg.sbase == sbase && D.last_tg.dsz == dsz) {
+        D.last_tg.sbase == sbase && D.last_tg.dsz == dsz &&
+        D.last_tg.dep_needed == dep_needed) {
         tg_cache_hit = 1;
         if (cc_mode != 0 && tmask) {
             for (int i = 0; i < 8; i++) {
@@ -6739,7 +6762,8 @@ retry:
                 if (col[i]) cfmt[i] = vf;
             }
         }
-        if ((zinfo & 3) && zbase) {
+        for (int i = 0; i < 8; i++) any_color |= col[i] != NULL;
+        if ((zinfo & 3) && zbase && (dep_needed || !any_color || keep_dep)) {
             u32 w = ((dsz & 0x7ff) + 1) * 8, h = (((dsz >> 11) & 0x7ff) + 1) * 8;
             dep = get_target((u64)zbase << 8, w, h, D.dfmt ? D.dfmt : VK_FORMAT_D32_SFLOAT, 1, 1, scr_w, scr_h);
             if (dep && sbase) {
@@ -6747,7 +6771,6 @@ retry:
                 if (dep->saddr != sa) { dep->saddr = sa; D.tg_gen++; }
             }
         }
-        for (int i = 0; i < 8; i++) any_color |= col[i] != NULL;
         D.tg_cache_misses++;
         if (draw_cache_on()) {
             // Avoid caching if two distinct Target shapes in the same draw alias the same address
@@ -6768,6 +6791,7 @@ retry:
                 D.last_tg.zbase = zbase;
                 D.last_tg.sbase = sbase;
                 D.last_tg.dsz = dsz;
+                D.last_tg.dep_needed = dep_needed;
                 if (cc_mode != 0 && tmask) {
                     for (int i = 0; i < 8; i++)
                         if ((tmask >> (i * 4)) & 0xf) memcpy(D.last_tg.cb[i], &ctx[0x318 + i * 0xf], 5 * sizeof(u32));
@@ -6781,6 +6805,21 @@ retry:
             } else {
                 D.last_tg.valid = 0;
             }
+        }
+    }
+    // When depth/stencil was detached (!dep_needed && any_color), avoid breaking an already-open
+    // render pass that has matching color targets/slices and the same depth target attached.
+    if (!dep && !dep_needed && any_color && !keep_dep && (zinfo & 3u) && zbase) {
+        u32 dw_reg = ((dsz & 0x7ffu) + 1u) * 8u, dh_reg = (((dsz >> 11) & 0x7ffu) + 1u) * 8u;
+        if (D.rendering && D.pass_depth &&
+            D.pass_depth->addr == ((u64)zbase << 8) &&
+            D.pass_depth->kw == dw_reg && D.pass_depth->kh == dh_reg &&
+            memcmp(D.pass_color, col, sizeof col) == 0 &&
+            memcmp(D.pass_slice, slice, sizeof slice) == 0) {
+            dep = D.pass_depth;
+            D.dep_preserved++;
+        } else {
+            D.dep_detached++;
         }
     }
     if (!any_color && !dep) { skip("no render target"); goto out; }
@@ -7918,13 +7957,14 @@ int d1_draw_init(void) {
     draw_caches_reset();
     get_sampler(sdefault, 0);
     D.ok = 1;
-    d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s, shadow VRAM %s, direct V# %s)",
+    d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s, shadow VRAM %s, direct V# %s, depth detach %s)",
            D.tex_on ? "read from game memory" : "off: grey stand-ins",
            layout_opt() ? "optimal" : "GENERAL (D1_NO_LAYOUT_OPT)",
            d1_draw_promote_1d() ? "on" : "off",
            D.crop_uv_on ? "on" : "off",
            D.sh_vram_ok ? "on" : "off",
-           d1_draw_direct_vsharp() ? "on" : "off");
+           d1_draw_direct_vsharp() ? "on" : "off",
+           keep_unused_depth() ? "off (D1_KEEP_UNUSED_DEPTH)" : "on");
     return 0;
 }
 
@@ -7953,8 +7993,9 @@ void d1_draw_stats(void) {
     d1_log("[draw] descriptor tables: %lu private copies, %lu pointers redirected to them, %lu constant buffers copied out of command streams; %lu texture-region copies (%lu UV-cropped), %lu reinterpreted targets, %lu compute image copies, %lu stencil copies (%lu native sview), %lu targets copied back to game memory (%lu KB, %lu coalesced)",
            D.shadowed, D.redirected, D.cb_snaps, D.region_copies, D.region_cropped, D.alias_copies, D.cs_copies, D.stencil_copies, D.stencil_native,
            D.writebacks, D.writeback_bytes >> 10, D.writebacks_coalesced);
-    d1_log("[draw] sync2 barriers: %lu vkCmdPipelineBarrier2 calls (%lu image transitions); pass breaks: targets=%lu, use=%lu, feedback=%lu, tb_bar=%lu, buf_wr=%lu, closed=%lu",
-           D.bar_cmds, D.bar_imgs, D.pb_targets, D.pb_use, D.pb_feedback, D.pb_tb_bar, D.pb_buf_wr, D.pb_closed);
+    d1_log("[draw] sync2 barriers: %lu vkCmdPipelineBarrier2 calls (%lu image transitions); pass breaks: targets=%lu, use=%lu, feedback=%lu, tb_bar=%lu, buf_wr=%lu, closed=%lu; unused depth: %lu detached, %lu kept in open pass",
+           D.bar_cmds, D.bar_imgs, D.pb_targets, D.pb_use, D.pb_feedback, D.pb_tb_bar, D.pb_buf_wr, D.pb_closed,
+           D.dep_detached, D.dep_preserved);
     d1_log("[draw] batches run because of: interrupt %lu, end of submission %lu, DMA copy %lu, other %lu, write clash %lu, unqueueable write %lu",
            D.why[1], D.why[2], D.why[3], D.why[0], D.why[5], D.why[6]);
     d1_log("[draw] DMA copies: %lu GPU (%lu staged, %lu KB fill, %lu KB copy), %lu idle CPU fast-path, %lu read waits; "
