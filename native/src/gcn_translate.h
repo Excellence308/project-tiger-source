@@ -75,6 +75,12 @@ typedef struct {
     uint16_t raw_user_mask;     // bit k (0..15): emitted SPIR-V may read initial push.user[k]
     uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
     uint8_t emits_kill;         // PS: 1 if emitted SPIR-V contains SpvOpKill (disables Early-Z)
+    uint8_t is_structured;      // 1 if structured CFG (or straight-line) was used, 0 if OpSwitch fallback
+    uint8_t has_loops;          // 1 if shader contains at least one loop
+    uint16_t nblocks;           // number of CFG basic blocks
+    uint16_t n_mul_legacy;      // number of non-elided mul_legacy ops emitted
+    uint16_t n_exec_sel;        // number of cur_exec_dyn masked OpSelect writes emitted
+    uint16_t n_mimg;            // number of image sample/load ops
     int unflat_loads;       // scalar loads still read from game memory (address not known)
     int unsupported;        // instructions that were not translated
     char unsupported_list[512];

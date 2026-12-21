@@ -48,6 +48,16 @@ typedef struct {
     uint64_t ones_hi;       // bit r-64 (64..107): s[r:r+1] guaranteed all-ones
 } ExecState;
 
+typedef struct {
+    uint64_t fin[4], small[4], med[4], unit[4];
+} FloatClassState;
+
+typedef struct {
+    uint64_t lo;   // bit r (0..63): s[r] guaranteed 2x2-quad-uniform
+    uint64_t hi;   // bit r-64 (64..127): s[r] guaranteed 2x2-quad-uniform (includes vcc/exec)
+    uint8_t scc;   // 1 if scc guaranteed 2x2-quad-uniform
+} UnifState;
+
 enum { TERM_FALL, TERM_END, TERM_JUMP, TERM_CBRANCH };
 typedef struct {
     int start, end;      // instruction indices [start, end)
@@ -59,6 +69,11 @@ typedef struct {
     uint8_t exec_vis;    // visited flag for exact EXEC dataflow meet
     uint8_t must_exp_in; // 1 if every path to this block already ran exp (tgt<=8) with exec_all_ones
     uint16_t user_live_in; // bit k (0..15): s[k] may still hold initial push.user[k] on entry
+    FloatClassState fclass_in; // CFG-wide known-finite VGPR classes on entry (spv_opt)
+    uint8_t fclass_vis;
+    UnifState unif_in;   // CFG-wide 2x2-quad-uniform SGPR/SCC state on entry (spv_opt)
+    uint8_t unif_vis;
+    uint8_t inline_end;  // 1: pure small TERM_END epilogue cloned inline at predecessors
     uint8_t reach;       // reachable from block 0
 } Block;
 
@@ -82,6 +97,7 @@ typedef struct {
     int ps;
     int spv_opt;                // 1 unless D1_NO_SPV_OPT is set
     int earlyz_opt;             // 1 unless D1_NO_SPV_OPT or D1_NO_EARLYZ_OPT is set
+    int struct_ext;             // 1 unless D1_NO_SPV_OPT or D1_NO_STRUCT_EXT is set
     // types
     SpvId t_void, t_bool, t_u32, t_i32, t_f32, t_u64, t_v2f, t_v3f, t_v4f, t_v2u, t_v4u, t_v4i, t_v2i,
         t_v3i, t_fptr_u32, t_psb_u32, t_psb_v2u, t_psb_v4u, t_psb_u64, t_psb_v2f, t_psb_v4f,
@@ -103,12 +119,13 @@ typedef struct {
     int cur_exec_dyn;           // 1 if exec may be non-all-1s at the current instruction
     ExecState cur_exec;         // exact EXEC + all-ones SGPR pair state at current instruction
     uint16_t cur_user_live;     // bit k (0..15): s[k] may still hold initial push.user[k] here
-    // Intra-block conservative float range bitmasks for VGPRs v[0..255] (cleared on block entry):
-    //   fin_v:   class 1: guaranteed finite (not NaN, not +/-Inf)
-    //   small_v: class 2: guaranteed finite with |x| <= 2^40 (small*small + small is always finite)
-    //   med_v:   class 3: guaranteed finite with |x| <= 2^16 (med*med + med stays in small_v)
-    //   unit_v:  class 4: guaranteed finite with |x| <= 1.0  (x*unit preserves x's class)
-    uint64_t fin_v[4], small_v[4], med_v[4], unit_v[4];
+    // CFG-wide conservative float range bitmasks for VGPRs v[0..255]:
+    //   fin:   class 1: guaranteed finite (not NaN, not +/-Inf)
+    //   small: class 2: guaranteed finite with |x| <= 2^40 (small*small + small is always finite)
+    //   med:   class 3: guaranteed finite with |x| <= 2^16 (med*med + med stays in small)
+    //   unit:  class 4: guaranteed finite with |x| <= 1.0  (x*unit preserves x's class)
+    FloatClassState cur_fclass;
+    UnifState cur_unif;         // 2x2-quad-uniformity state of SGPRs and scc at current instruction
     // SGPR spills: v_writelane/v_readlane with a constant lane act as extra scalar registers
     // (allocated lazily only when v_writelane_b32 with a constant lane is encountered)
     SpvId (*lane_var)[64];
@@ -136,6 +153,7 @@ typedef struct {
     int dispatch;       // nblocks > 1 (shader has branches)
     int structured;     // 1: emit structured OpSelectionMerge/OpLoopMerge instead of OpSwitch
     int has_loops;      // 1: structured CFG contains at least one loop
+    int cfg_has_loops;  // 1: CFG contains at least one reachable back-edge
 } T;
 
 // ------------------------------------------------------------------------------------------
@@ -267,22 +285,55 @@ static void vbit_set(uint64_t m[4], unsigned r, int v) {
     if (v) m[r >> 6] |= 1ull << (r & 63);
     else m[r >> 6] &= ~(1ull << (r & 63));
 }
-static int vreg_fclass(const T* t, unsigned r) {
+static int fc_get(const FloatClassState* fc, unsigned r) {
     r &= 255;
-    if (vbit_get(t->unit_v, r)) return 4;
-    if (vbit_get(t->med_v, r)) return 3;
-    if (vbit_get(t->small_v, r)) return 2;
-    if (vbit_get(t->fin_v, r)) return 1;
+    if (vbit_get(fc->unit, r)) return 4;
+    if (vbit_get(fc->med, r)) return 3;
+    if (vbit_get(fc->small, r)) return 2;
+    if (vbit_get(fc->fin, r)) return 1;
     return 0;
 }
-static void vreg_set_fclass(T* t, unsigned r, int cls) {
+static void fc_set(FloatClassState* fc, unsigned r, int cls) {
     r &= 255;
-    vbit_set(t->fin_v, r, cls >= 1);
-    vbit_set(t->small_v, r, cls >= 2);
-    vbit_set(t->med_v, r, cls >= 3);
-    vbit_set(t->unit_v, r, cls >= 4);
+    vbit_set(fc->fin, r, cls >= 1);
+    vbit_set(fc->small, r, cls >= 2);
+    vbit_set(fc->med, r, cls >= 3);
+    vbit_set(fc->unit, r, cls >= 4);
 }
-static void vreg_clear_fclass(T* t, unsigned r) { vreg_set_fclass(t, r, 0); }
+static void fc_clear(FloatClassState* fc, unsigned r) { fc_set(fc, r, 0); }
+static int vreg_fclass(const T* t, unsigned r) { return fc_get(&t->cur_fclass, r); }
+static void vreg_set_fclass(T* t, unsigned r, int cls) { fc_set(&t->cur_fclass, r, cls); }
+static void vreg_clear_fclass(T* t, unsigned r) { fc_clear(&t->cur_fclass, r); }
+
+static int unif_get(const UnifState* st, unsigned r) {
+    if (r < 64) return (int)((st->lo >> r) & 1u);
+    if (r < 128) return (int)((st->hi >> (r - 64)) & 1u);
+    return 0;
+}
+static void unif_set(UnifState* st, unsigned r, int u) {
+    if (r < 64) {
+        if (u) st->lo |= 1ull << r;
+        else st->lo &= ~(1ull << r);
+    } else if (r < 128) {
+        if (u) st->hi |= 1ull << (r - 64);
+        else st->hi &= ~(1ull << (r - 64));
+    }
+}
+static void unif_set_range(UnifState* st, unsigned sd, unsigned w, int u) {
+    for (unsigned k = 0; k < w && sd + k < 128; k++) unif_set(st, sd + k, u);
+}
+static int src_is_unif(const UnifState* st, unsigned s, int is64) {
+    if (s == 128 || (s >= 129 && s <= 208) || (s >= 240 && s <= 247) || s == 255) return 1;
+    if (s == 251) return unif_get(st, 106);
+    if (s == 252) return unif_get(st, 126);
+    if (s == 253) return st->scc;
+    if (s <= 107 || s == 124 || s == 126 || s == 127) {
+        if (!unif_get(st, s)) return 0;
+        if (is64 && s < 127) return unif_get(st, s + 1);
+        return 1;
+    }
+    return 0;
+}
 
 static int ones_get(const ExecState* st, unsigned r) {
     if (r < 64) return (int)((st->ones_lo >> r) & 1u);
@@ -322,7 +373,10 @@ static SpvId lane_active(T* t) {
 }
 static void vset(T* t, unsigned i, SpvId v) {
     SpvId var = vreg(t, i);
-    if (t->cur_exec_dyn) v = sel(t, t->t_u32, lane_active(t), v, ld(t, var));
+    if (t->cur_exec_dyn) {
+        if (t->out->n_exec_sel < UINT16_MAX) t->out->n_exec_sel++;
+        v = sel(t, t->t_u32, lane_active(t), v, ld(t, var));
+    }
     st(t, var, v);
     vreg_clear_fclass(t, i);
 }
@@ -367,11 +421,14 @@ static int u32_bits_f32_class(uint32_t u) {
     if (mag <= 0x53800000u) return 2;  // |x| <= 2^40
     return 1;
 }
-static int src_f32_class(const T* t, unsigned s, uint32_t lit) {
+static int fc_src_class(const FloatClassState* fc, unsigned s, uint32_t lit) {
     uint32_t u;
     if (src_const_u32(s, lit, &u)) return u32_bits_f32_class(u);
-    if (s >= 256 && s < 512) return vreg_fclass(t, s - 256);
+    if (s >= 256 && s < 512) return fc_get(fc, s - 256);
     return 0;
+}
+static int src_f32_class(const T* t, unsigned s, uint32_t lit) {
+    return fc_src_class(&t->cur_fclass, s, lit);
 }
 
 // a 9-bit source operand as u32
@@ -1198,13 +1255,15 @@ static SpvId fout(T* t, const Valu* v, SpvId f) {
     return U(t, f);
 }
 
-static int can_elide_mul_legacy(const T* t, const Valu* v) {
-    if (!t->spv_opt) return 0;
+static int fc_can_elide_mul_legacy(const FloatClassState* fc, const Valu* v) {
     if (is_const_nonzero_finite_f32(v->src[0], v->lit) ||
         is_const_nonzero_finite_f32(v->src[1], v->lit))
         return 1;
-    return src_f32_class(t, v->src[0], v->lit) >= 1 &&
-           src_f32_class(t, v->src[1], v->lit) >= 1;
+    return fc_src_class(fc, v->src[0], v->lit) >= 1 &&
+           fc_src_class(fc, v->src[1], v->lit) >= 1;
+}
+static int can_elide_mul_legacy(const T* t, const Valu* v) {
+    return t->spv_opt && fc_can_elide_mul_legacy(&t->cur_fclass, v);
 }
 
 static int min2i(int a, int b) { return a < b ? a : b; }
@@ -1245,8 +1304,83 @@ static int apply_fout_fclass(const Valu* v, int rc) {
     return rc;
 }
 
+// Shared conservative float-class transfer for VALU instructions (returns -1 if no VGPR is written).
+static int valu_out_fclass(const FloatClassState* fc, const Valu* v, int cur_exec_dyn) {
+    const char* nm = v->nm;
+    if (!nm) return 0;
+    if (!strncmp(nm, "v_cmp", 5) || !strcmp(nm, "v_readlane_b32") ||
+        !strcmp(nm, "v_readfirstlane_b32") || !strcmp(nm, "v_nop"))
+        return -1;
+    if (!strcmp(nm, "v_writelane_b32"))
+        return (v->src[1] >= 128 && v->src[1] <= 191) ? -1 : 0;
+    int old_cls = cur_exec_dyn ? fc_get(fc, v->dst) : 4;
+    int c0 = fc_src_class(fc, v->src[0], v->lit);
+    int c1 = fc_src_class(fc, v->src[1], v->lit);
+    int c2 = fc_src_class(fc, v->src[2], v->lit);
+    if (!strcmp(nm, "v_cndmask_b32"))
+        return min2i(min2i(c0, c1), old_cls);
+    if (!strcmp(nm, "v_mov_b32"))
+        return min2i(c0, old_cls);
+    if (!is_float_dst_op(nm))
+        return 0;
+    int rc = 0;
+    if (!strcmp(nm, "v_add_f32") || !strcmp(nm, "v_sub_f32") || !strcmp(nm, "v_subrev_f32")) {
+        rc = add_fclass(c0, c1);
+    } else if (!strcmp(nm, "v_mul_f32")) {
+        rc = mul_fclass(c0, c1);
+    } else if (!strcmp(nm, "v_mul_legacy_f32")) {
+        if (is_const_zero_f32(v->src[0], v->lit) || is_const_zero_f32(v->src[1], v->lit)) rc = 4;
+        else if (fc_can_elide_mul_legacy(fc, v)) rc = mul_fclass(c0, c1);
+    } else if (!strcmp(nm, "v_mac_f32")) {
+        rc = fma_fclass(c0, c1, fc_get(fc, v->dst));
+    } else if (!strcmp(nm, "v_mac_legacy_f32")) {
+        int cd = fc_get(fc, v->dst);
+        if (is_const_zero_f32(v->src[0], v->lit) || is_const_zero_f32(v->src[1], v->lit)) rc = cd;
+        else if (fc_can_elide_mul_legacy(fc, v)) rc = fma_fclass(c0, c1, cd);
+    } else if (!strcmp(nm, "v_madmk_f32")) {
+        rc = fma_fclass(c0, u32_bits_f32_class(v->lit), c1);
+    } else if (!strcmp(nm, "v_madak_f32")) {
+        rc = fma_fclass(c0, c1, u32_bits_f32_class(v->lit));
+    } else if (!strcmp(nm, "v_mad_f32") || !strcmp(nm, "v_fma_f32")) {
+        rc = fma_fclass(c0, c1, c2);
+    } else if (!strcmp(nm, "v_mad_legacy_f32")) {
+        if (is_const_zero_f32(v->src[0], v->lit) || is_const_zero_f32(v->src[1], v->lit)) rc = c2;
+        else if (fc_can_elide_mul_legacy(fc, v)) rc = fma_fclass(c0, c1, c2);
+    } else if (!strcmp(nm, "v_min_f32") || !strcmp(nm, "v_min_legacy_f32") ||
+               !strcmp(nm, "v_max_f32") || !strcmp(nm, "v_max_legacy_f32")) {
+        rc = min2i(c0, c1);
+    } else if (!strcmp(nm, "v_min3_f32") || !strcmp(nm, "v_max3_f32")) {
+        rc = min2i(c0, min2i(c1, c2));
+    } else if (!strcmp(nm, "v_med3_f32")) {
+        rc = med3i(c0, c1, c2);
+    } else if (!strcmp(nm, "v_fract_f32")) {
+        rc = (c0 >= 1) ? 4 : 0;
+    } else if (!strcmp(nm, "v_trunc_f32") || !strcmp(nm, "v_ceil_f32") ||
+               !strcmp(nm, "v_rndne_f32") || !strcmp(nm, "v_floor_f32")) {
+        rc = c0;
+    } else if (!strcmp(nm, "v_sin_f32") || !strcmp(nm, "v_cos_f32")) {
+        rc = (c0 >= 2) ? 4 : 0;
+    } else if (!strcmp(nm, "v_cvt_f32_i32") || !strcmp(nm, "v_cvt_f32_u32")) {
+        rc = 2;
+    } else if (!strncmp(nm, "v_cvt_f32_ubyte", 15) || !strcmp(nm, "v_cubeid_f32")) {
+        rc = 3;
+    }
+    return min2i(apply_fout_fclass(v, rc), old_cls);
+}
+
+static int fsrc_const_nonnan_f32(const Valu* v, int i, float* out) {
+    uint32_t u;
+    if (!src_const_u32(v->src[i], v->lit, &u)) return 0;
+    if (v->abs & (1u << i)) u &= 0x7fffffffu;
+    if (v->neg & (1u << i)) u ^= 0x80000000u;
+    if ((u & 0x7fffffffu) > 0x7f800000u) return 0;  // NaN
+    memcpy(out, &u, 4);
+    return 1;
+}
+
 // legacy multiply: 0 * anything (inf, nan) = 0
 static SpvId mul_legacy(T* t, SpvId a, SpvId b) {
+    if (t->out->n_mul_legacy < UINT16_MAX) t->out->n_mul_legacy++;
     SpvId z = emit(t, SpvOpLogicalOr, t->t_bool, 2, emit(t, SpvOpFOrdEqual, t->t_bool, 2, a, t->cf0),
                    emit(t, SpvOpFOrdEqual, t->t_bool, 2, b, t->cf0));
     return sel(t, t->t_f32, z, t->cf0, emit(t, SpvOpFMul, t->t_f32, 2, a, b));
@@ -1515,9 +1649,24 @@ static void do_valu(T* t, const Valu* v) {
         r = ext(t, t->t_f32, GLSLNMax, 2, ext(t, t->t_f32, GLSLNMax, 2, FS(0), FS(1)), FS(2));
         rc = min2i(c0, min2i(c1, c2));
     } else if (!strcmp(nm, "v_med3_f32")) {
-        SpvId a = FS(0), b = FS(1), c = FS(2);
-        r = ext(t, t->t_f32, GLSLNMax, 2, ext(t, t->t_f32, GLSLNMin, 2, a, b),
-                ext(t, t->t_f32, GLSLNMin, 2, ext(t, t->t_f32, GLSLNMax, 2, a, b), c));
+        float k[3];
+        int kc[3] = {
+            t->spv_opt && fsrc_const_nonnan_f32(v, 0, &k[0]),
+            t->spv_opt && fsrc_const_nonnan_f32(v, 1, &k[1]),
+            t->spv_opt && fsrc_const_nonnan_f32(v, 2, &k[2]),
+        };
+        if (kc[0] + kc[1] + kc[2] >= 2) {
+            int var_i = !kc[0] ? 0 : !kc[1] ? 1 : 2;
+            int c_a = (var_i == 0) ? 1 : 0;
+            int c_b = (var_i == 2) ? 1 : 2;
+            float lo = k[c_a] <= k[c_b] ? k[c_a] : k[c_b];
+            float hi = k[c_a] <= k[c_b] ? k[c_b] : k[c_a];
+            r = ext(t, t->t_f32, GLSLNClamp, 3, FS(var_i), kf(t, lo), kf(t, hi));
+        } else {
+            SpvId a = FS(0), b = FS(1), c = FS(2);
+            r = ext(t, t->t_f32, GLSLNMax, 2, ext(t, t->t_f32, GLSLNMin, 2, a, b),
+                    ext(t, t->t_f32, GLSLNMin, 2, ext(t, t->t_f32, GLSLNMax, 2, a, b), c));
+        }
         rc = med3i(c0, c1, c2);
     } else if (!strcmp(nm, "v_fract_f32")) { E1(GLSLFract); rc = (c0 >= 1) ? 4 : 0; }
     else if (!strcmp(nm, "v_trunc_f32")) { E1(GLSLTrunc); rc = c0; }
@@ -1562,7 +1711,7 @@ static void do_valu(T* t, const Valu* v) {
         vset(t, v->dst, UI(t, i));
         return;
     } else if (!strcmp(nm, "v_cvt_u32_f32")) {
-        SpvId f = ext(t, t->t_f32, GLSLFClamp, 3, FS(0), t->cf0, kf(t, 4294967040.0f));
+        SpvId f = ext(t, t->t_f32, t->spv_opt ? GLSLNClamp : GLSLFClamp, 3, FS(0), t->cf0, kf(t, 4294967040.0f));
         vset(t, v->dst, emit(t, SpvOpConvertFToU, t->t_u32, 1, f));
         return;
     } else if (!strcmp(nm, "v_cvt_pkrtz_f16_f32")) {
@@ -1631,7 +1780,13 @@ static void do_valu(T* t, const Valu* v) {
         return;
     } else if (!strcmp(nm, "v_mul_lo_u32") || !strcmp(nm, "v_mul_lo_i32") || !strcmp(nm, "v_mul_u32_u24") || !strcmp(nm, "v_mul_i32_i24")) {
         SpvId a = US(0), b = US(1);
-        if (strstr(nm, "u24")) { a = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, a, ku(t, 0xffffff)); b = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, b, ku(t, 0xffffff)); }
+        if (strstr(nm, "u24")) {
+            uint32_t ca, cb;
+            a = (t->spv_opt && src_const_u32(v->src[0], v->lit, &ca)) ? ku(t, ca & 0xffffffu)
+                : emit(t, SpvOpBitwiseAnd, t->t_u32, 2, a, ku(t, 0xffffff));
+            b = (t->spv_opt && src_const_u32(v->src[1], v->lit, &cb)) ? ku(t, cb & 0xffffffu)
+                : emit(t, SpvOpBitwiseAnd, t->t_u32, 2, b, ku(t, 0xffffff));
+        }
         if (strstr(nm, "i24")) {
             a = UI(t, emit(t, SpvOpBitFieldSExtract, t->t_i32, 3, I(t, a), ku(t, 0), ku(t, 24)));
             b = UI(t, emit(t, SpvOpBitFieldSExtract, t->t_i32, 3, I(t, b), ku(t, 0), ku(t, 24)));
@@ -1655,7 +1810,11 @@ static void do_valu(T* t, const Valu* v) {
         vset(t, v->dst, UI(t, emit(t, SpvOpCompositeExtract, t->t_i32, 2, ex, 1)));
         return;
     } else if (!strcmp(nm, "v_mad_u32_u24")) {
-        SpvId a = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, US(0), ku(t, 0xffffff)), b = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, US(1), ku(t, 0xffffff));
+        uint32_t ca, cb;
+        SpvId a = (t->spv_opt && src_const_u32(v->src[0], v->lit, &ca)) ? ku(t, ca & 0xffffffu)
+                  : emit(t, SpvOpBitwiseAnd, t->t_u32, 2, US(0), ku(t, 0xffffff));
+        SpvId b = (t->spv_opt && src_const_u32(v->src[1], v->lit, &cb)) ? ku(t, cb & 0xffffffu)
+                  : emit(t, SpvOpBitwiseAnd, t->t_u32, 2, US(1), ku(t, 0xffffff));
         vset(t, v->dst, emit(t, SpvOpIAdd, t->t_u32, 2, emit(t, SpvOpIMul, t->t_u32, 2, a, b), US(2)));
         return;
     } else if (!strcmp(nm, "v_bfe_u32") || !strcmp(nm, "v_bfe_i32")) {
@@ -2059,8 +2218,10 @@ static void do_mimg(T* t, const GcnInst* in) {
     unsigned va = vaddr;
     SpvId result = 0;
     int result_scalar = 0;
+    int is_cmp_sample = 0;
     int is_load = !strncmp(nm, "image_load", 10);
     int is_lod = !strcmp(nm, "image_get_lod");
+    if (t->out->n_mimg < UINT16_MAX) t->out->n_mimg++;
     if (is_load) {
         if (strcmp(nm, "image_load_mip") && strcmp(nm, "image_load")) { unsupported(t, nm); return; }
         SpvId c[3];
@@ -2084,6 +2245,7 @@ static void do_mimg(T* t, const GcnInst* in) {
         int has_o = strstr(mods, "_o") != NULL && mods[strlen(mods) - 1] == 'o';
         const char* cpos = strstr(mods, "_c");
         int has_c = cpos && (cpos[2] == '\0' || cpos[2] == '_');
+        is_cmp_sample = has_c;
         int has_cl = strstr(mods, "_cl") != NULL;
         int has_b = strstr(mods, "_b") != NULL;
         int has_l = strstr(mods, "_l") != NULL && strstr(mods, "_lz") == NULL;
@@ -2158,8 +2320,12 @@ static void do_mimg(T* t, const GcnInst* in) {
             vk_ncoord = res->type == 12 ? 3 : 2;
         } else if (res->type == 11) {
             // GCN cube coordinates (s,t in [1,2] on face f) -> a direction vector
-            SpvId u = emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[0], kf(t, 1.5f)), kf(t, 2.0f));
-            SpvId v = emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[1], kf(t, 1.5f)), kf(t, 2.0f));
+            SpvId u = t->spv_opt
+                          ? ext(t, t->t_f32, GLSLFma, 3, c[0], kf(t, 2.0f), kf(t, -3.0f))
+                          : emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[0], kf(t, 1.5f)), kf(t, 2.0f));
+            SpvId v = t->spv_opt
+                          ? ext(t, t->t_f32, GLSLFma, 3, c[1], kf(t, 2.0f), kf(t, -3.0f))
+                          : emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[1], kf(t, 1.5f)), kf(t, 2.0f));
             SpvId f = ext(t, t->t_f32, GLSLRoundEven, 1, c[2]);
             SpvId nu = fneg(t, u), nv = fneg(t, v), p1 = t->cf1, n1 = kf(t, -1.0f);
             SpvId X[6] = {p1, n1, u, u, u, nu}, Y[6] = {nv, nv, p1, n1, nv, nv}, Z[6] = {nu, u, v, nv, p1, n1};
@@ -2241,13 +2407,19 @@ static void do_mimg(T* t, const GcnInst* in) {
         SpvId bits = U(t, result);
         for (int i = 0; i < 4; i++) {
             if (!(dmask & (1u << i))) continue;
-            vset(t, vdata + k++, bits);
+            unsigned dst_v = vdata + k++;
+            int old_cls = (t->spv_opt && t->cur_exec_dyn) ? vreg_fclass(t, dst_v) : 4;
+            vset(t, dst_v, bits);
+            if (t->spv_opt && is_cmp_sample) vreg_set_fclass(t, dst_v, min2i(4, old_cls));
         }
     } else {
         for (int i = 0; i < 4; i++) {
             if (!(dmask & (1u << i))) continue;
+            unsigned dst_v = vdata + k++;
+            int old_cls = (t->spv_opt && t->cur_exec_dyn) ? vreg_fclass(t, dst_v) : 4;
             SpvId c = emit(t, SpvOpCompositeExtract, comp_t, 2, result, i);
-            vset(t, vdata + k++, is_int == 1 ? c : is_int ? UI(t, c) : U(t, c));
+            vset(t, dst_v, is_int == 1 ? c : is_int ? UI(t, c) : U(t, c));
+            if (t->spv_opt && is_cmp_sample) vreg_set_fclass(t, dst_v, min2i(4, old_cls));
         }
     }
 }
@@ -2281,21 +2453,30 @@ static void do_ds_swizzle(T* t, const GcnInst* in) {
         for (unsigned i = 0; i < 4; i++) s[i] = (((i & am) | om) ^ xm) & 3;
     }
     if (!t->ps) { unsupported(t, "ds_swizzle(vs)"); return; }
+    int src_cls = t->spv_opt ? vreg_fclass(t, addr) : 0;
+    int old_cls = (t->spv_opt && t->cur_exec_dyn) ? vreg_fclass(t, vdst) : 4;
     SpvId v = ld(t, vreg(t, addr));
     // Fast paths: identity, and the three single-instruction QuadSwap permutations
     // (0x80b1 horizontal, 0x804e vertical, 0x801b diagonal, or equivalent bitmask encodings).
-    if (s[0] == 0 && s[1] == 1 && s[2] == 2 && s[3] == 3) { vset(t, vdst, v); return; }
+    if (s[0] == 0 && s[1] == 1 && s[2] == 2 && s[3] == 3) {
+        vset(t, vdst, v);
+        if (t->spv_opt && src_cls) vreg_set_fclass(t, vdst, min2i(src_cls, old_cls));
+        return;
+    }
     t->use_quad = 1;
     if (s[0] == 1 && s[1] == 0 && s[2] == 3 && s[3] == 2) {
         vset(t, vdst, emit(t, SpvOpGroupNonUniformQuadSwap, t->t_u32, 3, ku(t, 3), v, ku(t, 0)));
+        if (t->spv_opt && src_cls) vreg_set_fclass(t, vdst, min2i(src_cls, old_cls));
         return;
     }
     if (s[0] == 2 && s[1] == 3 && s[2] == 0 && s[3] == 1) {
         vset(t, vdst, emit(t, SpvOpGroupNonUniformQuadSwap, t->t_u32, 3, ku(t, 3), v, ku(t, 1)));
+        if (t->spv_opt && src_cls) vreg_set_fclass(t, vdst, min2i(src_cls, old_cls));
         return;
     }
     if (s[0] == 3 && s[1] == 2 && s[2] == 1 && s[3] == 0) {
         vset(t, vdst, emit(t, SpvOpGroupNonUniformQuadSwap, t->t_u32, 3, ku(t, 3), v, ku(t, 2)));
+        if (t->spv_opt && src_cls) vreg_set_fclass(t, vdst, min2i(src_cls, old_cls));
         return;
     }
     SpvId b[4] = {0, 0, 0, 0};
@@ -2313,6 +2494,7 @@ static void do_ds_swizzle(T* t, const GcnInst* in) {
         for (int i = 2; i >= 0; i--) r = sel(t, t->t_u32, emit(t, SpvOpIEqual, t->t_bool, 2, q, ku(t, i)), b[s[i]], r);
     }
     vset(t, vdst, r);
+    if (t->spv_opt && src_cls) vreg_set_fclass(t, vdst, min2i(src_cls, old_cls));
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2407,7 +2589,10 @@ static void do_exp(T* t, const GcnInst* in) {
         t->out->writes_depth = 1;
         if (out_en & 1) {
             SpvId v = f[0];
-            if (t->cur_exec_dyn) v = sel(t, t->t_f32, lane_active(t), v, emit(t, SpvOpLoad, t->t_f32, 1, var));
+            if (t->cur_exec_dyn) {
+                if (t->out->n_exec_sel < UINT16_MAX) t->out->n_exec_sel++;
+                v = sel(t, t->t_f32, lane_active(t), v, emit(t, SpvOpLoad, t->t_f32, 1, var));
+            }
             emitv(t, SpvOpStore, 2, var, v);
         }
         return;
@@ -2423,7 +2608,10 @@ static void do_exp(T* t, const GcnInst* in) {
         if (!(out_en & (1u << i))) continue;
         SpvId p = emit(t, SpvOpAccessChain, spv_ptr(&t->m, SpvStorageOutput, t->t_f32), 2, var, ku(t, i));
         SpvId v = f[i];
-        if (t->cur_exec_dyn) v = sel(t, t->t_f32, lane_active(t), v, emit(t, SpvOpLoad, t->t_f32, 1, p));
+        if (t->cur_exec_dyn) {
+            if (t->out->n_exec_sel < UINT16_MAX) t->out->n_exec_sel++;
+            v = sel(t, t->t_f32, lane_active(t), v, emit(t, SpvOpLoad, t->t_f32, 1, p));
+        }
         emitv(t, SpvOpStore, 2, p, v);
     }
 }
@@ -2706,6 +2894,207 @@ static uint16_t inst_user_kill_mask(const GcnInst* g) {
     return mask;
 }
 
+static void fclass_step(FloatClassState* fc, const GcnInst* g, int cur_exec_dyn) {
+    switch (g->enc) {
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOPC: case GCN_VOP3: {
+        Valu v;
+        decode_valu(g, &v);
+        if (!v.nm) { memset(fc, 0, sizeof *fc); return; }
+        int out_cls = valu_out_fclass(fc, &v, cur_exec_dyn);
+        if (out_cls >= 0) fc_set(fc, v.dst, out_cls);
+        return;
+    }
+    case GCN_VINTRP:
+        if (g->op != 0) fc_clear(fc, (g->w0 >> 18) & 0xff);
+        return;
+    case GCN_MUBUF: case GCN_MTBUF: {
+        const char* nm = gcn_op_name(g->enc, g->op);
+        unsigned vdata = (g->w1 >> 8) & 0xff;
+        int ncomp = 4;
+        if (nm) {
+            if (g->enc == GCN_MTBUF) nm++;
+            if (!strncmp(nm, "buffer_load_format_", 19)) ncomp = (int)strlen(nm + 19);
+            else if (!strncmp(nm, "buffer_load_dword", 17)) ncomp = nm[17] == 'x' ? nm[18] - '0' : 1;
+            if (ncomp < 1 || ncomp > 4) ncomp = 4;
+        }
+        for (int k = 0; k < ncomp; k++) fc_clear(fc, vdata + (unsigned)k);
+        return;
+    }
+    case GCN_MIMG: {
+        const char* nm = gcn_op_name(GCN_MIMG, g->op);
+        unsigned dmask = (g->w0 >> 8) & 15;
+        unsigned vdata = (g->w1 >> 8) & 0xff;
+        int gather = nm && !strncmp(nm, "image_gather4", 13);
+        int is_cmp = 0;
+        if (nm && (!strncmp(nm, "image_sample", 12) || gather)) {
+            const char* mods = nm + (gather ? 13 : 12);
+            const char* cpos = strstr(mods, "_c");
+            if (cpos && (cpos[2] == '\0' || cpos[2] == '_')) is_cmp = 1;
+        }
+        int nw = 0;
+        if (!nm || gather) nw = 4;
+        else {
+            for (int i = 0; i < 4; i++) if (dmask & (1u << i)) nw++;
+        }
+        for (int k = 0; k < nw; k++) {
+            unsigned r = vdata + (unsigned)k;
+            if (is_cmp) fc_set(fc, r, min2i(4, cur_exec_dyn ? fc_get(fc, r) : 4));
+            else fc_clear(fc, r);
+        }
+        return;
+    }
+    case GCN_DS:
+        if (g->op == 53) {
+            unsigned addr = g->w1 & 0xff, vdst = (g->w1 >> 24) & 0xff;
+            int sc = fc_get(fc, addr);
+            int oc = cur_exec_dyn ? fc_get(fc, vdst) : 4;
+            fc_set(fc, vdst, min2i(sc, oc));
+            return;
+        }
+        memset(fc, 0, sizeof *fc);
+        return;
+    case GCN_SOP1: case GCN_SOP2: case GCN_SOPK: case GCN_SOPC: case GCN_SOPP:
+    case GCN_SMRD: case GCN_EXP:
+        return;
+    default:
+        memset(fc, 0, sizeof *fc);
+        return;
+    }
+}
+
+// Conservative 2x2-quad-uniformity transfer for SGPRs and SCC.
+// Every PS branch in our translator is quad-uniform (either proven uniform or wrapped in quad_any),
+// so control flow never diverges within a 2x2 quad; non-uniformity enters SGPRs only via VALU
+// dataflow (v_cmp*, v_cmpx*, v_add/sub carry, v_readlane, v_readfirstlane) or unknown ops.
+static void unif_state_step(UnifState* st, const GcnInst* g) {
+    const char* nm = gcn_op_name(g->enc, g->op);
+    if (!nm) {
+        if (g->enc == GCN_SOP1 || g->enc == GCN_SOP2 || g->enc == GCN_SOPK ||
+            g->enc == GCN_SOPC || g->enc == GCN_SMRD) {
+            st->lo = st->hi = 0;
+            st->scc = 0;
+        }
+        return;
+    }
+    switch (g->enc) {
+    case GCN_SMRD: {
+        int n = 1 << (g->op & 7);
+        if (n > 16) { st->lo = st->hi = 0; st->scc = 0; return; }
+        unsigned off = g->w0 & 0xff, imm = (g->w0 >> 8) & 1;
+        unsigned sbase = ((g->w0 >> 9) & 0x3f) * 2, sdst = (g->w0 >> 15) & 0x7f;
+        int u = unif_get(st, sbase) && unif_get(st, sbase + 1) &&
+                (imm || off == 255 || unif_get(st, off));
+        unif_set_range(st, sdst, (unsigned)n, u);
+        return;
+    }
+    case GCN_SOP2: {
+        unsigned s0 = g->w0 & 0xff, s1 = (g->w0 >> 8) & 0xff, sd = (g->w0 >> 16) & 0x7f;
+        int is64 = strstr(nm, "_b64") || strstr(nm, "_u64") || strstr(nm, "_i64");
+        unsigned w = is64 ? 2u : 1u;
+        int u = src_is_unif(st, s0, is64) && src_is_unif(st, s1, is64);
+        if (!strcmp(nm, "s_cselect_b32") || !strcmp(nm, "s_cselect_b64")) {
+            unif_set_range(st, sd, w, u && st->scc);
+            return;
+        }
+        if (!strcmp(nm, "s_mul_i32") || !strcmp(nm, "s_min_u32") || !strcmp(nm, "s_max_u32")) {
+            unif_set_range(st, sd, w, u);
+            return;
+        }
+        if (!strcmp(nm, "s_addc_u32")) {
+            u &= st->scc;
+            unif_set_range(st, sd, 1, u);
+            st->scc = (uint8_t)u;
+            return;
+        }
+        if (!strncmp(nm, "s_and_", 6) || !strncmp(nm, "s_or_", 5) || !strncmp(nm, "s_xor_", 6) ||
+            !strncmp(nm, "s_andn2_", 8) || !strncmp(nm, "s_orn2_", 7) || !strncmp(nm, "s_nand_", 7) ||
+            !strncmp(nm, "s_nor_", 6) || !strncmp(nm, "s_xnor_", 7) ||
+            !strcmp(nm, "s_add_u32") || !strcmp(nm, "s_add_i32") ||
+            !strcmp(nm, "s_sub_u32") || !strcmp(nm, "s_sub_i32") ||
+            !strcmp(nm, "s_lshl_b32") || !strcmp(nm, "s_lshr_b32") || !strcmp(nm, "s_bfe_u32")) {
+            if (!strcmp(nm, "s_or_b64") && (s0 == 193 || s1 == 193)) u = 1;
+            unif_set_range(st, sd, w, u);
+            st->scc = (uint8_t)u;
+            return;
+        }
+        unif_set_range(st, sd, w, 0);
+        st->scc = 0;
+        return;
+    }
+    case GCN_SOP1: {
+        if (!strcmp(nm, "s_swappc_b64") || !strcmp(nm, "s_setpc_b64")) return;
+        unsigned s0 = g->w0 & 0xff, sd = (g->w0 >> 16) & 0x7f;
+        if (!strcmp(nm, "s_mov_b32") || !strcmp(nm, "s_brev_b32")) {
+            unif_set(st, sd, src_is_unif(st, s0, 0));
+            return;
+        }
+        if (!strcmp(nm, "s_mov_b64")) {
+            unif_set_range(st, sd, 2, src_is_unif(st, s0, 1));
+            return;
+        }
+        if (!strcmp(nm, "s_wqm_b64")) {
+            unif_set_range(st, sd, 2, 1);
+            st->scc = 1;
+            return;
+        }
+        if (!strcmp(nm, "s_not_b32") || !strcmp(nm, "s_not_b64")) {
+            unsigned w = nm[7] == '6' ? 2u : 1u;
+            int u = src_is_unif(st, s0, w == 2);
+            unif_set_range(st, sd, w, u);
+            st->scc = (uint8_t)u;
+            return;
+        }
+        if (strstr(nm, "saveexec")) {
+            int eu = unif_get(st, 126) && unif_get(st, 127);
+            int nu = eu && src_is_unif(st, s0, 1);
+            unif_set_range(st, sd, 2, eu);
+            unif_set_range(st, 126, 2, nu);
+            st->scc = (uint8_t)nu;
+            return;
+        }
+        unif_set_range(st, sd, strstr(nm, "_b64") ? 2u : 1u, 0);
+        st->scc = 0;
+        return;
+    }
+    case GCN_SOPK: {
+        unsigned sd = (g->w0 >> 16) & 0x7f;
+        if (!strcmp(nm, "s_movk_i32")) { unif_set(st, sd, 1); return; }
+        if (!strcmp(nm, "s_addk_i32") || !strcmp(nm, "s_mulk_i32")) {
+            unif_set(st, sd, unif_get(st, sd));
+            return;
+        }
+        if (!strncmp(nm, "s_cmpk_", 7)) { st->scc = (uint8_t)unif_get(st, sd); return; }
+        unif_set(st, sd, 0);
+        st->scc = 0;
+        return;
+    }
+    case GCN_SOPC: {
+        unsigned s0 = g->w0 & 0xff, s1 = (g->w0 >> 8) & 0xff;
+        st->scc = (uint8_t)(src_is_unif(st, s0, 0) && src_is_unif(st, s1, 0));
+        return;
+    }
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOPC: case GCN_VOP3: {
+        Valu v;
+        decode_valu(g, &v);
+        if (!v.nm) return;
+        if (!strncmp(v.nm, "v_cmp", 5)) {
+            unif_set_range(st, v.sdst, 2, 0);
+            if (v.nm[5] == 'x') unif_set_range(st, 126, 2, 0);
+        } else if (!strcmp(v.nm, "v_readlane_b32") || !strcmp(v.nm, "v_readfirstlane_b32")) {
+            unif_set(st, v.dst, 0);
+        } else if (!strcmp(v.nm, "v_add_i32") || !strcmp(v.nm, "v_sub_i32") || !strcmp(v.nm, "v_subrev_i32")) {
+            unif_set_range(st, v.sdst, 2, 0);
+        } else if (g->enc == GCN_VOP3 &&
+                   ((g->op >= 256 + 37 && g->op <= 256 + 42) || g->op == 365 || g->op == 366)) {
+            unif_set_range(st, v.sdst, 2, 0);
+        }
+        return;
+    }
+    default:
+        return;
+    }
+}
+
 static int collect(T* t) {
     const GcnShaderIn* in = t->in;
     size_t pc = 0, max_target_dw = 0;
@@ -2840,7 +3229,10 @@ static int collect(T* t) {
         int u = q[qh++];
         for (int k = 0; k < t->blk[u].nsucc; k++) {
             int v = t->blk[u].succ[k];
-            if (v >= 0 && v < t->nblocks && !t->blk[v].reach) { t->blk[v].reach = 1; q[qt++] = v; }
+            if (v >= 0 && v < t->nblocks) {
+                if (v <= u) t->cfg_has_loops = 1;
+                if (!t->blk[v].reach) { t->blk[v].reach = 1; q[qt++] = v; }
+            }
         }
     }
     // block-scoped EXEC forward dataflow + PS may_discard analysis.
@@ -2969,6 +3361,124 @@ static int collect(T* t) {
             }
         }
     }
+    // CFG-wide conservative float-class and 2x2-quad-uniformity forward dataflows (spv_opt).
+    if (t->spv_opt) {
+        t->blk[0].fclass_vis = 1;
+        // Every non-input VGPR OpVariable is zero-initialized (+0.0f = class 4 unit_v), so
+        // EXEC-masked writes to temporary VGPRs preserve finiteness on inactive lanes.
+        memset(&t->blk[0].fclass_in, 0xff, sizeof t->blk[0].fclass_in);
+        if (t->ps) {
+            uint32_t ena = in->ps_input_addr ? in->ps_input_addr : in->ps_input_ena;
+            static const uint8_t cnt[16] = {2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+            unsigned v = 0;
+            for (int b = 0; b < 8; b++) if (ena & (1u << b)) v += cnt[b];
+            for (int b = 8; b < 12; b++) if (ena & (1u << b)) v++;
+            if (ena & (1u << 12)) v++;
+            for (unsigned r = 0; r < v && r < 256; r++) fc_clear(&t->blk[0].fclass_in, r);
+        } else {
+            fc_clear(&t->blk[0].fclass_in, 0);
+            fc_clear(&t->blk[0].fclass_in, 3);
+        }
+        int fchanged = 1;
+        while (fchanged) {
+            fchanged = 0;
+            for (int b = 0; b < t->nblocks; b++) {
+                if (!t->blk[b].reach || !t->blk[b].fclass_vis) continue;
+                FloatClassState fc = t->blk[b].fclass_in;
+                ExecState es = t->blk[b].exec_state_in;
+                for (int i = t->blk[b].start; i < t->blk[b].end; i++) {
+                    if (i == t->blk[b].term_i) break;
+                    const GcnInst* g = &t->insts[i].in;
+                    fclass_step(&fc, g, !es.exec_wqm_ones);
+                    exec_state_step(&es, g);
+                }
+                for (int k = 0; k < t->blk[b].nsucc; k++) {
+                    int s = t->blk[b].succ[k];
+                    if (s < 0 || s >= t->nblocks) continue;
+                    if (!t->blk[s].fclass_vis) {
+                        t->blk[s].fclass_vis = 1;
+                        t->blk[s].fclass_in = fc;
+                        fchanged = 1;
+                    } else {
+                        for (int w = 0; w < 4; w++) {
+                            uint64_t p0 = t->blk[s].fclass_in.fin[w];
+                            uint64_t p1 = t->blk[s].fclass_in.small[w];
+                            uint64_t p2 = t->blk[s].fclass_in.med[w];
+                            uint64_t p3 = t->blk[s].fclass_in.unit[w];
+                            t->blk[s].fclass_in.fin[w] &= fc.fin[w];
+                            t->blk[s].fclass_in.small[w] &= fc.small[w];
+                            t->blk[s].fclass_in.med[w] &= fc.med[w];
+                            t->blk[s].fclass_in.unit[w] &= fc.unit[w];
+                            if (p0 != t->blk[s].fclass_in.fin[w] || p1 != t->blk[s].fclass_in.small[w] ||
+                                p2 != t->blk[s].fclass_in.med[w] || p3 != t->blk[s].fclass_in.unit[w])
+                                fchanged = 1;
+                        }
+                    }
+                }
+            }
+        }
+        t->blk[0].unif_vis = 1;
+        t->blk[0].unif_in = (UnifState){.lo = ~0ull, .hi = ~0ull, .scc = 1};
+        int quchanged = 1;
+        while (quchanged) {
+            quchanged = 0;
+            for (int b = 0; b < t->nblocks; b++) {
+                if (!t->blk[b].reach || !t->blk[b].unif_vis) continue;
+                UnifState us = t->blk[b].unif_in;
+                for (int i = t->blk[b].start; i < t->blk[b].end; i++) {
+                    if (i == t->blk[b].term_i) break;
+                    unif_state_step(&us, &t->insts[i].in);
+                }
+                for (int k = 0; k < t->blk[b].nsucc; k++) {
+                    int s = t->blk[b].succ[k];
+                    if (s < 0 || s >= t->nblocks) continue;
+                    if (!t->blk[s].unif_vis) {
+                        t->blk[s].unif_vis = 1;
+                        t->blk[s].unif_in = us;
+                        quchanged = 1;
+                    } else {
+                        UnifState prev = t->blk[s].unif_in;
+                        t->blk[s].unif_in.lo &= us.lo;
+                        t->blk[s].unif_in.hi &= us.hi;
+                        t->blk[s].unif_in.scc &= us.scc;
+                        if (prev.lo != t->blk[s].unif_in.lo || prev.hi != t->blk[s].unif_in.hi ||
+                            prev.scc != t->blk[s].unif_in.scc)
+                            quchanged = 1;
+                    }
+                }
+            }
+        }
+    }
+    // Mark small pure out-of-line TERM_END epilogue blocks (e.g. shared `exp null; s_endpgm`)
+    // so structured CFG can clone them inline as structured OpReturn exits from any depth.
+    if (t->struct_ext && t->dispatch) {
+        for (int b = 1; b < t->nblocks; b++) {
+            Block* bk = &t->blk[b];
+            if (!bk->reach || bk->term != TERM_END) continue;
+            if (bk->term_i < bk->start || bk->term_i - bk->start > 16) continue;
+            int pure = 1;
+            for (int i = bk->start; i < bk->term_i; i++) {
+                int enc = t->insts[i].in.enc;
+                if (enc == GCN_SMRD || enc == GCN_MUBUF || enc == GCN_MTBUF ||
+                    enc == GCN_MIMG || enc == GCN_DS) {
+                    pure = 0;
+                    break;
+                }
+            }
+            if (!pure) continue;
+            int has_nonadj_branch = 0;
+            for (int p = 0; p < t->nblocks; p++) {
+                if (!t->blk[p].reach) continue;
+                for (int k = 0; k < t->blk[p].nsucc; k++) {
+                    if (t->blk[p].succ[k] == b &&
+                        (p != b - 1 || t->blk[p].term == TERM_JUMP || t->blk[p].term == TERM_CBRANCH)) {
+                        if (p != b - 1) has_nonadj_branch = 1;
+                    }
+                }
+            }
+            if (has_nonadj_branch) bk->inline_end = 1;
+        }
+    }
     return 0;
 }
 
@@ -3060,10 +3570,33 @@ static void prescan_flow(const T* t, struct Flow* f) {
 
 // ------------------------------------------------------------------------------------------
 // Structured CFG recognizer & emitter (OpSelectionMerge / OpLoopMerge), with OpSwitch fallback.
+typedef struct {
+    int hdr;
+    int exit0;
+    int exit1;
+    SpvId cont_lbl;
+    int* cont_reached;
+    SpvId merge_lbl;
+    int* merge_reached;
+    SpvId exit1_var;
+} LoopCtx;
+
+static int is_active_blk(const T* t, int b) {
+    return b >= 0 && b < t->nblocks && t->blk[b].reach && !t->blk[b].inline_end;
+}
+
+static int is_inline_end(const T* t, int b) {
+    return t->struct_ext && b >= 0 && b < t->nblocks && t->blk[b].inline_end;
+}
+
+static int is_loop_target(const LoopCtx* lp, int b) {
+    return lp->hdr >= 0 && (b == lp->hdr || b == lp->exit0 || (lp->exit1 >= 0 && b == lp->exit1));
+}
+
 static int max_latch_of(const T* t, int b) {
     int ml = -1;
     for (int p = b; p < t->nblocks; p++) {
-        if (!t->blk[p].reach) continue;
+        if (!is_active_blk(t, p)) continue;
         for (int k = 0; k < t->blk[p].nsucc; k++)
             if (t->blk[p].succ[k] == b && p > ml) ml = p;
     }
@@ -3072,9 +3605,10 @@ static int max_latch_of(const T* t, int b) {
 
 static int has_external_entry(const T* t, int rlo, int rhi) {
     for (int p = 0; p < t->nblocks; p++) {
-        if (!t->blk[p].reach || (p >= rlo && p < rhi)) continue;
+        if (!is_active_blk(t, p) || (p >= rlo && p < rhi)) continue;
         for (int k = 0; k < t->blk[p].nsucc; k++) {
             int s = t->blk[p].succ[k];
+            if (is_inline_end(t, s)) continue;
             if (s > rlo && s < rhi) return 1;
         }
     }
@@ -3083,79 +3617,316 @@ static int has_external_entry(const T* t, int rlo, int rhi) {
 
 static int only_entered_from(const T* t, int rlo, int rhi, int pred) {
     for (int p = 0; p < t->nblocks; p++) {
-        if (!t->blk[p].reach || (p >= rlo && p < rhi)) continue;
+        if (!is_active_blk(t, p) || (p >= rlo && p < rhi)) continue;
         for (int k = 0; k < t->blk[p].nsucc; k++) {
             int s = t->blk[p].succ[k];
+            if (is_inline_end(t, s)) continue;
             if (s >= rlo && s < rhi && !(s == rlo && p == pred)) return 1;
         }
     }
     return 0;
 }
 
-static int any_reachable(const T* t, int lo, int hi) {
-    for (int b = lo; b < hi; b++)
-        if (t->blk[b].reach) return 1;
+static int only_entered_at_head_from_range(const T* t, int rlo, int rhi, int plo, int phi) {
+    for (int p = 0; p < t->nblocks; p++) {
+        if (!is_active_blk(t, p) || (p >= rlo && p < rhi)) continue;
+        for (int k = 0; k < t->blk[p].nsucc; k++) {
+            int s = t->blk[p].succ[k];
+            if (is_inline_end(t, s)) continue;
+            if (s >= rlo && s < rhi && !(s == rlo && p >= plo && p < phi)) return 1;
+        }
+    }
     return 0;
 }
 
-static int struct_check(const T* t, int lo, int hi, int exit_blk, int loop_hdr, int loop_exit,
+static int any_active(const T* t, int lo, int hi) {
+    for (int b = lo; b < hi; b++)
+        if (is_active_blk(t, b)) return 1;
+    return 0;
+}
+
+static int last_active_in(const T* t, int lo, int hi) {
+    for (int b = hi - 1; b >= lo; b--)
+        if (is_active_blk(t, b)) return b;
+    return -1;
+}
+
+enum { LOOP_NONE = 0, LOOP_SIMPLE, LOOP_EXIT_OUTER, LOOP_DUAL_EPI, LOOP_DUAL_OUTER };
+typedef struct {
+    int kind;
+    int ml;
+    int exit0, exit1;
+    int epi_hi;
+    int next_cur;
+} LoopPlan;
+
+enum { CB_NONE = 0, CB_DIAMOND, CB_OR_CHAIN, CB_EXEC_IFELSE, CB_SIMPLE_IF };
+typedef struct {
+    int kind;
+    int merge;
+    int else_hi;
+    int lt_i;
+} CBranchPlan;
+
+static int struct_check(const T* t, int lo, int hi, int exit_blk, LoopCtx loop,
+                        int in_loop_body, int* has_loops);
+
+static int classify_loop(const T* t, int cur, int hi, int exit_blk, LoopCtx outer,
+                         LoopPlan* plan, int* has_loops) {
+    memset(plan, 0, sizeof *plan);
+    plan->exit1 = -1;
+    int ml = max_latch_of(t, cur);
+    if (ml < cur || ml >= hi || has_external_entry(t, cur, ml + 1)) return 0;
+    plan->ml = ml;
+    int exits[4], nexits = 0;
+    for (int p = cur; p <= ml; p++) {
+        if (!is_active_blk(t, p)) continue;
+        for (int k = 0; k < t->blk[p].nsucc; k++) {
+            int s = t->blk[p].succ[k];
+            if (s >= cur && s <= ml) continue;
+            if (is_inline_end(t, s)) continue;
+            int seen = 0;
+            for (int j = 0; j < nexits; j++) if (exits[j] == s) seen = 1;
+            if (!seen) {
+                if (nexits >= 3) return 0;
+                exits[nexits++] = s;
+            }
+        }
+    }
+    int def_exit = (ml + 1 < hi) ? (ml + 1) : exit_blk;
+    if (nexits == 0) {
+        plan->kind = LOOP_SIMPLE;
+        plan->exit0 = def_exit;
+        plan->next_cur = ml + 1;
+    } else if (nexits == 1) {
+        int e = exits[0];
+        if (e == def_exit) {
+            plan->kind = LOOP_SIMPLE;
+            plan->exit0 = e;
+            plan->next_cur = ml + 1;
+        } else if (t->struct_ext && e > ml + 1 && (e < hi || e == exit_blk) &&
+                   !any_active(t, ml + 1, e <= hi ? e : hi)) {
+            plan->kind = LOOP_SIMPLE;
+            plan->exit0 = e;
+            plan->next_cur = (e <= hi) ? e : hi;
+        } else if (t->struct_ext && is_loop_target(&outer, e) && !any_active(t, ml + 1, hi)) {
+            plan->kind = LOOP_EXIT_OUTER;
+            plan->exit0 = e;
+            plan->next_cur = hi;
+        } else {
+            return 0;
+        }
+    } else if (nexits == 2 && t->struct_ext) {
+        int e0 = def_exit, e1 = -1;
+        if (exits[0] == e0) e1 = exits[1];
+        else if (exits[1] == e0) e1 = exits[0];
+        else return 0;
+        if (is_loop_target(&outer, e1)) {
+            plan->kind = LOOP_DUAL_OUTER;
+            plan->exit0 = e0;
+            plan->exit1 = e1;
+            plan->next_cur = ml + 1;
+        } else if (e1 > ml + 1 && (e1 < hi || (e1 == hi && hi == exit_blk) || e1 == exit_blk)) {
+            int epi_hi = (e1 <= hi) ? e1 : hi;
+            int dummy = 0;
+            if (only_entered_at_head_from_range(t, ml + 1, epi_hi, cur, ml + 1)) return 0;
+            if (!struct_check(t, ml + 1, epi_hi, e1, outer, 0, &dummy)) return 0;
+            plan->kind = LOOP_DUAL_EPI;
+            plan->exit0 = e0;
+            plan->exit1 = e1;
+            plan->epi_hi = epi_hi;
+            plan->next_cur = epi_hi;
+            if (has_loops && dummy) *has_loops = 1;
+        } else {
+            return 0;
+        }
+    } else {
+        return 0;
+    }
+    LoopCtx inner = {.hdr = cur, .exit0 = plan->exit0, .exit1 = plan->exit1};
+    int dummy = 0;
+    if (!struct_check(t, cur, ml + 1, plan->exit0, inner, 1, &dummy)) return 0;
+    if (has_loops) *has_loops = 1;
+    return 1;
+}
+
+static int classify_unrotated_loop(const T* t, int cur, int hi, int exit_blk,
+                                   int* out_cond_b, int* out_lexit, int* has_loops) {
+    if (!t->struct_ext) return 0;
+    const Block* bk = &t->blk[cur];
+    if (bk->term != TERM_JUMP) return 0;
+    int cond_b = bk->succ[0];
+    if (cond_b <= cur + 1 || cond_b >= hi || !is_active_blk(t, cond_b)) return 0;
+    const Block* cb = &t->blk[cond_b];
+    if (cb->term != TERM_CBRANCH || cb->succ[0] != cur + 1 || cb->succ[1] != cond_b + 1) return 0;
+    if (max_latch_of(t, cur + 1) != cond_b) return 0;
+    // External entries into [cur+1, cond_b+1) must ONLY be cur -> cond_b.
+    for (int p = 0; p < t->nblocks; p++) {
+        if (!is_active_blk(t, p) || (p >= cur + 1 && p <= cond_b)) continue;
+        for (int k = 0; k < t->blk[p].nsucc; k++) {
+            int s = t->blk[p].succ[k];
+            if (is_inline_end(t, s)) continue;
+            if (s >= cur + 1 && s <= cond_b && !(p == cur && s == cond_b)) return 0;
+        }
+    }
+    int lexit = (cond_b + 1 < hi) ? (cond_b + 1) : exit_blk;
+    LoopCtx inner = {.hdr = cond_b, .exit0 = lexit, .exit1 = -1};
+    int dummy = 0;
+    if (!struct_check(t, cur + 1, cond_b, cond_b, inner, 0, &dummy)) return 0;
+    *out_cond_b = cond_b;
+    *out_lexit = lexit;
+    if (has_loops) *has_loops = 1;
+    return 1;
+}
+
+#define MAX_OR_CHAIN 32
+
+static int classify_cbranch(const T* t, int cur, int hi, int exit_blk, LoopCtx loop,
+                            CBranchPlan* plan, int* has_loops) {
+    memset(plan, 0, sizeof *plan);
+    int tb = t->blk[cur].succ[0];
+    if (tb <= cur || tb >= hi) return 0;
+    int lt_i = last_active_in(t, cur + 1, tb);
+
+    // 1. Standard if-else diamond (including nested merge == exit_blk when struct_ext=1)
+    if (lt_i >= 0 && t->blk[lt_i].term == TERM_JUMP && (t->struct_ext || lt_i == tb - 1)) {
+        int merge = t->blk[lt_i].succ[0];
+        if (merge > tb && (merge < hi || (merge == hi && hi == exit_blk) ||
+                           (t->struct_ext && merge == exit_blk))) {
+            int else_hi = (merge <= hi) ? merge : hi;
+            int d1 = 0, d2 = 0;
+            if (!only_entered_from(t, cur + 1, tb, cur) &&
+                !only_entered_from(t, tb, else_hi, cur) &&
+                struct_check(t, cur + 1, tb, merge, loop, 0, &d1) &&
+                struct_check(t, tb, else_hi, merge, loop, 0, &d2)) {
+                plan->kind = CB_DIAMOND;
+                plan->merge = merge;
+                plan->else_hi = else_hi;
+                plan->lt_i = lt_i;
+                if (has_loops && (d1 || d2)) *has_loops = 1;
+                return 1;
+            }
+        }
+    }
+
+    // 2. Chained short-circuit || (a || b || c ... -> [tb, else_hi))
+    if (t->struct_ext && tb - cur >= 3 && tb - cur <= MAX_OR_CHAIN) {
+        int chain_ok = 1;
+        for (int j = cur; j < tb - 1; j++) {
+            if (!is_active_blk(t, j) || t->blk[j].term != TERM_CBRANCH ||
+                t->blk[j].succ[0] != tb || t->blk[j].succ[1] != j + 1) {
+                chain_ok = 0;
+                break;
+            }
+        }
+        const Block* ltb = &t->blk[tb - 1];
+        if (chain_ok && is_active_blk(t, tb - 1) && ltb->term == TERM_CBRANCH && ltb->succ[1] == tb) {
+            int merge = ltb->succ[0];
+            if (merge > tb && (merge < hi || (merge == hi && hi == exit_blk) || merge == exit_blk)) {
+                int else_hi = (merge <= hi) ? merge : hi;
+                // Ensure each intermediate test block cur+1..tb-1 is only entered from its predecessor
+                int entry_ok = 1;
+                for (int j = cur + 1; j < tb && entry_ok; j++)
+                    if (only_entered_from(t, j, j + 1, j - 1)) entry_ok = 0;
+                int d1 = 0;
+                if (entry_ok &&
+                    !only_entered_at_head_from_range(t, tb, else_hi, cur, tb) &&
+                    struct_check(t, tb, else_hi, merge, loop, 0, &d1)) {
+                    plan->kind = CB_OR_CHAIN;
+                    plan->merge = merge;
+                    plan->else_hi = else_hi;
+                    plan->lt_i = tb - 1;
+                    if (has_loops && d1) *has_loops = 1;
+                    return 1;
+                }
+            }
+        }
+    }
+
+    // 3. GCN EXEC-flip if-else / 2-clause short-circuit ||:
+    //    cur -> (tb, cur+1); [cur+1, lt_i) -> lt_i; lt_i -> (merge, tb); [tb, else_hi) -> merge
+    if (t->struct_ext && lt_i >= 0 && t->blk[lt_i].term == TERM_CBRANCH &&
+        (t->blk[lt_i].succ[1] == tb ||
+         (t->blk[lt_i].succ[1] > lt_i && t->blk[lt_i].succ[1] < tb && !any_active(t, lt_i + 1, tb)))) {
+        int merge = t->blk[lt_i].succ[0];
+        if (merge > tb && (merge < hi || (merge == hi && hi == exit_blk) || merge == exit_blk)) {
+            int else_hi = (merge <= hi) ? merge : hi;
+            int d1 = 0, d2 = 0;
+            if (!only_entered_from(t, cur + 1, tb, cur) &&
+                !only_entered_at_head_from_range(t, tb, else_hi, cur, tb) &&
+                (lt_i == cur + 1 || struct_check(t, cur + 1, lt_i, lt_i, loop, 0, &d1)) &&
+                struct_check(t, tb, else_hi, merge, loop, 0, &d2)) {
+                plan->kind = CB_EXEC_IFELSE;
+                plan->merge = merge;
+                plan->else_hi = else_hi;
+                plan->lt_i = lt_i;
+                if (has_loops && (d1 || d2)) *has_loops = 1;
+                return 1;
+            }
+        }
+    }
+
+    // 4. Simple if: then=[cur+1, tb), merge=tb
+    int d1 = 0;
+    if (!only_entered_from(t, cur + 1, tb, cur) &&
+        struct_check(t, cur + 1, tb, tb, loop, 0, &d1)) {
+        plan->kind = CB_SIMPLE_IF;
+        plan->merge = tb;
+        plan->else_hi = tb;
+        if (has_loops && d1) *has_loops = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int struct_check(const T* t, int lo, int hi, int exit_blk, LoopCtx loop,
                         int in_loop_body, int* has_loops) {
     int cur = lo;
     while (cur < hi) {
+        if (t->struct_ext && !t->blk[cur].reach) { cur++; continue; }
+        if (is_inline_end(t, cur)) return !any_active(t, cur + 1, hi);
         if (!(cur == lo && in_loop_body)) {
-            int ml = max_latch_of(t, cur);
-            if (ml >= cur) {
-                if (ml >= hi || has_external_entry(t, cur, ml + 1)) return 0;
-                int lexit = (ml + 1 < hi) ? (ml + 1) : exit_blk;
-                if (!struct_check(t, cur, ml + 1, lexit, cur, lexit, 1, has_loops)) return 0;
-                *has_loops = 1;
-                cur = ml + 1;
+            LoopPlan lp;
+            if (classify_loop(t, cur, hi, exit_blk, loop, &lp, has_loops)) {
+                cur = lp.next_cur;
                 continue;
             }
         }
         const Block* bk = &t->blk[cur];
         switch (bk->term) {
         case TERM_END:
-            return !any_reachable(t, cur + 1, hi);
+            return !any_active(t, cur + 1, hi);
         case TERM_FALL:
             if (cur + 1 == hi) return hi == exit_blk;
             cur++;
             break;
         case TERM_JUMP: {
             int tb = bk->succ[0];
-            if (tb == exit_blk || (loop_hdr >= 0 && (tb == loop_hdr || tb == loop_exit)))
-                return !any_reachable(t, cur + 1, hi);
-            if (tb == cur + 1 && tb < hi) { cur = tb; break; }
+            if (is_inline_end(t, tb)) return !any_active(t, cur + 1, hi);
+            int cond_b, lexit;
+            if (classify_unrotated_loop(t, cur, hi, exit_blk, &cond_b, &lexit, has_loops)) {
+                cur = cond_b + 1;
+                break;
+            }
+            if (tb == exit_blk || is_loop_target(&loop, tb))
+                return !any_active(t, cur + 1, hi);
+            if (tb > cur && tb < hi && (tb == cur + 1 || (t->struct_ext && !any_active(t, cur + 1, tb)))) {
+                cur = tb;
+                break;
+            }
             return 0;
         }
         case TERM_CBRANCH: {
             int tb = bk->succ[0], fb = bk->succ[1];
-            if (tb == exit_blk || (loop_hdr >= 0 && (tb == loop_hdr || tb == loop_exit))) {
+            if (is_inline_end(t, tb) || is_loop_target(&loop, tb) || tb == exit_blk) {
                 if (fb == hi) return hi == exit_blk;
                 cur = fb;
                 break;
             }
-            if (tb > cur && tb < hi) {
-                // Check for if-else diamond: then=[cur+1, tb), else=[tb, merge)
-                const Block* lt = &t->blk[tb - 1];
-                if (lt->term == TERM_JUMP) {
-                    int merge = lt->succ[0];
-                    if (merge > tb && (merge < hi || (merge == hi && hi == exit_blk))) {
-                        if (!only_entered_from(t, cur + 1, tb, cur) &&
-                            !only_entered_from(t, tb, merge, cur) &&
-                            struct_check(t, cur + 1, tb, merge, loop_hdr, loop_exit, 0, has_loops) &&
-                            struct_check(t, tb, merge, merge, loop_hdr, loop_exit, 0, has_loops)) {
-                            cur = merge;
-                            break;
-                        }
-                    }
-                }
-                // Simple if: then=[cur+1, tb), merge=tb
-                if (!only_entered_from(t, cur + 1, tb, cur) &&
-                    struct_check(t, cur + 1, tb, tb, loop_hdr, loop_exit, 0, has_loops)) {
-                    cur = tb;
-                    break;
-                }
+            CBranchPlan cb;
+            if (classify_cbranch(t, cur, hi, exit_blk, loop, &cb, has_loops)) {
+                cur = cb.else_hi;
+                break;
             }
             return 0;
         }
@@ -3182,10 +3953,16 @@ static void emit_shader_return(T* t) {
 static SpvId emit_branch_cond(T* t, const GcnInst* g) {
     // scc / vcc / exec: GCN branches once for the whole wave. Each lane here holds its own bit,
     // so a pixel shader would split its 2x2 quads (some pixels killed, others not) and break
-    // texture derivatives and quad reads. Take the quad's OR, the same answer the wave would
-    // give for the pixels that matter together.
+    // texture derivatives and quad reads. Take the quad's OR, unless CFG-wide uniformity analysis
+    // proves the tested scalar flag is already identical across all 4 pixels of every 2x2 quad.
     SpvId pos = bit0(t, g->op <= 5 ? scc_get(t) : sget(t, g->op <= 7 ? 106 : 126));
-    if (t->ps) pos = quad_any(t, pos);
+    int is_unif = 0;
+    if (t->spv_opt) {
+        if (g->op <= 5) is_unif = t->cur_unif.scc;
+        else if (g->op <= 7) is_unif = unif_get(&t->cur_unif, 106);
+        else is_unif = unif_get(&t->cur_unif, 126);
+    }
+    if (t->ps && !is_unif) pos = quad_any(t, pos);
     return (g->op & 1) ? pos : emit(t, SpvOpLogicalNot, t->t_bool, 1, pos);
 }
 
@@ -3228,6 +4005,7 @@ static void translate_inst(T* t, const Inst* x) {
     if (t->spv_opt) {
         exec_state_step(&t->cur_exec, g);
         t->cur_exec_dyn = !t->cur_exec.exec_wqm_ones;
+        unif_state_step(&t->cur_unif, g);
     } else {
         int eff = inst_exec_effect(g);
         if (eff == 2) t->cur_exec_dyn = 1;
@@ -3240,14 +4018,14 @@ static void emit_block_body(T* t, int b) {
     if (t->spv_opt) {
         t->cur_exec = bk->exec_state_in;
         t->cur_exec_dyn = !t->cur_exec.exec_wqm_ones;
+        t->cur_fclass = bk->fclass_in;
+        t->cur_unif = bk->unif_in;
     } else {
         t->cur_exec_dyn = bk->exec_in;
+        memset(&t->cur_fclass, 0, sizeof t->cur_fclass);
+        memset(&t->cur_unif, 0, sizeof t->cur_unif);
     }
     t->cur_user_live = bk->user_live_in;
-    memset(t->fin_v, 0, sizeof t->fin_v);
-    memset(t->small_v, 0, sizeof t->small_v);
-    memset(t->med_v, 0, sizeof t->med_v);
-    memset(t->unit_v, 0, sizeof t->unit_v);
     for (int i = bk->start; i < bk->end; i++) {
         if (i == bk->term_i) break;
         t->cur_i = i;
@@ -3264,26 +4042,54 @@ static void emit_exit(T* t, SpvId exit_lbl, int* exit_reached) {
     }
 }
 
+static void emit_loop_target(T* t, const LoopCtx* lp, int tb) {
+    if (tb == lp->hdr) {
+        emitv(t, SpvOpBranch, 1, lp->cont_lbl);
+        if (lp->cont_reached) *lp->cont_reached = 1;
+    } else if (lp->exit1 >= 0 && tb == lp->exit1) {
+        st(t, lp->exit1_var, t->c1);
+        emitv(t, SpvOpBranch, 1, lp->merge_lbl);
+        if (lp->merge_reached) *lp->merge_reached = 1;
+    } else {
+        emitv(t, SpvOpBranch, 1, lp->merge_lbl);
+        if (lp->merge_reached) *lp->merge_reached = 1;
+    }
+}
+
 static void struct_emit(T* t, int lo, int hi, int exit_blk, SpvId exit_lbl, int* exit_reached,
-                        int loop_hdr, SpvId loop_cont_lbl, int* loop_cont_reached,
-                        int loop_exit, SpvId loop_merge_lbl, int* loop_merge_reached,
-                        int in_loop_body) {
+                        LoopCtx loop, int in_loop_body) {
     Spv* m = &t->m;
     int cur = lo;
     while (cur < hi) {
+        if (t->struct_ext && !t->blk[cur].reach) { cur++; continue; }
+        if (is_inline_end(t, cur)) {
+            emit_block_body(t, cur);
+            emit_shader_return(t);
+            return;
+        }
         if (!(cur == lo && in_loop_body)) {
-            int ml = max_latch_of(t, cur);
-            if (ml >= cur) {
+            LoopPlan lp;
+            if (classify_loop(t, cur, hi, exit_blk, loop, &lp, NULL)) {
+                SpvId exit1_var = 0;
+                if (lp.exit1 >= 0) {
+                    exit1_var = spv_id(m);
+                    SPV_OP(&t->vars, SpvOpVariable, t->t_pc_u32, exit1_var, SpvStorageFunction, t->c0);
+                    st(t, exit1_var, t->c0);
+                }
                 SpvId l_hdr = spv_id(m), l_body = spv_id(m), l_cont = spv_id(m), l_lmerge = spv_id(m);
                 emitv(t, SpvOpBranch, 1, l_hdr);
                 emitv(t, SpvOpLabel, 1, l_hdr);
                 emitv(t, SpvOpLoopMerge, 3, l_lmerge, l_cont, 0);
                 emitv(t, SpvOpBranch, 1, l_body);
                 emitv(t, SpvOpLabel, 1, l_body);
-                int lexit = (ml + 1 < hi) ? (ml + 1) : exit_blk;
                 int lcont_r = 0, lmerge_r = 0;
-                struct_emit(t, cur, ml + 1, lexit, l_lmerge, &lmerge_r,
-                            cur, l_cont, &lcont_r, lexit, l_lmerge, &lmerge_r, 1);
+                LoopCtx inner = {
+                    .hdr = cur, .exit0 = lp.exit0, .exit1 = lp.exit1,
+                    .cont_lbl = l_cont, .cont_reached = &lcont_r,
+                    .merge_lbl = l_lmerge, .merge_reached = &lmerge_r,
+                    .exit1_var = exit1_var,
+                };
+                struct_emit(t, cur, lp.ml + 1, lp.exit0, l_lmerge, &lmerge_r, inner, 1);
                 emitv(t, SpvOpLabel, 1, l_cont);
                 if (!lcont_r) {
                     emitv(t, SpvOpUnreachable, 0);
@@ -3296,7 +4102,29 @@ static void struct_emit(T* t, int lo, int hi, int exit_blk, SpvId exit_lbl, int*
                 }
                 emitv(t, SpvOpLabel, 1, l_lmerge);
                 if (!lmerge_r) { emitv(t, SpvOpUnreachable, 0); return; }
-                cur = ml + 1;
+                if (lp.kind == LOOP_EXIT_OUTER) {
+                    emit_loop_target(t, &loop, lp.exit0);
+                    return;
+                }
+                if (lp.kind == LOOP_DUAL_OUTER) {
+                    SpvId took = emit(t, SpvOpINotEqual, t->t_bool, 2, ld(t, exit1_var), t->c0);
+                    SpvId l_outer = spv_id(m), l_next = spv_id(m);
+                    emitv(t, SpvOpSelectionMerge, 2, l_next, 0);
+                    emitv(t, SpvOpBranchConditional, 3, took, l_outer, l_next);
+                    emitv(t, SpvOpLabel, 1, l_outer);
+                    emit_loop_target(t, &loop, lp.exit1);
+                    emitv(t, SpvOpLabel, 1, l_next);
+                } else if (lp.kind == LOOP_DUAL_EPI) {
+                    SpvId took = emit(t, SpvOpINotEqual, t->t_bool, 2, ld(t, exit1_var), t->c0);
+                    SpvId l_epi = spv_id(m), l_post = spv_id(m);
+                    emitv(t, SpvOpSelectionMerge, 2, l_post, 0);
+                    emitv(t, SpvOpBranchConditional, 3, took, l_post, l_epi);
+                    emitv(t, SpvOpLabel, 1, l_epi);
+                    int post_r = 1;
+                    struct_emit(t, lp.ml + 1, lp.epi_hi, lp.exit1, l_post, &post_r, loop, 0);
+                    emitv(t, SpvOpLabel, 1, l_post);
+                }
+                cur = lp.next_cur;
                 if (cur == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
                 continue;
             }
@@ -3313,16 +4141,49 @@ static void struct_emit(T* t, int lo, int hi, int exit_blk, SpvId exit_lbl, int*
             break;
         case TERM_JUMP: {
             int tb = bk->succ[0];
-            if (tb == loop_hdr && loop_hdr >= 0) {
-                emitv(t, SpvOpBranch, 1, loop_cont_lbl);
-                if (loop_cont_reached) *loop_cont_reached = 1;
+            if (is_inline_end(t, tb)) {
+                emit_block_body(t, tb);
+                emit_shader_return(t);
                 return;
             }
-            if (tb == loop_exit && loop_hdr >= 0) {
-                emitv(t, SpvOpBranch, 1, loop_merge_lbl);
-                if (loop_merge_reached) *loop_merge_reached = 1;
-                return;
+            int cond_b, lexit;
+            if (classify_unrotated_loop(t, cur, hi, exit_blk, &cond_b, &lexit, NULL)) {
+                SpvId l_hdr = spv_id(m), l_cond = spv_id(m), l_brk = spv_id(m);
+                SpvId l_body = spv_id(m), l_cont = spv_id(m), l_lmerge = spv_id(m);
+                emitv(t, SpvOpBranch, 1, l_hdr);
+                emitv(t, SpvOpLabel, 1, l_hdr);
+                emitv(t, SpvOpLoopMerge, 3, l_lmerge, l_cont, 0);
+                emitv(t, SpvOpBranch, 1, l_cond);
+                emitv(t, SpvOpLabel, 1, l_cond);
+                emit_block_body(t, cond_b);
+                SpvId cond = emit_branch_cond(t, &t->insts[t->blk[cond_b].term_i].in);
+                emitv(t, SpvOpSelectionMerge, 2, l_body, 0);
+                emitv(t, SpvOpBranchConditional, 3, cond, l_body, l_brk);
+                emitv(t, SpvOpLabel, 1, l_brk);
+                emitv(t, SpvOpBranch, 1, l_lmerge);
+                emitv(t, SpvOpLabel, 1, l_body);
+                int lcont_r = 0, lmerge_r = 1;
+                LoopCtx inner = {
+                    .hdr = cond_b, .exit0 = lexit, .exit1 = -1,
+                    .cont_lbl = l_cont, .cont_reached = &lcont_r,
+                    .merge_lbl = l_lmerge, .merge_reached = &lmerge_r,
+                };
+                struct_emit(t, cur + 1, cond_b, cond_b, l_cont, &lcont_r, inner, 0);
+                emitv(t, SpvOpLabel, 1, l_cont);
+                if (!lcont_r) {
+                    emitv(t, SpvOpUnreachable, 0);
+                } else {
+                    SpvId it = emit(t, SpvOpIAdd, t->t_u32, 2, ld(t, t->itervar), ku(t, 1));
+                    st(t, t->itervar, it);
+                    SpvId cap = emit(t, SpvOpUGreaterThanEqual, t->t_bool, 2, it, ku(t, 1u << 16));
+                    emitv(t, SpvOpBranchConditional, 3, cap, l_lmerge, l_hdr);
+                }
+                emitv(t, SpvOpLabel, 1, l_lmerge);
+                cur = cond_b + 1;
+                if (cur == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
+                break;
             }
+            if (is_loop_target(&loop, tb)) { emit_loop_target(t, &loop, tb); return; }
             if (tb == exit_blk) { emit_exit(t, exit_lbl, exit_reached); return; }
             cur = tb;
             break;
@@ -3330,56 +4191,139 @@ static void struct_emit(T* t, int lo, int hi, int exit_blk, SpvId exit_lbl, int*
         case TERM_CBRANCH: {
             int tb = bk->succ[0], fb = bk->succ[1];
             SpvId cond = emit_branch_cond(t, &t->insts[bk->term_i].in);
-            if (tb == exit_blk || (loop_hdr >= 0 && (tb == loop_hdr || tb == loop_exit))) {
-                SpvId l_taken = spv_id(m), l_after = spv_id(m);
+            if (is_inline_end(t, tb)) {
+                SpvId l_ret = spv_id(m), l_after = spv_id(m);
                 emitv(t, SpvOpSelectionMerge, 2, l_after, 0);
-                emitv(t, SpvOpBranchConditional, 3, cond, l_taken, l_after);
-                emitv(t, SpvOpLabel, 1, l_taken);
-                if (tb == loop_hdr && loop_hdr >= 0) {
-                    emitv(t, SpvOpBranch, 1, loop_cont_lbl);
-                    if (loop_cont_reached) *loop_cont_reached = 1;
-                } else if (tb == loop_exit && loop_hdr >= 0) {
-                    emitv(t, SpvOpBranch, 1, loop_merge_lbl);
-                    if (loop_merge_reached) *loop_merge_reached = 1;
-                } else {
-                    emit_exit(t, exit_lbl, exit_reached);
-                }
+                emitv(t, SpvOpBranchConditional, 3, cond, l_ret, l_after);
+                emitv(t, SpvOpLabel, 1, l_ret);
+                emit_block_body(t, tb);
+                emit_shader_return(t);
                 emitv(t, SpvOpLabel, 1, l_after);
                 if (fb == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
                 cur = fb;
                 break;
             }
-            // Check if-else diamond vs simple if (must mirror struct_check decision)
-            int is_diamond = 0, merge = tb;
-            const Block* lt = &t->blk[tb - 1];
-            if (lt->term == TERM_JUMP) {
-                int m_ = lt->succ[0];
-                int dummy = 0;
-                if (m_ > tb && (m_ < hi || (m_ == hi && hi == exit_blk)) &&
-                    !only_entered_from(t, cur + 1, tb, cur) &&
-                    !only_entered_from(t, tb, m_, cur) &&
-                    struct_check(t, cur + 1, tb, m_, loop_hdr, loop_exit, 0, &dummy) &&
-                    struct_check(t, tb, m_, m_, loop_hdr, loop_exit, 0, &dummy)) {
-                    is_diamond = 1;
-                    merge = m_;
-                }
+            if (is_loop_target(&loop, tb)) {
+                SpvId l_taken = spv_id(m), l_after = spv_id(m);
+                emitv(t, SpvOpSelectionMerge, 2, l_after, 0);
+                emitv(t, SpvOpBranchConditional, 3, cond, l_taken, l_after);
+                emitv(t, SpvOpLabel, 1, l_taken);
+                emit_loop_target(t, &loop, tb);
+                emitv(t, SpvOpLabel, 1, l_after);
+                if (fb == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
+                cur = fb;
+                break;
             }
-            if (is_diamond) {
+            if (tb == exit_blk) {
+                if (fb == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
+                if (!exit_lbl) {
+                    SpvId l_taken = spv_id(m), l_after = spv_id(m);
+                    emitv(t, SpvOpSelectionMerge, 2, l_after, 0);
+                    emitv(t, SpvOpBranchConditional, 3, cond, l_taken, l_after);
+                    emitv(t, SpvOpLabel, 1, l_taken);
+                    emit_shader_return(t);
+                    emitv(t, SpvOpLabel, 1, l_after);
+                    cur = fb;
+                    break;
+                }
+                // Valid SPIR-V structured exit from inside an enclosing selection:
+                // nest the remaining [fb, hi) inside the not-taken branch and branch to exit_lbl
+                // from the selection's merge block l_after.
+                SpvId l_fall = spv_id(m), l_after = spv_id(m);
+                emitv(t, SpvOpSelectionMerge, 2, l_after, 0);
+                emitv(t, SpvOpBranchConditional, 3, cond, l_after, l_fall);
+                emitv(t, SpvOpLabel, 1, l_fall);
+                int after_r = 1;
+                struct_emit(t, fb, hi, exit_blk, l_after, &after_r, loop, 0);
+                emitv(t, SpvOpLabel, 1, l_after);
+                emit_exit(t, exit_lbl, exit_reached);
+                return;
+            }
+            CBranchPlan cb;
+            classify_cbranch(t, cur, hi, exit_blk, loop, &cb, NULL);
+            if (cb.kind == CB_DIAMOND) {
                 SpvId l_then = spv_id(m), l_else = spv_id(m), l_merge = spv_id(m);
                 emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
                 emitv(t, SpvOpBranchConditional, 3, cond, l_else, l_then);
                 int m_reached = 0;
                 emitv(t, SpvOpLabel, 1, l_then);
-                struct_emit(t, cur + 1, tb, merge, l_merge, &m_reached,
-                            loop_hdr, loop_cont_lbl, loop_cont_reached,
-                            loop_exit, loop_merge_lbl, loop_merge_reached, 0);
+                struct_emit(t, cur + 1, tb, cb.merge, l_merge, &m_reached, loop, 0);
                 emitv(t, SpvOpLabel, 1, l_else);
-                struct_emit(t, tb, merge, merge, l_merge, &m_reached,
-                            loop_hdr, loop_cont_lbl, loop_cont_reached,
-                            loop_exit, loop_merge_lbl, loop_merge_reached, 0);
+                struct_emit(t, tb, cb.else_hi, cb.merge, l_merge, &m_reached, loop, 0);
                 emitv(t, SpvOpLabel, 1, l_merge);
                 if (!m_reached) { emitv(t, SpvOpUnreachable, 0); return; }
-                cur = merge;
+                cur = cb.else_hi;
+                if (cur == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
+            } else if (cb.kind == CB_OR_CHAIN) {
+                int n = tb - cur - 1;
+                SpvId g_lbl[MAX_OR_CHAIN], from_blk[MAX_OR_CHAIN];
+                for (int k = 0; k < n; k++) {
+                    SpvId ck = (k == 0) ? cond : emit_branch_cond(t, &t->insts[t->blk[cur + k].term_i].in);
+                    from_blk[k] = t->cur_blk;
+                    g_lbl[k] = spv_id(m);
+                    SpvId l_next = spv_id(m);
+                    emitv(t, SpvOpSelectionMerge, 2, g_lbl[k], 0);
+                    emitv(t, SpvOpBranchConditional, 3, ck, g_lbl[k], l_next);
+                    emitv(t, SpvOpLabel, 1, l_next);
+                    if (k + 1 < n) emit_block_body(t, cur + k + 1);
+                }
+                emit_block_body(t, tb - 1);
+                SpvId clt = emit_branch_cond(t, &t->insts[t->blk[tb - 1].term_i].in);
+                SpvId cur_val = emit(t, SpvOpLogicalNot, t->t_bool, 1, clt);
+                SpvId cur_from = t->cur_blk;
+                emitv(t, SpvOpBranch, 1, g_lbl[n - 1]);
+                for (int k = n - 1; k >= 0; k--) {
+                    emitv(t, SpvOpLabel, 1, g_lbl[k]);
+                    cur_val = emit(t, SpvOpPhi, t->t_bool, 4,
+                                   spv_const_bool(m, 1), from_blk[k], cur_val, cur_from);
+                    cur_from = g_lbl[k];
+                    if (k > 0) emitv(t, SpvOpBranch, 1, g_lbl[k - 1]);
+                }
+                SpvId l_else = spv_id(m), l_merge = spv_id(m);
+                emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
+                emitv(t, SpvOpBranchConditional, 3, cur_val, l_else, l_merge);
+                int m_reached = 1;
+                emitv(t, SpvOpLabel, 1, l_else);
+                struct_emit(t, tb, cb.else_hi, cb.merge, l_merge, &m_reached, loop, 0);
+                emitv(t, SpvOpLabel, 1, l_merge);
+                cur = cb.else_hi;
+                if (cur == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
+            } else if (cb.kind == CB_EXEC_IFELSE) {
+                SpvId from_cur = t->cur_blk;
+                SpvId l_then = spv_id(m), l_gate = spv_id(m);
+                emitv(t, SpvOpSelectionMerge, 2, l_gate, 0);
+                emitv(t, SpvOpBranchConditional, 3, cond, l_gate, l_then);
+                emitv(t, SpvOpLabel, 1, l_then);
+                int lt_reached = 1;
+                if (cb.lt_i > cur + 1) {
+                    SpvId l_lt = spv_id(m);
+                    lt_reached = 0;
+                    struct_emit(t, cur + 1, cb.lt_i, cb.lt_i, l_lt, &lt_reached, loop, 0);
+                    emitv(t, SpvOpLabel, 1, l_lt);
+                }
+                SpvId run_from_lt = 0, from_lt = 0;
+                if (!lt_reached) {
+                    emitv(t, SpvOpUnreachable, 0);
+                } else {
+                    emit_block_body(t, cb.lt_i);
+                    SpvId clt = emit_branch_cond(t, &t->insts[t->blk[cb.lt_i].term_i].in);
+                    run_from_lt = emit(t, SpvOpLogicalNot, t->t_bool, 1, clt);
+                    from_lt = t->cur_blk;
+                    emitv(t, SpvOpBranch, 1, l_gate);
+                }
+                emitv(t, SpvOpLabel, 1, l_gate);
+                SpvId run_tb = lt_reached
+                                   ? emit(t, SpvOpPhi, t->t_bool, 4,
+                                          spv_const_bool(m, 1), from_cur, run_from_lt, from_lt)
+                                   : spv_const_bool(m, 1);
+                SpvId l_else = spv_id(m), l_merge = spv_id(m);
+                emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
+                emitv(t, SpvOpBranchConditional, 3, run_tb, l_else, l_merge);
+                int m_reached = 1;
+                emitv(t, SpvOpLabel, 1, l_else);
+                struct_emit(t, tb, cb.else_hi, cb.merge, l_merge, &m_reached, loop, 0);
+                emitv(t, SpvOpLabel, 1, l_merge);
+                cur = cb.else_hi;
                 if (cur == hi) { emit_exit(t, exit_lbl, exit_reached); return; }
             } else {
                 SpvId l_then = spv_id(m), l_merge = spv_id(m);
@@ -3387,9 +4331,7 @@ static void struct_emit(T* t, int lo, int hi, int exit_blk, SpvId exit_lbl, int*
                 emitv(t, SpvOpBranchConditional, 3, cond, l_merge, l_then);
                 int m_reached = 1;
                 emitv(t, SpvOpLabel, 1, l_then);
-                struct_emit(t, cur + 1, tb, tb, l_merge, &m_reached,
-                            loop_hdr, loop_cont_lbl, loop_cont_reached,
-                            loop_exit, loop_merge_lbl, loop_merge_reached, 0);
+                struct_emit(t, cur + 1, tb, tb, l_merge, &m_reached, loop, 0);
                 emitv(t, SpvOpLabel, 1, l_merge);
                 cur = tb;
             }
@@ -3441,10 +4383,12 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     t->out_sec = &t->body;
     t->spv_opt = getenv("D1_NO_SPV_OPT") == NULL;
     t->earlyz_opt = t->spv_opt && getenv("D1_NO_EARLYZ_OPT") == NULL;
+    t->struct_ext = t->spv_opt && getenv("D1_NO_STRUCT_EXT") == NULL;
     struct Flow* flow = NULL;
     int rc = -1;
     if (!t->insts || collect(t)) goto done;
     out->emits_kill = (uint8_t)(t->ps && t->emit_kill);
+    out->nblocks = (uint16_t)t->nblocks;
 
     // Lightweight decode-only prescan for flattening stability when the shader has branches.
     if (in->flatten && t->dispatch) {
@@ -3455,11 +4399,14 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     }
     if (t->dispatch && !getenv("D1_NO_STRUCTURED_CFG")) {
         int has_loops = 0;
-        if (struct_check(t, 0, t->nblocks, t->nblocks, -1, -1, 0, &has_loops)) {
+        LoopCtx root_loop = {.hdr = -1, .exit0 = -1, .exit1 = -1};
+        if (struct_check(t, 0, t->nblocks, t->nblocks, root_loop, 0, &has_loops)) {
             t->structured = 1;
             t->has_loops = has_loops;
         }
     }
+    out->is_structured = (uint8_t)(!t->dispatch || t->structured);
+    out->has_loops = (uint8_t)(t->cfg_has_loops || t->has_loops);
 
     Spv* m = &t->m;
     spv_init(m);
@@ -3574,7 +4521,8 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     }
 
     if (t->structured) {
-        struct_emit(t, 0, t->nblocks, t->nblocks, 0, NULL, -1, 0, NULL, -1, 0, NULL, 0);
+        LoopCtx root_loop = {.hdr = -1, .exit0 = -1, .exit1 = -1};
+        struct_emit(t, 0, t->nblocks, t->nblocks, 0, NULL, root_loop, 0);
     } else {
         SpvId header = 0, body = 0, cont = 0, done_label = 0, sw_merge = 0;
         if (t->dispatch) {
