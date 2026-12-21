@@ -193,6 +193,83 @@ typedef struct {
 } PipeKey;
 _Static_assert(sizeof(PipeKey) % 8 == 0, "PipeKey is hashed as 64-bit words");
 
+#define PIPE_MRU_N 4
+#define SMP_MRU_N 4
+#define TEX_MEMO_SIZE 512
+#define DRAW_DS_MAX_RES 32
+
+typedef struct {
+    VkImageView view;
+    VkImage img;
+    ImgState* state;
+    VkImageAspectFlags aspect;
+    Target* tg;         // non-NULL when binding tg->img directly (color, depth, or native sview)
+    u8 is_depth;
+    u8 is_stencil;
+} TexBind;
+
+struct Tex;
+
+typedef struct {
+    u64 tg_gen;
+    u32 cc_mode, tmask, scr_w, scr_h;
+    u32 zinfo, zbase, sbase, dsz;
+    u32 cb[8][5];
+    Target* col[8];
+    u32 slice[8];
+    VkFormat cfmt[8];
+    Target* dep;
+    int any_color;
+    int valid;
+} LastTargets;
+
+typedef struct {
+    PipeKey key;
+    VkPipeline pipe;
+} PipeMruEnt;
+
+typedef struct {
+    u32 raw[4];
+    int is_cmp;
+    VkSampler s;
+} SmpMruEnt;
+
+typedef struct {
+    u32 t[8];
+    u32 type;
+    u8 is_int;
+    u64 batch;
+    u64 tex_gen;
+    u64 tg_gen;
+    struct Tex* tx;
+} TexViewMemoEnt;
+
+typedef struct {
+    int valid;
+    u64 batch;
+    ShaderEnt *vs, *ps;
+    u64 tg_gen, tex_gen;
+    int depth_written, stencil_written;
+    Target* col[8];
+    Target* dep;
+    VkDescriptorSet set;
+    int ntb, nsmp;
+    TexBind tb[DRAW_DS_MAX_RES];
+    u32 raw_t[DRAW_DS_MAX_RES][8];
+    u32 raw_s[DRAW_DS_MAX_RES][4];
+    Target* src_tg[DRAW_DS_MAX_RES];
+    u64 src_wstamp[DRAW_DS_MAX_RES];
+    u64 src_gen[DRAW_DS_MAX_RES];
+    struct Tex* src_tx[DRAW_DS_MAX_RES];
+    int col_sampled[8];
+    int dep_sampled_d, dep_sampled_s;
+    VkImageLayout dep_layout;
+    u32 crop_mask;
+    float crop_params[32][8];
+    int has_wb_watch;
+    int nwb_watch;
+} LastDrawDs;
+
 typedef struct { VkImage img; ImgMem mem; VkImageView view; } Garbage;
 typedef struct {
     VkCommandPool pool;
@@ -378,7 +455,33 @@ static struct {
     u64 vram_vb_hits, vram_vb_misses, vram_ib_hits, vram_ib_misses;
     u64 vram_promotions, vram_evictions, vram_invalidations;
     _Atomic int vram_rechecks;
+    // per-draw CPU fast caches (toggleable via D1_NO_DRAW_CACHE=1)
+    u64 tg_gen, tex_gen;
+    LastTargets last_tg;
+    PipeMruEnt pipe_mru[PIPE_MRU_N];
+    SmpMruEnt smp_mru[SMP_MRU_N];
+    TexViewMemoEnt tex_memo[TEX_MEMO_SIZE];
+    LastDrawDs last_ds;
+    u64 tg_cache_hits, tg_cache_misses;
+    u64 pipe_mru_hits, smp_mru_hits, tex_memo_hits, ds_fast_hits;
 } D = {.m = PTHREAD_MUTEX_INITIALIZER, .plab_lo = ~0ull, .prof_idx = -1};
+
+static int draw_cache_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("D1_NO_DRAW_CACHE") == NULL;
+        if (!on) d1_log("[draw] D1_NO_DRAW_CACHE: per-draw target/pipeline/texture/descriptor caches disabled");
+    }
+    return on;
+}
+
+static void draw_caches_reset(void) {
+    D.last_tg.valid = 0;
+    D.last_ds.valid = 0;
+    memset(D.pipe_mru, 0, sizeof D.pipe_mru);
+    memset(D.smp_mru, 0, sizeof D.smp_mru);
+    memset(D.tex_memo, 0, sizeof D.tex_memo);
+}
 
 // ------------------------------------------------------------------------------------------
 // Host-cached memory selection & device-local optimal-image sub-allocator.
@@ -997,7 +1100,7 @@ static void slot_retire(Slot* sl) {
     }
     if (__builtin_expect(!r && sl->nprof > 0, 0)) gpu_prof_retire(sl);
     sl->nprof = 0;
-    if (r) { d1_log("[draw] the GPU did not finish a batch (%d); rendering stops", r); D.ok = 0; }
+    if (r) { d1_log("[draw] the GPU did not finish a batch (%d); rendering stops", r); D.ok = 0; draw_caches_reset(); }
     vkResetFences(D.dev, 1, &sl->fence);
     vkResetCommandPool(D.dev, sl->pool, 0);
     if (sl->ds_used > 0) {
@@ -1592,12 +1695,13 @@ static void flush_locked_mode_ex(int wait, int vk_locked) {
         if (!r && D.tl) D.tl_val = tv;
         sl->tl = tv;
         if (!vk_locked) pthread_mutex_unlock(d1vk_lock());
-        if (r) { d1_log("[draw] submit failed: %d (rendering stops)", r); D.ok = 0; }
+        if (r) { d1_log("[draw] submit failed: %d (rendering stops)", r); D.ok = 0; draw_caches_reset(); }
         else sl->pending = 1;
         __atomic_store_n(&D.recording, 0, __ATOMIC_RELEASE);
         D.flushes++;
         D.cur = (D.cur + 1) % NSLOT;
     }
+    D.tg_gen++;
     D.nwr = 0;
     D.deferring = 0;
     if (wait) wait_idle_locked();
@@ -3850,6 +3954,7 @@ static void tg_ht_unlink(int idx) {
             if (D.tg[cur].stamp > D.tg[best].stamp) best = cur;
         e->newest = best;
     }
+    D.tg_gen++;
 }
 
 static void depth_tg_add(int idx) {
@@ -3917,6 +4022,7 @@ static int make_image(Target* t) {
         }
     t->fresh = 1;
     t->state = (ImgState){0};
+    D.tg_gen++;
     return 0;
 fail:
     for (u32 l = 0; l < t->layers && l < 64; l++) { if (t->lview[l]) { vkDestroyImageView(D.dev, t->lview[l], NULL); t->lview[l] = VK_NULL_HANDLE; } }
@@ -4004,6 +4110,7 @@ static void carry_alias(Target* from, Target* to) {
     to->wstamp = from->wstamp;
     to->gen++;
     D.alias_copies++;
+    D.tg_gen++;
 }
 
 static void retire_swv(Target* t) {
@@ -4041,6 +4148,7 @@ static void promote_layers(Target* t, u32 need) {
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
     retire_swv(t);
     t->gen++;
+    D.tg_gen++;
 }
 
 // The image is sized to what the game draws (the screen scissor, e.g. 1920x1080) rather than
@@ -4073,6 +4181,7 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
     t->sub_gen = ~0ull;
     t->vol_gen = ~0ull;
     t->gen++;
+    D.tg_gen++;
 }
 
 static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 layers, u32 ew, u32 eh) {
@@ -4090,7 +4199,10 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
             if (ew > t->w || eh > t->h) grow_extent(t, ew, eh);
             if (newest && newest != t && newest->wstamp > t->wstamp) carry_alias(newest, t);
             t->stamp = ++D.stamp_ctr;
-            ent->newest = idx;
+            if (ent->newest != idx) {
+                ent->newest = idx;
+                D.tg_gen++;
+            }
             return t;
         }
     }
@@ -4144,6 +4256,7 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
     }
     if (depth) depth_tg_add(slot_idx);
     if (newest && newest->wstamp) carry_alias(newest, t);
+    D.tg_gen++;
     return t;
 }
 
@@ -4262,6 +4375,7 @@ int d1_draw_copy_rect(const u32 src[8], const u32 dst[8], u32 sx, u32 sy, u32 dx
             img_use(&bl, st->img, &st->state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_XFER_SRC);
             img_use(&bl, dt->img, &dt->state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_XFER_DST);
             bar_flush(&bl);
+            if (st->fresh || dt->fresh) D.tg_gen++;
             st->fresh = 0; dt->fresh = 0;
             st->rec_batch = D.flushes + 1; dt->rec_batch = D.flushes + 1;
             VkImageCopy rg = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {(int32_t)sx, (int32_t)sy, 0},
@@ -4612,12 +4726,30 @@ static int pipe_async(void) {
            d1vk_cache_control() ? "; cached ones at once" : " (this driver can't tell cached ones apart: all go to the workers)");
     return on;
 }
+static void pipe_mru_insert(const PipeKey* k, VkPipeline p) {
+    if (!p || !draw_cache_on()) return;
+    for (int i = PIPE_MRU_N - 1; i > 0; i--) D.pipe_mru[i] = D.pipe_mru[i - 1];
+    D.pipe_mru[0].key = *k;
+    D.pipe_mru[0].pipe = p;
+}
 static int g_pipe_pending;  // set by get_pipeline when the pipeline is still being built
 static VkPipeline get_pipeline(const PipeKey* k) {
-    static PipeKey last_k;
-    static VkPipeline last_p;
     g_pipe_pending = 0;
-    if (last_p && !memcmp(&last_k, k, sizeof *k)) return last_p;
+    if (draw_cache_on()) {
+        for (int i = 0; i < PIPE_MRU_N; i++) {
+            VkPipeline p = D.pipe_mru[i].pipe;
+            if (p && D.pipe_mru[i].key.ps == k->ps && D.pipe_mru[i].key.vs == k->vs &&
+                !memcmp(&D.pipe_mru[i].key, k, sizeof *k)) {
+                if (i > 0) {
+                    PipeMruEnt hit = D.pipe_mru[i];
+                    for (int j = i; j > 0; j--) D.pipe_mru[j] = D.pipe_mru[j - 1];
+                    D.pipe_mru[0] = hit;
+                }
+                D.pipe_mru_hits++;
+                return p;
+            }
+        }
+    }
     if ((u32)(D.npipes + 1) * 2 > D.pcap && !pipe_grow()) return VK_NULL_HANDLE;
     u32 h = key_hash(k);
     struct PipeEnt* slot = pipe_slot(k, h);
@@ -4628,7 +4760,7 @@ static VkPipeline get_pipeline(const PipeKey* k) {
             free(slot->job);
             slot->job = NULL;
         }
-        last_k = *k; last_p = slot->p;
+        pipe_mru_insert(k, slot->p);
         return slot->p;
     }
     slot->key = *k; slot->h = h; slot->used = 1; slot->p = VK_NULL_HANDLE; slot->job = NULL;
@@ -4636,6 +4768,7 @@ static VkPipeline get_pipeline(const PipeKey* k) {
     if (pipe_async()) {
         if (d1vk_cache_control() && create_pipeline(k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &slot->p) == VK_SUCCESS) {
             D.pipe_cached++;
+            pipe_mru_insert(k, slot->p);
             return slot->p;
         }
         struct PipeJob* j = calloc(1, sizeof *j);
@@ -4655,6 +4788,7 @@ static VkPipeline get_pipeline(const PipeKey* k) {
     }
     create_pipeline(k, 0, &slot->p);
     D.pipe_sync++;
+    pipe_mru_insert(k, slot->p);
     return slot->p;
 }
 
@@ -4670,7 +4804,32 @@ int d1_draw_promote_1d(void) {
 int d1_draw_crop_uv(void) { return D.crop_uv_on; }
 
 // samplers and textures
+static void smp_mru_insert(const u32 s[4], int cmp, VkSampler smp) {
+    if (!smp || !draw_cache_on()) return;
+    for (int i = SMP_MRU_N - 1; i > 0; i--) D.smp_mru[i] = D.smp_mru[i - 1];
+    memcpy(D.smp_mru[0].raw, s, 4 * sizeof(u32));
+    D.smp_mru[0].is_cmp = cmp;
+    D.smp_mru[0].s = smp;
+}
+
 static VkSampler get_sampler(const u32 s[4], int is_cmp) {
+    int cmp = is_cmp != 0;
+    if (draw_cache_on()) {
+        for (int i = 0; i < SMP_MRU_N; i++) {
+            VkSampler hit = D.smp_mru[i].s;
+            if (hit && D.smp_mru[i].is_cmp == cmp &&
+                D.smp_mru[i].raw[0] == s[0] && D.smp_mru[i].raw[1] == s[1] &&
+                D.smp_mru[i].raw[2] == s[2] && D.smp_mru[i].raw[3] == s[3]) {
+                if (i > 0) {
+                    SmpMruEnt e = D.smp_mru[i];
+                    for (int j = i; j > 0; j--) D.smp_mru[j] = D.smp_mru[j - 1];
+                    D.smp_mru[0] = e;
+                }
+                D.smp_mru_hits++;
+                return hit;
+            }
+        }
+    }
     static const VkSamplerAddressMode AM[8] = {VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
                                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
                                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -4678,10 +4837,13 @@ static VkSampler get_sampler(const u32 s[4], int is_cmp) {
     static const VkBorderColor BC[4] = {VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
                                         VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
     u32 cmp_op = (s[0] >> 12) & 7u;  // SQ_IMG_SAMP_WORD0::DEPTH_COMPARE_FUNC (exact VkCompareOp 0..7)
-    u32 key[4] = {(s[0] & 0xfffu) | (is_cmp ? (0x8000u | (cmp_op << 12)) : 0u),
+    u32 key[4] = {(s[0] & 0xfffu) | (cmp ? (0x8000u | (cmp_op << 12)) : 0u),
                   s[1] & 0xffffffu, s[2] & 0x0cf03fffu, s[3] & 0xc0000000u};
     for (int i = 0; i < D.nsmp; i++)
-        if (!memcmp(D.smp[i].key, key, sizeof key)) return D.smp[i].s;
+        if (!memcmp(D.smp[i].key, key, sizeof key)) {
+            smp_mru_insert(s, cmp, D.smp[i].s);
+            return D.smp[i].s;
+        }
     if (D.nsmp >= MAX_SAMPLERS) return D.smp[0].s;
     u32 mag = (s[2] >> 20) & 3, min = (s[2] >> 22) & 3, mip = (s[2] >> 26) & 3;
     u32 aniso_bits = (s[0] >> 9) & 7;
@@ -4713,7 +4875,7 @@ static VkSampler get_sampler(const u32 s[4], int is_cmp) {
                               .mipLodBias = lod_bias,
                               .anisotropyEnable = use_aniso ? VK_TRUE : VK_FALSE,
                               .maxAnisotropy = use_aniso ? max_aniso : 1.0f,
-                              .compareEnable = is_cmp ? VK_TRUE : VK_FALSE,
+                              .compareEnable = cmp ? VK_TRUE : VK_FALSE,
                               .compareOp = (VkCompareOp)cmp_op,
                               .minLod = min_lod, .maxLod = max_lod,
                               .borderColor = BC[(s[3] >> 30) & 3]};
@@ -4722,6 +4884,7 @@ static VkSampler get_sampler(const u32 s[4], int is_cmp) {
     memcpy(D.smp[D.nsmp].key, key, sizeof key);
     D.smp[D.nsmp].s = smp;
     D.nsmp++;
+    smp_mru_insert(s, cmp, smp);
     return smp;
 }
 
@@ -5181,6 +5344,7 @@ static void tex_free(Tex* x) {
     retire_image(&x->img, &x->mem, &x->view);
     D.tex_bytes -= x->bytes;
     x->bytes = 0;
+    D.tex_gen++;
 }
 static void tex_remove(int i) {
     Tex* x = &g_tex[i];
@@ -5191,6 +5355,7 @@ static void tex_remove(int i) {
     x->live = 0;
     x->next = g_tex_free;
     g_tex_free = i;
+    D.tex_gen++;
 }
 // Every allocation must stay in GPU memory for each batch (buffer device addresses make the
 // driver keep all of them resident), so going past the GPU's free memory makes each submission
@@ -5433,6 +5598,7 @@ static Tex* texture_upload_tex(const u32 t[8], u32 type) {
     if (ur == -1 && !had) { x->size = 0; note_unsupported((t[1] >> 20) & 0x3f, (t[1] >> 26) & 0xf, 99, type); }
     if (ur) return had ? x : NULL;
     x->sum = sum;
+    D.tex_gen++;
     if (had) D.tex_reuploads++;
     else { D.tex_uploads++; tex_drop_overlapping(x); }
     return x;
@@ -5450,13 +5616,16 @@ static void tex_note_write(u64 a, u64 len) {
         if (!maybe) return;
     }
     u64 end = a + len;
+    int dirtied = 0;
     for (int i = 0; i < g_ntex; i++) {
         u64 tb = g_tex_span[i].b;
         if (tb && g_tex_span[i].a < end && a < tb) {
             g_tex[i].checked = 0;
             g_tex[i].wr_tl = D.tl_val + 1;
+            dirtied = 1;
         }
     }
+    if (dirtied) D.tex_gen++;
 }
 
 static VkBuffer g_s8_buf;
@@ -5531,16 +5700,6 @@ static VkImageView stencil_copy_view(Target* tg) {
 }
 
 typedef struct {
-    VkImageView view;
-    VkImage img;
-    ImgState* state;
-    VkImageAspectFlags aspect;
-    Target* tg;         // non-NULL when binding tg->img directly (color, depth, or native sview)
-    u8 is_depth;
-    u8 is_stencil;
-} TexBind;
-
-typedef struct {
     int allow_crop;
     int linear;
     u32 slot;
@@ -5548,19 +5707,64 @@ typedef struct {
     float (*params)[8];
 } CropCtx;
 
-static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, int stencil_written, const CropCtx* crop) {
+typedef struct {
+    Target* src_tg;
+    Tex* src_tx;
+    int wb_watched;
+} TexViewMeta;
+
+static inline int wb_watch_overlaps(u64 base, u64 bytes) {
+    if (__builtin_expect(!__atomic_load_n(&g_nwb_watch, __ATOMIC_RELAXED), 1)) return 0;
+    u64 end = bytes ? base + bytes : base + 1;
+    if (end < base) end = ~0ull;
+    return base < g_wb_hi && end > g_wb_lo;
+}
+
+static inline u32 tex_memo_hash(const u32 t[8], u32 type, u8 is_int) {
+    u64 h = 0x9E3779B97F4A7C15ull ^ ((u64)type << 1) ^ (u64)is_int;
+    for (int i = 0; i < 6; i++) h = (h ^ t[i]) * 0xff51afd7ed558ccdull;
+    h = (h ^ ((u64)t[6] | ((u64)t[7] << 32))) * 0xff51afd7ed558ccdull;
+    return (u32)(h >> 48) & (TEX_MEMO_SIZE - 1);
+}
+
+static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, int stencil_written, const CropCtx* crop,
+                            TexViewMeta* meta) {
+    if (meta) memset(meta, 0, sizeof *meta);
     int p2d = d1_draw_promote_1d();
     const int ph_to_img[6] = {p2d ? 0 : 2, 0, 1, 0, p2d ? 0 : 2, 0};
     if (g_cap_on) note_texture(r->type, t);
+    u32 type = r->type;
+    u8 is_int = (u8)(r->is_int != 0);
+    int memo_on = draw_cache_on();
+    u32 mh = 0;
+    if (memo_on) {
+        u64 memo_batch = D.flushes + 1;
+        mh = tex_memo_hash(t, type, is_int);
+        TexViewMemoEnt* me = &D.tex_memo[mh];
+        Tex* tx = me->tx;
+        if (tx && me->batch == memo_batch && me->tex_gen == D.tex_gen && me->tg_gen == D.tg_gen &&
+            me->type == type && me->is_int == is_int && !memcmp(me->t, t, 8 * sizeof(u32)) &&
+            tx->live && tx->img && tx->checked &&
+            D.now >= tx->checked && (D.now - tx->checked) < 500000000ull &&
+            !wb_watch_overlaps(tx->addr, tx->size)) {
+            tx->used = D.now;
+            D.tex_memo_hits++;
+            if (meta) meta->src_tx = tx;
+            return (TexBind){tx->view, tx->img, &tx->state, VK_IMAGE_ASPECT_COLOR_BIT, NULL, 0, 0};
+        }
+    }
     u64 tbytes_watch = (u64)((t[2] & 0x3fff) + 1) * (((t[2] >> 14) & 0x3fff) + 1) * 4ull;
     if (tbytes_watch < 256) tbytes_watch = 256;
-    u32 type = r->type;
     int ph = type == 8 ? 0 : type == 10 ? 2 : type == 11 ? 3 : type == 12 ? 4 : type == 13 ? 5 : 1;
     if (ph == 1) {
         u64 base = ((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8;
         Target* tg = find_target(base);
         if (tg && !tg->fresh) {
-            wb_watch_check(base, tbytes_watch, 1);
+            if (wb_watch_overlaps(base, tbytes_watch)) {
+                wb_watch_hit(base, tbytes_watch, 1);
+                if (meta) meta->wb_watched = 1;
+            }
+            if (meta) meta->src_tg = tg;
             u32 tw = (t[2] & 0x3fff) + 1, th = ((t[2] >> 14) & 0x3fff) + 1, sw = t[3] & 0xfff;
             if ((tw >= tg->w && th >= tg->h) || r->load_only ||
                 (tg->w >= 1024 && tg->h >= 512 && res_raised() && tw * 10 >= tg->w * 7 && th * 10 >= tg->h * 7)) {
@@ -5620,14 +5824,22 @@ static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, i
                             *crop->mask |= 1u << crop->slot;
                         }
                         D.row_direct++;
-                        wb_watch_check(base, tbytes_watch, 1);
+                        if (wb_watch_overlaps(base, tbytes_watch)) {
+                            wb_watch_hit(base, tbytes_watch, 1);
+                            if (meta) meta->wb_watched = 1;
+                        }
+                        if (meta) meta->src_tg = tg;
                         return (TexBind){v, tg->img, &tg->state, tg_aspect(tg), tg, 0, 0};
                     }
                 }
             }
             VkImageView v = target_row_view(tg, t, ph == 4);
             if (v) {
-                wb_watch_check(base, tbytes_watch, 1);
+                if (wb_watch_overlaps(base, tbytes_watch)) {
+                    wb_watch_hit(base, tbytes_watch, 1);
+                    if (meta) meta->wb_watched = 1;
+                }
+                if (meta) meta->src_tg = tg;
                 return (TexBind){v, tg->row_img, &tg->row_state, VK_IMAGE_ASPECT_COLOR_BIT, NULL, 0, 0};
             }
         }
@@ -5638,7 +5850,11 @@ static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, i
         if (tg && !tg->fresh && !tg->depth && tg->layers > 1) {
             VkImageView v = target_volume_view(tg, (t[4] & 0x1fff) + 1);
             if (v) {
-                wb_watch_check(base, tbytes_watch, 1);
+                if (wb_watch_overlaps(base, tbytes_watch)) {
+                    wb_watch_hit(base, tbytes_watch, 1);
+                    if (meta) meta->wb_watched = 1;
+                }
+                if (meta) meta->src_tg = tg;
                 return (TexBind){v, tg->vol_img, &tg->vol_state, VK_IMAGE_ASPECT_COLOR_BIT, NULL, 0, 0};
             }
         }
@@ -5654,6 +5870,7 @@ static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, i
                 best = dt;
         }
         if (best) {
+            if (meta) meta->src_tg = best;
             static int stencil_ones = -1;
             if (stencil_ones < 0) stencil_ones = getenv("D1_STENCIL_ONES") != NULL;
             // Native sview binding whenever stencil is not simultaneously attached-and-written.
@@ -5669,7 +5886,22 @@ static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, i
     }
     Tex* tx = texture_upload_tex(t, type);
     if (tx) {
-        wb_watch_check(tx->addr, tx->size, 3);
+        int watched = wb_watch_overlaps(tx->addr, tx->size);
+        if (watched) {
+            wb_watch_hit(tx->addr, tx->size, 3);
+            if (meta) meta->wb_watched = 1;
+        }
+        if (meta) meta->src_tx = tx;
+        if (memo_on && !watched && tx->live && tx->img && tx->view && tx->checked) {
+            TexViewMemoEnt* me = &D.tex_memo[mh];
+            memcpy(me->t, t, 8 * sizeof(u32));
+            me->type = type;
+            me->is_int = is_int;
+            me->batch = D.flushes + 1;
+            me->tex_gen = D.tex_gen;
+            me->tg_gen = D.tg_gen;
+            me->tx = tx;
+        }
         return (TexBind){tx->view, tx->img, &tx->state, VK_IMAGE_ASPECT_COLOR_BIT, NULL, 0, 0};
     }
     if (r->is_int && ph == 1 && D.ph_uview)
@@ -5768,12 +6000,12 @@ static void ensure_pass(Target* const* col, const u32* slice, const ImgUse* col_
         for (int j = 0; j < i; j++) if (col[j] == col[i]) { dup = 1; break; }
         if (dup) continue;
         img_use(&bl, col[i]->img, &col[i]->state, VK_IMAGE_ASPECT_COLOR_BIT, col_use[i]);
-        col[i]->fresh = 0;
+        if (col[i]->fresh) { col[i]->fresh = 0; D.tg_gen++; }
         col[i]->rec_batch = D.flushes + 1;
     }
     if (dep) {
         img_use(&bl, dep->img, &dep->state, dep_aspect(dep), dep_use);
-        dep->fresh = 0;
+        if (dep->fresh) { dep->fresh = 0; D.tg_gen++; }
         dep->rec_batch = D.flushes + 1;
     }
     bar_flush(&bl);
@@ -5858,6 +6090,52 @@ static void ensure_pass(Target* const* col, const u32* slice, const ImgUse* col_
     D.pass_depth = dep;
     D.pass_dep_use = dep_use;
     D.pass_extent = (VkExtent2D){rw, rh};
+}
+
+static void compute_pass_use(Target* const col[8], const int col_sampled[8], Target* dep,
+                             int dep_sampled_d, int dep_sampled_s, int depth_written, int stencil_written,
+                             ImgUse want_col_use[8], ImgUse* want_dep_use_out) {
+    for (int i = 0; i < 8; i++) {
+        if (col_sampled[i]) want_col_use[i] = IMG_COLOR_GENERAL;
+        else if (col[i] && D.rendering && D.pass_color[i] == col[i] && D.pass_col_use[i] == IMG_COLOR_GENERAL)
+            want_col_use[i] = IMG_COLOR_GENERAL;
+        else want_col_use[i] = IMG_COLOR_ATT;
+    }
+    ImgUse want_dep_use = IMG_DEPTH_ATT;
+    if (dep) {
+        if (dep_sampled_d || dep_sampled_s) {
+            if ((dep_sampled_d && depth_written) || (dep_sampled_s && stencil_written))
+                want_dep_use = IMG_DEPTH_GENERAL;
+            else if (D.rendering && D.pass_depth == dep && D.pass_dep_use == IMG_DEPTH_GENERAL)
+                want_dep_use = IMG_DEPTH_GENERAL;
+            else if (!depth_written && !stencil_written) {
+                if (D.rendering && D.pass_depth == dep && D.pass_dep_use == IMG_DEPTH_RO_S_ATT && !dep_sampled_s)
+                    want_dep_use = IMG_DEPTH_RO_S_ATT;
+                else if (D.rendering && D.pass_depth == dep && D.pass_dep_use == IMG_DEPTH_ATT_S_RO && !dep_sampled_d)
+                    want_dep_use = IMG_DEPTH_ATT_S_RO;
+                else
+                    want_dep_use = IMG_DEPTH_RO;
+            } else if (!depth_written && stencil_written)
+                want_dep_use = IMG_DEPTH_RO_S_ATT;
+            else
+                want_dep_use = IMG_DEPTH_ATT_S_RO;
+        } else if (D.rendering && D.pass_depth == dep) {
+            // Stay in the active pass's compatible read-only or GENERAL depth layout instead of
+            // ping-ponging back to DEPTH_STENCIL_ATTACHMENT_OPTIMAL on non-sampling draws.
+            if (D.pass_dep_use == IMG_DEPTH_RO && !depth_written && !stencil_written)
+                want_dep_use = IMG_DEPTH_RO;
+            else if (D.pass_dep_use == IMG_DEPTH_RO_S_ATT && !depth_written)
+                want_dep_use = IMG_DEPTH_RO_S_ATT;
+            else if (D.pass_dep_use == IMG_DEPTH_ATT_S_RO && !stencil_written)
+                want_dep_use = IMG_DEPTH_ATT_S_RO;
+            else if (D.pass_dep_use == IMG_DEPTH_GENERAL)
+                want_dep_use = IMG_DEPTH_GENERAL;
+        } else if (!depth_written && !stencil_written && layout_opt() &&
+                   dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
+            want_dep_use = IMG_DEPTH_RO;
+        }
+    }
+    *want_dep_use_out = want_dep_use;
 }
 
 // GCN stencil ops: KEEP ZERO ONES REPLACE_TEST REPLACE_OP ADD_CLAMP SUB_CLAMP INVERT ADD_WRAP SUB_WRAP
@@ -6189,32 +6467,95 @@ retry:
     u32 scr_w = ctx[0x00D] & 0x7fff, scr_h = (ctx[0x00D] >> 16) & 0x7fff;  // PA_SC_SCREEN_SCISSOR_BR
     VkFormat cfmt[8] = {0};
     u32 tmask = ctx[0x08E];
-    if (cc_mode != 0 && tmask) {
-        for (int i = 0; i < 8; i++) {
-            if (!((tmask >> (i * 4)) & 0xf)) continue;
-            const u32* c = &ctx[0x318 + i * 0xf];
-            u32 info = c[4], fmt = (info >> 2) & 0x1f, num = (info >> 8) & 7;
-            u64 base = (u64)c[0] << 8;
-            if (!fmt || !base) continue;
-            u32 w = ((c[1] & 0x7ff) + 1) * 8, slice_sz = ((c[2] & 0x3fffff) + 1) * 64, h = slice_sz / w;
-            VkFormat vf = cb_format(fmt, num);
-            slice[i] = c[3] & 0x7ff;  // CB_COLOR_VIEW.SLICE_START: the game draws a 3D table one slice at a time
-            if (slice[i] > 63) slice[i] = 0;
-            col[i] = get_target(base, w, h, vf, 0, slice[i] + 1, scr_w, scr_h);
-            if (col[i] && slice[i] >= col[i]->layers) slice[i] = 0;
-            if (col[i]) cfmt[i] = vf;
-        }
-    }
     Target* dep = NULL;
     u32 zinfo = ctx[0x010], dctl = ctx[0x200];
-    if ((zinfo & 3) && ctx[0x012]) {
-        u32 dsz = ctx[0x016];
-        u32 w = ((dsz & 0x7ff) + 1) * 8, h = (((dsz >> 11) & 0x7ff) + 1) * 8;
-        dep = get_target((u64)ctx[0x012] << 8, w, h, D.dfmt ? D.dfmt : VK_FORMAT_D32_SFLOAT, 1, 1, scr_w, scr_h);
-        if (dep && ctx[0x015]) dep->saddr = (u64)ctx[0x015] << 8;  // DB_STENCIL_WRITE_BASE
-    }
+    u32 zbase = ctx[0x012], sbase = ctx[0x015], dsz = ctx[0x016];
     int any_color = 0;
-    for (int i = 0; i < 8; i++) any_color |= col[i] != NULL;
+    int tg_cache_hit = 0;
+    if (draw_cache_on() && D.last_tg.valid && D.last_tg.tg_gen == D.tg_gen &&
+        D.last_tg.cc_mode == cc_mode && D.last_tg.tmask == tmask &&
+        D.last_tg.scr_w == scr_w && D.last_tg.scr_h == scr_h &&
+        D.last_tg.zinfo == zinfo && D.last_tg.zbase == zbase &&
+        D.last_tg.sbase == sbase && D.last_tg.dsz == dsz) {
+        tg_cache_hit = 1;
+        if (cc_mode != 0 && tmask) {
+            for (int i = 0; i < 8; i++) {
+                if (!((tmask >> (i * 4)) & 0xf)) continue;
+                if (memcmp(D.last_tg.cb[i], &ctx[0x318 + i * 0xf], 5 * sizeof(u32))) {
+                    tg_cache_hit = 0;
+                    break;
+                }
+            }
+        }
+    }
+    if (tg_cache_hit) {
+        memcpy(col, D.last_tg.col, sizeof col);
+        memcpy(slice, D.last_tg.slice, sizeof slice);
+        memcpy(cfmt, D.last_tg.cfmt, sizeof cfmt);
+        dep = D.last_tg.dep;
+        any_color = D.last_tg.any_color;
+        D.tg_cache_hits++;
+    } else {
+        if (cc_mode != 0 && tmask) {
+            for (int i = 0; i < 8; i++) {
+                if (!((tmask >> (i * 4)) & 0xf)) continue;
+                const u32* c = &ctx[0x318 + i * 0xf];
+                u32 info = c[4], fmt = (info >> 2) & 0x1f, num = (info >> 8) & 7;
+                u64 base = (u64)c[0] << 8;
+                if (!fmt || !base) continue;
+                u32 w = ((c[1] & 0x7ff) + 1) * 8, slice_sz = ((c[2] & 0x3fffff) + 1) * 64, h = slice_sz / w;
+                VkFormat vf = cb_format(fmt, num);
+                slice[i] = c[3] & 0x7ff;  // CB_COLOR_VIEW.SLICE_START: the game draws a 3D table one slice at a time
+                if (slice[i] > 63) slice[i] = 0;
+                col[i] = get_target(base, w, h, vf, 0, slice[i] + 1, scr_w, scr_h);
+                if (col[i] && slice[i] >= col[i]->layers) slice[i] = 0;
+                if (col[i]) cfmt[i] = vf;
+            }
+        }
+        if ((zinfo & 3) && zbase) {
+            u32 w = ((dsz & 0x7ff) + 1) * 8, h = (((dsz >> 11) & 0x7ff) + 1) * 8;
+            dep = get_target((u64)zbase << 8, w, h, D.dfmt ? D.dfmt : VK_FORMAT_D32_SFLOAT, 1, 1, scr_w, scr_h);
+            if (dep && sbase) {
+                u64 sa = (u64)sbase << 8;  // DB_STENCIL_WRITE_BASE
+                if (dep->saddr != sa) { dep->saddr = sa; D.tg_gen++; }
+            }
+        }
+        for (int i = 0; i < 8; i++) any_color |= col[i] != NULL;
+        D.tg_cache_misses++;
+        if (draw_cache_on()) {
+            // Avoid caching if two distinct Target shapes in the same draw alias the same address
+            int has_alias = 0;
+            for (int i = 0; i < 8 && !has_alias; i++) {
+                if (!col[i]) continue;
+                if (dep && dep != col[i] && dep->addr == col[i]->addr) { has_alias = 1; break; }
+                for (int j = i + 1; j < 8; j++)
+                    if (col[j] && col[j] != col[i] && col[j]->addr == col[i]->addr) { has_alias = 1; break; }
+            }
+            if (!has_alias) {
+                D.last_tg.tg_gen = D.tg_gen;
+                D.last_tg.cc_mode = cc_mode;
+                D.last_tg.tmask = tmask;
+                D.last_tg.scr_w = scr_w;
+                D.last_tg.scr_h = scr_h;
+                D.last_tg.zinfo = zinfo;
+                D.last_tg.zbase = zbase;
+                D.last_tg.sbase = sbase;
+                D.last_tg.dsz = dsz;
+                if (cc_mode != 0 && tmask) {
+                    for (int i = 0; i < 8; i++)
+                        if ((tmask >> (i * 4)) & 0xf) memcpy(D.last_tg.cb[i], &ctx[0x318 + i * 0xf], 5 * sizeof(u32));
+                }
+                memcpy(D.last_tg.col, col, sizeof col);
+                memcpy(D.last_tg.slice, slice, sizeof slice);
+                memcpy(D.last_tg.cfmt, cfmt, sizeof cfmt);
+                D.last_tg.dep = dep;
+                D.last_tg.any_color = any_color;
+                D.last_tg.valid = 1;
+            } else {
+                D.last_tg.valid = 0;
+            }
+        }
+    }
     if (!any_color && !dep) { skip("no render target"); goto out; }
 
     // depth / stencil clear through DB_RENDER_CONTROL: clear instead of drawing.
@@ -6315,166 +6656,284 @@ retry:
     int dep_sampled_d = 0, dep_sampled_s = 0;
     u32 crop_mask = 0;
     float crop_params[32][8];
+    ImgUse want_col_use[8] = {0};
+    ImgUse want_dep_use = IMG_DEPTH_ATT;
     VkImageLayout sample_layout = img_use_layout(IMG_SAMPLE_GFX);
     ShaderEnt* stages[2] = {vs, ps};
     const u32* users[2] = {&sh[0x4C], &sh[0x0C]};
-    for (int s = 0; s < 2; s++) {
-        ShaderEnt* e = stages[s];
-        if (!e) continue;
-        DescCtx dc = {users[s]};
-        // Inspect samplers first so texture_view() knows whether UV clamping/linear filtering
-        // allows zero-copy shader UV cropping on partial target reads.
-        u32 sv_stage[STAGE_MAX_RES][4];
-        int nsv = e->nsamplers < STAGE_MAX_RES ? e->nsamplers : STAGE_MAX_RES;
-        int all_clamp = 1, any_linear = 0;
-        for (int i = 0; i < nsv; i++) {
-            u32 sv[8] = {0};
-            d1_desc_value(&dc, &e->samplers[i].ref, 4, sv);
-            memcpy(sv_stage[i], sv, 16);
-            u32 amu = sv[0] & 7u, amv = (sv[0] >> 3) & 7u;
-            if (amu < 2 || amv < 2) all_clamp = 0;  // REPEAT or MIRRORED_REPEAT cannot be cropped in UV
-            u32 mag = (sv[2] >> 20) & 3u, min = (sv[2] >> 22) & 3u;
-            if ((mag & 1u) || (min & 1u)) any_linear = 1;
-        }
-        int have_cached = dcache && dcache->valid[s];
-        for (int i = 0; i < e->nimages && nw < BIND_COUNT; i++) {
-            u32 t[8];
-            const u32* tp;
-            if (have_cached && i < STAGE_MAX_RES) {
-                tp = dcache->img[s][i];
-            } else {
-                memset(t, 0, sizeof t);
-                d1_desc_value(&dc, &e->images[i].ref, 8, t);
-                tp = t;
+    u64 ds_batch = D.flushes + 1;
+    int cur_nwb = __atomic_load_n(&g_nwb_watch, __ATOMIC_RELAXED);
+    int can_ds_fast = draw_cache_on() && D.recording && !D.ndma && !g_cap_on &&
+                      D.last_ds.valid && D.last_ds.batch == ds_batch &&
+                      D.last_ds.vs == vs && D.last_ds.ps == ps &&
+                      D.last_ds.tg_gen == D.tg_gen && D.last_ds.tex_gen == D.tex_gen &&
+                      D.last_ds.depth_written == depth_written &&
+                      D.last_ds.stencil_written == stencil_written &&
+                      D.last_ds.dep == dep && !D.last_ds.has_wb_watch &&
+                      D.last_ds.nwb_watch == cur_nwb &&
+                      !memcmp(D.last_ds.col, col, sizeof col);
+    if (can_ds_fast) {
+        for (int k = 0; k < D.last_ds.ntb; k++) {
+            Target* stg = D.last_ds.src_tg[k];
+            if (stg && (stg->wstamp != D.last_ds.src_wstamp[k] || stg->gen != D.last_ds.src_gen[k])) {
+                can_ds_fast = 0;
+                break;
             }
-            CropCtx cc = {all_clamp && i < 16, any_linear, (u32)(s * 16 + i), &crop_mask, crop_params};
-            TexBind b = texture_view(&e->images[i], tp, dep, stencil_written, i < 16 ? &cc : NULL);
-            if (b.tg) {
-                any_tg_bound = 1;
-                for (int c = 0; c < 8; c++)
-                    if (col[c] == b.tg) col_sampled[c] = 1;
-                if (dep == b.tg) {
-                    if (b.is_depth) dep_sampled_d = 1;
-                    if (b.is_stencil) dep_sampled_s = 1;
-                }
-            }
-            tb[ntb] = b;
-            tb_idx[nw] = ntb;
-            ntb++;
-            ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, b.view, sample_layout};
-            bind[nw] = (u32)e->images[i].binding;
-            dtype[nw] = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            nw++;
-        }
-        for (int i = 0; i < e->nsamplers && nw < BIND_COUNT; i++) {
-            u32 sv[8] = {0};
-            const u32* sp = sv;
-            if (i < nsv) sp = sv_stage[i];
-            else d1_desc_value(&dc, &e->samplers[i].ref, 4, sv);
-            tb_idx[nw] = -1;
-            ii[nw] = (VkDescriptorImageInfo){get_sampler(sp, e->samplers[i].is_cmp), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
-            bind[nw] = (u32)e->samplers[i].binding;
-            dtype[nw] = VK_DESCRIPTOR_TYPE_SAMPLER;
-            nw++;
-        }
-    }
-    if (!D.recording) { skip("batch ended while binding textures"); goto out; }
-
-    ImgUse want_col_use[8] = {0};
-    for (int i = 0; i < 8; i++) {
-        if (col_sampled[i]) want_col_use[i] = IMG_COLOR_GENERAL;
-        else if (col[i] && D.rendering && D.pass_color[i] == col[i] && D.pass_col_use[i] == IMG_COLOR_GENERAL)
-            want_col_use[i] = IMG_COLOR_GENERAL;
-        else want_col_use[i] = IMG_COLOR_ATT;
-    }
-    ImgUse want_dep_use = IMG_DEPTH_ATT;
-    if (dep) {
-        if (dep_sampled_d || dep_sampled_s) {
-            if ((dep_sampled_d && depth_written) || (dep_sampled_s && stencil_written))
-                want_dep_use = IMG_DEPTH_GENERAL;
-            else if (D.rendering && D.pass_depth == dep && D.pass_dep_use == IMG_DEPTH_GENERAL)
-                want_dep_use = IMG_DEPTH_GENERAL;
-            else if (!depth_written && !stencil_written) {
-                if (D.rendering && D.pass_depth == dep && D.pass_dep_use == IMG_DEPTH_RO_S_ATT && !dep_sampled_s)
-                    want_dep_use = IMG_DEPTH_RO_S_ATT;
-                else if (D.rendering && D.pass_depth == dep && D.pass_dep_use == IMG_DEPTH_ATT_S_RO && !dep_sampled_d)
-                    want_dep_use = IMG_DEPTH_ATT_S_RO;
-                else
-                    want_dep_use = IMG_DEPTH_RO;
-            } else if (!depth_written && stencil_written)
-                want_dep_use = IMG_DEPTH_RO_S_ATT;
-            else
-                want_dep_use = IMG_DEPTH_ATT_S_RO;
-        } else if (D.rendering && D.pass_depth == dep) {
-            // Stay in the active pass's compatible read-only or GENERAL depth layout instead of
-            // ping-ponging back to DEPTH_STENCIL_ATTACHMENT_OPTIMAL on non-sampling draws.
-            if (D.pass_dep_use == IMG_DEPTH_RO && !depth_written && !stencil_written)
-                want_dep_use = IMG_DEPTH_RO;
-            else if (D.pass_dep_use == IMG_DEPTH_RO_S_ATT && !depth_written)
-                want_dep_use = IMG_DEPTH_RO_S_ATT;
-            else if (D.pass_dep_use == IMG_DEPTH_ATT_S_RO && !stencil_written)
-                want_dep_use = IMG_DEPTH_ATT_S_RO;
-            else if (D.pass_dep_use == IMG_DEPTH_GENERAL)
-                want_dep_use = IMG_DEPTH_GENERAL;
-        } else if (!depth_written && !stencil_written && layout_opt() &&
-                   dep->state.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL) {
-            want_dep_use = IMG_DEPTH_RO;
-        }
-    }
-    if (any_tg_bound) {
-        VkImageLayout dep_layout = img_use_layout(want_dep_use);
-        VkImageLayout dep_ro_layout = img_use_layout(IMG_DEPTH_RO);
-        for (int i = 0; i < nw; i++) {
-            if (tb_idx[i] < 0) continue;
-            const TexBind* b = &tb[tb_idx[i]];
-            if (!b->tg) continue;
-            if (b->tg == dep) ii[i].imageLayout = dep_layout;
-            else if (target_in_col(b->tg, col)) ii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            else if (b->tg->depth) ii[i].imageLayout = dep_ro_layout;
-        }
-    }
-    {
-        u64 ds_batch = D.flushes + 1;
-        u64 dsh = nw ? hash_desc_set(nw, bind, ii) : 0xcbf29ce484222325ull;
-        typeof(g_dscache[0])* ds_bkt = &g_dscache[dsh & (DSCACHE_SETS - 1)];
-        int hit_w = -1;
-        for (int w = 0; w < DSCACHE_WAYS; w++) {
-            DsCacheEnt* ce = &ds_bkt->way[w];
-            if (ce->set && ce->batch == ds_batch && ce->hash == dsh && ce->nw == nw &&
-                (!nw || (!memcmp(ce->bind, bind, (size_t)nw * sizeof bind[0]) && same_images(ce->ii, ii, nw)))) {
-                hit_w = w;
+            Tex* tx = D.last_ds.src_tx[k];
+            if (tx && (!tx->live || !tx->img || !tx->checked ||
+                       D.now < tx->checked || (D.now - tx->checked) >= 500000000ull)) {
+                can_ds_fast = 0;
                 break;
             }
         }
-        if (hit_w >= 0) {
-            set = ds_bkt->way[hit_w].set;
-            ds_bkt->lru = (u8)(hit_w ^ 1);
-            D.ds_reuse++;
+    }
+    // Extract raw T# and S# descriptors once; compare inline against LastDrawDs when eligible.
+    u32 cur_t[DRAW_DS_MAX_RES][8];
+    const u32* cur_tp[DRAW_DS_MAX_RES];
+    u32 cur_s[DRAW_DS_MAX_RES][4];
+    int cur_nt = 0, cur_ns = 0;
+    int stage_all_clamp[2] = {1, 1}, stage_any_linear[2] = {0, 0};
+    int ds_fast_match = can_ds_fast;
+    int fit_ds_cache = 1;
+    {
+        int nw_est = 0;
+        for (int s = 0; s < 2; s++) {
+            ShaderEnt* e = stages[s];
+            if (!e) continue;
+            DescCtx dc = {users[s]};
+            int have_cached = dcache && dcache->valid[s];
+            for (int i = 0; i < e->nimages && nw_est < BIND_COUNT; i++, nw_est++) {
+                if (cur_nt < DRAW_DS_MAX_RES) {
+                    const u32* tp;
+                    if (have_cached && i < STAGE_MAX_RES) {
+                        tp = dcache->img[s][i];
+                    } else {
+                        memset(cur_t[cur_nt], 0, 32);
+                        d1_desc_value(&dc, &e->images[i].ref, 8, cur_t[cur_nt]);
+                        tp = cur_t[cur_nt];
+                    }
+                    cur_tp[cur_nt] = tp;
+                    if (ds_fast_match && (cur_nt >= D.last_ds.ntb || memcmp(tp, D.last_ds.raw_t[cur_nt], 32) != 0))
+                        ds_fast_match = 0;
+                    cur_nt++;
+                } else {
+                    fit_ds_cache = 0;
+                    ds_fast_match = 0;
+                }
+            }
+            for (int i = 0; i < e->nsamplers && nw_est < BIND_COUNT; i++, nw_est++) {
+                u32 sv[8] = {0};
+                d1_desc_value(&dc, &e->samplers[i].ref, 4, sv);
+                if (cur_ns < DRAW_DS_MAX_RES) {
+                    memcpy(cur_s[cur_ns], sv, 16);
+                    if (ds_fast_match && (cur_ns >= D.last_ds.nsmp || memcmp(sv, D.last_ds.raw_s[cur_ns], 16) != 0))
+                        ds_fast_match = 0;
+                    cur_ns++;
+                } else {
+                    fit_ds_cache = 0;
+                    ds_fast_match = 0;
+                }
+                if (i < STAGE_MAX_RES) {
+                    u32 amu = sv[0] & 7u, amv = (sv[0] >> 3) & 7u;
+                    if (amu < 2 || amv < 2) stage_all_clamp[s] = 0;  // REPEAT or MIRRORED_REPEAT cannot be cropped in UV
+                    u32 mag = (sv[2] >> 20) & 3u, min = (sv[2] >> 22) & 3u;
+                    if ((mag & 1u) || (min & 1u)) stage_any_linear[s] = 1;
+                }
+            }
+        }
+        if (ds_fast_match && (cur_nt != D.last_ds.ntb || cur_ns != D.last_ds.nsmp))
+            ds_fast_match = 0;
+    }
+    if (ds_fast_match) {
+        memcpy(col_sampled, D.last_ds.col_sampled, sizeof col_sampled);
+        dep_sampled_d = D.last_ds.dep_sampled_d;
+        dep_sampled_s = D.last_ds.dep_sampled_s;
+        compute_pass_use(col, col_sampled, dep, dep_sampled_d, dep_sampled_s,
+                         depth_written, stencil_written, want_col_use, &want_dep_use);
+        if ((dep_sampled_d || dep_sampled_s) && img_use_layout(want_dep_use) != D.last_ds.dep_layout) {
+            ds_fast_match = 0;
         } else {
-            VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, D.dpool, 1, &D.dsl};
-            if (vkAllocateDescriptorSets(D.dev, &dai, &set)) {
-                // this batch's sets are used up: submit it (without waiting for the GPU) and redo the
-                // draw in the next one
-                D.ds_full++;
-                flush_locked_mode(0);
-                goto retry;
+            set = D.last_ds.set;
+            ntb = D.last_ds.ntb;
+            if (ntb) {
+                memcpy(tb, D.last_ds.tb, (size_t)ntb * sizeof tb[0]);
+                for (int k = 0; k < ntb; k++)
+                    if (D.last_ds.src_tx[k]) D.last_ds.src_tx[k]->used = D.now;
             }
-            D.slot[D.cur].ds_used++;
-            D.ds_new++;
-            VkWriteDescriptorSet wr[BIND_COUNT];
-            for (int i = 0; i < nw; i++)
-                wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, bind[i], 0, 1, dtype[i], &ii[i], NULL, NULL};
-            if (nw) vkUpdateDescriptorSets(D.dev, (u32)nw, wr, 0, NULL);
-            int victim = ds_bkt->lru;
-            for (int w = 0; w < DSCACHE_WAYS; w++)
-                if (!ds_bkt->way[w].set || ds_bkt->way[w].batch != ds_batch) { victim = w; break; }
-            ds_bkt->lru = (u8)(victim ^ 1);
-            DsCacheEnt* ce = &ds_bkt->way[victim];
-            ce->set = set; ce->batch = ds_batch; ce->hash = dsh; ce->nw = nw;
-            if (nw) {
-                memcpy(ce->bind, bind, (size_t)nw * sizeof bind[0]);
-                memcpy(ce->ii, ii, (size_t)nw * sizeof ii[0]);
+            crop_mask = D.last_ds.crop_mask;
+            if (crop_mask) {
+                u32 top_slot = 32u - (u32)__builtin_clz(crop_mask);
+                memcpy(crop_params, D.last_ds.crop_params, top_slot * sizeof crop_params[0]);
             }
+            D.ds_reuse++;
+            D.ds_fast_hits++;
+        }
+    }
+    if (!ds_fast_match) {
+        memset(col_sampled, 0, sizeof col_sampled);
+        dep_sampled_d = 0;
+        dep_sampled_s = 0;
+        crop_mask = 0;
+        Target* cur_src_tg[DRAW_DS_MAX_RES] = {0};
+        Tex* cur_src_tx[DRAW_DS_MAX_RES] = {0};
+        int cur_has_wb_watch = 0;
+        u64 deferred_before = D.tex_deferred;
+        int t_cur = 0, s_cur = 0;
+        for (int s = 0; s < 2; s++) {
+            ShaderEnt* e = stages[s];
+            if (!e) continue;
+            DescCtx dc = {users[s]};
+            int all_clamp = stage_all_clamp[s], any_linear = stage_any_linear[s];
+            for (int i = 0; i < e->nimages && nw < BIND_COUNT; i++) {
+                u32 t_fb[8];
+                const u32* tp;
+                if (t_cur < cur_nt) {
+                    tp = cur_tp[t_cur++];
+                } else {
+                    memset(t_fb, 0, sizeof t_fb);
+                    d1_desc_value(&dc, &e->images[i].ref, 8, t_fb);
+                    tp = t_fb;
+                }
+                CropCtx cc = {all_clamp && i < 16, any_linear, (u32)(s * 16 + i), &crop_mask, crop_params};
+                TexViewMeta meta;
+                TexBind b = texture_view(&e->images[i], tp, dep, stencil_written, i < 16 ? &cc : NULL, &meta);
+                if (b.tg) {
+                    any_tg_bound = 1;
+                    for (int c = 0; c < 8; c++)
+                        if (col[c] == b.tg) col_sampled[c] = 1;
+                    if (dep == b.tg) {
+                        if (b.is_depth) dep_sampled_d = 1;
+                        if (b.is_stencil) dep_sampled_s = 1;
+                    }
+                }
+                if (ntb < DRAW_DS_MAX_RES) {
+                    cur_src_tg[ntb] = meta.src_tg;
+                    cur_src_tx[ntb] = meta.src_tx;
+                }
+                cur_has_wb_watch |= meta.wb_watched;
+                tb[ntb] = b;
+                tb_idx[nw] = ntb;
+                ntb++;
+                ii[nw] = (VkDescriptorImageInfo){VK_NULL_HANDLE, b.view, sample_layout};
+                bind[nw] = (u32)e->images[i].binding;
+                dtype[nw] = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+                nw++;
+            }
+            for (int i = 0; i < e->nsamplers && nw < BIND_COUNT; i++) {
+                u32 sv_fb[8] = {0};
+                const u32* sp;
+                if (s_cur < cur_ns) {
+                    sp = cur_s[s_cur++];
+                } else {
+                    d1_desc_value(&dc, &e->samplers[i].ref, 4, sv_fb);
+                    sp = sv_fb;
+                }
+                tb_idx[nw] = -1;
+                ii[nw] = (VkDescriptorImageInfo){get_sampler(sp, e->samplers[i].is_cmp), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+                bind[nw] = (u32)e->samplers[i].binding;
+                dtype[nw] = VK_DESCRIPTOR_TYPE_SAMPLER;
+                nw++;
+            }
+        }
+        if (!D.recording) { skip("batch ended while binding textures"); goto out; }
+
+        compute_pass_use(col, col_sampled, dep, dep_sampled_d, dep_sampled_s,
+                         depth_written, stencil_written, want_col_use, &want_dep_use);
+        if (any_tg_bound) {
+            VkImageLayout dep_layout = img_use_layout(want_dep_use);
+            VkImageLayout dep_ro_layout = img_use_layout(IMG_DEPTH_RO);
+            for (int i = 0; i < nw; i++) {
+                if (tb_idx[i] < 0) continue;
+                const TexBind* b = &tb[tb_idx[i]];
+                if (!b->tg) continue;
+                if (b->tg == dep) ii[i].imageLayout = dep_layout;
+                else if (target_in_col(b->tg, col)) ii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                else if (b->tg->depth) ii[i].imageLayout = dep_ro_layout;
+            }
+        }
+        {
+            u64 dsh = nw ? hash_desc_set(nw, bind, ii) : 0xcbf29ce484222325ull;
+            typeof(g_dscache[0])* ds_bkt = &g_dscache[dsh & (DSCACHE_SETS - 1)];
+            int hit_w = -1;
+            for (int w = 0; w < DSCACHE_WAYS; w++) {
+                DsCacheEnt* ce = &ds_bkt->way[w];
+                if (ce->set && ce->batch == ds_batch && ce->hash == dsh && ce->nw == nw &&
+                    (!nw || (!memcmp(ce->bind, bind, (size_t)nw * sizeof bind[0]) && same_images(ce->ii, ii, nw)))) {
+                    hit_w = w;
+                    break;
+                }
+            }
+            if (hit_w >= 0) {
+                set = ds_bkt->way[hit_w].set;
+                ds_bkt->lru = (u8)(hit_w ^ 1);
+                D.ds_reuse++;
+            } else {
+                VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, D.dpool, 1, &D.dsl};
+                if (vkAllocateDescriptorSets(D.dev, &dai, &set)) {
+                    // this batch's sets are used up: submit it (without waiting for the GPU) and redo the
+                    // draw in the next one
+                    D.ds_full++;
+                    flush_locked_mode(0);
+                    goto retry;
+                }
+                D.slot[D.cur].ds_used++;
+                D.ds_new++;
+                VkWriteDescriptorSet wr[BIND_COUNT];
+                for (int i = 0; i < nw; i++)
+                    wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, bind[i], 0, 1, dtype[i], &ii[i], NULL, NULL};
+                if (nw) vkUpdateDescriptorSets(D.dev, (u32)nw, wr, 0, NULL);
+                int victim = ds_bkt->lru;
+                for (int w = 0; w < DSCACHE_WAYS; w++)
+                    if (!ds_bkt->way[w].set || ds_bkt->way[w].batch != ds_batch) { victim = w; break; }
+                ds_bkt->lru = (u8)(victim ^ 1);
+                DsCacheEnt* ce = &ds_bkt->way[victim];
+                ce->set = set; ce->batch = ds_batch; ce->hash = dsh; ce->nw = nw;
+                if (nw) {
+                    memcpy(ce->bind, bind, (size_t)nw * sizeof bind[0]);
+                    memcpy(ce->ii, ii, (size_t)nw * sizeof ii[0]);
+                }
+            }
+        }
+        if (draw_cache_on() && fit_ds_cache && !D.ndma && !g_cap_on &&
+            D.tex_deferred == deferred_before && D.flushes + 1 == ds_batch &&
+            ntb == cur_nt && ntb <= DRAW_DS_MAX_RES && cur_ns <= DRAW_DS_MAX_RES) {
+            D.last_ds.valid = 1;
+            D.last_ds.batch = ds_batch;
+            D.last_ds.vs = vs;
+            D.last_ds.ps = ps;
+            D.last_ds.tg_gen = D.tg_gen;
+            D.last_ds.tex_gen = D.tex_gen;
+            D.last_ds.depth_written = depth_written;
+            D.last_ds.stencil_written = stencil_written;
+            memcpy(D.last_ds.col, col, sizeof col);
+            D.last_ds.dep = dep;
+            D.last_ds.set = set;
+            D.last_ds.ntb = ntb;
+            D.last_ds.nsmp = cur_ns;
+            if (ntb) {
+                memcpy(D.last_ds.tb, tb, (size_t)ntb * sizeof tb[0]);
+                for (int k = 0; k < ntb; k++) {
+                    memcpy(D.last_ds.raw_t[k], cur_tp[k], 32);
+                    D.last_ds.src_tg[k] = cur_src_tg[k];
+                    D.last_ds.src_wstamp[k] = cur_src_tg[k] ? cur_src_tg[k]->wstamp : 0;
+                    D.last_ds.src_gen[k] = cur_src_tg[k] ? cur_src_tg[k]->gen : 0;
+                    D.last_ds.src_tx[k] = cur_src_tx[k];
+                }
+            }
+            if (cur_ns) memcpy(D.last_ds.raw_s, cur_s, (size_t)cur_ns * 16);
+            memcpy(D.last_ds.col_sampled, col_sampled, sizeof col_sampled);
+            D.last_ds.dep_sampled_d = dep_sampled_d;
+            D.last_ds.dep_sampled_s = dep_sampled_s;
+            D.last_ds.dep_layout = img_use_layout(want_dep_use);
+            D.last_ds.crop_mask = crop_mask;
+            if (crop_mask) {
+                u32 top_slot = 32u - (u32)__builtin_clz(crop_mask);
+                memcpy(D.last_ds.crop_params, crop_params, top_slot * sizeof crop_params[0]);
+            }
+            D.last_ds.has_wb_watch = cur_has_wb_watch;
+            D.last_ds.nwb_watch = __atomic_load_n(&g_nwb_watch, __ATOMIC_RELAXED);
+        } else if (draw_cache_on()) {
+            D.last_ds.valid = 0;
         }
     }
 
@@ -7208,6 +7667,7 @@ int d1_draw_init(void) {
         }
     }
     u32 sdefault[4] = {0x92, 0x00f00000, 0x0a500000, 0};  // clamp, linear, mip linear, maxLod 15
+    draw_caches_reset();
     get_sampler(sdefault, 0);
     D.ok = 1;
     d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s, shadow VRAM %s, direct V# %s)",
@@ -7345,6 +7805,8 @@ void d1_draw_stats(void) {
             }
         }
     }
+    d1_log("[draw] cpu caches: targets %lu hits / %lu misses, pipe MRU %lu hits, tex memo %lu hits, desc fast-path %lu hits",
+           D.tg_cache_hits, D.tg_cache_misses, D.pipe_mru_hits, D.tex_memo_hits, D.ds_fast_hits);
     D.gpu_ns = D.wait_ns = D.rec_ns = D.bb_ns = D.tu_ns = D.fl_ns = 0;
     D.w_slot = D.w_dma = D.w_tex = D.w_draw = D.n_snap = D.n_snapcopy = D.snap_bytes = 0;
     D.t_last = t;
