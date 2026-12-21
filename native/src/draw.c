@@ -41,10 +41,13 @@
 #define SHADOW_SIZE (192u << 20)
 #define SLOT_SHADOW (SHADOW_SIZE / NSLOT)
 // DEVICE_LOCAL VRAM cache slab for static vertex and index buffers (mapped into the GPU page
-// table below SHADOW_VA, dynamically capped by free VRAM).
-#define VRAM_CACHE_VA 0x7C0000000ull
-#define VRAM_CACHE_MAX_SIZE (256u << 20)
+// table well below SHADOW_VA, leaving 1.3+ GiB headroom, dynamically capped by free VRAM).
+#define VRAM_CACHE_VA 0x7A0000000ull
+#define VRAM_CACHE_MAX_SIZE (512u << 20)
 #define VRAM_ALIGN 256ull
+#define VRAM_CHUNK_SHIFT 18
+#define VRAM_CHUNK_SIZE (1ull << VRAM_CHUNK_SHIFT)
+#define VRAM_CHUNK_MASK (VRAM_CHUNK_SIZE - 1)
 #define MAX_DMA_BURST 64
 #define MAX_ACTIVE 512
 // Staging ring for texture uploads, shared dynamically across all in-flight batches
@@ -171,6 +174,7 @@ typedef struct { VkImage img; ImgMem mem; VkImageView view; } Garbage;
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cb;
+    VkCommandBuffer pre_cb;  // prelude CB: copies batch's shadow slice into DEVICE_LOCAL mirror
     VkFence fence;
     VkDescriptorPool dpool;
     int ds_used;           // descriptor sets allocated from dpool in this batch
@@ -253,13 +257,16 @@ static struct {
     VkDeviceMemory up_mem;
     u8* up_map;
     u32 up_off, up_end;
-    // shadow copies & flattened descriptor blocks
+    // shadow copies & flattened descriptor blocks (HOST_CACHED staging + DEVICE_LOCAL mirror)
     VkBuffer sh_buf;
     VkDeviceMemory sh_mem;
-    VkDeviceAddress sh_dev;  // GPU device address of D.sh_buf (for direct-BDA flat loads)
+    VkBuffer sh_vram_buf;
+    VkDeviceMemory sh_vram_mem;
+    VkDeviceAddress sh_dev;  // GPU device address of D.sh_vram_buf (or D.sh_buf fallback)
     u8* sh_map;
-    int sh_ok;
-    u32 sh_off, sh_end;
+    int sh_ok, sh_vram_ok;
+    u32 sh_base, sh_off, sh_end;
+    u64 sh_vram_copies, sh_vram_bytes;
     struct { u64 a, len, s; int slot; } act[MAX_ACTIVE];  // guest range -> its shadow copy; a ring, newest last
     int nact, act_head, act_ins;
     u64 act_bloom[1024];  // 64K bits over 256-byte granules any live entry covers
@@ -320,13 +327,17 @@ static struct {
     u64 tex_stale;
     u64 tex_uploads, tex_reuploads, tex_deferred, tex_evicted, tex_bytes, tex_budget, tex_upload_bytes;
     char tex_unsupported[256];
-    // static VB/IB DEVICE_LOCAL VRAM cache
+    // static VB/IB DEVICE_LOCAL VRAM cache (Region A: 256 KiB chunks, Region B: exact spans)
     VkBuffer vram_slab;
     VkDeviceMemory vram_mem;
     VkDeviceAddress vram_dev;
     u64 vram_slab_size;
+    u32 vram_chunk_cap;
     int vram_ok;
-    u64 vram_entries, vram_bytes, vram_vb_hits, vram_ib_hits, vram_promotions, vram_evictions, vram_invalidations;
+    u64 vram_chunk_entries, vram_chunk_bytes;
+    u64 vram_entries, vram_bytes;
+    u64 vram_vb_hits, vram_vb_misses, vram_ib_hits, vram_ib_misses;
+    u64 vram_promotions, vram_evictions, vram_invalidations;
     _Atomic int vram_rechecks;
 } D = {.m = PTHREAD_MUTEX_INITIALIZER};
 
@@ -816,6 +827,7 @@ static void img_use(BarList* bl, VkImage img, ImgState* st, VkImageAspectFlags a
 }
 
 static void vram_cache_invalidate(u64 a, u64 len);
+static int vram_maybe_overlap(u64 a, u64 len);
 static u32 fmt_bytes(VkFormat f);
 static void tex_note_write(u64 a, u64 len);
 
@@ -907,8 +919,9 @@ static void begin_batch(void) {
     sl->first_draw = D.draws; sl->ndraw = 0; sl->big_n = 0;
     D.up_off = (u32)D.cur * SLOT_UPLOAD;
     D.up_end = D.up_off + SLOT_UPLOAD;
-    D.sh_off = (u32)D.cur * SLOT_SHADOW;
-    D.sh_end = D.sh_off + SLOT_SHADOW;
+    D.sh_base = (u32)D.cur * SLOT_SHADOW;
+    D.sh_off = D.sh_base;
+    D.sh_end = D.sh_base + SLOT_SHADOW;
     for (int i = 0; i < MAX_ACTIVE; i++)  // copies in this slot's space are about to be overwritten
         if (D.act[i].len && D.act[i].slot == D.cur) D.act[i].slot = -1;  // dead: found, but not used
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -1192,8 +1205,25 @@ static void flush_writebacks(void) {
         jobs[i].t->rec_batch = D.flushes + 1;
     }
     bar_flush(&bl);
+    static struct { u64 addr; u32 w, h, pitch; VkFormat fmt; } wb_seen[8];
+    static int nwb_seen;
     for (int i = 0; i < nj; i++) {
         Target* t = jobs[i].t;
+        if (__builtin_expect(nwb_seen < 8, 0)) {
+            int dup = 0;
+            for (int k = 0; k < nwb_seen; k++) {
+                if (wb_seen[k].addr == t->addr && wb_seen[k].w == t->w && wb_seen[k].h == t->h &&
+                    wb_seen[k].fmt == t->fmt && wb_seen[k].pitch == jobs[i].pitch) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup) {
+                wb_seen[nwb_seen++] = (typeof(wb_seen[0])){t->addr, t->w, t->h, jobs[i].pitch, t->fmt};
+                d1_log("[draw] linear writeback target: 0x%lx %ux%u pitch %u fmt %u (%lu KB)",
+                       t->addr, t->w, t->h, jobs[i].pitch, (u32)t->fmt, jobs[i].len >> 10);
+            }
+        }
         VkBufferImageCopy c = {jobs[i].go, jobs[i].pitch, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {t->w, t->h, 1}};
         vkCmdCopyImageToBuffer(D.cb, t->img, t->state.layout, jobs[i].gb, 1, &c);
         tex_note_write(t->addr, jobs[i].len);
@@ -1242,9 +1272,33 @@ static void flush_locked_mode_ex(int wait, int vk_locked) {
             D.ngarbage = 0;
         }
         sl->ts_end = D.ts_write;
+        VkCommandBuffer cbs[2];
+        u32 ncb = 0;
+        u32 sh_used = D.sh_off > D.sh_base ? D.sh_off - D.sh_base : 0;
+        if (D.sh_vram_ok && sh_used > 0) {
+            VkCommandBufferBeginInfo pbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
+                                            VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+            vkBeginCommandBuffer(sl->pre_cb, &pbi);
+            VkBufferCopy cp = {D.sh_base, D.sh_base, sh_used};
+            vkCmdCopyBuffer(sl->pre_cb, D.sh_buf, D.sh_vram_buf, 1, &cp);
+            VkMemoryBarrier2 mb = {
+                VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_READ_BIT,
+            };
+            VkDependencyInfo dep = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO, NULL, 0, 1, &mb, 0, NULL, 0, NULL};
+            vkCmdPipelineBarrier2(sl->pre_cb, &dep);
+            vkEndCommandBuffer(sl->pre_cb);
+            cbs[ncb++] = sl->pre_cb;
+            D.sh_vram_copies++;
+            D.sh_vram_bytes += sh_used;
+        }
+        cbs[ncb++] = D.cb;
         u64 tv = D.tl_val + 1;
         VkTimelineSemaphoreSubmitInfo tsi = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &tv};
-        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, D.tl ? &tsi : NULL, 0, NULL, NULL, 1, &D.cb, D.tl ? 1 : 0, D.tl ? &D.tl : NULL};
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, D.tl ? &tsi : NULL, 0, NULL, NULL, ncb, cbs, D.tl ? 1 : 0, D.tl ? &D.tl : NULL};
         if (!vk_locked) pthread_mutex_lock(d1vk_lock());
         VkResult r = vkQueueSubmit(d1vk_queue(), 1, &si, sl->fence);
         if (!r && D.tl) D.tl_val = tv;
@@ -1391,6 +1445,11 @@ int d1_draw_ce_dump(u64 addr, const void* src, u64 len) {
     if (d1_draw_flatten() && !flat_check() && flat_dump_mode() < 2) {
         D.ce_flat++;
         if (flat_dump_mode() == 1) dump_note(addr, len);
+        if (__builtin_expect(vram_maybe_overlap(addr, len), 0)) {
+            pthread_mutex_lock(&D.m);
+            vram_cache_invalidate(addr, len);
+            pthread_mutex_unlock(&D.m);
+        }
         return 1;
     }
     pthread_mutex_lock(&D.m);
@@ -1438,6 +1497,7 @@ int d1_draw_ce_dump(u64 addr, const void* src, u64 len) {
             if (D.act[i].len && D.act[i].slot >= 0) act_bloom_set(D.act[i].a, D.act[i].len);
     } else act_bloom_set(addr, len);
     D.shadowed++;
+    vram_cache_invalidate(addr, len);
     pthread_mutex_unlock(&D.m);
     return 1;
 }
@@ -1454,6 +1514,8 @@ static void streams_bounds(void);
 static void sbloom_add(u64 a, u64 b);
 void d1_draw_note_stream(u64 addr, u64 bytes) {
     if (!bytes) return;
+    if (__builtin_expect(vram_maybe_overlap(addr, bytes), 0))
+        d1_draw_note_cpu_write(addr, bytes);
     for (int i = 0; i < g_nstreams; i++)
         if (g_streams[i].a == addr) {
             if (g_streams[i].b < addr + bytes) {
@@ -1654,12 +1716,17 @@ static u64 in_dump(u64 a, u64* end) {
 static u64 tex_sum(const u8* p, u64 n);
 static u64 dma_done_tl(void);
 static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va);
-static u64 g_vram_gen;
+static u64 g_vram_gen = 1;
 
 // A buffer descriptor (V#) at v whose memory is inside a command stream or CE dump: copy that
 // memory into the shadow ring now and point the descriptor at the copy. For static read-only
 // buffers outside streams/dumps (when allow_vram != 0), redirect into the DEVICE_LOCAL VRAM slab
-// once promoted. Needs D.m held.
+// once promoted. Safety: gcn_translate.c only translates read-only V# ops (s_buffer_load,
+// buffer_load_*, tbuffer_load_*); buffer_store_* / atomic ops are rejected as unsupported before
+// flat_mark_vsharp() and no PhysicalStorageBuffer stores are emitted.
+// allow_vram == 1: proven V# from flat_mark_vsharp(); allow_vram == 2: heuristic user-data scan
+// (requires nonzero DATA_FORMAT bits 18:15 to avoid misclassifying 64-bit pointer pairs).
+// Needs D.m held.
 static int snap_vsharp_ex(u32* v, int allow_vram) {
     // a buffer descriptor: type bits 0, a destination swizzle, a sane record count (pointer
     // pairs in user data can otherwise look like one)
@@ -1678,11 +1745,11 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
             if (gen) room = end - base;  // at least what the dump wrote; more if the memory after it is valid
         }
         if (!room) {
-            if (allow_vram && D.vram_ok) {
+            if (allow_vram && D.vram_ok && (allow_vram == 1 || (w3 & 0x78000u))) {
                 u32 stride = (w1 >> 16) & 0x3fff;
                 u64 vbytes = (u64)w2 * (stride ? stride : 1);
                 u64 vva = 0;
-                if (vbytes >= 4096 && vbytes <= (16u << 20) && vram_vb_lookup(base, vbytes, &vva)) {
+                if (vbytes >= 64 && vbytes <= (16u << 20) && vram_vb_lookup(base, vbytes, &vva)) {
                     v[0] = (u32)vva;
                     v[1] = (w1 & 0xffff0000u) | (u32)((vva >> 32) & 0xffff);
                     return 1;
@@ -1724,7 +1791,7 @@ static int snap_vsharp(u32* v) { return snap_vsharp_ex(v, 0); }
 static void snap_user_vsharps(u32* u) {
     if ((!g_nstreams && !g_ndumps && !D.vram_ok) || (!D.sh_ok && !D.vram_ok)) return;
     for (int i = 0; i + 3 < 16; i++)
-        if (snap_vsharp_ex(&u[i], 1)) i += 3;
+        if (snap_vsharp_ex(&u[i], 2)) i += 3;
 }
 
 // User data with 64-bit pointers into memory a table dump went to: shaders read it at GPU time
@@ -2143,18 +2210,30 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
 }
 
 // ------------------------------------------------------------------------------------------
-// Static Vertex / Index Buffer DEVICE_LOCAL VRAM Cache
-// Promotes read-only guest buffers (4 KiB..16 MiB, unchanged across >= 3 distinct frames) into
-// a DEVICE_LOCAL slab mapped at VRAM_CACHE_VA via d1vk_set_extra_map2(). Invalidated on GPU
-// writes (DMA, CP writes, writebacks), host unmap/pread/read via leaf-locked queue, and
-// staggered 500 ms content-hash checks.
+// Hybrid Static Vertex / Index Buffer DEVICE_LOCAL VRAM Cache
+// Mapped at VRAM_CACHE_VA via d1vk_set_extra_map2() and partitioned into two regions inside
+// D.vram_slab:
+//   Region A (75%): fixed-size aligned 256 KiB chunks with O(1) free-slot stack (zero
+//     fragmentation, zero malloc/free, catches all sub-mesh IBs down to 2 bytes and all
+//     VBs >= 64 B that fit inside one 256 KiB chunk in a single O(1) hash probe).
+//   Region B (25%): exact-span tier for buffers > 256 KiB or straddling a 256 KiB boundary
+//     (4 KiB..16 MiB).
+// Invalidated on GPU writes (DMA, CP writes, writebacks, CE dumps), host unmap/read/pread
+// via leaf-locked queue, and staggered 500 ms content-hash checks.
 #define VRAM_HT_CAP 4096
 #define VRAM_HT_MASK (VRAM_HT_CAP - 1)
 #define VRAM_PROM_CAP 2048
 #define VRAM_CAND_SETS 2048
 #define VRAM_CAND_MASK (VRAM_CAND_SETS - 1)
+#define VRAM_CHUNK_MAX_SLOTS 2048
+#define VRAM_CHUNK_HT_CAP 4096
+#define VRAM_CHUNK_HT_MASK (VRAM_CHUNK_HT_CAP - 1)
+#define VRAM_CHUNK_CAND_SETS 2048
+#define VRAM_CHUNK_CAND_MASK (VRAM_CHUNK_CAND_SETS - 1)
+#define VRAM_CHUNK_RETIRE_CAP 2048
+#define VRAM_CHUNK_COOLDOWN 120
 #define VRAM_PROMOTE_PER_FRAME (32ull << 20)
-#define VRAM_HASH_OPS_PER_FRAME 24
+#define VRAM_HASH_OPS_PER_FRAME 64
 #define VRAM_HASH_BYTES_PER_FRAME (4ull << 20)
 #define VRAM_RECHECK_PER_FRAME 16
 #define VRAM_RETIRE_CAP 2048
@@ -2166,7 +2245,30 @@ typedef struct VramSpan {
     struct VramSpan* next;
 } VramSpan;
 
-// Tier 1: promoted-only DEVICE_LOCAL slab entries (<= VRAM_PROM_CAP live entries, <50% load).
+// Region A: promoted 256 KiB chunk entry (O(1) hash table keyed by (chunk_id + 1)).
+typedef struct {
+    u64 key;        // 0 = empty, ~0ull = tombstone, else (chunk_id + 1)
+    u64 hash;       // vram_buf_hash over the 256 KiB chunk
+    u64 last_used;  // D.now timestamp (for LRU eviction)
+    u64 checked;    // D.now timestamp of last periodic verify
+    u64 last_tl;    // highest batch timeline value referencing this chunk
+    u16 slot;       // Region A fixed slot index [0 .. D.vram_chunk_cap - 1]
+    u16 active_pos; // index into g_vram_cactive[] for O(1) swap-remove
+    u32 pad;
+} VramChunk;
+
+// Region A candidate filter: O(1) 2-way set-associative.
+typedef struct {
+    u64 key;        // 0 = empty, else (chunk_id + 1)
+    u64 hash;
+    u64 last_frame;
+    u64 cool_until;
+    u16 seen_frames;
+    u16 hashed;
+    u32 pad;
+} VramChunkCand;
+
+// Region B Tier 1: promoted-only exact-span entries (<= VRAM_PROM_CAP live entries, <50% load).
 typedef struct {
     u64 base;         // 0 = empty, ~0ull = tombstone
     u64 bytes;
@@ -2178,7 +2280,7 @@ typedef struct {
     u64 last_tl;
 } VramBuf;
 
-// Compact sorted interval index over promoted entries only (augmented with prefix_max_end
+// Region B sorted interval index over promoted exact spans (augmented with prefix_max_end
 // for O(log N) IB sub-range containment and bounded invalidation scans).
 typedef struct {
     u64 base;
@@ -2188,7 +2290,7 @@ typedef struct {
     u32 ht_idx;
 } VramProm;
 
-// Tier 2: O(1) 2-way set-associative candidate filter (never pollutes g_vram_ht or bloom).
+// Region B Tier 2: O(1) 2-way set-associative candidate filter (never pollutes g_vram_ht or bloom).
 typedef struct {
     u64 base;
     u64 bytes;
@@ -2205,6 +2307,19 @@ typedef struct {
     u64 gen;
 } VramIbMru;
 
+// Region A state (fixed 256 KiB chunks)
+static VramChunk g_vram_cht[VRAM_CHUNK_HT_CAP];
+static u32 g_vram_cused, g_vram_ctombs;
+static u16 g_vram_cactive[VRAM_CHUNK_MAX_SLOTS];
+static u32 g_vram_ncactive;
+static u16 g_vram_cfree[VRAM_CHUNK_MAX_SLOTS];
+static u32 g_vram_ncfree;
+static struct { u16 slot; u64 tl; } g_vram_cretire[VRAM_CHUNK_RETIRE_CAP];
+static u32 g_vram_ncretire;
+static VramChunkCand g_vram_ccand[VRAM_CHUNK_CAND_SETS][2];
+static u64 g_vram_clo = ~0ull, g_vram_chi;
+
+// Region B state (exact spans > 256 KiB or straddling a 256 KiB boundary)
 static VramBuf g_vram_ht[VRAM_HT_CAP];
 static u32 g_vram_used, g_vram_tombs;
 static VramProm g_vram_prom[VRAM_PROM_CAP];
@@ -2220,7 +2335,31 @@ static VramSpan* g_vram_free;
 static struct { u64 off, size, tl; } g_vram_retire[VRAM_RETIRE_CAP];
 static int g_vram_nretire;
 static u64 g_vram_lo = ~0ull, g_vram_hi;
-static u64 g_vram_bloom[1024];  // 64K bits over 64 KiB pages of PROMOTED entries only
+static u64 g_vram_bloom[1024];  // 64K bits over 64 KiB pages of PROMOTED Region B spans only
+
+static inline int vram_fits_chunk(u64 base, u64 bytes) {
+    if (!bytes || base < VRAM_CHUNK_SIZE) return 0;
+    u64 end = base + bytes;
+    if (end < base) return 0;
+    return (base >> VRAM_CHUNK_SHIFT) == ((end - 1) >> VRAM_CHUNK_SHIFT);
+}
+
+static inline int vram_maybe_overlap(u64 a, u64 len) {
+    if (!len || !__atomic_load_n(&D.vram_ok, __ATOMIC_RELAXED)) return 0;
+    u64 end = a + len;
+    if (end < a) end = ~0ull;
+    if (g_vram_ncactive && a < g_vram_chi && end > g_vram_clo) return 1;
+    if (g_vram_nprom && a < g_vram_hi && end > g_vram_lo) return 1;
+    return 0;
+}
+
+static inline u32 vram_chunk_hash(u64 key) {
+    return (u32)((key * 0x9E3779B97F4A7C15ull) >> (64 - 12)) & VRAM_CHUNK_HT_MASK;
+}
+
+static inline u32 vram_chunk_cand_set(u64 key) {
+    return (u32)((key * 0x9E3779B97F4A7C15ull) >> (64 - 11)) & VRAM_CHUNK_CAND_MASK;
+}
 
 // Leaf-locked CPU write invalidation ring (called from hle_kernel.c, which may hold mem_lock;
 // NEVER acquires D.m or vk.lock here to prevent AB-BA deadlocks).
@@ -2468,7 +2607,151 @@ static void vram_drop_entry(VramBuf* e, int is_invalidation) {
     g_vram_tombs++;
 }
 
+static void vram_chunk_reclaim(u64 done) {
+    u32 n = 0;
+    for (u32 i = 0; i < g_vram_ncretire; i++) {
+        if (g_vram_cretire[i].tl <= done) {
+            if (g_vram_ncfree < VRAM_CHUNK_MAX_SLOTS)
+                g_vram_cfree[g_vram_ncfree++] = g_vram_cretire[i].slot;
+        } else {
+            g_vram_cretire[n++] = g_vram_cretire[i];
+        }
+    }
+    g_vram_ncretire = n;
+}
+
+static void vram_chunk_retire(u16 slot, u64 tl) {
+    u64 done = dma_done_tl();
+    if (tl <= done) {
+        if (g_vram_ncfree < VRAM_CHUNK_MAX_SLOTS) g_vram_cfree[g_vram_ncfree++] = slot;
+        return;
+    }
+    if (g_vram_ncretire >= VRAM_CHUNK_RETIRE_CAP) vram_chunk_reclaim(done);
+    if (g_vram_ncretire < VRAM_CHUNK_RETIRE_CAP)
+        g_vram_cretire[g_vram_ncretire++] = (typeof(g_vram_cretire[0])){slot, tl};
+}
+
+static void vram_chunk_note_cooldown(u64 key, u64 fid) {
+    u32 set = vram_chunk_cand_set(key);
+    VramChunkCand* ways = g_vram_ccand[set];
+    VramChunkCand* c = NULL;
+    if (ways[0].key == key) c = &ways[0];
+    else if (ways[1].key == key) c = &ways[1];
+    else c = (!ways[0].key || ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
+    *c = (VramChunkCand){key, 0, fid, fid + VRAM_CHUNK_COOLDOWN, 0, 0, 0};
+}
+
+static void vram_chunk_ht_rehash(void) {
+    static VramChunk tmp[VRAM_CHUNK_HT_CAP];
+    memcpy(tmp, g_vram_cht, sizeof tmp);
+    memset(g_vram_cht, 0, sizeof g_vram_cht);
+    g_vram_cused = 0;
+    g_vram_ctombs = 0;
+    g_vram_ncactive = 0;
+    g_vram_clo = ~0ull;
+    g_vram_chi = 0;
+    g_vram_gen++;
+    for (u32 i = 0; i < VRAM_CHUNK_HT_CAP; i++) {
+        if (!tmp[i].key || tmp[i].key == ~0ull) continue;
+        u32 idx = vram_chunk_hash(tmp[i].key);
+        for (u32 step = 0; step < VRAM_CHUNK_HT_CAP; step++) {
+            u32 hslot = (idx + step) & VRAM_CHUNK_HT_MASK;
+            VramChunk* e = &g_vram_cht[hslot];
+            if (!e->key) {
+                *e = tmp[i];
+                e->active_pos = (u16)g_vram_ncactive;
+                g_vram_cactive[g_vram_ncactive++] = (u16)hslot;
+                g_vram_cused++;
+                u64 cb = (e->key - 1) << VRAM_CHUNK_SHIFT;
+                if (cb < g_vram_clo) g_vram_clo = cb;
+                if (cb + VRAM_CHUNK_SIZE > g_vram_chi) g_vram_chi = cb + VRAM_CHUNK_SIZE;
+                break;
+            }
+        }
+    }
+}
+
+static inline VramChunk* vram_chunk_ht_find(u64 key) {
+    u32 idx = vram_chunk_hash(key);
+    for (u32 step = 0; step < VRAM_CHUNK_HT_CAP; step++) {
+        VramChunk* e = &g_vram_cht[(idx + step) & VRAM_CHUNK_HT_MASK];
+        if (!e->key) return NULL;
+        if (e->key == key) return e;
+    }
+    return NULL;
+}
+
+static VramChunk* vram_chunk_ht_insert(u64 key, u64 hash, u16 slot) {
+    if (g_vram_ctombs >= VRAM_CHUNK_HT_CAP / 4) vram_chunk_ht_rehash();
+    if (g_vram_cused >= VRAM_CHUNK_MAX_SLOTS || g_vram_ncactive >= VRAM_CHUNK_MAX_SLOTS) return NULL;
+    u32 idx = vram_chunk_hash(key);
+    u32 tomb = ~0u;
+    for (u32 step = 0; step < VRAM_CHUNK_HT_CAP; step++) {
+        u32 hslot = (idx + step) & VRAM_CHUNK_HT_MASK;
+        VramChunk* e = &g_vram_cht[hslot];
+        if (!e->key) {
+            if (tomb != ~0u) { hslot = tomb; e = &g_vram_cht[hslot]; g_vram_ctombs--; }
+            *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, slot, (u16)g_vram_ncactive, 0};
+            g_vram_cactive[g_vram_ncactive++] = (u16)hslot;
+            g_vram_cused++;
+            u64 cb = (key - 1) << VRAM_CHUNK_SHIFT;
+            if (cb < g_vram_clo) g_vram_clo = cb;
+            if (cb + VRAM_CHUNK_SIZE > g_vram_chi) g_vram_chi = cb + VRAM_CHUNK_SIZE;
+            return e;
+        }
+        if (e->key == ~0ull && tomb == ~0u) tomb = hslot;
+    }
+    if (tomb != ~0u) {
+        VramChunk* e = &g_vram_cht[tomb];
+        g_vram_ctombs--;
+        *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, slot, (u16)g_vram_ncactive, 0};
+        g_vram_cactive[g_vram_ncactive++] = (u16)tomb;
+        g_vram_cused++;
+        u64 cb = (key - 1) << VRAM_CHUNK_SHIFT;
+        if (cb < g_vram_clo) g_vram_clo = cb;
+        if (cb + VRAM_CHUNK_SIZE > g_vram_chi) g_vram_chi = cb + VRAM_CHUNK_SIZE;
+        return e;
+    }
+    return NULL;
+}
+
+static void vram_chunk_drop(VramChunk* e, int is_invalidation) {
+    u64 key = e->key;
+    u16 pos = e->active_pos;
+    vram_chunk_retire(e->slot, e->last_tl);
+    if (pos < g_vram_ncactive) {
+        u32 last = --g_vram_ncactive;
+        if (pos < last) {
+            u16 moved_idx = g_vram_cactive[last];
+            g_vram_cactive[pos] = moved_idx;
+            g_vram_cht[moved_idx].active_pos = pos;
+        }
+    }
+    if (D.vram_chunk_entries) D.vram_chunk_entries--;
+    if (D.vram_chunk_bytes >= VRAM_CHUNK_SIZE) D.vram_chunk_bytes -= VRAM_CHUNK_SIZE;
+    g_vram_gen++;
+    if (is_invalidation) {
+        D.vram_invalidations++;
+        u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+        vram_chunk_note_cooldown(key, fid);
+    } else {
+        D.vram_evictions++;
+    }
+    e->key = ~0ull;
+    if (g_vram_cused) g_vram_cused--;
+    g_vram_ctombs++;
+}
+
+static void vram_chunk_invalidate_all(void) {
+    if (!g_vram_ncactive) return;
+    while (g_vram_ncactive > 0)
+        vram_chunk_drop(&g_vram_cht[g_vram_cactive[g_vram_ncactive - 1]], 1);
+    vram_chunk_ht_rehash();
+}
+
 static void vram_cache_invalidate_all(void) {
+    vram_chunk_invalidate_all();
+    memset(g_vram_ccand, 0, sizeof g_vram_ccand);
     if (!g_vram_nprom) return;
     while (g_vram_nprom > 0)
         vram_drop_entry(&g_vram_ht[g_vram_prom[g_vram_nprom - 1].ht_idx], 1);
@@ -2476,8 +2759,47 @@ static void vram_cache_invalidate_all(void) {
 }
 
 static void vram_cache_invalidate(u64 a, u64 len) {
-    if (!D.vram_ok || !len || !vram_bloom_maybe(a, len)) return;
+    if (!D.vram_ok || !len) return;
     u64 end = a + len;
+    if (end < a) end = ~0ull;
+    // Region A: O(1) hash lookup per 256 KiB chunk (or invalidate all if > 64 MiB).
+    if (len > (64ull << 20)) {
+        vram_chunk_invalidate_all();
+        memset(g_vram_ccand, 0, sizeof g_vram_ccand);
+    } else {
+        u64 p0 = a >> VRAM_CHUNK_SHIFT;
+        u64 p1 = (end - 1) >> VRAM_CHUNK_SHIFT;
+        int check_ht = g_vram_ncactive > 0 && a < g_vram_chi && end > g_vram_clo;
+        int check_cand = len <= (4ull << 20);
+        if (check_ht || check_cand) {
+            u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+            int cdropped = 0;
+            for (u64 pg = p0; pg <= p1; pg++) {
+                u64 key = pg + 1;
+                if (check_ht) {
+                    VramChunk* c = vram_chunk_ht_find(key);
+                    if (c) {
+                        vram_chunk_drop(c, 1);
+                        cdropped = 1;
+                        continue;
+                    }
+                }
+                if (check_cand) {
+                    VramChunkCand* ways = g_vram_ccand[vram_chunk_cand_set(key)];
+                    if (ways[0].key == key) {
+                        ways[0].seen_frames = 0; ways[0].hashed = 0;
+                        ways[0].last_frame = fid; ways[0].cool_until = fid + VRAM_CHUNK_COOLDOWN;
+                    } else if (ways[1].key == key) {
+                        ways[1].seen_frames = 0; ways[1].hashed = 0;
+                        ways[1].last_frame = fid; ways[1].cool_until = fid + VRAM_CHUNK_COOLDOWN;
+                    }
+                }
+            }
+            if (cdropped && g_vram_ctombs >= VRAM_CHUNK_HT_CAP / 4) vram_chunk_ht_rehash();
+        }
+    }
+    // Region B: bloom-guarded sorted interval scan over promoted exact spans.
+    if (!vram_bloom_maybe(a, len)) return;
     // Scan only promoted entries with base < end (using prefix_max_end to stop early from right).
     u32 lo = 0, hi = g_vram_nprom;
     while (lo < hi) {
@@ -2558,6 +2880,15 @@ static VramBuf* vram_ht_insert_promoted(u64 base, u64 bytes, u64 slab_off, u64 s
     return NULL;
 }
 
+static int vram_range_has_dump(u64 base, u64 end) {
+    if (!g_ndumps || base >= g_dhi || end <= g_dlo) return 0;
+    for (int j = 1; j <= g_ndumps; j++) {
+        int k = (g_dump_head - j + NDUMPS) % NDUMPS;
+        if (base < g_dumps[k].b && g_dumps[k].a < end) return 1;
+    }
+    return 0;
+}
+
 static int vram_eligible(u64 base, u64 bytes, VkBuffer* sb, u64* soff) {
     if (!D.vram_ok || !d1vk_extra2_ok()) return 0;
     if (bytes < 4096 || bytes > (16u << 20)) return 0;
@@ -2570,13 +2901,166 @@ static int vram_eligible(u64 base, u64 bytes, VkBuffer* sb, u64* soff) {
         for (int i = 0; i < g_nstreams; i++)
             if (base < g_streams[i].b && g_streams[i].a < end) return 0;
     }
-    if (g_ndumps && base < g_dhi && end > g_dlo && dump_find(base) >= 0) return 0;
+    if (vram_range_has_dump(base, end)) return 0;
     if (D.ndma && dma_dst_overlap(base, bytes)) return 0;
     for (int i = 0; i < D.nwr; i++)
         if (base < D.wr[i].b && D.wr[i].a < end) return 0;
     if (!d1_mem_valid || !d1_mem_valid(base, bytes)) return 0;
     if (d1_vk_guest_buffer(base, bytes, sb, soff) != 0) return 0;
     return 1;
+}
+
+static int vram_chunk_eligible(u64 chunk_base, VkBuffer* sb, u64* soff) {
+    if (!D.vram_ok || !D.vram_chunk_cap || !d1vk_extra2_ok()) return 0;
+    if (chunk_base < VRAM_CHUNK_SIZE) return 0;
+    u64 end = chunk_base + VRAM_CHUNK_SIZE;
+    if (end < chunk_base) return 0;
+    if (chunk_base < VRAM_CACHE_VA + D.vram_slab_size && VRAM_CACHE_VA < end) return 0;
+    if (chunk_base < SHADOW_VA + SHADOW_SIZE && SHADOW_VA < end) return 0;
+    if (g_nstreams && chunk_base < g_shi && end > g_slo) {
+        for (int i = 0; i < g_nstreams; i++)
+            if (chunk_base < g_streams[i].b && g_streams[i].a < end) return 0;
+    }
+    if (vram_range_has_dump(chunk_base, end)) return 0;
+    if (D.ndma && dma_dst_overlap(chunk_base, VRAM_CHUNK_SIZE)) return 0;
+    for (int i = 0; i < D.nwr; i++)
+        if (chunk_base < D.wr[i].b && D.wr[i].a < end) return 0;
+    if (!d1_mem_valid || !d1_mem_valid(chunk_base, VRAM_CHUNK_SIZE)) return 0;
+    if (d1_vk_guest_buffer(chunk_base, VRAM_CHUNK_SIZE, sb, soff) != 0) return 0;
+    return 1;
+}
+
+static int vram_verify_chunk(VramChunk* e) {
+    u64 jitter = ((u64)(uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 36;  // 0..~268 ms stagger
+    if (D.now - e->checked < 500000000ull + jitter) return 1;
+    if (atomic_load_explicit(&D.vram_rechecks, memory_order_relaxed) >= VRAM_RECHECK_PER_FRAME) return 1;
+    atomic_fetch_add_explicit(&D.vram_rechecks, 1, memory_order_relaxed);
+    u64 chunk_base = (e->key - 1) << VRAM_CHUNK_SHIFT;
+    if (!d1_mem_valid || !d1_mem_valid(chunk_base, VRAM_CHUNK_SIZE) ||
+        vram_buf_hash((const u8*)(uintptr_t)chunk_base, VRAM_CHUNK_SIZE) != e->hash) {
+        vram_chunk_drop(e, 1);
+        return 0;
+    }
+    e->checked = D.now;
+    return 1;
+}
+
+// Region A: O(1) lookup or 3-frame candidate promotion for an aligned 256 KiB chunk.
+static VramChunk* vram_chunk_lookup_or_promote(u64 chunk_id) {
+    if (!D.vram_ok || !D.vram_chunk_cap || !d1vk_extra2_ok() || !chunk_id) return NULL;
+    u64 key = chunk_id + 1;
+    VramChunk* hit = vram_chunk_ht_find(key);
+    if (hit) {
+        if (!vram_verify_chunk(hit)) return NULL;
+        hit->last_used = D.now;
+        hit->last_tl = D.tl_val + 1;
+        return hit;
+    }
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    if (fid != g_vram_budget_fid) {
+        g_vram_budget_fid = fid;
+        g_vram_frame_promoted = 0;
+        g_vram_frame_hash_ops = 0;
+        g_vram_frame_hash_bytes = 0;
+    }
+    u32 set = vram_chunk_cand_set(key);
+    VramChunkCand* ways = g_vram_ccand[set];
+    VramChunkCand* c = NULL;
+    if (ways[0].key == key) c = &ways[0];
+    else if (ways[1].key == key) c = &ways[1];
+    if (!c) {
+        // Frame 1: record candidate with zero hashing and zero vram_chunk_eligible() (~5 ns).
+        c = (!ways[0].key || ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
+        *c = (VramChunkCand){key, 0, fid, 0, 1, 0, 0};
+        return NULL;
+    }
+    if (c->last_frame == fid) return NULL;
+    c->last_frame = fid;
+    if (fid < c->cool_until) return NULL;
+    if (g_vram_frame_hash_ops >= VRAM_HASH_OPS_PER_FRAME ||
+        g_vram_frame_hash_bytes >= VRAM_HASH_BYTES_PER_FRAME)
+        return NULL;
+    u64 chunk_base = chunk_id << VRAM_CHUNK_SHIFT;
+    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
+    if (!vram_chunk_eligible(chunk_base, &sb, &soff)) {
+        c->cool_until = fid + VRAM_CHUNK_COOLDOWN;
+        c->seen_frames = 0;
+        c->hashed = 0;
+        return NULL;
+    }
+    g_vram_frame_hash_ops++;
+    g_vram_frame_hash_bytes += 704;
+    u64 h = vram_buf_hash((const u8*)(uintptr_t)chunk_base, VRAM_CHUNK_SIZE);
+    if (!c->hashed) {
+        c->hash = h;
+        c->hashed = 1;
+        c->seen_frames = 2;
+        return NULL;
+    }
+    if (h != c->hash) {
+        c->hash = h;
+        c->seen_frames = 0;
+        c->hashed = 0;
+        c->cool_until = fid + VRAM_CHUNK_COOLDOWN;
+        return NULL;
+    }
+    if (++c->seen_frames < 3) return NULL;
+    if (g_vram_frame_promoted + VRAM_CHUNK_SIZE > VRAM_PROMOTE_PER_FRAME) return NULL;
+    // End any active render pass BEFORE allocating/inserting so flush_writebacks() cannot
+    // invalidate or rehash g_vram_cht under our feet, and re-check D.wr[] for newly flushed writes.
+    if (D.rendering) {
+        end_rendering();
+        for (int i = 0; i < D.nwr; i++) {
+            if (chunk_base < D.wr[i].b && D.wr[i].a < chunk_base + VRAM_CHUNK_SIZE) {
+                c->cool_until = fid + VRAM_CHUNK_COOLDOWN;
+                c->seen_frames = 0;
+                c->hashed = 0;
+                return NULL;
+            }
+        }
+    }
+    u64 done = dma_done_tl();
+    if (!g_vram_ncfree) vram_chunk_reclaim(done);
+    if (!g_vram_ncfree) {
+        // LRU evict a promoted chunk whose last_tl <= done (never thrash chunks used < 1 s ago).
+        int victim = -1;
+        for (u32 i = 0; i < g_vram_ncactive; i++) {
+            VramChunk* ve = &g_vram_cht[g_vram_cactive[i]];
+            if (ve->last_tl <= done && D.now - ve->last_used >= 1000000000ull &&
+                (victim < 0 || ve->last_used < g_vram_cht[g_vram_cactive[victim]].last_used))
+                victim = (int)i;
+        }
+        if (victim < 0) return NULL;
+        vram_chunk_drop(&g_vram_cht[g_vram_cactive[victim]], 0);
+        if (!g_vram_ncfree) vram_chunk_reclaim(done);
+        if (!g_vram_ncfree) return NULL;
+    }
+    u16 slot = g_vram_cfree[--g_vram_ncfree];
+    VramChunk* e = vram_chunk_ht_insert(key, h, slot);
+    if (!e) {
+        g_vram_cfree[g_vram_ncfree++] = slot;
+        return NULL;
+    }
+    if (D.buf_wr_stage) {
+        BarList bl = {0};
+        bar_add_mem(&bl, D.buf_wr_stage, D.buf_wr_access,
+                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        bar_flush(&bl);
+        D.buf_wr_stage = 0; D.buf_wr_access = 0;
+    } else {
+        D.ndma_burst = 0;
+    }
+    u64 dst_off = (u64)slot << VRAM_CHUNK_SHIFT;
+    VkBufferCopy cp = {soff, dst_off, VRAM_CHUNK_SIZE};
+    vkCmdCopyBuffer(D.cb, sb, D.vram_slab, 1, &cp);
+    D.buf_wr_stage |= VK_PIPELINE_STAGE_2_COPY_BIT;
+    D.buf_wr_access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    D.vram_chunk_entries++;
+    D.vram_chunk_bytes += VRAM_CHUNK_SIZE;
+    D.vram_promotions++;
+    g_vram_frame_promoted += VRAM_CHUNK_SIZE;
+    c->key = 0;  // Clear candidate slot now that chunk lives in Region A.
+    return e;
 }
 
 static int vram_verify_entry(VramBuf* e) {
@@ -2646,7 +3130,20 @@ static VramBuf* vram_cand_touch_or_promote(u64 base, u64 bytes) {
     if (++c->seen_frames < 3) return NULL;
     if (g_vram_frame_promoted + bytes > VRAM_PROMOTE_PER_FRAME) return NULL;
     if (g_vram_nprom >= VRAM_PROM_CAP) return NULL;
-    // Promote into DEVICE_LOCAL VRAM slab.
+    // End any active render pass BEFORE allocating/inserting so flush_writebacks() cannot
+    // invalidate or rehash g_vram_ht under our feet.
+    if (D.rendering) {
+        end_rendering();
+        for (int i = 0; i < D.nwr; i++) {
+            if (base < D.wr[i].b && D.wr[i].a < base + bytes) {
+                c->cool_until = fid + 60;
+                c->seen_frames = 1;
+                c->hashed = 0;
+                return NULL;
+            }
+        }
+    }
+    // Promote into Region B of DEVICE_LOCAL VRAM slab.
     u64 done = dma_done_tl();
     vram_slab_reclaim(done);
     u64 off = 0, sz = 0;
@@ -2668,7 +3165,6 @@ static VramBuf* vram_cand_touch_or_promote(u64 base, u64 bytes) {
         vram_slab_free_now(off, sz);
         return NULL;
     }
-    end_rendering();
     if (D.buf_wr_stage) {
         BarList bl = {0};
         bar_add_mem(&bl, D.buf_wr_stage, D.buf_wr_access,
@@ -2704,11 +3200,30 @@ static inline VramBuf* vram_lookup_or_promote(u64 base, u64 bytes) {
 }
 
 static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va) {
-    VramBuf* e = vram_lookup_or_promote(base, bytes);
-    if (!e) return 0;
-    *out_va = VRAM_CACHE_VA + e->slab_off;
-    D.vram_vb_hits++;
-    return 1;
+    if (!D.vram_ok || !d1vk_extra2_ok() || !bytes) return 0;
+    vram_poll_cpu_invalidations();
+    // Region A: single O(1) probe for any buffer fitting inside one 256 KiB chunk (down to 64 B).
+    if (vram_fits_chunk(base, bytes)) {
+        VramChunk* c = vram_chunk_lookup_or_promote(base >> VRAM_CHUNK_SHIFT);
+        if (c) {
+            *out_va = VRAM_CACHE_VA + ((u64)c->slot << VRAM_CHUNK_SHIFT) + (base & VRAM_CHUNK_MASK);
+            D.vram_vb_hits++;
+            return 1;
+        }
+        D.vram_vb_misses++;
+        return 0;
+    }
+    // Region B: exact-span tier for buffers > 256 KiB or straddling a 256 KiB chunk boundary.
+    if (bytes >= 4096 && bytes <= (16u << 20)) {
+        VramBuf* e = vram_lookup_or_promote(base, bytes);
+        if (e) {
+            *out_va = VRAM_CACHE_VA + e->slab_off;
+            D.vram_vb_hits++;
+            return 1;
+        }
+    }
+    D.vram_vb_misses++;
+    return 0;
 }
 
 static inline void vram_ib_mru_store(u64 base, u64 end, u64 slab_off, u32 ht_idx) {
@@ -2721,6 +3236,19 @@ static int vram_ib_lookup(u64 index_addr, u64 bytes, VkBuffer* out_buf, u64* out
     vram_poll_cpu_invalidations();
     u64 end = index_addr + bytes;
     if (end < index_addr) return 0;
+    // Region A: single O(1) probe for any IB fitting inside one 256 KiB chunk (down to 2 bytes).
+    if (vram_fits_chunk(index_addr, bytes)) {
+        VramChunk* c = vram_chunk_lookup_or_promote(index_addr >> VRAM_CHUNK_SHIFT);
+        if (c) {
+            *out_buf = D.vram_slab;
+            *out_off = ((u64)c->slot << VRAM_CHUNK_SHIFT) + (index_addr & VRAM_CHUNK_MASK);
+            D.vram_ib_hits++;
+            return 1;
+        }
+        D.vram_ib_misses++;
+        return 0;
+    }
+    // Region B: > 256 KiB or straddling a 256 KiB chunk boundary.
     // 1) Fast 4-slot MRU cache of recently hit promoted IB ranges.
     u64 gen = g_vram_gen;
     for (int i = 0; i < 4; i++) {
@@ -2784,6 +3312,7 @@ static int vram_ib_lookup(u64 index_addr, u64 bytes, VkBuffer* out_buf, u64* out
             return 1;
         }
     }
+    D.vram_ib_misses++;
     return 0;
 }
 
@@ -5778,8 +6307,11 @@ int d1_draw_init(void) {
         Slot* sl = &D.slot[i];
         VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, d1vk_queue_family()};
         CK(vkCreateCommandPool(D.dev, &cpi, NULL, &sl->pool));
-        VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, sl->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-        CK(vkAllocateCommandBuffers(D.dev, &cai, &sl->cb));
+        VkCommandBuffer cbs[2];
+        VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, sl->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 2};
+        CK(vkAllocateCommandBuffers(D.dev, &cai, cbs));
+        sl->cb = cbs[0];
+        sl->pre_cb = cbs[1];
         VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         CK(vkCreateFence(D.dev, &fi, NULL, &sl->fence));
     }
@@ -5885,10 +6417,12 @@ int d1_draw_init(void) {
         if (!D.tex_on) d1_log("[draw] no staging memory for textures: they show as grey");
         else if (!D.bc_ok) d1_log("[draw] this GPU can't sample BC-compressed images: most textures show as grey");
     }
-    // shadow copies: CPU-cached host-visible memory, addressable by shaders through the page table
+    // shadow copies: CPU-cached host-visible staging mirrored into DEVICE_LOCAL VRAM per batch
     if (!getenv("D1_NO_SHADOW")) {
         VkBufferCreateInfo sbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, SHADOW_SIZE,
-                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_SHARING_MODE_EXCLUSIVE};
+                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                  VK_SHARING_MODE_EXCLUSIVE};
         VkMemoryRequirements smr;
         VkMemoryAllocateFlagsInfo saf = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
         if (vkCreateBuffer(D.dev, &sbi, NULL, &D.sh_buf) == VK_SUCCESS) {
@@ -5896,10 +6430,39 @@ int d1_draw_init(void) {
             VkMemoryAllocateInfo sai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &saf, smr.size, find_host_cached_mem(smr.memoryTypeBits)};
             if (vkAllocateMemory(D.dev, &sai, NULL, &D.sh_mem) == VK_SUCCESS && vkBindBufferMemory(D.dev, D.sh_buf, D.sh_mem, 0) == VK_SUCCESS &&
                 vkMapMemory(D.dev, D.sh_mem, 0, SHADOW_SIZE, 0, (void**)&D.sh_map) == VK_SUCCESS) {
-                VkBufferDeviceAddressInfo da = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, D.sh_buf};
-                D.sh_dev = vkGetBufferDeviceAddress(D.dev, &da);
+                const char* nsv = getenv("D1_NO_SHADOW_VRAM");
+                int sh_vram_en = !(nsv && *nsv && strcmp(nsv, "0"));
+                if (sh_vram_en) {
+                    VkBufferCreateInfo vbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, SHADOW_SIZE,
+                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                              VK_SHARING_MODE_EXCLUSIVE};
+                    VkMemoryRequirements vmr;
+                    if (vkCreateBuffer(D.dev, &vbi, NULL, &D.sh_vram_buf) == VK_SUCCESS) {
+                        vkGetBufferMemoryRequirements(D.dev, D.sh_vram_buf, &vmr);
+                        u32 vmt = d1vk_find_mem(vmr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                        VkMemoryAllocateInfo vai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &saf, vmr.size, vmt};
+                        if (vmt != ~0u && vkAllocateMemory(D.dev, &vai, NULL, &D.sh_vram_mem) == VK_SUCCESS &&
+                            vkBindBufferMemory(D.dev, D.sh_vram_buf, D.sh_vram_mem, 0) == VK_SUCCESS) {
+                            VkBufferDeviceAddressInfo vda = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, D.sh_vram_buf};
+                            D.sh_dev = vkGetBufferDeviceAddress(D.dev, &vda);
+                            D.sh_vram_ok = 1;
+                        } else {
+                            vkDestroyBuffer(D.dev, D.sh_vram_buf, NULL);
+                            D.sh_vram_buf = VK_NULL_HANDLE;
+                            if (D.sh_vram_mem) { vkFreeMemory(D.dev, D.sh_vram_mem, NULL); D.sh_vram_mem = VK_NULL_HANDLE; }
+                        }
+                    }
+                } else {
+                    d1_log("[draw] D1_NO_SHADOW_VRAM: shadow VRAM mirror disabled");
+                }
+                if (!D.sh_vram_ok) {
+                    VkBufferDeviceAddressInfo da = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, D.sh_buf};
+                    D.sh_dev = vkGetBufferDeviceAddress(D.dev, &da);
+                }
                 d1vk_set_extra_map(SHADOW_VA, SHADOW_SIZE, D.sh_dev);
                 D.sh_ok = d1vk_extra_ok();
+                if (!D.sh_ok) D.sh_vram_ok = 0;
             }
         }
         if (!D.sh_ok) {
@@ -5908,7 +6471,8 @@ int d1_draw_init(void) {
         }
     }
     atomic_store_explicit(&D.frame_id, 1, memory_order_relaxed);
-    // Static VB/IB DEVICE_LOCAL VRAM cache slab (up to 256 MiB, dynamically capped by free VRAM)
+    // Static VB/IB DEVICE_LOCAL VRAM cache slab (up to 512 MiB, dynamically capped by free VRAM;
+    // partitioned 75% into fixed 256 KiB chunks + 25% into exact-span allocator).
     {
         const char* nv = getenv("D1_NO_VRAM_CACHE");
         int vram_en = !(nv && *nv && strcmp(nv, "0"));
@@ -5923,12 +6487,21 @@ int d1_draw_init(void) {
             u64 slab_sz = VRAM_CACHE_MAX_SIZE;
             if (D.mem_budget_ok > 0) {
                 u64 room = vram_room();
-                u64 avail = room > (1024ull << 20) ? (room - (1024ull << 20)) / 4 : 0;
-                if (avail < slab_sz) slab_sz = avail;
-            } else if (vram_total < (6ull << 30)) {
-                slab_sz = vram_total >= (4ull << 30) ? (128u << 20) : (64u << 20);
+                if (room >= (2048ull << 20)) slab_sz = 512u << 20;
+                else if (room >= (1024ull << 20)) slab_sz = 256u << 20;
+                else if (room >= (512ull << 20)) slab_sz = 128u << 20;
+                else slab_sz = 0;
+            } else if (vram_total >= (8ull << 30)) {
+                slab_sz = 512u << 20;
+            } else if (vram_total >= (6ull << 30)) {
+                slab_sz = 256u << 20;
+            } else if (vram_total >= (4ull << 30)) {
+                slab_sz = 128u << 20;
+            } else {
+                slab_sz = 64u << 20;
             }
-            slab_sz &= ~(D1_GPU_PAGE - 1);
+            if (slab_sz > VRAM_CACHE_MAX_SIZE) slab_sz = VRAM_CACHE_MAX_SIZE;
+            slab_sz &= ~VRAM_CHUNK_MASK;
             if (slab_sz >= (16u << 20)) {
                 VkBufferCreateInfo vbi = {
                     VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, slab_sz,
@@ -5949,12 +6522,28 @@ int d1_draw_init(void) {
                         D.vram_slab_size = slab_sz;
                         d1vk_set_extra_map2(VRAM_CACHE_VA, slab_sz, D.vram_dev);
                         if (d1vk_extra2_ok()) {
-                            g_vram_free = malloc(sizeof *g_vram_free);
-                            if (g_vram_free) {
-                                *g_vram_free = (VramSpan){0, slab_sz, NULL};
+                            u64 chunk_bytes = ((slab_sz * 3) / 4) & ~VRAM_CHUNK_MASK;
+                            u32 chunk_cap = (u32)(chunk_bytes >> VRAM_CHUNK_SHIFT);
+                            if (chunk_cap > VRAM_CHUNK_MAX_SLOTS) {
+                                chunk_cap = VRAM_CHUNK_MAX_SLOTS;
+                                chunk_bytes = (u64)chunk_cap << VRAM_CHUNK_SHIFT;
+                            }
+                            u64 span_off = chunk_bytes;
+                            u64 span_bytes = slab_sz - chunk_bytes;
+                            int span_ok = 1;
+                            if (span_bytes >= VRAM_ALIGN) {
+                                g_vram_free = malloc(sizeof *g_vram_free);
+                                if (g_vram_free) *g_vram_free = (VramSpan){span_off, span_bytes, NULL};
+                                else span_ok = 0;
+                            }
+                            if (span_ok) {
+                                D.vram_chunk_cap = chunk_cap;
+                                g_vram_ncfree = chunk_cap;
+                                for (u32 i = 0; i < chunk_cap; i++)
+                                    g_vram_cfree[i] = (u16)(chunk_cap - 1 - i);
                                 __atomic_store_n(&D.vram_ok, 1, __ATOMIC_RELEASE);
-                                d1_log("[draw] static VB/IB VRAM cache: %lu MB DEVICE_LOCAL at 0x%lx",
-                                       slab_sz >> 20, (u64)VRAM_CACHE_VA);
+                                d1_log("[draw] static VB/IB VRAM cache: %lu MB DEVICE_LOCAL at 0x%lx (%u x 256 KiB chunks = %lu MB + %lu MB spans)",
+                                       slab_sz >> 20, (u64)VRAM_CACHE_VA, chunk_cap, chunk_bytes >> 20, span_bytes >> 20);
                             }
                         }
                     }
@@ -5970,11 +6559,12 @@ int d1_draw_init(void) {
     u32 sdefault[4] = {0x92, 0x00f00000, 0x0a500000, 0};  // clamp, linear, mip linear, maxLod 15
     get_sampler(sdefault, 0);
     D.ok = 1;
-    d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s)",
+    d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s, shadow VRAM %s)",
            D.tex_on ? "read from game memory" : "off: grey stand-ins",
            layout_opt() ? "optimal" : "GENERAL (D1_NO_LAYOUT_OPT)",
            d1_draw_promote_1d() ? "on" : "off",
-           D.crop_uv_on ? "on" : "off");
+           D.crop_uv_on ? "on" : "off",
+           D.sh_vram_ok ? "on" : "off");
     return 0;
 }
 
@@ -5992,10 +6582,21 @@ void d1_draw_stats(void) {
            "still the old way: %lu empty/huge, %lu odd fill, %lu self-overlap, %lu not GPU memory, %lu too many/no room, %lu source drawn to",
            D.dma_gpu, D.dma_staged, D.dma_fill_bytes >> 10, D.dma_copy_bytes >> 10, D.dma_cpu_fast, D.dma_waits,
            D.dma_why[0], D.dma_why[1], D.dma_why[2], D.dma_why[3], D.dma_why[4], D.dma_why[5]);
-    if (D.vram_ok || D.vram_promotions)
-        d1_log("[draw] VRAM VB/IB cache: %lu entries (%lu MB / %lu MB), %lu VB hits, %lu IB hits, %lu promotions, %lu evictions, %lu invalidations",
-               D.vram_entries, D.vram_bytes >> 20, D.vram_slab_size >> 20, D.vram_vb_hits, D.vram_ib_hits,
+    if (D.sh_vram_ok || D.sh_vram_copies)
+        d1_log("[draw] shadow VRAM mirror: %lu copies (%lu KB)", D.sh_vram_copies, D.sh_vram_bytes >> 10);
+    if (D.vram_ok || D.vram_promotions) {
+        u64 vb_tot = D.vram_vb_hits + D.vram_vb_misses;
+        u64 ib_tot = D.vram_ib_hits + D.vram_ib_misses;
+        double vb_pct = vb_tot ? 100.0 * (double)D.vram_vb_hits / (double)vb_tot : 0.0;
+        double ib_pct = ib_tot ? 100.0 * (double)D.vram_ib_hits / (double)ib_tot : 0.0;
+        d1_log("[draw] VRAM VB/IB cache: chunks %lu/%u (%lu MB), spans %lu (%lu MB), "
+               "VB hits/misses %lu/%lu (%.1f%%), IB hits/misses %lu/%lu (%.1f%%), %lu promotions, %lu evictions, %lu invalidations",
+               D.vram_chunk_entries, D.vram_chunk_cap, D.vram_chunk_bytes >> 20,
+               D.vram_entries, D.vram_bytes >> 20,
+               D.vram_vb_hits, D.vram_vb_misses, vb_pct,
+               D.vram_ib_hits, D.vram_ib_misses, ib_pct,
                D.vram_promotions, D.vram_evictions, D.vram_invalidations);
+    }
     d1_log("[draw] command-processor writes put in order through the upload ring: %lu", D.cp_staged);
     d1_log("[draw] pipelines: %lu built on worker threads, %lu taken from the driver's cache at once, %lu built on the GPU thread; %lu draws skipped while theirs was being built",
            D.pipe_async, D.pipe_cached, D.pipe_sync, D.pipe_skips);
