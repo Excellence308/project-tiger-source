@@ -569,10 +569,11 @@ static void set_extra_slot(int idx, u64 va, u64 len, u64 dev) {
 }
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev) { set_extra_slot(0, va, len, dev); }
 void d1vk_set_extra_map2(u64 va, u64 len, u64 dev) { set_extra_slot(1, va, len, dev); }
-static int g_bias_clamp, g_cache_control, g_depth_bounds, g_sep_ds_layout;
+static int g_bias_clamp, g_depth_clamp, g_cache_control, g_depth_bounds, g_sep_ds_layout;
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_bias_clamp(void) { return g_bias_clamp; }
+int d1vk_depth_clamp(void) { return g_depth_clamp; }
 int d1vk_sep_ds_layout(void) { return g_sep_ds_layout; }
 int d1vk_extra_ok(void) { return extra[0].len && !extra[0].bad; }
 int d1vk_extra2_ok(void) { return extra[1].len && !extra[1].bad; }
@@ -755,6 +756,7 @@ static int dev_init(void) {
     en.features.depthBounds = have.features.depthBounds;
     g_depth_bounds = have.features.depthBounds && !getenv("D1_NO_DEPTH_BOUNDS");
     g_bias_clamp = have.features.depthBiasClamp;
+    g_depth_clamp = have.features.depthClamp;
     en.features.dualSrcBlend = have.features.dualSrcBlend;
     const char* dext[4] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     u32 ndext = 2;

@@ -166,7 +166,7 @@ typedef struct {
     VkFormat color[8];
     VkFormat depth;
     u32 blend[8], target_mask, color_control;
-    u32 topo_class;
+    u16 topo_class, depth_clamp;
 } PipeKey;
 _Static_assert(sizeof(PipeKey) % 8 == 0, "PipeKey is hashed as 64-bit words");
 
@@ -4121,6 +4121,7 @@ static VkResult create_pipeline(const PipeKey* k, VkPipelineCreateFlags flags, V
     VkPipelineInputAssemblyStateCreateInfo ias = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, classes[k->topo_class]};
     VkPipelineViewportStateCreateInfo vps = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
     VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                 .depthClampEnable = k->depth_clamp ? VK_TRUE : VK_FALSE,
                                                  .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1,
                                                  .depthBiasEnable = VK_TRUE};  // values are dynamic, 0 when the game has it off
     VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = 1};
@@ -5868,7 +5869,10 @@ retry:
     for (int i = 0; i < 8; i++) k.blend[i] = col[i] ? ctx[0x1E0 + i] : 0;
     k.target_mask = tmask;
     k.color_control = ctx[0x202] & 0x70;
-    k.topo_class = topo_class;
+    k.topo_class = (u16)topo_class;
+    // PA_CL_CLIP_CNTL bits 26..27 (ZCLIP_NEAR_DISABLE | ZCLIP_FAR_DISABLE): shadow cascades
+    // disable Z clipping so casters behind the cascade near plane clamp to z=0 instead of clipping.
+    k.depth_clamp = (u16)(d1vk_depth_clamp() && (ctx[0x204] & 0x0c000000u) != 0);
     VkPipeline pipe = get_pipeline(&k);
     if (!pipe && g_pipe_pending) { D.pipe_skips++; D.skipped--; skip("pipeline still being built"); goto out; }
     if (!pipe) { skip("pipeline"); goto out; }

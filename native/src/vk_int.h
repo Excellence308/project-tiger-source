@@ -70,6 +70,7 @@ void d1vk_set_extra_map2(u64 va, u64 len, u64 dev);
 int d1vk_extra_ok(void);
 int d1vk_extra2_ok(void);
 int d1vk_bias_clamp(void);
+int d1vk_depth_clamp(void);
 int d1vk_sep_ds_layout(void);
 void d1_draw_unlock(void);
 void d1_draw_stats(void);
