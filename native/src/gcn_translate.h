@@ -71,6 +71,7 @@ typedef struct {
     uint32_t flat_dwords;
     uint16_t flat_vsharp[GCN_MAX_FLAT_VSHARP];  // block dwords that start a buffer descriptor (V#)
     int nflat_vsharp;
+    uint16_t raw_user_mask; // bit k (0..15): emitted SPIR-V may read initial push.user[k]
     int unflat_loads;       // scalar loads still read from game memory (address not known)
     int unsupported;        // instructions that were not translated
     char unsupported_list[512];

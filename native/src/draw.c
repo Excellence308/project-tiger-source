@@ -41,9 +41,9 @@
 #define SHADOW_SIZE (192u << 20)
 #define SLOT_SHADOW (SHADOW_SIZE / NSLOT)
 // DEVICE_LOCAL VRAM cache slab for static vertex and index buffers (mapped into the GPU page
-// table well below SHADOW_VA, leaving 1.3+ GiB headroom, dynamically capped by free VRAM).
-#define VRAM_CACHE_VA 0x7A0000000ull
-#define VRAM_CACHE_MAX_SIZE (512u << 20)
+// table well below SHADOW_VA, leaving 1.56 GiB span headroom, dynamically capped by free VRAM).
+#define VRAM_CACHE_VA 0x790000000ull
+#define VRAM_CACHE_MAX_SIZE (768ull << 20)
 #define VRAM_ALIGN 256ull
 #define VRAM_CHUNK_SHIFT 18
 #define VRAM_CHUNK_SIZE (1ull << VRAM_CHUNK_SHIFT)
@@ -301,7 +301,7 @@ static struct {
     u64 dma_gpu, dma_cpu, dma_cpu_fast, dma_waits, dma_staged, dma_fill_bytes, dma_copy_bytes, dma_why[6];
     u64 cp_staged;
     u64 w_slot, w_dma, w_tex, w_draw, n_snap, n_snapcopy, snap_bytes, fl_ns_wait;
-    u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, depth_bounds_draws, partial_clears, depth_grown;
+    u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, dump_user_skipped, depth_bounds_draws, partial_clears, depth_grown;
     u64 stencil_native, bar_cmds, bar_imgs;
     u64 pb_targets, pb_use, pb_feedback, pb_tb_bar, pb_buf_wr, pb_closed;
     u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad;
@@ -1866,21 +1866,34 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
 }
 static int snap_vsharp(u32* v) { return snap_vsharp_ex(v, 0); }
 
-static void snap_user_vsharps(u32* u) {
-    if ((!g_nstreams && !g_ndumps && !D.vram_ok) || (!D.sh_ok && !D.vram_ok)) return;
-    for (int i = 0; i + 3 < 16; i++)
+static int use_user_mask(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("D1_NO_USER_MASK");
+        v = !(e && *e && strcmp(e, "0"));
+    }
+    return v;
+}
+
+static void snap_user_vsharps(u32* u, u16 mask) {
+    if (!mask || (!g_nstreams && !g_ndumps && !D.vram_ok) || (!D.sh_ok && !D.vram_ok)) return;
+    for (int i = 0; i + 3 < 16; i++) {
+        if (!(mask & (0xFu << i))) continue;
         if (snap_vsharp_ex(&u[i], 2)) i += 3;
+    }
 }
 
 // User data with 64-bit pointers into memory a table dump went to: shaders read it at GPU time
 // (some build buffer descriptors from such a pointer), by when later dumps may have overwritten
 // it. The first draw that points at a dump copies it (as it is now, which is what the dump wrote)
 // and later draws pointing at the same dump use that copy.
-static void redirect_user_dumps(u32* u) {
+static void redirect_user_dumps(u32* u, u16 mask) {
     if (!g_ndumps) return;
+    if (!mask) { D.dump_user_skipped += 15; return; }
     u64 dlo = g_dlo, dhi = g_dhi;
     u32 dlo_hi = (u32)(dlo >> 32), dhi_span = (u32)(dhi >> 32) - dlo_hi;
     for (int i = 0; i + 1 < 16; i++) {
+        if (!(mask & (3u << i))) { D.dump_user_skipped++; continue; }
         u32 hi = u[i + 1];
         if (__builtin_expect((u32)(hi - dlo_hi) > dhi_span, 1)) continue;
         u64 v = (u64)u[i] | ((u64)hi << 32);
@@ -1906,8 +1919,10 @@ static void redirect_user_dumps(u32* u) {
         i++;
     }
 }
-static void redirect_user(u32* u) {
+static void redirect_user(u32* u, u16 mask) {
+    if (!mask) return;
     for (int i = 0; i + 1 < 16; i++) {
+        if (!(mask & (3u << i))) continue;
         u64 v = u[i] | (u64)u[i + 1] << 32;
         if (!v || (v >> 40) || !act_maybe(v)) continue;
         for (int j = 1; j <= D.nact; j++) {
@@ -2301,19 +2316,19 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
 // Hybrid Static Vertex / Index Buffer DEVICE_LOCAL VRAM Cache
 // Mapped at VRAM_CACHE_VA via d1vk_set_extra_map2() and partitioned into two regions inside
 // D.vram_slab:
-//   Region A (75%): fixed-size aligned 256 KiB chunks with O(1) free-slot stack (zero
+//   Region A (25%): fixed-size aligned 256 KiB chunks with O(1) free-slot stack (zero
 //     fragmentation, zero malloc/free, catches all sub-mesh IBs down to 2 bytes and all
 //     VBs >= 64 B that fit inside one 256 KiB chunk in a single O(1) hash probe).
-//   Region B (25%): exact-span tier for buffers > 256 KiB or straddling a 256 KiB boundary
+//   Region B (75%): exact-span tier for buffers > 256 KiB or straddling a 256 KiB boundary
 //     (4 KiB..16 MiB).
 // Invalidated on GPU writes (DMA, CP writes, writebacks, CE dumps), host unmap/read/pread
 // via leaf-locked queue, and staggered 500 ms content-hash checks.
-#define VRAM_HT_CAP 4096
+#define VRAM_HT_CAP 8192
 #define VRAM_HT_MASK (VRAM_HT_CAP - 1)
-#define VRAM_PROM_CAP 2048
+#define VRAM_PROM_CAP 4096
 #define VRAM_CAND_SETS 2048
 #define VRAM_CAND_MASK (VRAM_CAND_SETS - 1)
-#define VRAM_CHUNK_MAX_SLOTS 2048
+#define VRAM_CHUNK_MAX_SLOTS 1024
 #define VRAM_CHUNK_HT_CAP 4096
 #define VRAM_CHUNK_HT_MASK (VRAM_CHUNK_HT_CAP - 1)
 #define VRAM_CHUNK_CAND_SETS 2048
@@ -2324,7 +2339,7 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
 #define VRAM_HASH_OPS_PER_FRAME 64
 #define VRAM_HASH_BYTES_PER_FRAME (4ull << 20)
 #define VRAM_RECHECK_PER_FRAME 16
-#define VRAM_RETIRE_CAP 2048
+#define VRAM_RETIRE_CAP 4096
 #define VRAM_INV_CAP 512
 
 typedef struct VramSpan {
@@ -2473,7 +2488,7 @@ void d1_draw_note_cpu_write(u64 addr, u64 len) {
 
 static inline u32 vram_hash(u64 base, u64 bytes) {
     u64 h = (base >> 2) * 0x9E3779B97F4A7C15ull ^ (bytes * 0xff51afd7ed558ccdull);
-    return (u32)(h >> (64 - 12)) & VRAM_HT_MASK;
+    return (u32)(h >> (64 - 13)) & VRAM_HT_MASK;
 }
 
 static inline u32 vram_cand_set(u64 base, u64 bytes) {
@@ -6128,9 +6143,12 @@ retry:
         if (ps) memcpy(up, &sh[0x0C], 64);
         else memset(up, 0, 64);
         int fdm = flat_dump_mode(), flat = d1_draw_flatten();
-        if (D.sh_ok || D.vram_ok) { snap_user_vsharps(uv); if (ps) snap_user_vsharps(up); }
-        if (D.nact && fdm != 3) { redirect_user(uv); if (ps) redirect_user(up); }
-        if (fdm == 1 && flat) { redirect_user_dumps(uv); if (ps) redirect_user_dumps(up); }
+        int umask_on = use_user_mask() && !flat_check();
+        u16 vmask = (umask_on && vs) ? vs->raw_user_mask : 0xFFFFu;
+        u16 pmask = (umask_on && ps) ? ps->raw_user_mask : 0xFFFFu;
+        if (D.sh_ok || D.vram_ok) { snap_user_vsharps(uv, vmask); if (ps) snap_user_vsharps(up, pmask); }
+        if (D.nact && fdm != 3) { redirect_user(uv, vmask); if (ps) redirect_user(up, pmask); }
+        if (fdm == 1 && flat) { redirect_user_dumps(uv, vmask); if (ps) redirect_user_dumps(up, pmask); }
         memcpy(push + GCN_PUSH_VS_USER, uv, 64);
         memcpy(push + GCN_PUSH_PS_USER, up, 64);
         u64 fv = flat_fill(vs, &sh[0x4C]), fp = ps ? flat_fill(ps, &sh[0x0C]) : 0;
@@ -6652,8 +6670,8 @@ int d1_draw_init(void) {
         }
     }
     atomic_store_explicit(&D.frame_id, 1, memory_order_relaxed);
-    // Static VB/IB DEVICE_LOCAL VRAM cache slab (up to 512 MiB, dynamically capped by free VRAM;
-    // partitioned 75% into fixed 256 KiB chunks + 25% into exact-span allocator).
+    // Static VB/IB DEVICE_LOCAL VRAM cache slab (up to 768 MiB, dynamically capped by free VRAM;
+    // partitioned 25% into fixed 256 KiB chunks + 75% into exact-span allocator).
     {
         const char* nv = getenv("D1_NO_VRAM_CACHE");
         int vram_en = !(nv && *nv && strcmp(nv, "0"));
@@ -6668,18 +6686,19 @@ int d1_draw_init(void) {
             u64 slab_sz = VRAM_CACHE_MAX_SIZE;
             if (D.mem_budget_ok > 0) {
                 u64 room = vram_room();
-                if (room >= (2048ull << 20)) slab_sz = 512u << 20;
-                else if (room >= (1024ull << 20)) slab_sz = 256u << 20;
-                else if (room >= (512ull << 20)) slab_sz = 128u << 20;
+                if (room >= (3072ull << 20)) slab_sz = 768ull << 20;
+                else if (room >= (2048ull << 20)) slab_sz = 512ull << 20;
+                else if (room >= (1024ull << 20)) slab_sz = 256ull << 20;
+                else if (room >= (512ull << 20)) slab_sz = 128ull << 20;
                 else slab_sz = 0;
             } else if (vram_total >= (8ull << 30)) {
-                slab_sz = 512u << 20;
+                slab_sz = 768ull << 20;
             } else if (vram_total >= (6ull << 30)) {
-                slab_sz = 256u << 20;
+                slab_sz = 512ull << 20;
             } else if (vram_total >= (4ull << 30)) {
-                slab_sz = 128u << 20;
+                slab_sz = 256ull << 20;
             } else {
-                slab_sz = 64u << 20;
+                slab_sz = 128ull << 20;
             }
             if (slab_sz > VRAM_CACHE_MAX_SIZE) slab_sz = VRAM_CACHE_MAX_SIZE;
             slab_sz &= ~VRAM_CHUNK_MASK;
@@ -6703,7 +6722,7 @@ int d1_draw_init(void) {
                         D.vram_slab_size = slab_sz;
                         d1vk_set_extra_map2(VRAM_CACHE_VA, slab_sz, D.vram_dev);
                         if (d1vk_extra2_ok()) {
-                            u64 chunk_bytes = ((slab_sz * 3) / 4) & ~VRAM_CHUNK_MASK;
+                            u64 chunk_bytes = (slab_sz / 4) & ~VRAM_CHUNK_MASK;
                             u32 chunk_cap = (u32)(chunk_bytes >> VRAM_CHUNK_SHIFT);
                             if (chunk_cap > VRAM_CHUNK_MAX_SLOTS) {
                                 chunk_cap = VRAM_CHUNK_MAX_SLOTS;
@@ -6792,8 +6811,8 @@ void d1_draw_stats(void) {
         d1_log("[draw] flattened loads: %lu per-draw blocks (%lu KB), %lu reused from the draw before, %lu without room; %lu table dumps went straight to game memory; %lu batches ended early for room",
                D.flat_fills, D.flat_dwords_total / 256, g_flat_reuse, D.flat_bad, D.ce_flat, D.why[7]);
     if (d1_draw_flatten())
-        d1_log("[draw] flattened draws: %lu, %lu with loads left reading tables from memory; %lu table dumps tracked, %lu buffers read from that memory copied at draws, %lu dumps copied for user-data pointers; table dumps %s",
-               g_flat_draws, g_unflat_draws, D.ce_snaps, D.dump_snaps, D.dump_copies, flat_dump_mode() >= 2 ? "copied per dump (D1_FLAT_DUMP=copy)" : flat_dump_mode() == 1 ? "tracked: buffers read there are copied at each draw (default)" : "not looked at (D1_FLAT_DUMP=0)");
+        d1_log("[draw] flattened draws: %lu, %lu with loads left reading tables from memory; %lu table dumps tracked, %lu buffers read from that memory copied at draws, %lu dumps copied for user-data pointers (%lu dead user-data slots skipped); table dumps %s",
+               g_flat_draws, g_unflat_draws, D.ce_snaps, D.dump_snaps, D.dump_copies, D.dump_user_skipped, flat_dump_mode() >= 2 ? "copied per dump (D1_FLAT_DUMP=copy)" : flat_dump_mode() == 1 ? "tracked: buffers read there are copied at each draw (default)" : "not looked at (D1_FLAT_DUMP=0)");
     if (D.tex_on)
         d1_log("[tex] %d textures, %lu MB on the GPU (%lu Vulkan memory allocs for %lu sub-allocated images; GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled; not handled (dfmt/nfmt/tile/type): %s",
                g_ntex, D.tex_bytes >> 20, D.vk_allocs, D.vk_suballocs, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,

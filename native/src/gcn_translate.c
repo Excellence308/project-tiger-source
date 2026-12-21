@@ -48,6 +48,7 @@ typedef struct {
     int term_i;          // instruction index of branch/endpgm, or -1
     int succ[2], nsucc;  // block indices (0..nblocks-1), or nblocks for shader exit
     int exec_in;         // 1 if exec may have cleared lanes on entry to this block
+    uint16_t user_live_in; // bit k (0..15): s[k] may still hold initial push.user[k] on entry
     uint8_t reach;       // reachable from block 0
 } Block;
 
@@ -79,6 +80,7 @@ typedef struct {
     int cur_i;                  // index of the instruction being translated
     int exec_dynamic;           // 1 if any instruction in the shader modifies exec dynamically
     int cur_exec_dyn;           // 1 if exec may be non-all-1s at the current instruction
+    uint16_t cur_user_live;     // bit k (0..15): s[k] may still hold initial push.user[k] here
     // SGPR spills: v_writelane/v_readlane with a constant lane act as extra scalar registers
     // (allocated lazily only when v_writelane_b32 with a constant lane is encountered)
     SpvId (*lane_var)[64];
@@ -187,8 +189,19 @@ static SpvId vreg(T* t, unsigned i) { return reg_var(t, &t->vgpr[i & 255], 0); }
 static SpvId ld(T* t, SpvId var) { return emit(t, SpvOpLoad, t->t_u32, 1, var); }
 static void st(T* t, SpvId var, SpvId v) { emitv(t, SpvOpStore, 2, var, v); }
 
-static SpvId sget(T* t, unsigned i) { return ld(t, sreg(t, i)); }
+static void mark_user_read(T* t, unsigned i) {
+    if (i < 16 && (t->cur_user_live & (1u << i)))
+        t->out->raw_user_mask |= (uint16_t)(1u << i);
+}
+static void mark_user_vsharp(T* t, unsigned s) {
+    for (unsigned k = 0; k < 4; k++) mark_user_read(t, s + k);
+}
+static SpvId sget(T* t, unsigned i) {
+    mark_user_read(t, i);
+    return ld(t, sreg(t, i));
+}
 static void sset(T* t, unsigned i, SpvId v) {
+    if (i < 16) t->cur_user_live &= (uint16_t)~(1u << i);
     if (i < 128) t->prov[i].kind = PROV_NONE;
     if (i == 124 || i <= 107 || i == 126 || i == 127) st(t, sreg(t, i), v);
 }
@@ -499,21 +512,12 @@ static void do_smrd(T* t, const GcnInst* in) {
     const char* nm = gcn_op_name(GCN_SMRD, in->op);
     int buffer = in->op >= 8;
     int n = 1 << (in->op & 7);
-    SpvId byteoff;
+    if (!nm || n > 16) { unsupported(t, nm); return; }
     uint32_t const_off = 0;
     int is_const = 1;
     if (imm) const_off = off * 4;
     else if (off == 255) const_off = in->literal * 4;
     else { is_const = 0; }
-    byteoff = is_const ? ku(t, const_off) : sget(t, off);
-    SpvId base;
-    if (buffer) {  // V# in s[sbase..+4): base = d0 | (d1 & 0xffff) << 32
-        SpvId lo = sget(t, sbase), hi = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, sget(t, sbase + 1), ku(t, 0xffff));
-        base = addr64(t, lo, hi);
-    } else {
-        base = addr64(t, sget(t, sbase), emit(t, SpvOpBitwiseAnd, t->t_u32, 2, sget(t, sbase + 1), ku(t, 0xff)));
-    }
-    if (!nm || n > 16) { unsupported(t, nm); return; }
     // provenance: loads through a known pointer give a known descriptor source
     Prov np = {PROV_NONE};
     if (!buffer && is_const) {
@@ -537,6 +541,15 @@ static void do_smrd(T* t, const GcnInst* in) {
         if (t->in->direct_flat) mem_load_direct_n(t, fb, (uint32_t)at * 4, n, vals);
         else mem_load_n(t, fb, ku(t, (uint32_t)at * 4), n, vals);
     } else {
+        SpvId byteoff = is_const ? ku(t, const_off) : sget(t, off);
+        SpvId base;
+        if (buffer) {  // V# in s[sbase..+4): base = d0 | (d1 & 0xffff) << 32
+            mark_user_vsharp(t, sbase);
+            SpvId lo = sget(t, sbase), hi = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, sget(t, sbase + 1), ku(t, 0xffff));
+            base = addr64(t, lo, hi);
+        } else {
+            base = addr64(t, sget(t, sbase), emit(t, SpvOpBitwiseAnd, t->t_u32, 2, sget(t, sbase + 1), ku(t, 0xff)));
+        }
         mem_load_n(t, base, byteoff, n, vals);
     }
     for (int i = 0; i < n; i++) {
@@ -1209,6 +1222,7 @@ static void do_mubuf(T* t, const GcnInst* in) {
     if (!fmt && !dword) { unsupported(t, nm); return; }
     int ncomp = fmt ? (int)strlen(nm + 19) : (nm[17] == 'x' ? nm[18] - '0' : 1);
     flat_mark_vsharp(t, srsrc);
+    mark_user_vsharp(t, srsrc);
     // V#: base (48 bits), stride
     SpvId w0 = sget(t, srsrc), w1 = sget(t, srsrc + 1);
     SpvId base = addr64(t, w0, emit(t, SpvOpBitwiseAnd, t->t_u32, 2, w1, ku(t, 0xffff)));
@@ -1809,6 +1823,64 @@ static int inst_exec_effect(const GcnInst* g) {
     return 0;
 }
 
+// Bitmask of user SGPRs s[0..15] that instruction `g` is guaranteed to overwrite unconditionally.
+// Used for the CFG-wide user_live_in forward dataflow; omitting an op is conservatively safe.
+static uint16_t inst_user_kill_mask(const GcnInst* g) {
+    const char* nm = gcn_op_name(g->enc, g->op);
+    if (!nm) return 0;
+    unsigned sd = 128, w = 0;
+    switch (g->enc) {
+    case GCN_SMRD: {
+        int n = 1 << (g->op & 7);
+        if (n <= 16) { sd = (g->w0 >> 15) & 0x7f; w = (unsigned)n; }
+        break;
+    }
+    case GCN_SOP1:
+        if (!strcmp(nm, "s_mov_b32") || !strcmp(nm, "s_not_b32") || !strcmp(nm, "s_brev_b32")) {
+            sd = (g->w0 >> 16) & 0x7f; w = 1;
+        } else if (!strcmp(nm, "s_mov_b64") || !strcmp(nm, "s_wqm_b64") || !strcmp(nm, "s_not_b64") ||
+                   !strncmp(nm, "s_and_saveexec_b64", 18) || !strncmp(nm, "s_or_saveexec_b64", 17) ||
+                   !strncmp(nm, "s_andn2_saveexec_b64", 20) || !strncmp(nm, "s_xor_saveexec_b64", 18)) {
+            sd = (g->w0 >> 16) & 0x7f; w = 2;
+        }
+        break;
+    case GCN_SOP2:
+        if (!strncmp(nm, "s_and_", 6) || !strncmp(nm, "s_or_", 5) || !strncmp(nm, "s_xor_", 6) ||
+            !strncmp(nm, "s_andn2_", 8) || !strncmp(nm, "s_orn2_", 7) || !strncmp(nm, "s_nand_", 7) ||
+            !strncmp(nm, "s_nor_", 6) || !strncmp(nm, "s_xnor_", 7) ||
+            !strcmp(nm, "s_add_u32") || !strcmp(nm, "s_add_i32") || !strcmp(nm, "s_addc_u32") ||
+            !strcmp(nm, "s_sub_u32") || !strcmp(nm, "s_sub_i32") || !strcmp(nm, "s_mul_i32") ||
+            !strcmp(nm, "s_lshl_b32") || !strcmp(nm, "s_lshr_b32") ||
+            !strcmp(nm, "s_cselect_b32") || !strcmp(nm, "s_cselect_b64") ||
+            !strcmp(nm, "s_min_u32") || !strcmp(nm, "s_max_u32") || !strcmp(nm, "s_bfe_u32")) {
+            sd = (g->w0 >> 16) & 0x7f;
+            w = (strstr(nm, "_b64") || strstr(nm, "_u64") || strstr(nm, "_i64")) ? 2 : 1;
+        }
+        break;
+    case GCN_SOPK:
+        if (!strcmp(nm, "s_movk_i32") || !strcmp(nm, "s_addk_i32") || !strcmp(nm, "s_mulk_i32")) {
+            sd = (g->w0 >> 16) & 0x7f; w = 1;
+        }
+        break;
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOPC: case GCN_VOP3: {
+        Valu v;
+        decode_valu(g, &v);
+        if (!v.nm) break;
+        if (!strcmp(v.nm, "v_readlane_b32") || !strcmp(v.nm, "v_readfirstlane_b32")) {
+            sd = v.dst; w = 1;
+        } else if (!strcmp(v.nm, "v_add_i32") || !strcmp(v.nm, "v_sub_i32") || !strcmp(v.nm, "v_subrev_i32")) {
+            sd = v.sdst; w = 2;
+        }
+        break;
+    }
+    default: break;
+    }
+    uint16_t mask = 0;
+    for (unsigned k = 0; k < w; k++)
+        if (sd + k < 16) mask |= (uint16_t)(1u << (sd + k));
+    return mask;
+}
+
 static int collect(T* t) {
     const GcnShaderIn* in = t->in;
     size_t pc = 0, max_target_dw = 0;
@@ -1967,6 +2039,31 @@ static int collect(T* t) {
                     if (s >= 0 && s < t->nblocks && !t->blk[s].exec_in) {
                         t->blk[s].exec_in = 1;
                         changed = 1;
+                    }
+                }
+            }
+        }
+    }
+    // block-scoped user_live_in forward dataflow: bit u is 1 if s[u] may still hold its initial
+    // push.user[u] value along some CFG path reaching block b.
+    t->blk[0].user_live_in = 0xFFFFu;
+    int uchanged = 1;
+    while (uchanged) {
+        uchanged = 0;
+        for (int b = 0; b < t->nblocks; b++) {
+            if (!t->blk[b].reach) continue;
+            uint16_t live = t->blk[b].user_live_in;
+            for (int i = t->blk[b].start; i < t->blk[b].end; i++) {
+                if (i == t->blk[b].term_i) break;
+                live &= (uint16_t)~inst_user_kill_mask(&t->insts[i].in);
+            }
+            for (int k = 0; k < t->blk[b].nsucc; k++) {
+                int s = t->blk[b].succ[k];
+                if (s >= 0 && s < t->nblocks) {
+                    uint16_t next = t->blk[s].user_live_in | live;
+                    if (next != t->blk[s].user_live_in) {
+                        t->blk[s].user_live_in = next;
+                        uchanged = 1;
                     }
                 }
             }
@@ -2236,6 +2333,7 @@ static void translate_inst(T* t, const Inst* x) {
 static void emit_block_body(T* t, int b) {
     const Block* bk = &t->blk[b];
     t->cur_exec_dyn = bk->exec_in;
+    t->cur_user_live = bk->user_live_in;
     for (int i = bk->start; i < bk->end; i++) {
         if (i == bk->term_i) break;
         t->cur_i = i;
