@@ -2161,6 +2161,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _refuse(self, code, body):
+        """Answer a request that is refused before its body was read. What was sent is read and dropped first (up to
+        MAX_BODY, for at most a second): closing with it unread resets the connection, and the client can lose the answer."""
+        self.close_connection = True
+        try:
+            left = min(int(self.headers.get("Content-Length", "0")), MAX_BODY)
+        except ValueError:
+            left = 0
+        before = self.connection.gettimeout()
+        until = time.monotonic() + 1
+        try:
+            while left > 0 and time.monotonic() < until:
+                self.connection.settimeout(max(until - time.monotonic(), 0.01))
+                got = self.rfile.read1(min(left, 65536))
+                if not got:
+                    break
+                left -= len(got)
+        except OSError:
+            pass  # nothing more came: answer anyway
+        finally:
+            self.connection.settimeout(before)
+        return self._send(code, body)
+
     def _local(self):
         if HOSTED:  # the browser reaches this through the relay client's own local port, which is not the port this one listens on
             return _local_host_port(self.headers.get("Host", "")) is not None
@@ -2177,8 +2200,8 @@ class Handler(BaseHTTPRequestHandler):
         """PUT, PATCH, DELETE: nothing here changes state that way. Hosted: the same Host and Origin checks first."""
         if HOSTED:
             if not self._local() or not self._origin_ok():
-                return self._send(403, {"error": "local only"})
-            return self._send(405, {"ok": False, "error": "method not allowed"})
+                return self._refuse(403, {"error": "local only"})
+            return self._refuse(405, {"ok": False, "error": "method not allowed"})
         self.send_error(501, "Unsupported method (%r)" % self.command)
 
     do_PUT = do_PATCH = do_DELETE = _refuse_method
@@ -2242,11 +2265,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._local() or not self._origin_ok():
-            return self._send(403, {"error": "local only"})
+            return self._refuse(403, {"error": "local only"})
         if HOSTED and self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
-            # defence in depth: a plain form or text post (what a page on another site can send without a preflight) is not read at all
-            self.close_connection = True
-            return self._send(415, {"ok": False, "error": "unsupported media type"})
+            # defence in depth: a plain form or text post (what a page on another site can send without a preflight) is never looked at
+            return self._refuse(415, {"ok": False, "error": "unsupported media type"})
         try:
             try:
                 size = int(self.headers.get("Content-Length", "0"))

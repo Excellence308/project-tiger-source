@@ -256,6 +256,46 @@ class HostedServerTests(ServerCase):
             self.assertEqual(self.call("GET", "/api/status", headers={"Host": host})[0], 403, repr(host))
             self.assertEqual(self.call("POST", "/api/select", {}, headers={"Host": host})[0], 403, repr(host))
 
+    def raw_answer(self, method, headers, body):
+        """The whole answer to a request, read a moment after the server is done with the connection."""
+        with socket.create_connection(("127.0.0.1", self.port), timeout=20) as s:
+            s.sendall(f"{method} /api/select HTTP/1.1\r\n{headers}\r\n".encode() + body)
+            time.sleep(0.3)
+            got = b""
+            while part := s.recv(65536):
+                got += part
+            return got
+
+    def test_a_refused_request_is_read_so_its_answer_arrives(self):
+        """A connection closed with the body unread is reset, and the client can lose the answer (seen on Windows)."""
+        left, finish = [], self.im.Handler.finish
+
+        def look(handler):
+            handler.connection.setblocking(False)
+            try:
+                left.append(len(handler.rfile.read1(65536) or b""))
+            except OSError:
+                left.append(0)
+            handler.connection.setblocking(True)
+            finish(handler)
+
+        patcher = mock.patch.object(self.im.Handler, "finish", look)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        body = b"x" * 4096
+        here = f"Host: 127.0.0.1:{self.port}\r\nContent-Length: {len(body)}\r\n"
+        for method, headers, code in (("POST", f"Host: evil.example\r\nContent-Length: {len(body)}\r\n", 403),
+                                      ("POST", here + "Content-Type: text/plain\r\n", 415), ("PUT", here, 405)):
+            got = self.raw_answer(method, headers, body)
+            self.assertIn(f" {code} ".encode(), got.split(b"\r\n")[0])
+            self.assertTrue(got.endswith(b"}"), "the whole answer")
+        self.assertEqual(left, [0, 0, 0], "nothing is left unread when the connection closes")
+
+    def test_a_refused_request_that_sends_no_body_is_answered_soon(self):
+        start = time.monotonic()
+        self.assertIn(b" 403 ", self.raw_answer("POST", "Host: evil.example\r\nContent-Length: 50\r\n", b""))
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_a_post_must_be_json_in_hosted_mode(self):
         for ctype in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "", "application/jsonx", "text/json"):
             h = {"Content-Type": ctype} if ctype else {"Content-Type": ""}
