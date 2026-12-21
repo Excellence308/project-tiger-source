@@ -29,7 +29,7 @@
 
 #define MAX_TARGETS 512
 #define TG_HASH_CAP 2048  // open-addressed address table (>= 4 * MAX_TARGETS)
-#define MAX_SAMPLERS 128
+#define MAX_SAMPLERS 512
 #define MAX_WRITES 4096
 #define NSLOT 12  // batches that may be on the GPU at once
 #define UPLOAD_SIZE (48u << 20)
@@ -103,6 +103,9 @@ typedef struct {
     u32 s8_w, s8_h;
     u64 s8_gen;
     int s8_fresh;
+    // cached views with non-identity T# component swizzles (e.g. 000R tile masks, RRRR depth)
+    struct { VkImage img; u32 sw; VkImageView v; } swv[8];
+    int nswv;
 } Target;
 
 typedef struct {
@@ -188,8 +191,10 @@ static struct {
     VkDeviceMemory ph_mem[3];
     VkImageView ph_view[6];
     // samplers
-    struct { u64 key; VkSampler s; } smp[MAX_SAMPLERS];
+    struct { u32 key[4]; VkSampler s; } smp[MAX_SAMPLERS];
     int nsmp;
+    int aniso_ok;
+    float max_aniso, max_lod_bias;
     // upload ring (converted index buffers & staged CP/DMA writes)
     VkBuffer up_buf;
     VkDeviceMemory up_mem;
@@ -1774,20 +1779,26 @@ static u32 fmt_bytes(VkFormat f) {
     }
 }
 
-// The same memory drawn as one target and then used as another of the same size and pixel size
+// The same memory drawn as one target and then used as another of the same pixel size
 // (a 32-bit float colour target later used as the depth buffer): carry the contents over.
+// Targets with matching pitch (kw, kh) share the same tiled layout even when their screen
+// scissors (w, h) differ (e.g. a 2048x1152 R32F depth copy later bound as a 1920x1080 D32 target).
 static void carry_alias(Target* from, Target* to) {
     u32 bpp = fmt_bytes(from->fmt);
-    if (!bpp || bpp != fmt_bytes(to->fmt) || from->w != to->w || from->h != to->h || from->layers != to->layers || from->fresh) return;
+    if (!bpp || bpp != fmt_bytes(to->fmt) || from->layers != to->layers || from->fresh) return;
+    if ((from->w != to->w || from->h != to->h) && (from->kw != to->kw || from->kh != to->kh)) return;
+    u32 cw = from->w < to->w ? from->w : to->w;
+    u32 ch = from->h < to->h ? from->h : to->h;
+    if (!cw || !ch) return;
     end_rendering();
     if (to->fresh) { image_barrier(to->img, to->depth); to->fresh = 0; }
     VkImageAspectFlags fa = from->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageAspectFlags ta = to->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     if (from->depth == to->depth) {
-        VkImageCopy rg = {{fa, 0, 0, 1}, {0, 0, 0}, {ta, 0, 0, 1}, {0, 0, 0}, {to->w, to->h, 1}};
+        VkImageCopy rg = {{fa, 0, 0, 1}, {0, 0, 0}, {ta, 0, 0, 1}, {0, 0, 0}, {cw, ch, 1}};
         vkCmdCopyImage(D.cb, from->img, VK_IMAGE_LAYOUT_GENERAL, to->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
     } else {  // colour <-> depth goes through a buffer
-        VkDeviceSize need = (VkDeviceSize)to->w * to->h * bpp;
+        VkDeviceSize need = (VkDeviceSize)cw * ch * bpp;
         if (need > D.alias_size) {
             if (D.alias_buf) { flush_locked(); vkDestroyBuffer(D.dev, D.alias_buf, NULL); vkFreeMemory(D.dev, D.alias_mem, NULL); D.alias_buf = VK_NULL_HANDLE; D.alias_size = 0; begin_batch(); }
             VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
@@ -1799,16 +1810,21 @@ static void carry_alias(Target* from, Target* to) {
             vkBindBufferMemory(D.dev, D.alias_buf, D.alias_mem, 0);
             D.alias_size = need;
         }
-        VkBufferImageCopy c1 = {0, 0, 0, {fa, 0, 0, 1}, {0, 0, 0}, {from->w, from->h, 1}};
+        VkBufferImageCopy c1 = {0, 0, 0, {fa, 0, 0, 1}, {0, 0, 0}, {cw, ch, 1}};
         vkCmdCopyImageToBuffer(D.cb, from->img, VK_IMAGE_LAYOUT_GENERAL, D.alias_buf, 1, &c1);
         memory_barrier();
-        VkBufferImageCopy c2 = {0, 0, 0, {ta, 0, 0, 1}, {0, 0, 0}, {to->w, to->h, 1}};
+        VkBufferImageCopy c2 = {0, 0, 0, {ta, 0, 0, 1}, {0, 0, 0}, {cw, ch, 1}};
         vkCmdCopyBufferToImage(D.cb, D.alias_buf, to->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c2);
     }
     memory_barrier();
     to->wstamp = from->wstamp;
     to->gen++;
     D.alias_copies++;
+}
+
+static void retire_swv(Target* t) {
+    for (int i = 0; i < t->nswv; i++) retire_view(t->swv[i].v);
+    t->nswv = 0;
 }
 
 // A target first drawn as one layer and later as slice N of a layered target: give it enough
@@ -1835,6 +1851,7 @@ static void promote_layers(Target* t, u32 need) {
     retire_view(old.sview);
     retire_image(&old.vol_img, &old.vol_mem, &old.vol_view);
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
+    retire_swv(t);
     t->gen++;
 }
 
@@ -1861,6 +1878,7 @@ static void grow_extent(Target* t, u32 ew, u32 eh) {
     retire_view(old.aview);
     retire_view(old.sview);
     for (u32 l = 0; l < old.layers && l < 64; l++) retire_view(old.lview[l]);
+    retire_swv(t);
     t->sub_gen = ~0ull;
     t->vol_gen = ~0ull;
     t->gen++;
@@ -1905,6 +1923,7 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
         retire_image(&t->row_img, &t->row_mem, &t->row_view);
         retire_image(&t->s8_img, &t->s8_mem, &t->s8_view);
         for (u32 l = 0; l < t->layers && l < 64; l++) retire_view(t->lview[l]);
+        retire_swv(t);
     }
     memset(t, 0, sizeof *t);
     t->addr_next = -1;
@@ -1939,9 +1958,29 @@ static Target* get_target(u64 addr, u32 w, u32 h, VkFormat fmt, int depth, u32 l
 
 // A texture that describes only part of a target (a 160x90 image in a 256x128 target, a
 // 1920x1080 image in a 1920x1088 one) samples a copy of that corner, so its coordinates match.
+// Non-identity T# component swizzles (such as 000R tile masks or RRRR depth reads) get cached
+// views over the same image so shaders see the exact channels the T# specifies.
 static int res_raised(void);
-static VkImageView target_region_view(Target* tg, u32 tw, u32 th) {
-    if (tw >= tg->w && th >= tg->h) return tg->view;
+static VkComponentSwizzle tex_sel(u32 s);
+static VkImageView target_swizzle_view(Target* tg, VkImage img, VkImageView def_view, u32 sw) {
+    sw &= 0xfff;
+    if (sw == 0xfac) return def_view;  // R, G, B, A identity
+    for (int i = 0; i < tg->nswv; i++)
+        if (tg->swv[i].img == img && tg->swv[i].sw == sw) return tg->swv[i].v;
+    if (tg->nswv >= 8) return def_view;
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, img, VK_IMAGE_VIEW_TYPE_2D, tg->fmt,
+                                {tex_sel(sw), tex_sel(sw >> 3), tex_sel(sw >> 6), tex_sel(sw >> 9)},
+                                {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkImageView v = VK_NULL_HANDLE;
+    if (vkCreateImageView(D.dev, &vi, NULL, &v)) return def_view;
+    tg->swv[tg->nswv].img = img;
+    tg->swv[tg->nswv].sw = sw;
+    tg->swv[tg->nswv].v = v;
+    tg->nswv++;
+    return v;
+}
+static VkImageView target_region_view(Target* tg, u32 tw, u32 th, u32 sw) {
+    if (tw >= tg->w && th >= tg->h) return target_swizzle_view(tg, tg->img, tg->view, sw);
     if (tg->w >= 1024 && tg->h >= 512) {
         static int logged;
         if (logged < 30) {
@@ -1951,21 +1990,22 @@ static VkImageView target_region_view(Target* tg, u32 tw, u32 th) {
         }
         // With a raised render resolution, a texture the game still describes at about its old
         // size (2048x1152 for a 2560x1440 target) means the whole target: the game drew all of it
-        if (res_raised() && tw * 10 >= tg->w * 7 && th * 10 >= tg->h * 7) return tg->view;
+        if (res_raised() && tw * 10 >= tg->w * 7 && th * 10 >= tg->h * 7) return target_swizzle_view(tg, tg->img, tg->view, sw);
     }
     if (tw > tg->w) tw = tg->w;
     if (th > tg->h) th = tg->h;
     if (!tg->sub_img || tg->sub_w != tw || tg->sub_h != th) {
+        if (tg->sub_img) retire_swv(tg);
         retire_image(&tg->sub_img, &tg->sub_mem, &tg->sub_view);
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, tg->fmt, {tw, th, 1}, 1, 1,
                                 VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
                                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
-        if (vkCreateImage(D.dev, &ii, NULL, &tg->sub_img)) { tg->sub_img = VK_NULL_HANDLE; return tg->view; }
+        if (vkCreateImage(D.dev, &ii, NULL, &tg->sub_img)) { tg->sub_img = VK_NULL_HANDLE; return target_swizzle_view(tg, tg->img, tg->view, sw); }
         VkMemoryRequirements mr;
         vkGetImageMemoryRequirements(D.dev, tg->sub_img, &mr);
-        if (img_mem_alloc(&mr, &tg->sub_mem)) { vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; return tg->view; }
+        if (img_mem_alloc(&mr, &tg->sub_mem)) { vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; return target_swizzle_view(tg, tg->img, tg->view, sw); }
         if (vkBindImageMemory(D.dev, tg->sub_img, tg->sub_mem.mem, tg->sub_mem.off)) {
-            vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; img_mem_free(&tg->sub_mem); return tg->view;
+            vkDestroyImage(D.dev, tg->sub_img, NULL); tg->sub_img = VK_NULL_HANDLE; img_mem_free(&tg->sub_mem); return target_swizzle_view(tg, tg->img, tg->view, sw);
         }
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, tg->sub_img, VK_IMAGE_VIEW_TYPE_2D, tg->fmt, {0},
                                     {tg->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -1986,7 +2026,7 @@ static VkImageView target_region_view(Target* tg, u32 tw, u32 th) {
         tg->sub_gen = tg->gen;
         D.region_copies++;
     }
-    return tg->sub_view;
+    return target_swizzle_view(tg, tg->sub_img, tg->sub_view, sw);
 }
 
 static VkFormat tex_format(u32 dfmt, u32 nfmt, u32* bpe, u32* blk);
@@ -2400,20 +2440,47 @@ static VkSampler get_sampler(const u32 s[4]) {
                                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
                                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                                VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER};
-    u32 mag = (s[2] >> 20) & 3, min = (s[2] >> 22) & 3, mip = (s[2] >> 26) & 3;
-    u64 key = (s[0] & 0x1ff) | (u64)mag << 9 | (u64)min << 11 | (u64)mip << 13;
+    static const VkBorderColor BC[4] = {VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
+                                        VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
+    u32 key[4] = {s[0] & 0xfffu, s[1] & 0xffffffu, s[2] & 0x0cf03fffu, s[3] & 0xc0000000u};
     for (int i = 0; i < D.nsmp; i++)
-        if (D.smp[i].key == key) return D.smp[i].s;
+        if (!memcmp(D.smp[i].key, key, sizeof key)) return D.smp[i].s;
     if (D.nsmp >= MAX_SAMPLERS) return D.smp[0].s;
+    u32 mag = (s[2] >> 20) & 3, min = (s[2] >> 22) & 3, mip = (s[2] >> 26) & 3;
+    u32 aniso_bits = (s[0] >> 9) & 7;
+    float max_aniso = (float)(1u << (aniso_bits > 4 ? 4 : aniso_bits));
+    int use_aniso = D.aniso_ok && (mag >= 2 || min >= 2) && max_aniso > 1.0f;
+    if (use_aniso && max_aniso > D.max_aniso) max_aniso = D.max_aniso;
+    s32 bias_raw = (s32)(s[2] & 0x3fff);
+    if (bias_raw & 0x2000) bias_raw |= ~0x3fff;
+    float lod_bias = (float)bias_raw / 256.0f;
+    if (D.max_lod_bias > 0.0f) {
+        if (lod_bias > D.max_lod_bias) lod_bias = D.max_lod_bias;
+        if (lod_bias < -D.max_lod_bias) lod_bias = -D.max_lod_bias;
+    } else {
+        lod_bias = 0.0f;
+    }
+    float min_lod = (float)(s[1] & 0xfff) / 256.0f;
+    float max_lod = (float)((s[1] >> 12) & 0xfff) / 256.0f;
+    if (mip == 0) {  // SQ_TEX_MIP_FILTER_NONE
+        min_lod = 0.0f;
+        max_lod = 0.25f;
+    } else if (max_lod < min_lod) {
+        max_lod = min_lod;
+    }
     VkSamplerCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                               .magFilter = mag & 1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
                               .minFilter = min & 1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST,
                               .mipmapMode = mip == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST,
                               .addressModeU = AM[s[0] & 7], .addressModeV = AM[(s[0] >> 3) & 7], .addressModeW = AM[(s[0] >> 6) & 7],
-                              .maxLod = 16, .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
+                              .mipLodBias = lod_bias,
+                              .anisotropyEnable = use_aniso ? VK_TRUE : VK_FALSE,
+                              .maxAnisotropy = use_aniso ? max_aniso : 1.0f,
+                              .minLod = min_lod, .maxLod = max_lod,
+                              .borderColor = BC[(s[3] >> 30) & 3]};
     VkSampler smp = VK_NULL_HANDLE;
     vkCreateSampler(D.dev, &ci, NULL, &smp);
-    D.smp[D.nsmp].key = key;
+    memcpy(D.smp[D.nsmp].key, key, sizeof key);
     D.smp[D.nsmp].s = smp;
     D.nsmp++;
     return smp;
@@ -3193,7 +3260,7 @@ static VkImageView texture_view(const GcnResource* r, const u32 t[8]) {
     if (ph == 1) {
         u64 base = ((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8;
         Target* tg = find_target(base);
-        if (tg && !tg->fresh) return target_region_view(tg, (t[2] & 0x3fff) + 1, ((t[2] >> 14) & 0x3fff) + 1);
+        if (tg && !tg->fresh) return target_region_view(tg, (t[2] & 0x3fff) + 1, ((t[2] >> 14) & 0x3fff) + 1, t[3] & 0xfff);
     }
     if (ph == 0 || ph == 4) {  // 1D (array) over a render target's memory
         u64 base = ((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8;
@@ -4187,6 +4254,11 @@ int d1_draw_init(void) {
     {
         VkPhysicalDeviceProperties pp;
         vkGetPhysicalDeviceProperties(d1vk_physical(), &pp);
+        D.max_aniso = pp.limits.maxSamplerAnisotropy;
+        D.max_lod_bias = pp.limits.maxSamplerLodBias;
+        VkPhysicalDeviceFeatures2 pf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        vkGetPhysicalDeviceFeatures2(d1vk_physical(), &pf);
+        D.aniso_ok = pf.features.samplerAnisotropy != 0 && D.max_aniso >= 1.0f;
         D.ts_period = pp.limits.timestampPeriod;
         D.tsok = pp.limits.timestampComputeAndGraphics && D.ts_period > 0;
         for (int i = 0; i < NSLOT && D.tsok; i++) {
@@ -4290,7 +4362,7 @@ int d1_draw_init(void) {
         }
         if (!D.sh_ok) d1_log("[draw] descriptor-table shadow copies are unavailable; falling back to ordered writes");
     }
-    u32 sdefault[4] = {0x92, 0, 0x500000, 0};  // clamp, linear
+    u32 sdefault[4] = {0x92, 0x00f00000, 0x0a500000, 0};  // clamp, linear, mip linear, maxLod 15
     get_sampler(sdefault);
     D.ok = 1;
     d1_log("[draw] draw execution ready (textures %s)", D.tex_on ? "read from game memory" : "off: grey stand-ins");

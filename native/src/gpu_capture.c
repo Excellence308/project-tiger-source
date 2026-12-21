@@ -5,8 +5,8 @@
 // compute), every shader a draw or dispatch binds, and a per-draw list of the state a renderer
 // needs (shaders, user data, render targets, depth, viewport, primitive and index setup).
 //
-// Trigger with F12 in the window, or D1_CAPTURE_FRAME=N to capture the Nth frame. Output goes to
-// D1_CAPTURE_DIR, else ~/.local/share/d1native/captures/<time>-f<frame>/:
+// Trigger with F12 in the window, SIGUSR1 on Linux, or D1_CAPTURE_FRAME=N to capture the Nth frame.
+// Output goes to D1_CAPTURE_DIR, else ~/.local/share/d1native/captures/<time>-f<frame>/:
 //   summary.txt   what the frame did: packet counts, passes, render targets, shaders
 //   draws.txt     one entry per draw / dispatch with its state
 //   shaders.txt   one line per shader; the binaries are in shaders/
@@ -17,6 +17,9 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -577,15 +580,38 @@ int d1_capture_active(void) {
 }
 
 static int g_more;  // D1_CAPTURE_COUNT: further frames to record right after this one
+#ifndef _WIN32
+static volatile sig_atomic_t g_sig_req;
+
+static void capture_sig_handler(int sig) {
+    (void)sig;
+    g_sig_req = 1;
+}
+#endif
+
+void d1_capture_init(void) {
+#ifndef _WIN32
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = capture_sig_handler;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGUSR1, &sa, NULL);
+#endif
+}
+
+static void arm_capture_locked(const char* why) {
+    if (g_state != IDLE) return;
+    g_state = ARMED;
+    const char* e = getenv("D1_CAPTURE_COUNT");
+    int n = e ? atoi(e) : 1;
+    g_more = n > 1 ? (n > 16 ? 15 : n - 1) : 0;
+    d1_log("[capture] %sthe next %d frame(s) will be captured", why ? why : "", g_more + 1);
+}
+
 void d1_capture_request(void) {
     pthread_mutex_lock(&g_lock);
-    if (g_state == IDLE) {
-        g_state = ARMED;
-        const char* e = getenv("D1_CAPTURE_COUNT");
-        int n = e ? atoi(e) : 1;
-        g_more = n > 1 ? (n > 16 ? 15 : n - 1) : 0;
-        d1_log("[capture] the next %d frame(s) will be captured", g_more + 1);
-    }
+    arm_capture_locked(NULL);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -609,6 +635,12 @@ void d1_capture_frame_boundary(u32 buf_idx) {
         finish();
         if (g_more > 0) { g_more--; g_state = WARMING; }  // the very next frame, register state kept
     }
+#ifndef _WIN32
+    if (g_sig_req) {
+        g_sig_req = 0;
+        arm_capture_locked("SIGUSR1: ");
+    }
+#endif
     if (g_capture_at < 0 && g_frame == 1) {
         const char* e = getenv("D1_CAPTURE_FRAME");
         g_capture_at = e && *e ? strtoll(e, NULL, 10) : 0;

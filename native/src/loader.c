@@ -1267,6 +1267,7 @@ int main(int argc, char** argv) {
     d1_shadnet_start();
     for (int i = 0; i < g_num_modules; i++) protect_module(&g_modules[i]);
     install_crash_handler();
+    d1_capture_init();
     if (getenv("D1_TIMEOUT")) {
         pthread_t wd;
         pthread_create(&wd, NULL, watchdog, (void*)(uintptr_t)atoi(getenv("D1_TIMEOUT")));
