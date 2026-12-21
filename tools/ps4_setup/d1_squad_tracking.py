@@ -201,19 +201,28 @@ class SquadReader:
 
         Missing members/bindings stay in errors. Never use an empty target list as
         a kill gate. `active` is native membership, not proof of positive health.
+        A slot whose squad component or sensor is not bound (no handle) holds no squad: it is
+        listed in `unbound` and the other squads are still read.
         """
         p = self.p
         identity = self.content()
         content = identity[1]
         start, count = struct.unpack('<hh', p.read(content + 0x2BD1C + 4, 4))
         _require(0 <= start < 8192 and 0 <= count <= 512, 'invalid squad component list')
-        squads, targets = [], []
+        squads, targets, unbound = [], [], []
         for j in range(count):
             dx = p.u(content + 0x2A51C + 2 * (start + j), 'H')
             _require(dx != 0xFFFF, 'absent squad component entry')
             rec = content + 0x510 + dx * 0x38
-            comp = self.resolve(p.u(rec + 16, 'I')) + p.u(rec + 24, 'Q')
+            comp_handle = p.u(rec + 16, 'I')
+            if comp_handle in (0, 0xFFFFFFFF):
+                unbound.append(j)
+                continue
+            comp = self.resolve(comp_handle) + p.u(rec + 24, 'Q')
             sensor_handle = p.u(comp + 0x1A8, 'I')
+            if sensor_handle in (0, 0xFFFFFFFF):
+                unbound.append(j)
+                continue
             sensor = self.resolve(sensor_handle)
             name = p.read(sensor, 16)
             h, kind, index, tb, ta = struct.unpack('<IBxhII', name)
@@ -240,4 +249,5 @@ class SquadReader:
                 if (member['active'] or member.get('named')) and member.get('sense_matches') and member['parts']:
                     targets.append({'group': h, 'squad': index, **member})
         _require(self.content() == identity, 'current content changed')
-        return {'unix': time.time(), 'content_index': identity[0], 'squads': squads, 'targets': targets}
+        return {'unix': time.time(), 'content_index': identity[0], 'squads': squads, 'targets': targets,
+                'unbound': unbound}

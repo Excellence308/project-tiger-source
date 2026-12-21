@@ -113,6 +113,18 @@ class SquadTrackingTests(unittest.TestCase):
         self.assertTrue(sample['targets'][0]['sense_matches'])
         self.assertIsNone(sample['targets'][0]['health'])
 
+    def test_an_unbound_slot_does_not_hide_the_other_squads(self):
+        # A second slot with no component handle, then one whose component has no sensor.
+        for sensorless in (False, True):
+            p, reader, a = fixture()
+            p.put(a['content'] + 0x2BD20, 'hh', 0, 2)
+            p.put(a['content'] + 0x2A51E, 'H', 1)
+            p.put(a['content'] + 0x558, 'I', 0x105 if sensorless else 0xFFFFFFFF)
+            p.put(a['content'] + 0x560, 'Q', 0)
+            p.put(0x700000 + 0x1A8, 'I', 0xFFFFFFFF)
+            sample = reader.snapshot()
+            self.assertEqual((len(sample['targets']), sample['unbound']), (1, [1]))
+
     def test_zero_members_is_not_a_target(self):
         p, reader, a = fixture()
         p.put(a['comp'] + 0x278, 'i', 0)
