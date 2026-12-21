@@ -22,6 +22,8 @@ void d1_gpu_frame_stats(void);
 
 #define CACHE (1 << 18)
 static ShaderEnt* g_cache[CACHE];
+#define FAST_CACHE 512
+static ShaderEnt* g_fast[2][FAST_CACHE];
 static u64 g_variants, g_stale, g_cache_full, g_distinct[2], g_shared;
 #define CONTENT (1 << 17)
 static struct { u64 h; ShaderEnt* e; } g_content[CONTENT];
@@ -33,19 +35,31 @@ static char g_gaps[1024];
 static u64 g_unflat_shaders, g_flat_shaders;
 static u64 g_crop_variants[2];
 static u64 g_ps_kill, g_ps_earlyz;
+static u64 g_cfg_structured, g_cfg_switch, g_cfg_loops, g_mul_legacy_total;
 static u64 g_draws, g_drawable, g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_summary_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread int g_render_batch_depth;
-static inline void render_lock(void) { if (!g_render_batch_depth) pthread_mutex_lock(&g_lock); }
-static inline void render_unlock(void) { if (!g_render_batch_depth) pthread_mutex_unlock(&g_lock); }
+static inline void render_lock(void) { if (__builtin_expect(!g_render_batch_depth, 0)) pthread_mutex_lock(&g_lock); }
+static inline void render_unlock(void) { if (__builtin_expect(!g_render_batch_depth, 0)) pthread_mutex_unlock(&g_lock); }
 static _Atomic u64 g_code_epoch = 1;
 static _Atomic int g_summary_due;
+// 4096-bit page bloom filter of 16 KiB guest pages that have held translated shaders.
+// Lets DMA/CP writes to non-shader memory skip bumping g_code_epoch mid-frame.
+static _Atomic u64 g_shader_page_bloom[64];
+int d1_render_enabled_flag = -1;
 
 extern u64 d1_mem_maps_gen(void);
 extern void d1_log_flush(void);
 
-static int enabled(void);
+static inline int enabled(void) {
+    int e = d1_render_enabled_flag;
+    if (__builtin_expect(e < 0, 0)) {
+        e = d1_vk_enabled() && !getenv("D1_NO_XLATE");
+        d1_render_enabled_flag = e;
+    }
+    return e;
+}
 
 // Batch-scoped locking for the d1 GPU thread. Strict lock hierarchy everywhere:
 //   cq_lock -> D.m -> render.c:g_lock -> vk.lock -> mem_lock
@@ -83,17 +97,40 @@ void d1_render_batch_yield(void) {
     }
 }
 
+static inline u32 shader_page_bit(u64 pg) {
+    return (u32)((pg ^ (pg >> 12)) & 4095u);
+}
+static void note_shader_pages(u64 addr, u32 dwords) {
+    if (!addr || !dwords) return;
+    u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+    u64 p1 = (addr + (u64)dwords * 4ull - 1ull) >> D1_GPU_PAGE_SHIFT;
+    for (u64 p = p0; p <= p1; p++) {
+        u32 b = shader_page_bit(p);
+        atomic_fetch_or_explicit(&g_shader_page_bloom[b >> 6], 1ull << (b & 63), memory_order_release);
+    }
+}
+
 void d1_render_bump_code_epoch(void) {
     atomic_fetch_add_explicit(&g_code_epoch, 1, memory_order_release);
 }
+void d1_render_bump_code_epoch_range(u64 addr, u64 len) {
+    if (!len) return;
+    u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+    u64 p1 = (addr + len - 1ull) >> D1_GPU_PAGE_SHIFT;
+    if (p1 < p0 || p1 - p0 >= 64) {
+        d1_render_bump_code_epoch();
+        return;
+    }
+    for (u64 p = p0; p <= p1; p++) {
+        u32 b = shader_page_bit(p);
+        if ((atomic_load_explicit(&g_shader_page_bloom[b >> 6], memory_order_acquire) >> (b & 63)) & 1ull) {
+            d1_render_bump_code_epoch();
+            return;
+        }
+    }
+}
 static inline u64 current_code_epoch(void) {
     return atomic_load_explicit(&g_code_epoch, memory_order_acquire) + d1_mem_maps_gen();
-}
-
-static int enabled(void) {
-    static int e = -1;
-    if (e < 0) e = d1_vk_enabled() && !getenv("D1_NO_XLATE");
-    return e;
 }
 
 static int always_crop_uv(void) {
@@ -122,14 +159,15 @@ static u32 code_length(u64 addr, int fetch) {
 }
 
 // A descriptor's current value, following a GcnRef from the stage's user data.
-#define desc_value d1_desc_value
-int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
-    const u32* user = ((DescCtx*)ctx)->user;
+// Cold fallback for pending DMA reads or deep (>2-level) indirection chains.
+__attribute__((noinline, cold))
+int d1_desc_value_slow(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
+    const u32* user = ((const DescCtx*)ctx)->user;
     if (!r->nlevels) {
         for (int i = 0; i < dwords; i++) out[i] = user[r->user + i];
         return 0;
     }
-    u64 p = user[r->user] | (u64)(user[r->user + 1] & 0xff) << 32;
+    u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
     for (int l = 0; l < r->nlevels; l++) {
         u64 a = p + r->offs[l];
         if (l == r->nlevels - 1) {
@@ -146,6 +184,68 @@ int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
         p = pv & 0xffffffffffull;
     }
     return -1;
+}
+
+#undef d1_desc_value
+int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
+    return d1_desc_value_fast(ctx, r, dwords, out);
+}
+#define desc_value d1_desc_value
+
+static inline int mem_valid_pg(u64 addr, u64 len, u64* last_pg) {
+    if (__builtin_expect((addr - 1ull) < D1_GPU_VA_LIMIT - 1ull &&
+                         (len - 1ull) < D1_GPU_PAGE &&
+                         ((addr ^ (addr + len - 1ull)) < D1_GPU_PAGE), 1)) {
+        u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+        if (__builtin_expect(p0 == *last_pg, 1)) return 1;
+        u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+        if (__builtin_expect((w >> (p0 & 63)) & 1, 1)) {
+            *last_pg = p0;
+            return 1;
+        }
+    }
+    return d1_mem_valid(addr, len);
+}
+
+static inline int desc_value_pg(const u32* user, const GcnRef* r, int dwords, u32 out[8], u64* last_pg) {
+    if (__builtin_expect(d1_draw_ndma != 0, 0)) {
+        DescCtx dc = {user};
+        return d1_desc_value_slow(&dc, r, dwords, out);
+    }
+    int nl = r->nlevels;
+    if (__builtin_expect(nl == 1, 1)) {
+        u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
+        u64 a = p + r->offs[0];
+        u64 len = (u64)(u32)dwords * 4ull;
+        if (__builtin_expect(!mem_valid_pg(a, len, last_pg), 0)) return -1;
+        if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a, 32);
+        else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a, 16);
+        else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a, len);
+        return 0;
+    }
+    if (nl == 0) {
+        const u32* src = user + r->user;
+        if (dwords == 8) memcpy(out, src, 32);
+        else if (dwords == 4) memcpy(out, src, 16);
+        else if (__builtin_expect(dwords > 0, 1)) memcpy(out, src, (size_t)(u32)dwords * 4u);
+        return 0;
+    }
+    if (__builtin_expect(nl == 2, 1)) {
+        u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
+        u64 a0 = p + r->offs[0];
+        if (__builtin_expect(!mem_valid_pg(a0, 8, last_pg), 0)) return -1;
+        u64 pv;
+        memcpy(&pv, (const void*)(uintptr_t)a0, 8);
+        u64 a1 = (pv & 0xffffffffffull) + r->offs[1];
+        u64 len = (u64)(u32)dwords * 4ull;
+        if (__builtin_expect(!mem_valid_pg(a1, len, last_pg), 0)) return -1;
+        if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a1, 32);
+        else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a1, 16);
+        else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a1, len);
+        return 0;
+    }
+    DescCtx dc = {user};
+    return d1_desc_value_slow(&dc, r, dwords, out);
 }
 
 static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
@@ -167,21 +267,22 @@ static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
 // seen (GCN reads the dimension from the T# at run time). One shader can be drawn with a 1D
 // texture and later with a 2D one (the UI quad shader: a 1x1 white texture, then icons), so
 // each set of types gets its own translation: 4 bits per image, the T# type and int/float.
-// Also fills out_t[i] when non-NULL so draw.c can reuse the already-fetched T# descriptors.
-static u64 image_sig(const GcnResource* im, int n, const u32* user, u32 out_t[STAGE_MAX_RES][8]) {
-    DescCtx dc = {user};
+// Writes directly into out_t[i] so draw.c can reuse the already-fetched T# descriptors.
+static inline u64 image_sig(const GcnResource* im, int n, const u32* user, u32 out_t[STAGE_MAX_RES][8], u64* last_pg) {
     u64 sig = 0;
-    for (int i = 0; i < n && i < STAGE_MAX_RES; i++) {
-        u32 d[8] = {0};
+    int lim = n < STAGE_MAX_RES ? n : STAGE_MAX_RES;
+    for (int i = 0; i < lim; i++) {
+        u32* d = out_t[i];
         u32 type = 9, is_int = 0;
-        if (!desc_value(&dc, &im[i].ref, 8, d)) {
+        if (__builtin_expect(!desc_value_pg(user, &im[i].ref, 8, d, last_pg), 1)) {
             type = d[3] >> 28;
-            u32 nfmt = (d[1] >> 26) & 0xF;
-            is_int = nfmt == 4 || nfmt == 5;
-            if (type < 8) type = 9;
+            u32 nfmt = (d[1] >> 26) & 0xFu;
+            is_int = (nfmt == 4u || nfmt == 5u);
+            if (__builtin_expect(type < 8u, 0)) type = 9u;
+        } else {
+            memset(d, 0, 32);
         }
-        if (out_t) memcpy(out_t[i], d, 32);
-        sig |= (u64)(((type - 8) & 7) | is_int << 3) << (4 * i);
+        sig |= (u64)(((type - 8u) & 7u) | (is_int << 3)) << (4 * i);
     }
     return sig;
 }
@@ -191,67 +292,60 @@ static u64 res_sig(const ShaderEnt* e) {
     return sig;
 }
 
-static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u64 key);
-static ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, DescCache* dcache) {
-    ShaderEnt* e = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, ~0ull);
-    if (!e || e->status == ST_FAIL || !e->nimages) return e;
-    int sidx = stage == GCN_STAGE_PS ? 1 : 0;
-    u64 sig = image_sig(e->images, e->nimages, user, dcache ? dcache->img[sidx] : NULL);
-    if (sig == e->sig) {
-        if (dcache) dcache->valid[sidx] = 1;
-        return e;
-    }
-    ShaderEnt* v = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, sig);
-    return v ? v : e;
-}
-
 static void code_samples(u64 addr, u32 n, u32* out, int k) {
     const u32* c = (const u32*)addr;
     for (int i = 0; i < k; i++) out[i] = n ? c[(u64)i * (n - 1) / (k - 1)] : 0;
 }
 static int code_same(const ShaderEnt* e) {
-    u32 s[16], f[4];
-    if (!e->dwords) return 1;
-    if (!d1_mem_valid_fast(e->addr, e->dwords * 4ull) || (e->fetch && e->fdwords && !d1_mem_valid_fast(e->fetch, e->fdwords * 4ull))) return 0;
-    code_samples(e->addr, e->dwords, s, 16);
-    if (memcmp(s, e->chk, sizeof s)) return 0;
-    if (e->fetch && e->fdwords) {
-        code_samples(e->fetch, e->fdwords, f, 4);
-        if (memcmp(f, e->fchk, sizeof f)) return 0;
+    u32 n = e->dwords;
+    if (!n) return 1;
+    if (__builtin_expect(!d1_mem_valid_inline(e->addr, (u64)n * 4ull), 0)) return 0;
+    const u32* c = (const u32*)(uintptr_t)e->addr;
+    u32 nm1 = n - 1u;
+    for (u32 i = 0; i < 16; i++) {
+        if (__builtin_expect(c[(i * nm1) / 15u] != e->chk[i], 0)) return 0;
+    }
+    u32 fn = e->fdwords;
+    if (e->fetch && fn) {
+        if (__builtin_expect(!d1_mem_valid_inline(e->fetch, (u64)fn * 4ull), 0)) return 0;
+        const u32* fc = (const u32*)(uintptr_t)e->fetch;
+        u32 fnm1 = fn - 1u;
+        for (u32 i = 0; i < 4; i++) {
+            if (__builtin_expect(fc[(i * fnm1) / 3u] != e->fchk[i], 0)) return 0;
+        }
     }
     return 1;
 }
 // A pixel shader's translation depends on how the vertex shader's outputs feed it
-// (SPI_PS_INPUT_CNTL) and which inputs are enabled: part of its identity.
-// Cached against d1_ps_link_gen (bumped by hle_gpu.c when SPI_PS_INPUT_* change).
-static u64 ps_link(u32 ps_ena, u32 ps_addr, const u32* ps_cntl) {
+// (SPI_PS_INPUT_CNTL 0x191..0x1B0) and which inputs are enabled (ENA/ADDR): part of its identity.
+// The 32-dword SPI_PS_INPUT_CNTL hash is cached against d1_ps_link_gen (bumped by hle_gpu.c only
+// when 0x191..0x1B0 actually change), while ps_ena/ps_addr are mixed in directly in O(1).
+static inline u64 ps_link(u32 ps_ena, u32 ps_addr, const u32* ps_cntl) {
     if (!ps_cntl) return 0;
-    static u64 last_gen = ~0ull, last_hash;
-    static u32 last_ena, last_addr;
+    static u64 last_gen = ~0ull, last_cntl_hash;
     static const u32* last_ptr;
     u64 gen = d1_ps_link_gen;
-    if (gen == last_gen && ps_ena == last_ena && ps_addr == last_addr && ps_cntl == last_ptr) return last_hash;
-    u64 h = 0xcbf29ce484222325ull ^ ps_ena ^ ((u64)ps_addr << 32);
-    for (int i = 0; i < 32; i++) h = (h ^ ps_cntl[i]) * 0x100000001b3ull;
-    h |= 1;
-    last_gen = gen; last_ena = ps_ena; last_addr = ps_addr; last_ptr = ps_cntl; last_hash = h;
-    return h;
-}
-static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u64 key) {
-    u64 link = ps_link(ps_ena, ps_addr, ps_cntl);
-    ShaderEnt* e = lookup(addr, fetch, stage, key, link);
-    if (!e) return NULL;
-    u64 epoch = current_code_epoch();
-    if (e->addr) {
-        if (e->checked_epoch == epoch) return e;
-        if (code_same(e)) { e->checked_epoch = epoch; return e; }
-        // a different shader now sits at this address: retire this translation, make a new one
-        e->dead = 1;
-        g_stale++;
-        e = lookup(addr, fetch, stage, key, link);
-        if (!e) return NULL;
-        if (e->addr) { e->checked_epoch = epoch; return e; }
+    u64 ch = last_cntl_hash;
+    if (__builtin_expect(gen != last_gen || ps_cntl != last_ptr, 0)) {
+        ch = 0xcbf29ce484222325ull;
+        for (int i = 0; i < 32; i += 2) {
+            u64 w;
+            memcpy(&w, ps_cntl + i, 8);
+            ch = (ch ^ w) * 0x100000001b3ull;
+        }
+        last_gen = gen;
+        last_ptr = ps_cntl;
+        last_cntl_hash = ch;
     }
+    u64 h = ch ^ ((u64)ps_ena * 0x9E3779B97F4A7C15ull) ^ ((u64)ps_addr * 0xC2B2AE3D27D4EB4Full);
+    return h | 1ull;
+}
+
+// Cold path: compile a newly seen shader (or reuse an existing content-identical translation).
+// Kept out-of-line so translate_one() does not allocate the ~5.5 KiB GcnShaderOut frame on hits.
+__attribute__((noinline, cold))
+static ShaderEnt* translate_compile(ShaderEnt* e, u64 addr, u64 fetch, int stage, const u32* user,
+                                    u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u64 key, u64 link, u64 epoch) {
     if (key != ~0ull) g_variants++;
     {   // distinct shader addresses, to tell how many translations are only other pairings
         static u64 seen[1 << 17];
@@ -292,10 +386,13 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
                 *e = *c0;
                 e->addr = keep.addr; e->fetch = keep.fetch;
                 e->dead = 0;
+                e->last_var = NULL;
                 e->checked_epoch = epoch;
                 e->canon = c0->canon ? c0->canon : c0;
                 code_samples(addr, n, e->chk, 16);
                 if (fn) code_samples(fetch, fn, e->fchk, 4);
+                note_shader_pages(addr, n);
+                if (fn) note_shader_pages(fetch, fn);
                 g_shared++;
                 return e;
             }
@@ -355,6 +452,10 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
             if (out.emits_kill) g_ps_kill++;
             else g_ps_earlyz++;
         }
+        if (out.is_structured) g_cfg_structured++;
+        else g_cfg_switch++;
+        if (out.has_loops) g_cfg_loops++;
+        g_mul_legacy_total += out.n_mul_legacy;
         if (out.unsupported) {
             static int shown;
             if (shown++ < 32) d1_log("[render] %s 0x%010lx: not yet translated: %s", sn, addr, out.unsupported_list);
@@ -373,6 +474,8 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
     code_samples(addr, n, e->chk, 16);
     e->fdwords = fn;
     if (fn) code_samples(fetch, fn, e->fchk, 4);
+    note_shader_pages(addr, n);
+    if (fn) note_shader_pages(fetch, fn);
     e->sig = res_sig(e);
     e->checked_epoch = epoch;
     if (ch && e->status != ST_FAIL && g_ncontent < CONTENT * 3 / 4)
@@ -382,6 +485,63 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
     g_ms_x1000 += (u64)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
     g_counts[stage == GCN_STAGE_PS][e->status]++;
     return e;
+}
+
+__attribute__((noinline))
+static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr,
+                                const u32* ps_cntl, u64 key, u64 link, u64 epoch) {
+    ShaderEnt* e = lookup(addr, fetch, stage, key, link);
+    if (!e) return NULL;
+    if (__builtin_expect(e->addr != 0, 1)) {
+        if (__builtin_expect(e->checked_epoch == epoch, 1)) return e;
+        if (__builtin_expect(code_same(e), 1)) { e->checked_epoch = epoch; return e; }
+        // a different shader now sits at this address: retire this translation, make a new one
+        e->dead = 1;
+        g_stale++;
+        e = lookup(addr, fetch, stage, key, link);
+        if (!e) return NULL;
+        if (e->addr) { e->checked_epoch = epoch; return e; }
+    }
+    return translate_compile(e, addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, key, link, epoch);
+}
+
+static inline u32 fast_slot_idx(u64 addr, u64 fetch, u64 link) {
+    return (u32)((((addr >> 8) ^ (fetch >> 4) ^ link) * 0x9E3779B97F4A7C15ull) >> 55);
+}
+
+static inline ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr,
+                                   const u32* ps_cntl, u64 link, DescCache* dcache, u64 epoch, u64* last_pg) {
+    int sidx = stage == GCN_STAGE_PS ? 1 : 0;
+    ShaderEnt** sl = &g_fast[sidx][fast_slot_idx(addr, fetch, link)];
+    ShaderEnt* e = *sl;
+    if (__builtin_expect(e && e->addr == addr && e->fetch == fetch && e->link == link && !e->dead, 1)) {
+        if (__builtin_expect(e->checked_epoch != epoch, 0)) {
+            if (__builtin_expect(code_same(e), 1)) {
+                e->checked_epoch = epoch;
+            } else {
+                e->dead = 1;
+                g_stale++;
+                *sl = NULL;
+                e = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, ~0ull, link, epoch);
+                if (e && !e->dead) *sl = e;
+            }
+        }
+    } else {
+        e = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, ~0ull, link, epoch);
+        if (e && !e->dead) *sl = e;
+    }
+    if (__builtin_expect(!e || e->status == ST_FAIL || !e->nimages, 0)) return e;
+    u64 sig = image_sig(e->images, e->nimages, user, dcache->img[sidx], last_pg);
+    if (__builtin_expect(sig == e->sig, 1)) {
+        dcache->valid[sidx] = 1;
+        return e;
+    }
+    ShaderEnt* v = e->last_var;
+    if (__builtin_expect(v && !v->dead && v->key == sig && v->link == link && v->checked_epoch == epoch, 1))
+        return v;
+    v = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, sig, link, epoch);
+    if (v && !v->dead) e->last_var = v;
+    return v ? v : e;
 }
 
 // Lazily re-translate a shader with crop_uv=1 on the first draw that actually crops a
@@ -485,26 +645,47 @@ static u64 sh_addr(const u32* sh, u32 pgm) { return (u64)sh[pgm] << 8 | (u64)(sh
 
 // Called by the command processor at each draw, with the current register file.
 void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* drawinfo) {
-    if (!enabled()) return;
+    if (__builtin_expect(!enabled(), 0)) return;
+    if (__builtin_expect(d1_draw_has_waiters(), 0)) d1_render_batch_yield();
     DescCache dcache;
     dcache.valid[0] = 0;
     dcache.valid[1] = 0;
     render_lock();
     g_draws++;
     g_frame_draws++;
+    u64 epoch = current_code_epoch();
+    u64 desc_pg = ~0ull;
     u64 vs = sh_addr(sh, 0x48), ps = sh_addr(sh, 0x08);
     const u32* vs_user = &sh[0x4C];
     const u32* ps_user = &sh[0x0C];
     u32 vs_nuser = (sh[0x48 + 3] >> 1) & 0x1f;
     u64 fetch = 0;
     if (vs_nuser >= 2) fetch = vs_user[0] | (u64)(vs_user[1] & 0xff) << 32;
-    if (fetch && !d1_mem_valid_fast(fetch, 16)) fetch = 0;
+    if (fetch) {
+        static u64 last_fetch_addr, last_fetch_epoch;
+        if (fetch != last_fetch_addr || epoch != last_fetch_epoch) {
+            if (__builtin_expect(d1_mem_valid_inline(fetch, 16), 1)) {
+                last_fetch_addr = fetch;
+                last_fetch_epoch = epoch;
+            } else {
+                fetch = 0;
+            }
+        }
+    }
     ShaderEnt *ve = NULL, *pe = NULL;
     int ok = 1;
-    if (vs) { ve = translate(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL, &dcache); ok &= ve && ve->status == ST_OK; }
-    else ok = 0;
-    if (ps) { pe = translate(ps, 0, GCN_STAGE_PS, ps_user, ctx[0x1B3], ctx[0x1B4], &ctx[0x191], &dcache); ok &= pe && pe->status == ST_OK; }
-    if (ok) { g_drawable++; g_frame_drawable++; }
+    if (__builtin_expect(vs != 0, 1)) {
+        ve = translate(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL, 0, &dcache, epoch, &desc_pg);
+        ok &= ve && ve->status == ST_OK;
+    } else {
+        ok = 0;
+    }
+    if (__builtin_expect(ps != 0, 1)) {
+        u64 plink = ps_link(ctx[0x1B3], ctx[0x1B4], &ctx[0x191]);
+        pe = translate(ps, 0, GCN_STAGE_PS, ps_user, ctx[0x1B3], ctx[0x1B4], &ctx[0x191], plink, &dcache, epoch, &desc_pg);
+        ok &= pe && pe->status == ST_OK;
+    }
+    if (__builtin_expect(ok, 1)) { g_drawable++; g_frame_drawable++; }
     // Display buffer tiling: the first draw into a display buffer tells us (checked while g_lock is already held)
     static int logged_display;
     if (__builtin_expect(!logged_display, 0)) {
@@ -519,7 +700,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
         }
     }
     render_unlock();
-    if (ok && drawinfo) d1_draw_execute(ctx, sh, uc, ve, pe, drawinfo, &dcache);
+    if (__builtin_expect(ok && drawinfo != NULL, 1)) d1_draw_execute(ctx, sh, uc, ve, pe, drawinfo, &dcache);
 }
 
 // Texture descriptors a pixel shader uses, from its translation's resource list. Kept separate
@@ -555,12 +736,12 @@ int d1_render_has_pending(void) { return enabled() ? d1_draw_has_pending() : 0; 
 u64 d1_render_flush_async(void) { return enabled() ? d1_draw_flush_async() : 0; }
 void d1_render_wait_done(u64 v) { if (enabled()) d1_draw_wait_done(v); }
 void d1_render_gpu_write(u64 addr, u64 len) {
-    if (enabled()) { d1_draw_note_gpu_write(addr, len); d1_render_bump_code_epoch(); }
+    if (enabled()) { d1_draw_note_gpu_write(addr, len); d1_render_bump_code_epoch_range(addr, len); }
 }
 int d1_render_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
     if (!enabled()) return 0;
     int r = d1_draw_dma(dst, src, n, fill, val);
-    if (r) d1_render_bump_code_epoch();
+    if (r) d1_render_bump_code_epoch_range(dst, n);
     return r;
 }
 void d1_render_dma_read(u64 a, void* out, u64 len) {
@@ -571,7 +752,7 @@ int d1_render_dma_overlap(u64 a, u64 len) { return enabled() ? d1_draw_dma_overl
 int d1_render_cp_write(u64 addr, const void* src, u64 len) {
     if (!enabled()) return 0;
     int r = d1_draw_cp_write(addr, src, len, 0);
-    if (r) d1_render_bump_code_epoch();
+    if (r) d1_render_bump_code_epoch_range(addr, len);
     return r;
 }
 int d1_render_ce_dump(u64 addr, const void* src, u64 len) {
@@ -779,9 +960,10 @@ void d1_render_summary(void) {
            g_ncache, g_distinct[0], g_distinct[1], g_variants, g_shared, g_stale, g_cache_full);
     if (d1_draw_flatten())
         d1_log("[render] flattened descriptor loads: %lu shaders use them, %lu still read some tables from game memory", g_flat_shaders, g_unflat_shaders);
-    d1_log("[render] crop_uv specialization: %s (%lu VS, %lu PS lazy crop variants compiled); PS Early-Z: %lu without OpKill, %lu with OpKill",
+    d1_log("[render] crop_uv specialization: %s (%lu VS, %lu PS lazy crop variants compiled); PS Early-Z: %lu without OpKill, %lu with OpKill; CFG: %lu structured (%lu loops), %lu OpSwitch fallback, %lu mul_legacy emitted",
            !d1_draw_crop_uv() ? "off" : always_crop_uv() ? "always (D1_ALWAYS_CROP_UV=1)" : "lazy on-demand",
-           g_crop_variants[0], g_crop_variants[1], g_ps_earlyz, g_ps_kill);
+           g_crop_variants[0], g_crop_variants[1], g_ps_earlyz, g_ps_kill,
+           g_cfg_structured, g_cfg_loops, g_cfg_switch, g_mul_legacy_total);
     if (g_gaps[0]) d1_log("[render] instructions not yet translated:%s", g_gaps);
     if (g_dispatches)
         d1_log("[compute] %lu dispatches so far (%lu thread groups in direct ones) from %d compute shaders: skipped",
