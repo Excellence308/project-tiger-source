@@ -166,12 +166,14 @@ static u8 g_ce_ram[CE_RAM_BYTES];
 
 // The graphics register file, as the command stream sets it (the renderer reads it at draws).
 static u32 g_ctx[0x400], g_sh[0x400], g_uc[0x1000];
+static int g_tex_census_on;
 // Power-on state the system sets before the game runs (Gnm's default hardware state): colour
 // output on (CB_COLOR_CONTROL normal, copy ROP), viewport transform on, full-size scissors.
 static void default_state(void) {
     static int done;
     if (__builtin_expect(done, 1)) return;
     done = 1;
+    g_tex_census_on = getenv("D1_TEX_CENSUS") != NULL;
     g_ctx[0x202] = 0x00cc0010;  // CB_COLOR_CONTROL
     g_ctx[0x206] = 0x0000043f;  // PA_CL_VTE_CNTL
     g_ctx[0x081] = 0x80000000;  // PA_SC_WINDOW_SCISSOR_TL (window offset disable)
@@ -183,37 +185,85 @@ static void default_state(void) {
 static u64 g_index_base;
 static u32 g_index_size = 2, g_instances = 1;
 u64 d1_ps_link_gen = 1;
+
+static inline int gpu_mem_valid_cached(u64 addr, u64 len, u64* last_pg) {
+    u64 end = addr + len;
+    u64 last = len ? end - 1 : addr;
+    if (__builtin_expect(addr != 0 && end >= addr && last < D1_GPU_VA_LIMIT, 1)) {
+        u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+        if (__builtin_expect(p0 == (last >> D1_GPU_PAGE_SHIFT), 1)) {
+            if (__builtin_expect(p0 == *last_pg, 1)) return 1;
+            u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+            if (__builtin_expect((w >> (p0 & 63)) & 1, 1)) {
+                *last_pg = p0;
+                return 1;
+            }
+        }
+    }
+    return d1_mem_valid(addr, len);
+}
+
+static inline void copy_dwords_fast(void* dst, const void* src, u32 n) {
+    u8* d = (u8*)dst;
+    const u8* s = (const u8*)src;
+    if (__builtin_expect(n <= 4, 1)) {
+        switch (n) {
+        case 0: return;
+        case 1: memcpy(d, s, 4); return;
+        case 2: memcpy(d, s, 8); return;
+        case 3: memcpy(d, s, 8); memcpy(d + 8, s + 8, 4); return;
+        case 4: memcpy(d, s, 16); return;
+        }
+    }
+    if (__builtin_expect(n <= 16, 1)) {
+        u32 bytes = n * 4u, off = 0;
+        for (; off + 16 <= bytes; off += 16) memcpy(d + off, s + off, 16);
+        if (off + 8 <= bytes) { memcpy(d + off, s + off, 8); off += 8; }
+        if (off < bytes) memcpy(d + off, s + off, 4);
+        return;
+    }
+    memcpy(d, s, (size_t)n * 4u);
+}
+
 static inline void set_regs(u32* file, u32 nfile, const u32* b, u32 count) {
     u32 off = b[0] & 0xffff;
     if (__builtin_expect(off >= nfile, 0)) return;
     u32 n = count;
     if (__builtin_expect(off + n > nfile, 0)) n = nfile - off;
-    if (n == 1) file[off] = b[1];
-    else if (n == 2) { file[off] = b[1]; file[off + 1] = b[2]; }
-    else if (n) memcpy(file + off, b + 1, (size_t)n * 4);
+    copy_dwords_fast(file + off, b + 1, n);
 }
-static inline void dump_const_ram(const u32* b) {
+static inline void dump_const_ram(const u32* b, u64* last_dump_pg) {
     u32 off = b[0] & 0xffff, n = b[1] & 0x7fff;
     u64 addr = b[2] | ((u64)b[3] << 32);
     u64 bytes = (u64)n * 4ull;
-    if (__builtin_expect(off + bytes <= CE_RAM_BYTES && d1_mem_valid_fast(addr, bytes), 1)) {
+    if (__builtin_expect(off + bytes <= CE_RAM_BYTES && gpu_mem_valid_cached(addr, bytes, last_dump_pg), 1)) {
         if (__builtin_expect(d1_draw_ndma != 0, 0) && d1_render_dma_overlap(addr, bytes))
             d1_render_flush_why(3);  // a GPU copy would land on top later
         if (d1_render_ce_dump(addr, g_ce_ram + off, bytes) || !d1_render_cp_write(addr, g_ce_ram + off, bytes))
-            memcpy((void*)addr, g_ce_ram + off, bytes);
+            copy_dwords_fast((void*)(uintptr_t)addr, g_ce_ram + off, n);
     }
 }
-static int g_tex_census_on = -1;
-static inline void exec_draw(u32 op, const u32* b) {
+static inline void exec_draw(u32 op, const u32* b, u64* last_ib_pg) {
     if (__builtin_expect(d1_draw_has_waiters(), 0)) d1_render_batch_yield();
-    DrawInfo di = {.op = op, .index_size = g_index_size, .instances = g_instances};
-    if (op == 0x2D) di.count = b[0];
-    else if (op == 0x27) { di.index_addr = b[1] | ((u64)(b[2] & 0xffff) << 32); di.count = b[3]; }
-    else { di.index_addr = g_index_base + (u64)b[1] * g_index_size; di.count = b[2]; }
-    if (di.index_addr && !d1_mem_valid_fast(di.index_addr, (u64)di.count * di.index_size)) di.index_addr = 0, di.count = 0;
-    if (__builtin_expect(di.count != 0, 1)) d1_render_draw(g_ctx, g_sh, g_uc, &di);
-    if (__builtin_expect(g_tex_census_on < 0, 0)) g_tex_census_on = getenv("D1_TEX_CENSUS") != NULL;
-    if (__builtin_expect(g_tex_census_on != 0, 0)) d1_render_tex_census(g_sh);
+    DrawInfo di;
+    di.op = op;
+    di.index_size = g_index_size;
+    di.instances = g_instances;
+    if (__builtin_expect(op == 0x27, 1)) {
+        di.index_addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
+        di.count = b[3];
+    } else if (op == 0x2D) {
+        di.index_addr = 0;
+        di.count = b[0];
+    } else {
+        di.index_addr = g_index_base + (u64)b[1] * di.index_size;
+        di.count = b[2];
+    }
+    if (__builtin_expect(di.count != 0, 1)) {
+        if (__builtin_expect(!di.index_addr || gpu_mem_valid_cached(di.index_addr, (u64)di.count * di.index_size, last_ib_pg), 1))
+            d1_render_draw(g_ctx, g_sh, g_uc, &di);
+    }
+    if (__builtin_expect(g_tex_census_on, 0)) d1_render_tex_census(g_sh);
 }
 
 // One packet's side effects (cold/medium-frequency opcodes; hottest PM4 packets are inlined
@@ -272,9 +322,6 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
         if (off + n * 4ull <= CE_RAM_BYTES && d1_mem_valid_fast(addr, n * 4ull)) d1_render_dma_read(addr, g_ce_ram + off, n * 4ull);
         break;
     }
-    case 0x26: g_index_base = b[0] | ((u64)(b[1] & 0xffff) << 32); break;  // INDEX_BASE
-    case 0x2A: g_index_size = (b[0] & 3) == 1 ? 4 : 2; break;                 // INDEX_TYPE
-    case 0x2F: g_instances = b[0] ? b[0] : 1; break;                          // NUM_INSTANCES
     case 0x15: d1_render_dispatch(g_sh, b[0], b[1], b[2], 0); break;  // DISPATCH_DIRECT
     case 0x16: d1_render_dispatch(g_sh, 0, 0, 0, 1); break;           // DISPATCH_INDIRECT
     case OP_IB:
@@ -313,68 +360,92 @@ enum { RUN_DONE, RUN_BLOCKED, RUN_YIELD };
 // Execute packets until the stream ends or must wait for the other engine.
 static int stream_run(Stream* s, Sync* y) {
     int cap = d1_capture_active();
+    u32* const sh = g_sh;
+    u32* const ctx = g_ctx;
+    u32* const uc = g_uc;
+    u8* const ce_ram = g_ce_ram;
+    u64 last_dump_pg = ~0ull, last_ib_pg = ~0ull;
     while (s->depth >= 0) {
         typeof(s->f[0])* f = &s->f[s->depth];
-        const u32* cb = f->cb;
-        u64 i = f->i, n = f->n;
-        while (i < n) {
-            u32 h = cb[i];
+        const u32* const cb = f->cb;
+        const u32* p = cb + f->i;
+        const u32* const end = cb + f->n;
+        while (p < end) {
+            u32 h = *p;
             u32 type = h >> 30;
             if (__builtin_expect(type != 3, 0)) {
-                if (type == 2) { i++; continue; }
-                i += (u64)((h >> 16) & 0x3fff) + 2;
+                if (type == 2) { p++; continue; }
+                u64 skip = (u64)((h >> 16) & 0x3fff) + 2;
+                if (skip >= (u64)(end - p)) { p = end; break; }
+                p += skip;
                 continue;
             }
             u32 count = (h >> 16) & 0x3fff;
             u64 len = (u64)count + 2;
-            if (__builtin_expect(i + len > n, 0)) { i = n; break; }
-            const u32* b = cb + i + 1;
+            if (__builtin_expect(len > (u64)(end - p), 0)) { p = end; break; }
+            const u32* b = p + 1;
             u32 op = (h >> 8) & 0xff;
-            if (y && __builtin_expect(op >= 0x84 && op <= 0x88, 0)) {
-                if (op == OP_WAIT_ON_CE && !y->ce_done && y->ce <= y->de) { f->i = i; return RUN_BLOCKED; }
-                if (op == OP_WAIT_ON_DE_DIFF && y->ce - y->de >= (b[0] ? b[0] : 1)) { f->i = i; return RUN_BLOCKED; }
-                if (op == OP_INC_CE) y->ce++;
-                else if (op == OP_INC_DE) y->de++;
-            }
-            i += len;
+            p += len;
             switch (op) {
             case OP_NOP:
                 break;
             case 0x76:  // SET_SH_REG
-                set_regs(g_sh, 0x400, b, count);
+                set_regs(sh, 0x400, b, count);
                 break;
             case 0x69: {  // SET_CONTEXT_REG
-                set_regs(g_ctx, 0x400, b, count);
+                set_regs(ctx, 0x400, b, count);
                 u32 off = b[0] & 0xffff;
                 if (__builtin_expect(off < 0x1B5 && off + count > 0x191, 0)) d1_ps_link_gen++;
                 break;
             }
             case 0x79:  // SET_UCONFIG_REG
-                set_regs(g_uc, 0x1000, b, count);
+                set_regs(uc, 0x1000, b, count);
                 break;
             case OP_WRITE_CONST_RAM: {
                 u32 off = b[0] & 0xffff;
                 u64 bytes = (u64)count * 4ull;
-                if (__builtin_expect(off + bytes <= CE_RAM_BYTES, 1)) memcpy(g_ce_ram + off, b + 1, bytes);
+                if (__builtin_expect(off + bytes <= CE_RAM_BYTES, 1)) copy_dwords_fast(ce_ram + off, b + 1, count);
                 break;
             }
             case OP_DUMP_CONST_RAM:
-                dump_const_ram(b);
+                dump_const_ram(b, &last_dump_pg);
+                break;
+            case 0x26:  // INDEX_BASE
+                g_index_base = b[0] | ((u64)(b[1] & 0xffff) << 32);
+                break;
+            case 0x2A:  // INDEX_TYPE
+                g_index_size = (b[0] & 3) == 1 ? 4 : 2;
+                break;
+            case 0x2F:  // NUM_INSTANCES
+                g_instances = b[0] ? b[0] : 1;
                 break;
             case 0x27:
             case 0x2D:
             case 0x35:
-                exec_draw(op, b);
+                exec_draw(op, b, &last_ib_pg);
+                break;
+            case OP_WAIT_ON_CE:
+                if (y && !y->ce_done && y->ce <= y->de) { f->i = (u64)((p - len) - cb); return RUN_BLOCKED; }
+                break;
+            case OP_WAIT_ON_DE_DIFF:
+                if (y && y->ce - y->de >= (b[0] ? b[0] : 1)) { f->i = (u64)((p - len) - cb); return RUN_BLOCKED; }
+                break;
+            case OP_INC_CE:
+                if (y) y->ce++;
+                if (__builtin_expect(cap, 0)) d1_capture_packet(s->kind, op, b, count + 1);
+                // The CE runs at most one draw ahead of the DE: a valid hardware schedule, and the one in
+                // which a table it dumps is never overwritten before the draw that reads it.
+                if (y && s->kind == CAP_CCB && y->ce > y->de) { f->i = (u64)(p - cb); return RUN_YIELD; }
+                continue;
+            case OP_INC_DE:
+                if (y) y->de++;
                 break;
             default: {
                 const u32* ib = NULL; u64 ib_n = 0;
                 exec_packet(op, count, b, s->irq_id, &ib, &ib_n);
                 if (__builtin_expect(cap, 0)) d1_capture_packet(s->kind, op, b, count + 1);
-                // The CE runs at most one draw ahead of the DE: a valid hardware schedule, and the one in
-                // which a table it dumps is never overwritten before the draw that reads it.
-                if (y && op == OP_INC_CE && s->kind == CAP_CCB && y->ce > y->de) { f->i = i; return RUN_YIELD; }
                 if (__builtin_expect(ib != NULL, 0) && s->depth < 4 && d1_mem_valid_fast((u64)ib, ib_n * 4)) {
-                    f->i = i;
+                    f->i = (u64)(p - cb);
                     s->depth++;
                     s->f[s->depth].cb = ib; s->f[s->depth].n = ib_n; s->f[s->depth].i = 0;
                     d1_draw_note_stream((u64)ib, ib_n * 4);
@@ -386,7 +457,7 @@ static int stream_run(Stream* s, Sync* y) {
             }
             if (__builtin_expect(cap, 0)) d1_capture_packet(s->kind, op, b, count + 1);
         }
-        f->i = i;
+        f->i = (u64)(p - cb);
         s->depth--;
     next_frame:;
     }
