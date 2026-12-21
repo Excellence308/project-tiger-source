@@ -382,8 +382,10 @@ static int import_one(struct Import* m) {
 }
 
 static u64 (*g_regions)[4];
-// see d1vk_set_extra_map
-static struct { u64 va, len, dev; int bad; } extra;
+// Extra page-table mappings not owned by guest direct memory:
+//   [0] shadow copies & flattened loads (SHADOW_VA)
+//   [1] DEVICE_LOCAL static VB/IB VRAM cache slab (VRAM_CACHE_VA)
+static struct { u64 va, len, dev; int bad; } extra[2];
 
 static void upload_table_spans(VkCommandBuffer cb, const VkBufferCopy* reg, u32 nreg) {
     VkMemoryBarrier pre = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT};
@@ -456,16 +458,18 @@ static int sync_memory_cb(VkCommandBuffer cb) {
         u64 first = vk.imp[i].va >> D1_GPU_PAGE_SHIFT, last = (vk.imp[i].va + vk.imp[i].len - 1) >> D1_GPU_PAGE_SHIFT;
         for (u64 p = first; p <= last && p < D1_GPU_PAGES; p++) scratch[p] = vk.imp[i].dev - vk.imp[i].va;
     }
-    if (extra.len && !extra.bad) {
+    for (int e = 0; e < 2; e++) {
+        if (!extra[e].len || extra[e].bad) continue;
         for (int i = 0; i < vk.nimp; i++)
-            if (vk.imp[i].va < extra.va + extra.len && extra.va < vk.imp[i].va + vk.imp[i].len) {
-                extra.bad = 1;
-                d1_log("[vk] the game mapped memory at 0x%lx, where the renderer keeps its shadow copies; they are off now", vk.imp[i].va);
+            if (vk.imp[i].va < extra[e].va + extra[e].len && extra[e].va < vk.imp[i].va + vk.imp[i].len) {
+                extra[e].bad = 1;
+                d1_log("[vk] the game mapped memory at 0x%lx, overlapping renderer %s; disabling it",
+                       vk.imp[i].va, e == 0 ? "shadow copies" : "VRAM buffer cache");
                 break;
             }
-        if (!extra.bad)
-            for (u64 p = extra.va >> D1_GPU_PAGE_SHIFT; p < (extra.va + extra.len) >> D1_GPU_PAGE_SHIFT && p < D1_GPU_PAGES; p++)
-                scratch[p] = extra.dev - extra.va;
+        if (!extra[e].bad)
+            for (u64 p = extra[e].va >> D1_GPU_PAGE_SHIFT; p < (extra[e].va + extra[e].len) >> D1_GPU_PAGE_SHIFT && p < D1_GPU_PAGES; p++)
+                scratch[p] = extra[e].dev - extra[e].va;
     }
     u32 first_dirty = D1_GPU_PAGES, last_dirty = 0;
     for (u32 p = 0; p < D1_GPU_PAGES; p++) {
@@ -526,20 +530,24 @@ static int sync_memory_cb(VkCommandBuffer cb) {
 }
 static int sync_memory(void) { return sync_memory_cb(VK_NULL_HANDLE); }
 
-// An extra mapping in the GPU page table that is not guest memory (the renderer's shadow
-// copies). Dropped, with a note, if the game ever maps memory over it.
-void d1vk_set_extra_map(u64 va, u64 len, u64 dev) {
+// Extra mappings in the GPU page table that are not guest memory (shadow copies and VRAM
+// buffer cache). Dropped, with a note, if the game ever maps memory over them.
+static void set_extra_slot(int idx, u64 va, u64 len, u64 dev) {
     pthread_mutex_lock(&vk.lock);
-    extra.va = va; extra.len = len; extra.dev = dev; extra.bad = 0;
+    extra[idx].va = va; extra[idx].len = len; extra[idx].dev = dev; extra[idx].bad = 0;
     vk.imp_gen = ~0ull;
     sync_memory();
     pthread_mutex_unlock(&vk.lock);
 }
-static int g_bias_clamp, g_cache_control, g_depth_bounds;
+void d1vk_set_extra_map(u64 va, u64 len, u64 dev) { set_extra_slot(0, va, len, dev); }
+void d1vk_set_extra_map2(u64 va, u64 len, u64 dev) { set_extra_slot(1, va, len, dev); }
+static int g_bias_clamp, g_cache_control, g_depth_bounds, g_sep_ds_layout;
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_bias_clamp(void) { return g_bias_clamp; }
-int d1vk_extra_ok(void) { return extra.len && !extra.bad; }
+int d1vk_sep_ds_layout(void) { return g_sep_ds_layout; }
+int d1vk_extra_ok(void) { return extra[0].len && !extra[0].bad; }
+int d1vk_extra2_ok(void) { return extra[1].len && !extra[1].bad; }
 
 // Guest address range -> (buffer, offset), if it lies inside one imported map.
 int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
@@ -642,10 +650,17 @@ static int dev_init(void) {
         d1_log("[vk] %s lacks buffer device addresses or 64-bit shader integers", vk.name);
         return -1;
     }
-    VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1,
+    VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                            .dynamicRendering = 1,
+                                            .synchronization2 = 1,
                                             .pipelineCreationCacheControl = f13.pipelineCreationCacheControl};
     g_cache_control = f13.pipelineCreationCacheControl;
-    VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13, .bufferDeviceAddress = 1, .timelineSemaphore = f12.timelineSemaphore};
+    VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                            .pNext = &e13,
+                                            .bufferDeviceAddress = 1,
+                                            .timelineSemaphore = f12.timelineSemaphore,
+                                            .separateDepthStencilLayouts = f12.separateDepthStencilLayouts};
+    g_sep_ds_layout = f12.separateDepthStencilLayouts;
     VkPhysicalDeviceFeatures2 en = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e12};
     en.features.shaderInt64 = 1;
     en.features.shaderImageGatherExtended = have.features.shaderImageGatherExtended;
@@ -836,6 +851,7 @@ static struct {
     VkDescriptorPool dp;
     VkDescriptorSet ds[2][2];  // [frame][pass]
     VkImageView last_src[2];
+    VkImageLayout last_src_layout[2];
     VkImage img[2];
     VkDeviceMemory mem[2];
     VkImageView view[2];
@@ -921,14 +937,15 @@ static int fsr_images(u32 w, u32 h) {
     }
     vkUpdateDescriptorSets(vk.dev, 6, wr, 0, NULL);
     fsr.last_src[0] = fsr.last_src[1] = VK_NULL_HANDLE;
+    fsr.last_src_layout[0] = fsr.last_src_layout[1] = VK_IMAGE_LAYOUT_UNDEFINED;
     fsr.w = w;
     fsr.h = h;
     fsr.fresh = 1;
     d1_log("[vk] FSR output %ux%u (RGBA8)", w, h);
     return 0;
 }
-// src (GENERAL layout, sampled view) w x h -> fsr.img[1] (dw x dh), left in TRANSFER_SRC_OPTIMAL
-static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, u32 w, u32 h, u32 dw, u32 dh) {
+// src (in src_layout, sampled view) w x h -> fsr.img[1] (dw x dh), left in TRANSFER_SRC_OPTIMAL
+static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, VkImageLayout src_layout, u32 w, u32 h, u32 dw, u32 dh) {
     if (!src || !fsr_init() || fsr_images(dw, dh)) return -1;
     if (fsr.fresh) {
         for (int i = 0; i < 2; i++)
@@ -940,20 +957,18 @@ static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, u32 w, u32 h, u32
                     VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
-    if (src != fsr.last_src[f]) {
-        VkDescriptorImageInfo si = {VK_NULL_HANDLE, src, VK_IMAGE_LAYOUT_GENERAL};
+    if (src != fsr.last_src[f] || src_layout != fsr.last_src_layout[f]) {
+        VkDescriptorImageInfo si = {VK_NULL_HANDLE, src, src_layout};
         VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, fsr.ds[f][0], 0, 0, 1,
                                    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &si, NULL, NULL};
         vkUpdateDescriptorSets(vk.dev, 1, &wr, 0, NULL);
         fsr.last_src[f] = src;
+        fsr.last_src_layout[f] = src_layout;
     }
-    // Ensure previous frame's RCAS read of fsr.img[0] (COMPUTE_SHADER) and renderer writes to
-    // src (COLOR_ATTACHMENT_OUTPUT | TRANSFER) finish before EASU reads src / writes fsr.img[0].
-    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
-                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-                          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
-    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    // Ensure previous frame's RCAS read of fsr.img[0] (COMPUTE_SHADER) finishes before EASU writes fsr.img[0].
+    // The caller (d1_draw_transition_display) has already synchronized and transitioned src.
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_SHADER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     float c[12];
     fsr_easu_consts(c, w, h, dw, dh);
@@ -1107,7 +1122,7 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     VkImageView drawn_view = VK_NULL_HANDLE;
     u32 dw_, dh_;
     if (addr && !getenv("D1_VK_TEST") && d1_draw_display_image(addr, &drawn, &drawn_view, &dw_, &dh_) == 0) {
-        // the renderer drew this display buffer: show its image (kept in GENERAL layout)
+        // the renderer drew this display buffer: transition its tracked layout before use
         w = dw_ < w || !w ? dw_ : w;
         h = dh_ < h || !h ? dh_ : h;
     } else drawn = VK_NULL_HANDLE;
@@ -1137,19 +1152,21 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
             VkMemoryBarrier clr_mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &clr_mb, 0, NULL, 0, NULL);
         }
-        if (drawn && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh) == 0) {
-            // FSR made the window-sized picture: copy it in (1:1; the blit converts the format)
-            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)dw, (s32)dh, 1}},
-                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
-            vkCmdBlitImage(cb, fsr.img[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
-        } else {
-            if (drawn) {
-                VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
-                                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-                                      VK_ACCESS_TRANSFER_READ_BIT};
-                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        if (drawn) {
+            int use_fsr = drawn_view && g_set.fsr && (dw > w || dh > h) && fsr_init() && fsr_images(dw, dh) == 0;
+            src_layout = d1_draw_transition_display(cb, addr, use_fsr);
+            if (use_fsr && fsr_run(cb, f, drawn_view, src_layout, w, h, dw, dh) == 0) {
+                // FSR made the window-sized picture: copy it in (1:1; the blit converts the format)
+                VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)dw, (s32)dh, 1}},
+                                  {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
+                vkCmdBlitImage(cb, fsr.img[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+            } else {
+                if (use_fsr) src_layout = d1_draw_transition_display(cb, addr, 0);
+                VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
+                                  {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
+                vkCmdBlitImage(cb, src, src_layout, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
             }
+        } else {
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
             vkCmdBlitImage(cb, src, src_layout, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);

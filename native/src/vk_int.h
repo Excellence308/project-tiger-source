@@ -16,7 +16,7 @@
     X(vkGetPhysicalDeviceFeatures2) X(vkCreateDevice) X(vkGetDeviceQueue) X(vkCreateSwapchainKHR) \
     X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR)                  \
     X(vkQueuePresentKHR) X(vkCreateCommandPool) X(vkAllocateCommandBuffers)                       \
-    X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier)                         \
+    X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkCmdPipelineBarrier2) \
     X(vkCmdCopyBufferToImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkQueueSubmit)          \
     X(vkCreateFence) X(vkWaitForFences) X(vkResetFences) X(vkCreateSemaphore)                     \
     X(vkDestroySemaphore) X(vkCreateImage) X(vkGetImageMemoryRequirements) X(vkAllocateMemory)    \
@@ -60,9 +60,16 @@ int d1_draw_init(void);
 // The display image lookup takes the draw lock and keeps it: release with d1_draw_unlock() after
 // the work using the image is submitted. Lock order everywhere: draw lock, then the queue lock.
 int d1_draw_display_image(u64 addr, VkImage* img, VkImageView* view, u32* w, u32* h);
+// Called with draw lock and queue lock held: flushes D.cb if needed and transitions the display
+// target into SHADER_READ_ONLY_OPTIMAL (for_compute=1) or TRANSFER_SRC_OPTIMAL (for_compute=0),
+// updating its tracked ImgState and returning the layout to use.
+VkImageLayout d1_draw_transition_display(VkCommandBuffer cb, u64 addr, int for_compute);
 void d1_draw_lock(void);
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev);
+void d1vk_set_extra_map2(u64 va, u64 len, u64 dev);
 int d1vk_extra_ok(void);
+int d1vk_extra2_ok(void);
 int d1vk_bias_clamp(void);
+int d1vk_sep_ds_layout(void);
 void d1_draw_unlock(void);
 void d1_draw_stats(void);
