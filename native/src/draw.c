@@ -604,11 +604,11 @@ static void begin_batch(void) {
     D.sh_end = D.sh_off + SLOT_SHADOW;
     for (int i = 0; i < MAX_ACTIVE; i++)  // copies in this slot's space are about to be overwritten
         if (D.act[i].len && D.act[i].slot == D.cur) D.act[i].slot = -1;  // dead: found, but not used
-    pthread_mutex_lock(d1vk_lock());
-    d1vk_sync_memory();
-    pthread_mutex_unlock(d1vk_lock());
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkBeginCommandBuffer(D.cb, &bi);
+    pthread_mutex_lock(d1vk_lock());
+    d1vk_sync_memory_cb(D.cb);
+    pthread_mutex_unlock(d1vk_lock());
     g_dyn_ok = 0;
     __atomic_store_n(&D.recording, 1, __ATOMIC_RELEASE);
     D.rendering = 0;
@@ -3379,6 +3379,14 @@ int d1_draw_flatten(void) {
     }
     return env && D.sh_ok;
 }
+int d1_draw_direct_flat(void) {
+    static int env = -1;
+    if (env < 0) {
+        env = getenv("D1_NO_DIRECT_FLAT") == NULL;
+        if (!env) d1_log("[draw] D1_NO_DIRECT_FLAT: flattened loads walk the page table (old way)");
+    }
+    return env && d1_draw_flatten() && D.sh_dev != 0;
+}
 // The per-draw block of a stage's flattened loads (GcnFlat): read now, as the command processor
 // sees memory at this point. Returns its guest address (0 if the shader has none).
 // 2-way set-associative per-shader cache with 64-bit content hashing: avoids collisions when
@@ -3857,10 +3865,13 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
             if (fv) flat_compare(vs, (const u32*)(D.sh_map + (fv - SHADOW_VA)), uv, "VS");
             if (fp) flat_compare(ps, (const u32*)(D.sh_map + (fp - SHADOW_VA)), up, "PS");
         }
-        // Direct-BDA hook: when gcn_translate enables direct_flat=1, convert guest shadow VA to
-        // direct GPU device address via: fv_bda = fv ? D.sh_dev + (fv - SHADOW_VA) : 0;
-        u64 fv_push = fv;
-        u64 fp_push = fp;
+        int direct_flat = d1_draw_direct_flat();
+        if (direct_flat && ((vs && vs->nflat && !fv) || (ps && ps->nflat && !fp))) {
+            skip("flat shadow block unavailable");
+            goto out;
+        }
+        u64 fv_push = fv ? (direct_flat ? D.sh_dev + (fv - SHADOW_VA) : fv) : 0;
+        u64 fp_push = fp ? (direct_flat ? D.sh_dev + (fp - SHADOW_VA) : fp) : 0;
         memcpy(push + GCN_PUSH_VS_FLAT, &fv_push, 8);
         memcpy(push + GCN_PUSH_PS_FLAT, &fp_push, 8);
     }

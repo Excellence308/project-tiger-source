@@ -250,7 +250,8 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
                       .ps_input_ena = ps_ena, .ps_input_addr = ps_addr, .desc = desc_value, .desc_ctx = &dc,
                       .image_binding_base = stage == GCN_STAGE_PS ? BIND_PS_IMG : BIND_VS_IMG,
                       .sampler_binding_base = stage == GCN_STAGE_PS ? BIND_PS_SMP : BIND_VS_SMP,
-                      .flatten = d1_draw_flatten()};
+                      .flatten = d1_draw_flatten(),
+                      .direct_flat = d1_draw_direct_flat()};
     if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
     GcnShaderOut out;
     const char* sn = stage == GCN_STAGE_PS ? "PS" : "VS";
