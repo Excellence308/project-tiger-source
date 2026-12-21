@@ -34,6 +34,12 @@ typedef struct ShaderEnt {
     u64 checked_epoch;  // last code-validity epoch this entry passed code_same()
     struct ShaderEnt* canon;  // the same code translated before at another address: its module is shared
     void* module;  // VkShaderModule, made on first draw
+    // lazy crop_uv=1 specialization (compiled on demand only for shaders that actually crop a target)
+    uint32_t* crop_spirv;
+    size_t crop_spirv_words;
+    void* crop_module;    // VkShaderModule for crop_spirv, made on first cropped draw
+    u8 base_has_crop_uv;  // 1 if spirv/module was already translated with crop_uv=1 (D1_ALWAYS_CROP_UV=1)
+    u8 crop_tried;        // 1 once lazy crop_uv=1 translation has been attempted on canonical entry
 } ShaderEnt;
 int d1_draw_flatten(void);        // shaders are translated with flattened loads
 int d1_draw_direct_flat(void);    // flattened loads use direct 64-bit Vulkan device addresses
@@ -73,6 +79,7 @@ extern u64 d1_ps_link_gen;
 int d1_render_has_pending(void);
 void d1_render_bump_code_epoch(void);
 void d1_render_poll_summary(void);
+int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl);
 
 // Batch-scoped locking for d1 GPU thread (strict lock order: D.m -> render.c:g_lock -> vk.lock)
 void d1_draw_batch_begin(void);

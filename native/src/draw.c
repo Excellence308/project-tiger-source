@@ -426,6 +426,7 @@ static struct {
     int tsok;
     // stats
     u64 draws, skipped, flushes, region_copies, region_cropped, row_direct, restart_rewrites;
+    u64 crop_draws, crop_mods, crop_fallbacks;
     u64 cs_copies;
     u64 vk_allocs, vk_suballocs;
     char skip_reason[256];
@@ -1034,8 +1035,32 @@ typedef struct {
 static pthread_mutex_t g_prof_m = PTHREAD_MUTEX_INITIALIZER;
 static GpuProfBucket g_prof_tab[GPU_PROF_BUCKETS];
 static int g_prof_nbuckets;
-static u64 g_prof_other_ns, g_prof_other_passes;
+static u64 g_prof_other_ns, g_prof_other_passes, g_prof_other_draws;
+static _Atomic u64 g_prof_dropped_passes;
 static u64 g_prof_last_frame;
+
+static const char* prof_fmt_name(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UNORM: return "R8";
+    case VK_FORMAT_R8_SRGB: return "R8_SRGB";
+    case VK_FORMAT_R16_SFLOAT: return "R16F";
+    case VK_FORMAT_R8G8_UNORM: return "RG8";
+    case VK_FORMAT_R16G16_UNORM: return "RG16";
+    case VK_FORMAT_R16G16_SFLOAT: return "RG16F";
+    case VK_FORMAT_R32_SFLOAT: return "R32F";
+    case VK_FORMAT_R32G32_SFLOAT: return "RG32F";
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return "R11G11B10F";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "RGB10A2";
+    case VK_FORMAT_R8G8B8A8_UNORM: return "RGBA8";
+    case VK_FORMAT_R8G8B8A8_SRGB: return "RGBA8_SRGB";
+    case VK_FORMAT_R16G16B16A16_UNORM: return "RGBA16";
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return "RGBA16F";
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return "RGBA32F";
+    case VK_FORMAT_D32_SFLOAT: return "D32F";
+    case VK_FORMAT_D32_SFLOAT_S8_UINT: return "D32S8";
+    default: return "?";
+    }
+}
 
 static int gpu_prof_opt(void) {
     if (__builtin_expect(g_gpu_prof < 0, 0)) {
@@ -1061,6 +1086,7 @@ static void gpu_prof_accum(u64 ps_addr, u32 w, u32 h, VkFormat fmt, u64 ns, u32 
     } else {
         g_prof_other_ns += ns;
         g_prof_other_passes++;
+        g_prof_other_draws += draws;
     }
 }
 
@@ -6251,6 +6277,8 @@ static void ensure_pass(Target* const* col, const u32* slice, const ImgUse* col_
             }
             vkCmdWriteTimestamp(D.cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, sl->prof_qp, (u32)(pi * 2));
             D.prof_idx = pi;
+        } else if (sl->prof_qp && sl->prof_pass) {
+            atomic_fetch_add_explicit(&g_prof_dropped_passes, 1, memory_order_relaxed);
         }
     }
     D.rendering = 1;
@@ -6886,7 +6914,7 @@ retry:
     u32 swm_b = (eff_dctl & 0x80) ? ((ctx[0x10D] >> 16) & 0xff) : swm_f;
     int stencil_written = dep && dep->aview && (sclear || ((eff_dctl & 1) && (swm_f || swm_b)));
 
-    // pipeline
+    // primitive topology (validate early before descriptor/pipeline lookup)
     u32 prim = uc[0x242];
     u32 topo_class = prim == 1 ? 0 : (prim == 2 || prim == 3) ? 1 : 2;
     VkPrimitiveTopology topo;
@@ -6899,37 +6927,10 @@ retry:
     case 6: topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
     default: skip("primitive type"); goto out;
     }
-    // a translation shared with the same code at another address uses that one's module
-    ShaderEnt* vm = vs->canon ? vs->canon : vs;
-    ShaderEnt* pm = ps && ps->canon ? ps->canon : ps;
-    if (!vm->module) vm->module = make_module(vm->spirv, vm->spirv_words);
-    if (pm && !pm->module) pm->module = make_module(pm->spirv, pm->spirv_words);
-    vs->module = vm->module;
-    if (ps) ps->module = pm->module;
-    if (!vs->module || (ps && !ps->module)) { skip("shader module"); goto out; }
-    PipeKey k;
-    memset(&k, 0, sizeof k);
-    k.vs = vs->module;
-    k.ps = ps ? ps->module : NULL;
-    if (prim == 17) {
-        k.gs = get_rect_gs(vs->outputs);
-        if (!k.gs) { skip("rect list"); goto out; }
-    }
-    memcpy(k.color, cfmt, sizeof cfmt);
-    k.depth = dep ? dep->fmt : VK_FORMAT_UNDEFINED;
-    for (int i = 0; i < 8; i++) k.blend[i] = col[i] ? ctx[0x1E0 + i] : 0;
-    k.target_mask = tmask;
-    k.color_control = ctx[0x202] & 0x70;
-    k.topo_class = (u16)topo_class;
-    // PA_CL_CLIP_CNTL bits 26..27 (ZCLIP_NEAR_DISABLE | ZCLIP_FAR_DISABLE): shadow cascades
-    // disable Z clipping so casters behind the cascade near plane clamp to z=0 instead of clipping.
-    k.depth_clamp = (u16)(d1vk_depth_clamp() && (ctx[0x204] & 0x0c000000u) != 0);
-    VkPipeline pipe = get_pipeline(&k);
-    if (!pipe && g_pipe_pending) { D.pipe_skips++; D.skipped--; skip("pipeline still being built"); goto out; }
-    if (!pipe) { skip("pipeline"); goto out; }
 
-    // descriptors: the images and samplers first, then compute exact optimal attachment and
-    // descriptor layouts before allocating/updating the descriptor set.
+    // descriptors: bind images and samplers BEFORE pipeline lookup so we know crop_mask and can
+    // select the fast crop_uv=0 shader module on ~99.8% of draws and lazily specialize crop_uv=1
+    // only for stages that actually sample a cropped target region.
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkDescriptorImageInfo ii[BIND_COUNT];
     u32 bind[BIND_COUNT];
@@ -6946,9 +6947,22 @@ retry:
     VkImageLayout sample_layout = img_use_layout(IMG_SAMPLE_GFX);
     ShaderEnt* stages[2] = {vs, ps};
     const u32* users[2] = {&sh[0x4C], &sh[0x0C]};
+    int stage_crop_ok[2] = {1, 1};
+    int crop_retry = 0;
+rebind_ds:
+    set = VK_NULL_HANDLE;
+    nw = 0;
+    ntb = 0;
+    any_tg_bound = 0;
+    memset(col_sampled, 0, sizeof col_sampled);
+    dep_sampled_d = 0;
+    dep_sampled_s = 0;
+    crop_mask = 0;
+    memset(want_col_use, 0, sizeof want_col_use);
+    want_dep_use = IMG_DEPTH_ATT;
     u64 ds_batch = D.flushes + 1;
     int cur_nwb = __atomic_load_n(&g_nwb_watch, __ATOMIC_RELAXED);
-    int can_ds_fast = draw_cache_on() && D.recording && !g_cap_on &&
+    int can_ds_fast = !crop_retry && draw_cache_on() && D.recording && !g_cap_on &&
                       D.last_ds.valid && D.last_ds.batch == ds_batch &&
                       D.last_ds.vs == vs && D.last_ds.ps == ps &&
                       D.last_ds.tg_gen == D.tg_gen && D.last_ds.tex_gen == D.tex_gen &&
@@ -7069,7 +7083,7 @@ retry:
             ShaderEnt* e = stages[s];
             if (!e) continue;
             DescCtx dc = {users[s]};
-            int all_clamp = stage_all_clamp[s], any_linear = stage_any_linear[s];
+            int all_clamp = stage_all_clamp[s] && stage_crop_ok[s], any_linear = stage_any_linear[s];
             for (int i = 0; i < e->nimages && nw < BIND_COUNT; i++) {
                 u32 t_fb[8];
                 const u32* tp;
@@ -7180,7 +7194,7 @@ retry:
                 }
             }
         }
-        if (draw_cache_on() && fit_ds_cache && !g_cap_on &&
+        if (!crop_retry && draw_cache_on() && fit_ds_cache && !g_cap_on &&
             D.tex_deferred == deferred_before && D.flushes + 1 == ds_batch &&
             ntb == cur_nt && ntb <= DRAW_DS_MAX_RES && cur_ns <= DRAW_DS_MAX_RES) {
             D.last_ds.valid = 1;
@@ -7223,6 +7237,78 @@ retry:
             D.last_ds.valid = 0;
         }
     }
+
+    // pipeline: a translation shared with the same code at another address uses that one's module.
+    // Use the fast crop_uv=0 module whenever no bound texture in that stage needs UV cropping, and
+    // lazily specialize a crop_uv=1 module only when crop_mask has a bit set for that stage.
+    ShaderEnt* vm = vs->canon ? vs->canon : vs;
+    ShaderEnt* pm = ps && ps->canon ? ps->canon : ps;
+    int need_vs_crop = (crop_mask & 0xFFFFu) != 0;
+    int need_ps_crop = pm && ((crop_mask >> 16) != 0);
+    int vs_has_crop = vm->base_has_crop_uv || need_vs_crop;
+    int ps_has_crop = pm && (pm->base_has_crop_uv || need_ps_crop);
+    VkShaderModule vs_mod = VK_NULL_HANDLE, ps_mod = VK_NULL_HANDLE;
+    int crop_fallback = 0;
+    if (need_vs_crop && !vm->base_has_crop_uv) {
+        if (!vm->crop_module &&
+            d1_render_ensure_crop_spirv(vs, &sh[0x4C], 0, 0, NULL) == 0 && vm->crop_spirv) {
+            vm->crop_module = make_module(vm->crop_spirv, vm->crop_spirv_words);
+            if (vm->crop_module) D.crop_mods++;
+        }
+        vs_mod = vm->crop_module;
+        if (!vs_mod) { stage_crop_ok[0] = 0; crop_fallback = 1; }
+    } else {
+        if (!vm->module) vm->module = make_module(vm->spirv, vm->spirv_words);
+        vs->module = vm->module;
+        vs_mod = vm->module;
+    }
+    if (pm) {
+        if (need_ps_crop && !pm->base_has_crop_uv) {
+            if (!pm->crop_module &&
+                d1_render_ensure_crop_spirv(ps, &sh[0x0C], ctx[0x1B3], ctx[0x1B4], &ctx[0x191]) == 0 &&
+                pm->crop_spirv) {
+                pm->crop_module = make_module(pm->crop_spirv, pm->crop_spirv_words);
+                if (pm->crop_module) D.crop_mods++;
+            }
+            ps_mod = pm->crop_module;
+            if (!ps_mod) { stage_crop_ok[1] = 0; crop_fallback = 1; }
+        } else {
+            if (!pm->module) pm->module = make_module(pm->spirv, pm->spirv_words);
+            ps->module = pm->module;
+            ps_mod = pm->module;
+        }
+    }
+    if (crop_fallback) {
+        if (!crop_retry) {
+            D.last_ds.valid = 0;
+            D.crop_fallbacks++;
+            crop_retry = 1;
+            goto rebind_ds;
+        }
+        skip("crop shader module");
+        goto out;
+    }
+    if (!vs_mod || (pm && !ps_mod)) { skip("shader module"); goto out; }
+    PipeKey k;
+    memset(&k, 0, sizeof k);
+    k.vs = vs_mod;
+    k.ps = ps_mod;
+    if (prim == 17) {
+        k.gs = get_rect_gs(vs->outputs);
+        if (!k.gs) { skip("rect list"); goto out; }
+    }
+    memcpy(k.color, cfmt, sizeof cfmt);
+    k.depth = dep ? dep->fmt : VK_FORMAT_UNDEFINED;
+    for (int i = 0; i < 8; i++) k.blend[i] = col[i] ? ctx[0x1E0 + i] : 0;
+    k.target_mask = tmask;
+    k.color_control = ctx[0x202] & 0x70;
+    k.topo_class = (u16)topo_class;
+    // PA_CL_CLIP_CNTL bits 26..27 (ZCLIP_NEAR_DISABLE | ZCLIP_FAR_DISABLE): shadow cascades
+    // disable Z clipping so casters behind the cascade near plane clamp to z=0 instead of clipping.
+    k.depth_clamp = (u16)(d1vk_depth_clamp() && (ctx[0x204] & 0x0c000000u) != 0);
+    VkPipeline pipe = get_pipeline(&k);
+    if (!pipe && g_pipe_pending) { D.pipe_skips++; D.skipped--; skip("pipeline still being built"); goto out; }
+    if (!pipe) { skip("pipeline"); goto out; }
 
     // index data (check static DEVICE_LOCAL VRAM cache before falling back to guest memory)
     VkBuffer ibuf = VK_NULL_HANDLE;
@@ -7294,6 +7380,7 @@ retry:
     // Assemble push constants & flattened loads BEFORE ensure_pass() so any static VB promotion
     // to D.vram_slab (vkCmdCopyBuffer) happens outside the render pass and is covered by the
     // single pre-pass BarList.
+    int push_crop = D.crop_uv_on && (vs_has_crop || ps_has_crop);
     u8 push[GCN_PUSH_CROP_SIZE];
     u64 table = d1vk_mem_table();
     memcpy(push, &table, 8);
@@ -7329,7 +7416,7 @@ retry:
         u64 fp_push = fp ? (direct_flat ? D.sh_dev + (fp - SHADOW_VA) : fp) : 0;
         memcpy(push + GCN_PUSH_VS_FLAT, &fv_push, 8);
         memcpy(push + GCN_PUSH_PS_FLAT, &fp_push, 8);
-        if (D.crop_uv_on) {
+        if (push_crop) {
             u64 crop_bda = 0;
             u32 zero = 0;
             if (crop_mask) {
@@ -7347,6 +7434,7 @@ retry:
             memcpy(push + GCN_PUSH_CROP_MASK, &crop_mask, 4);
             memcpy(push + GCN_PUSH_CROP_MASK + 4, &zero, 4);
             memcpy(push + GCN_PUSH_CROP_BDA, &crop_bda, 8);
+            D.crop_draws++;
         }
     }
 
@@ -7361,7 +7449,7 @@ retry:
         vkCmdBindDescriptorSets(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pl, 0, 1, &set, 0, NULL);
         D.last_bound_set = set;
     }
-    vkCmdPushConstants(D.cb, D.pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, D.crop_uv_on ? GCN_PUSH_CROP_SIZE : GCN_PUSH_SIZE, push);
+    vkCmdPushConstants(D.cb, D.pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, push_crop ? GCN_PUSH_CROP_SIZE : GCN_PUSH_SIZE, push);
     u32 vte = ctx[0x206];
     float xs = vte & 1 ? f32(ctx[0x10F]) : 1, xo = vte & 2 ? f32(ctx[0x110]) : 0;
     float ys = vte & 4 ? f32(ctx[0x111]) : 1, yo = vte & 8 ? f32(ctx[0x112]) : 0;
@@ -7961,7 +8049,7 @@ int d1_draw_init(void) {
            D.tex_on ? "read from game memory" : "off: grey stand-ins",
            layout_opt() ? "optimal" : "GENERAL (D1_NO_LAYOUT_OPT)",
            d1_draw_promote_1d() ? "on" : "off",
-           D.crop_uv_on ? "on" : "off",
+           D.crop_uv_on ? "lazy" : "off",
            D.sh_vram_ok ? "on" : "off",
            d1_draw_direct_vsharp() ? "on" : "off",
            keep_unused_depth() ? "off (D1_KEEP_UNUSED_DEPTH)" : "on");
@@ -7990,8 +8078,8 @@ void d1_draw_stats(void) {
                    wb_buf, D.wb_skipped_gpu_tex, D.wb_skipped_bytes >> 10);
         }
     }
-    d1_log("[draw] descriptor tables: %lu private copies, %lu pointers redirected to them, %lu constant buffers copied out of command streams; %lu texture-region copies (%lu UV-cropped), %lu reinterpreted targets, %lu compute image copies, %lu stencil copies (%lu native sview), %lu targets copied back to game memory (%lu KB, %lu coalesced)",
-           D.shadowed, D.redirected, D.cb_snaps, D.region_copies, D.region_cropped, D.alias_copies, D.cs_copies, D.stencil_copies, D.stencil_native,
+    d1_log("[draw] descriptor tables: %lu private copies, %lu pointers redirected to them, %lu constant buffers copied out of command streams; %lu texture-region copies (%lu UV-cropped across %lu crop draws, %lu lazy crop modules, %lu fallbacks), %lu reinterpreted targets, %lu compute image copies, %lu stencil copies (%lu native sview), %lu targets copied back to game memory (%lu KB, %lu coalesced)",
+           D.shadowed, D.redirected, D.cb_snaps, D.region_copies, D.region_cropped, D.crop_draws, D.crop_mods, D.crop_fallbacks, D.alias_copies, D.cs_copies, D.stencil_copies, D.stencil_native,
            D.writebacks, D.writeback_bytes >> 10, D.writebacks_coalesced);
     d1_log("[draw] sync2 barriers: %lu vkCmdPipelineBarrier2 calls (%lu image transitions); pass breaks: targets=%lu, use=%lu, feedback=%lu, tb_bar=%lu, buf_wr=%lu, closed=%lu; unused depth: %lu detached, %lu kept in open pass",
            D.bar_cmds, D.bar_imgs, D.pb_targets, D.pb_use, D.pb_feedback, D.pb_tb_bar, D.pb_buf_wr, D.pb_closed,
@@ -8054,22 +8142,28 @@ void d1_draw_stats(void) {
     if (__builtin_expect(g_gpu_prof == 1, 0)) {
         GpuProfBucket local[GPU_PROF_BUCKETS];
         int n = 0;
-        u64 other_ns = 0, other_passes = 0;
+        u64 other_ns = 0, other_passes = 0, other_draws = 0;
+        u64 dropped_passes = atomic_exchange_explicit(&g_prof_dropped_passes, 0, memory_order_relaxed);
         pthread_mutex_lock(&g_prof_m);
         n = g_prof_nbuckets;
         if (n > 0) memcpy(local, g_prof_tab, (size_t)n * sizeof local[0]);
         other_ns = g_prof_other_ns;
         other_passes = g_prof_other_passes;
+        other_draws = g_prof_other_draws;
         g_prof_nbuckets = 0;
-        g_prof_other_ns = g_prof_other_passes = 0;
+        g_prof_other_ns = g_prof_other_passes = g_prof_other_draws = 0;
         pthread_mutex_unlock(&g_prof_m);
         u64 cur_frame = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
         u64 frames = cur_frame > g_prof_last_frame ? cur_frame - g_prof_last_frame : 1;
         g_prof_last_frame = cur_frame;
-        u64 total_ns = other_ns;
-        for (int i = 0; i < n; i++) total_ns += local[i].total_ns;
-        if (total_ns > 0 || n > 0) {
-            int top = n < 12 ? n : 12;
+        u64 total_ns = other_ns, total_passes = other_passes, total_draws = other_draws;
+        for (int i = 0; i < n; i++) {
+            total_ns += local[i].total_ns;
+            total_passes += local[i].passes;
+            total_draws += local[i].draws;
+        }
+        if (total_ns > 0 || n > 0 || D.gpu_ns > 0) {
+            int top = n < 15 ? n : 15;
             for (int i = 0; i < top; i++) {
                 int best = i;
                 for (int j = i + 1; j < n; j++)
@@ -8080,17 +8174,26 @@ void d1_draw_stats(void) {
                     local[best] = tmp;
                 }
             }
-            d1_log("[gpu-prof] %lu frames, total measured passes %.2f ms/f (batch GPU %.2f ms/f, %d buckets, %lu overflow passes):",
-                   frames, (double)total_ns / ((double)frames * 1e6),
-                   (double)D.gpu_ns / ((double)frames * 1e6), n, other_passes);
+            double pass_ms = (double)total_ns / ((double)frames * 1e6);
+            double gpu_ms = (double)D.gpu_ns / ((double)frames * 1e6);
+            double nonpass_ms = gpu_ms - pass_ms;
+            double pass_pct_gpu = gpu_ms > 0.0 ? 100.0 * pass_ms / gpu_ms : 0.0;
+            d1_log("[gpu-prof] %lu frames: profiled passes %.2f ms/f (%.1f%% of %.2f ms/f total GPU busy), "
+                   "non-pass/unaccounted %.2f ms/f (DMA/barriers/copies/writebacks) | "
+                   "%.1f passes/f, %.0f draws/f (%d buckets, %lu overflow, %lu dropped):",
+                   frames, pass_ms, pass_pct_gpu, gpu_ms, nonpass_ms,
+                   (double)total_passes / (double)frames, (double)total_draws / (double)frames,
+                   n, other_passes, dropped_passes);
             for (int i = 0; i < top; i++) {
                 const GpuProfBucket* b = &local[i];
                 double ms_f = (double)b->total_ns / ((double)frames * 1e6);
                 double pct_p = total_ns > 0 ? 100.0 * (double)b->total_ns / (double)total_ns : 0.0;
+                double pct_g = D.gpu_ns > 0 ? 100.0 * (double)b->total_ns / (double)D.gpu_ns : 0.0;
                 double pass_f = (double)b->passes / (double)frames;
                 double draw_f = (double)b->draws / (double)frames;
-                d1_log("[gpu-prof] #%d PS 0x%lx %ux%u fmt %u: %.2f ms/f (%.1f%%, %.1f passes/f, %.0f draws/f)",
-                       i + 1, b->ps_addr, b->w, b->h, (u32)b->fmt, ms_f, pct_p, pass_f, draw_f);
+                d1_log("[gpu-prof] #%2d %4ux%-4u fmt %3u (%-10s) PS 0x%010lx: %5.2f ms/f (%4.1f%% pass, %4.1f%% gpu, %5.1f passes/f, %6.0f draws/f)",
+                       i + 1, b->w, b->h, (u32)b->fmt, prof_fmt_name(b->fmt), b->ps_addr,
+                       ms_f, pct_p, pct_g, pass_f, draw_f);
             }
         }
     }
