@@ -320,7 +320,7 @@ static struct {
     u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, dump_user_skipped, depth_bounds_draws, partial_clears, depth_grown;
     u64 stencil_native, bar_cmds, bar_imgs;
     u64 pb_targets, pb_use, pb_feedback, pb_tb_bar, pb_buf_wr, pb_closed;
-    u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad;
+    u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad, vsharp_direct;
     struct { u64 base, nb, batch, gen; u32 bytes; } snapc[4096];  // buffers copied in this batch (gen: the table dump copied from)
     struct { u64 a, s, batch, hash; u32 len; } cec[4096];    // last snap-free table copy per address
     int async_irq;
@@ -1910,28 +1910,40 @@ static u64 dma_done_tl(void);
 static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va);
 static u64 g_vram_gen = 1;
 
+// Bit 47 of the 48-bit V# base address (w1 bit 15 = 0x8000u) is never set on PS4 guest VAs
+// (< 42 bits), SHADOW_VA, or VRAM_CACHE_VA, so it flags a pre-resolved 47-bit Vulkan BDA.
+static inline int encode_direct_vsharp(u32* v, u32 w1, u64 dev, u64 bytes) {
+    if (!dev || (dev & 3) || !bytes || dev + bytes <= dev || dev + bytes >= (1ull << 47))
+        return 0;
+    v[0] = (u32)dev;
+    v[1] = (w1 & 0xffff0000u) | (u32)((dev >> 32) & 0x7fffu) | 0x8000u;
+    D.vsharp_direct++;
+    return 1;
+}
+
 // A buffer descriptor (V#) at v whose memory is inside a command stream or CE dump: copy that
 // memory into the shadow ring now and point the descriptor at the copy. For static read-only
 // buffers outside streams/dumps (when allow_vram != 0), redirect into the DEVICE_LOCAL VRAM slab
-// once promoted. Safety: gcn_translate.c only translates read-only V# ops (s_buffer_load,
-// buffer_load_*, tbuffer_load_*); buffer_store_* / atomic ops are rejected as unsupported before
-// flat_mark_vsharp() and no PhysicalStorageBuffer stores are emitted.
-// allow_vram == 1: proven V# from flat_mark_vsharp(); allow_vram == 2: heuristic user-data scan
-// (requires nonzero DATA_FORMAT bits 18:15 to avoid misclassifying 64-bit pointer pairs).
+// once promoted, or encode a direct 47-bit Vulkan BDA (bit 47 flag) when contiguous in vk.imp[]
+// so shaders bypass the page-table walk. Safety: gcn_translate.c only translates read-only V# ops
+// (s_buffer_load, buffer_load_*, tbuffer_load_*); buffer_store_* / atomic ops are rejected as
+// unsupported before flat_mark_vsharp() and no PhysicalStorageBuffer stores are emitted.
+// allow_vram == 1: proven V# from flat_mark_vsharp() or user_vsharp_mask; allow_vram == 2:
+// heuristic user-data scan (requires nonzero DATA_FORMAT bits 18:15 to avoid misclassifying
+// 64-bit pointer pairs, and does not rewrite arbitrary vk.imp[] pointers).
 // Needs D.m held.
 static int snap_vsharp_ex(u32* v, int allow_vram) {
     // a buffer descriptor: type bits 0, a destination swizzle, a sane record count (pointer
     // pairs in user data can otherwise look like one)
     u32 w3 = v[3], w2 = v[2];
-    if ((w3 >> 30) || !(w3 & 7) || w2 > 0x1000000) return 0;
+    if ((w3 >> 30) || !(w3 & (allow_vram == 1 ? 0xfffu : 7u)) || w2 > 0x1000000) return 0;
     u32 w0 = v[0], w1 = v[1];
+    if (w1 & 0x8000u) return 0;  // already direct-BDA encoded (or non-guest high bit)
     u64 base = w0 | (u64)(w1 & 0xffff) << 32;
     if (!base || (base & 3)) return 0;
-    {
-        u32 ws = (w1 >> 16) & 0x3fff;
-        u64 wb = (u64)w2 * (ws ? ws : 1);
-        if (wb) wb_watch_check_vsharp(base, wb);
-    }
+    u32 stride = (w1 >> 16) & 0x3fff;
+    u64 raw_bytes = (u64)w2 * (stride ? stride : 1);
+    if (raw_bytes) wb_watch_check_vsharp(base, raw_bytes);
     D.n_snap++;
     u64 room = (base >= g_slo && base < g_shi) ? in_stream(base) : 0;
     u64 gen = 0;
@@ -1942,30 +1954,42 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
             if (gen) room = end - base;  // at least what the dump wrote; more if the memory after it is valid
         }
         if (!room) {
-            if (allow_vram && D.vram_ok && (allow_vram == 1 || (w3 & 0x78000u))) {
-                u32 stride = (w1 >> 16) & 0x3fff;
-                u64 vbytes = (u64)w2 * (stride ? stride : 1);
-                u64 vva = 0;
-                if (vbytes >= 64 && vbytes <= (16u << 20) && vram_vb_lookup(base, vbytes, &vva)) {
-                    v[0] = (u32)vva;
-                    v[1] = (w1 & 0xffff0000u) | (u32)((vva >> 32) & 0xffff);
-                    return 1;
+            int direct = allow_vram && d1_draw_direct_vsharp();
+            if (allow_vram && (allow_vram == 1 || (w3 & 0x78000u))) {
+                if (D.vram_ok && raw_bytes >= 64 && raw_bytes <= (16u << 20)) {
+                    u64 vva = 0;
+                    if (vram_vb_lookup(base, raw_bytes, &vva)) {
+                        if (direct && D.vram_dev &&
+                            encode_direct_vsharp(v, w1, D.vram_dev + (vva - VRAM_CACHE_VA), raw_bytes))
+                            return 1;
+                        v[0] = (u32)vva;
+                        v[1] = (w1 & 0xffff0000u) | (u32)((vva >> 32) & 0xffff);
+                        return 1;
+                    }
+                }
+                if (direct && allow_vram == 1 && base >= 0x10000 && raw_bytes > 0) {
+                    u64 chk = raw_bytes < 16 ? 16 : ((raw_bytes + 3ull) & ~3ull);
+                    u64 gdev = 0;
+                    if (d1_vk_guest_dev(base, chk, &gdev) == 0 &&
+                        encode_direct_vsharp(v, w1, gdev, raw_bytes))
+                        return 1;
                 }
             }
             return 0;
         }
     }
     if (D.ndma && dma_dst_overlap(base, 16)) return 0;  // a DMA copy into it is still to run
-    u32 stride = (w1 >> 16) & 0x3fff;
-    u64 bytes = (u64)w2 * (stride ? stride : 1);
+    u64 bytes = raw_bytes;
     if (!bytes) return 0;
     if (bytes > 65536) bytes = 65536;
     // Stream/dump memory doesn't change within a batch for the same generation, so one copy per
     // buffer per batch is enough; check snapc before calling d1_mem_valid on oversized reads.
     u32 h = (u32)(((base >> 2) * 0x9E3779B97F4A7C15ull) >> 52);
     u64 nb;
+    u64 copied_bytes;
     if (D.snapc[h].base == base && D.snapc[h].batch == D.flushes + 1 && D.snapc[h].gen == gen && bytes <= D.snapc[h].bytes) {
         nb = D.snapc[h].nb;
+        copied_bytes = D.snapc[h].bytes;
         D.snap_reuse++;
     } else {
         if (bytes > room && !(gen && d1_mem_valid_fast(base, bytes))) bytes = room;
@@ -1974,13 +1998,17 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
         memcpy(D.sh_map + D.sh_off, (const void*)(uintptr_t)base, bytes);
         D.n_snapcopy++; D.snap_bytes += bytes;
         nb = SHADOW_VA + D.sh_off;
+        copied_bytes = bytes;
         D.sh_off += need;
         D.snapc[h].base = base; D.snapc[h].nb = nb; D.snapc[h].bytes = (u32)bytes; D.snapc[h].batch = D.flushes + 1; D.snapc[h].gen = gen;
     }
     if (gen) D.dump_snaps++;
+    D.cb_snaps++;
+    if (allow_vram && d1_draw_direct_vsharp() && D.sh_dev && raw_bytes <= copied_bytes &&
+        encode_direct_vsharp(v, w1, D.sh_dev + (nb - SHADOW_VA), raw_bytes))
+        return 1;
     v[0] = (u32)nb;
     v[1] = (w1 & 0xffff0000u) | (u32)((nb >> 32) & 0xffff);
-    D.cb_snaps++;
     return 1;
 }
 static int snap_vsharp(u32* v) { return snap_vsharp_ex(v, 0); }
@@ -1994,11 +2022,15 @@ static int use_user_mask(void) {
     return v;
 }
 
-static void snap_user_vsharps(u32* u, u16 mask) {
-    if (!mask || (!g_nstreams && !g_ndumps && !D.vram_ok) || (!D.sh_ok && !D.vram_ok)) return;
+static void snap_user_vsharps(u32* u, u16 mask, u16 vsharp_mask) {
+    int direct = d1_draw_direct_vsharp();
+    if (!mask && !vsharp_mask) return;
+    if (!g_nstreams && !g_ndumps && !D.vram_ok && !direct) return;
+    if (!D.sh_ok && !D.vram_ok && !direct) return;
     for (int i = 0; i + 3 < 16; i++) {
-        if (!(mask & (0xFu << i))) continue;
-        if (snap_vsharp_ex(&u[i], 2)) i += 3;
+        int proven = (vsharp_mask & (1u << i)) != 0;
+        if (!proven && !(mask & (0xFu << i))) continue;
+        if (snap_vsharp_ex(&u[i], proven ? 1 : 2)) i += 3;
     }
 }
 
@@ -5724,6 +5756,14 @@ int d1_draw_direct_flat(void) {
     }
     return env && d1_draw_flatten() && D.sh_dev != 0;
 }
+int d1_draw_direct_vsharp(void) {
+    static int env = -1;
+    if (env < 0) {
+        env = getenv("D1_NO_DIRECT_VSHARP") == NULL;
+        if (!env) d1_log("[draw] D1_NO_DIRECT_VSHARP: V# buffer loads walk the page table (old way)");
+    }
+    return env && !flat_check();
+}
 // The per-draw block of a stage's flattened loads (GcnFlat): read now, as the command processor
 // sees memory at this point. Returns its guest address (0 if the shader has none).
 // 2-way set-associative per-shader cache with 64-bit content hashing: avoids collisions when
@@ -5910,7 +5950,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     // completely eliminating read-back stalls on mapped GPU memory.
     ent->dgen = 0;
     ent->vgen = 0;
-    if (g_nstreams || g_ndumps || D.vram_ok || g_nwb_watch) {
+    if (g_nstreams || g_ndumps || D.vram_ok || g_nwb_watch || d1_draw_direct_vsharp()) {
         u64 before_d = D.dump_snaps;
         u64 before_v = D.vram_vb_hits;
         for (int i = 0; i < e->nvsh; i++) snap_vsharp_ex(blk + e->vsh[i], 1);
@@ -6327,7 +6367,10 @@ retry:
         int umask_on = use_user_mask() && !flat_check();
         u16 vmask = (umask_on && vs) ? vs->raw_user_mask : 0xFFFFu;
         u16 pmask = (umask_on && ps) ? ps->raw_user_mask : 0xFFFFu;
-        if (D.sh_ok || D.vram_ok) { snap_user_vsharps(uv, vmask); if (ps) snap_user_vsharps(up, pmask); }
+        if (D.sh_ok || D.vram_ok || d1_draw_direct_vsharp()) {
+            snap_user_vsharps(uv, vmask, vs ? vs->user_vsharp_mask : 0);
+            if (ps) snap_user_vsharps(up, pmask, ps->user_vsharp_mask);
+        }
         if (D.nact && fdm != 3) { redirect_user(uv, vmask); if (ps) redirect_user(up, pmask); }
         if (fdm == 1 && flat) { redirect_user_dumps(uv, vmask); if (ps) redirect_user_dumps(up, pmask); }
         memcpy(push + GCN_PUSH_VS_USER, uv, 64);
@@ -6944,12 +6987,13 @@ int d1_draw_init(void) {
     u32 sdefault[4] = {0x92, 0x00f00000, 0x0a500000, 0};  // clamp, linear, mip linear, maxLod 15
     get_sampler(sdefault, 0);
     D.ok = 1;
-    d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s, shadow VRAM %s)",
+    d1_log("[draw] draw execution ready (textures %s, sync2 layouts %s, 1D->2D %s, UV crop %s, shadow VRAM %s, direct V# %s)",
            D.tex_on ? "read from game memory" : "off: grey stand-ins",
            layout_opt() ? "optimal" : "GENERAL (D1_NO_LAYOUT_OPT)",
            d1_draw_promote_1d() ? "on" : "off",
            D.crop_uv_on ? "on" : "off",
-           D.sh_vram_ok ? "on" : "off");
+           D.sh_vram_ok ? "on" : "off",
+           d1_draw_direct_vsharp() ? "on" : "off");
     return 0;
 }
 
@@ -7013,8 +7057,8 @@ void d1_draw_stats(void) {
         d1_log("[draw] flattened loads: %lu per-draw blocks (%lu KB), %lu reused from the draw before, %lu without room; %lu table dumps went straight to game memory; %lu batches ended early for room",
                D.flat_fills, D.flat_dwords_total / 256, g_flat_reuse, D.flat_bad, D.ce_flat, D.why[7]);
     if (d1_draw_flatten())
-        d1_log("[draw] flattened draws: %lu, %lu with loads left reading tables from memory; %lu table dumps tracked, %lu buffers read from that memory copied at draws, %lu dumps copied for user-data pointers (%lu dead user-data slots skipped); table dumps %s",
-               g_flat_draws, g_unflat_draws, D.ce_snaps, D.dump_snaps, D.dump_copies, D.dump_user_skipped, flat_dump_mode() >= 2 ? "copied per dump (D1_FLAT_DUMP=copy)" : flat_dump_mode() == 1 ? "tracked: buffers read there are copied at each draw (default)" : "not looked at (D1_FLAT_DUMP=0)");
+        d1_log("[draw] flattened draws: %lu, %lu with loads left reading tables from memory; %lu direct-BDA V# descriptors; %lu table dumps tracked, %lu buffers read from that memory copied at draws, %lu dumps copied for user-data pointers (%lu dead user-data slots skipped); table dumps %s",
+               g_flat_draws, g_unflat_draws, D.vsharp_direct, D.ce_snaps, D.dump_snaps, D.dump_copies, D.dump_user_skipped, flat_dump_mode() >= 2 ? "copied per dump (D1_FLAT_DUMP=copy)" : flat_dump_mode() == 1 ? "tracked: buffers read there are copied at each draw (default)" : "not looked at (D1_FLAT_DUMP=0)");
     if (D.tex_on)
         d1_log("[tex] %d textures, %lu MB on the GPU (%lu Vulkan memory allocs for %lu sub-allocated images; GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled; not handled (dfmt/nfmt/tile/type): %s",
                g_ntex, D.tex_bytes >> 20, D.vk_allocs, D.vk_suballocs, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,
