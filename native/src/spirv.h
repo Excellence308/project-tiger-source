@@ -125,4 +125,4 @@ enum { GLSLRoundEven = 2, GLSLTrunc = 3, GLSLFAbs = 4, GLSLFloor = 8, GLSLCeil =
        GLSLUMin = 38, GLSLSMin = 39, GLSLUMax = 41, GLSLSMax = 42, GLSLFClamp = 43, GLSLFma = 50,
        GLSLFrexpStruct = 52, GLSLLdexp = 53, GLSLPackSnorm2x16 = 56, GLSLPackUnorm2x16 = 57,
        GLSLPackHalf2x16 = 58, GLSLUnpackHalf2x16 = 62, GLSLFindILsb = 73, GLSLFindSMsb = 74,
-       GLSLFindUMsb = 75, GLSLNMin = 79, GLSLNMax = 80 };
+       GLSLFindUMsb = 75, GLSLNMin = 79, GLSLNMax = 80, GLSLNClamp = 81 };
