@@ -85,4 +85,5 @@ void d1_draw_flush_why(int why);
 u64 d1_draw_flush_async(void);
 void d1_draw_wait_done(u64 v);
 void d1_draw_note_gpu_write(u64 addr, u64 len);  // the command stream is about to write guest memory
+void d1_draw_note_cpu_write(u64 addr, u64 len);  // host unmap / file read wrote guest memory
 void d1_draw_capture_save(const char* dir);
