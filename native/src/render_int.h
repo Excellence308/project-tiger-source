@@ -71,6 +71,19 @@ int d1_render_has_pending(void);
 void d1_render_bump_code_epoch(void);
 void d1_render_poll_summary(void);
 
+// Batch-scoped locking for d1 GPU thread (strict lock order: D.m -> render.c:g_lock -> vk.lock)
+void d1_draw_batch_begin(void);
+void d1_draw_batch_end(void);
+int d1_draw_has_waiters(void);
+void d1_render_batch_begin(void);
+void d1_render_batch_end(void);
+int d1_render_batch_pause(void);
+void d1_render_batch_resume(void);
+void d1_render_batch_yield(void);
+
+// Pending GPU DMA count (0 in the common case, lets hot readers skip cross-TU calls)
+extern int d1_draw_ndma;
+
 // draw.c
 void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di,
                      const DescCache* dcache);

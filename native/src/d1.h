@@ -126,6 +126,19 @@ int d1_mem_valid(u64 addr, u64 len);
 #define D1_GPU_PAGE (1ull << D1_GPU_PAGE_SHIFT)
 #define D1_GPU_PAGES (1u << 21)
 #define D1_GPU_VA_LIMIT ((u64)D1_GPU_PAGES << D1_GPU_PAGE_SHIFT)  // 32 GiB
+extern _Atomic u64 d1_valid_bitmap[D1_GPU_PAGES / 64];
+static inline int d1_mem_valid_fast(u64 addr, u64 len) {
+    u64 end = addr + len;
+    u64 last = len ? end - 1 : addr;
+    if (__builtin_expect(addr != 0 && end >= addr && last < D1_GPU_VA_LIMIT, 1)) {
+        u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+        if (__builtin_expect(p0 == (last >> D1_GPU_PAGE_SHIFT), 1)) {
+            u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+            if (__builtin_expect((w >> (p0 & 63)) & 1, 1)) return 1;
+        }
+    }
+    return d1_mem_valid(addr, len);
+}
 const u32* d1_gpu_pages(u64* gen);  // physical page + 1 for each guest page, 0 = unmapped
 int d1_gpu_regions(u64* gen, u64 (*out)[4], int max);  // current direct maps: {address, length, driver backing id, offset in it}
 u64 d1_dmem_extent(void);  // bytes of direct memory handed out so far
