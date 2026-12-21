@@ -1321,7 +1321,7 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     d1_draw_lock();  // lock order: draw lock, then queue lock
     int draw_locked = 1;
     pthread_mutex_lock(&vk.lock);
-    u64 q3 = pns(), q4 = q3;
+    u64 q3 = pns(), q4 = q3, presented = 0;
     pt_fence += q1 - q0; pt_acq += q2 - q1; pt_lock += q3 - q2;
     int rc = -1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { make_swapchain(); goto out; }
@@ -1467,7 +1467,6 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
                                             VK_PIPELINE_STAGE_2_NONE, 0);
     img_barriers2(cb, &pres_b, 1);
     vkEndCommandBuffer(cb);
-    d1_ui_frame_presented();
     VkPipelineStageFlags ws = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &vk.acquired[f], &ws, 1, &cb, 1, &vk.sc_done[idx]};
     r = vkQueueSubmit(vk.q, 1, &si, vk.fence[f]);
@@ -1479,7 +1478,9 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &vk.sc_done[idx], 1, &vk.sc, &idx, NULL};
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);
-    pt_pres += pns() - q4;
+    u64 q5 = pns();
+    pt_pres += q5 - q4;
+    if (addr && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) presented = q5;
     pt_rec += q4 - q3;
     pt_n++;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
@@ -1492,5 +1493,6 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
 out:
     pthread_mutex_unlock(&vk.lock);
     if (draw_locked) d1_draw_unlock();
+    if (presented) d1_ui_frame_presented(presented);
     return rc;
 }

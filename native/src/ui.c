@@ -17,6 +17,7 @@
 
 #include "d1.h"
 #include "settings.h"
+#include "frame_stats.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -88,16 +89,27 @@ void d1_ui_note_fullscreen(int on) { g_fullscreen = on; }
 static float g_ft[NFT];
 static int g_ftn, g_fth;
 static u64 g_last_present;
-void d1_ui_frame_presented(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    u64 ns = (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
-    if (g_last_present) {
-        float ms = (float)((ns - g_last_present) / 1e6);
+// Only the present thread writes or reads these windows. Keep long stalls in the
+// log even when the short rolling HUD excludes them.
+void d1_ui_frame_presented(u64 ns) {
+    static FrameWindow window;
+    if (g_last_present && ns > g_last_present) {
+        u64 dt = ns - g_last_present;
+        float ms = (float)(dt / 1e6);
         if (ms < 1000) {
             g_ft[g_fth] = ms;
             g_fth = (g_fth + 1) % NFT;
             if (g_ftn < NFT) g_ftn++;
+        }
+        if (frame_window_add(&window, dt)) {
+            unsigned k = window.n >= 100 ? window.n / 100 : 1;
+            unsigned j = window.n >= 1000 ? window.n / 1000 : 1;
+            d1_log("[pacing] %u present intervals in %.2f s: %.1f fps, 1%% low %.1f (%u), "
+                   "0.1%% low %.1f (%u), worst %.2f ms, >16.67 ms %u, >33.33 ms %u",
+                   window.n, window.elapsed / 1e9, 1e9 * window.n / window.elapsed,
+                   frame_low(&window, k), k, frame_low(&window, j), j,
+                   window.slow[0] / 1e6, window.over16, window.over33);
+            window = (FrameWindow){0};
         }
     }
     g_last_present = ns;
