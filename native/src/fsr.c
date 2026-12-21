@@ -18,8 +18,9 @@
 //   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
 //   OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
-// Both shaders: binding 0 = the input (sampled image, read with texelFetch), binding 1 = the
-// output (rgba16f storage image), push constants = 3 vec4 (see fsr.h). Work groups are 8x8.
+// EASU: binding 0 = input sampled image, binding 1 = output rgba8 storage image, binding 2 =
+// nearest/clamp-to-edge sampler (used with OpImageGather). RCAS: bindings 0 & 1 (texelFetch).
+// Push constants = 3 vec4 (see fsr.h). Work groups are 8x8.
 #include "fsr.h"
 
 #include <stdlib.h>
@@ -63,22 +64,27 @@ static SpvId vmin(B* b, SpvId x, SpvId y) { return ext2(b, b->tv3, GLSL_FMin, x,
 static SpvId vmax(B* b, SpvId x, SpvId y) { return ext2(b, b->tv3, GLSL_FMax, x, y); }
 static SpvId splat(B* b, SpvId s) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpCompositeConstruct, b->tv3, r, s, s, s); return r; }
 static SpvId ext(B* b, SpvId t, SpvId v, uint32_t i) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpCompositeExtract, t, r, v, i); return r; }
+static SpvId v4add(B* b, SpvId x, SpvId y) { return op2(b, SpvOpFAdd, b->tv4, x, y); }
+static SpvId v4scale(B* b, SpvId v, SpvId s) { return op2(b, 142 /*OpVectorTimesScalar*/, b->tv4, v, s); }
+static SpvId vec3(B* b, SpvId x, SpvId y, SpvId z) { SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpCompositeConstruct, b->tv3, r, x, y, z); return r; }
 
-// common module setup: types, the two bindings, push constants, the invocation id, and main's
+// common module setup: types, the bindings, push constants, the invocation id, and main's
 // prologue up to the bounds check. Returns the output pixel (ix, iy as int) inside the "in range"
 // block; fsr_end closes it.
 typedef struct {
     Spv m;
     B b;
-    SpvId fn, v_in, v_out, v_pc, v_gid, t_img_in, t_img_out, lbl_merge;
+    SpvId fn, v_in, v_out, v_smp, v_pc, v_gid, t_img_in, t_img_out, t_smp, lbl_merge;
     SpvId con[3];  // the three push-constant vec4s, loaded
     SpvId ox, oy;  // output pixel, int
     SpvId in_w1, in_h1;  // input size - 1, int
+    int with_sampler;
 } Mod;
 
-static void fsr_begin(Mod* d) {
+static void fsr_begin(Mod* d, int with_sampler) {
     Spv* m = &d->m;
     spv_init(m);
+    d->with_sampler = with_sampler;
     B* b = &d->b;
     b->m = m;
     b->f = &m->funcs;
@@ -94,7 +100,7 @@ static void fsr_begin(Mod* d) {
     SpvId t_void = spv_void(m);
     // images: OpTypeImage sampled type, dim 2D(1), depth 0, arrayed 0, ms 0, sampled 1/2, format
     d->t_img_in = spv_type(m, SpvOpTypeImage, (uint32_t[]){b->tf, 1, 0, 0, 0, 1, 0 /*Unknown*/}, 7);
-    d->t_img_out = spv_type(m, SpvOpTypeImage, (uint32_t[]){b->tf, 1, 0, 0, 0, 2, 2 /*Rgba16f*/}, 7);
+    d->t_img_out = spv_type(m, SpvOpTypeImage, (uint32_t[]){b->tf, 1, 0, 0, 0, 2, 4 /*Rgba8*/}, 7);
     d->v_in = spv_id(m);
     d->v_out = spv_id(m);
     SPV_OP(&m->globals, SpvOpVariable, spv_ptr(m, SpvStorageUniformConstant, d->t_img_in), d->v_in, SpvStorageUniformConstant);
@@ -104,6 +110,14 @@ static void fsr_begin(Mod* d) {
     SPV_OP(&m->decos, SpvOpDecorate, d->v_out, SpvDecorationDescriptorSet, 0);
     SPV_OP(&m->decos, SpvOpDecorate, d->v_out, SpvDecorationBinding, 1);
     SPV_OP(&m->decos, SpvOpDecorate, d->v_out, 25 /*NonReadable*/);
+    if (with_sampler) {
+        d->t_smp = spv_id(m);
+        SPV_OP(&m->globals, SpvOpTypeSampler, d->t_smp);
+        d->v_smp = spv_id(m);
+        SPV_OP(&m->globals, SpvOpVariable, spv_ptr(m, SpvStorageUniformConstant, d->t_smp), d->v_smp, SpvStorageUniformConstant);
+        SPV_OP(&m->decos, SpvOpDecorate, d->v_smp, SpvDecorationDescriptorSet, 0);
+        SPV_OP(&m->decos, SpvOpDecorate, d->v_smp, SpvDecorationBinding, 2);
+    }
     // push constants: struct { vec4 c0, c1, c2; }
     SpvId t_pc = spv_id(m);
     SPV_OP(&m->globals, SpvOpTypeStruct, t_pc, b->tv4, b->tv4, b->tv4);
@@ -176,18 +190,28 @@ static uint32_t* fsr_end(Mod* d, SpvId rgb, size_t* nwords) {
     spv_emit0(f, SpvOpFunctionEnd);
     SPV_OP(&m->caps, SpvOpCapability, SpvCapabilityShader);
     SPV_OP(&m->memmodel, SpvOpMemoryModel, 0, 1);
-    uint32_t iface[4] = {d->v_in, d->v_out, d->v_pc, d->v_gid};
+    uint32_t iface[5] = {d->v_in, d->v_out, d->v_pc, d->v_gid, d->v_smp};
     uint32_t pre[2] = {5 /*GLCompute*/, d->fn};
-    spv_string_op(&m->entries, SpvOpEntryPoint, pre, 2, "main", iface, 4);
+    spv_string_op(&m->entries, SpvOpEntryPoint, pre, 2, "main", iface, d->with_sampler ? 5 : 4);
     SPV_OP(&m->modes, SpvOpExecutionMode, d->fn, 17 /*LocalSize*/, 8, 8, 1);
     uint32_t* w = spv_finish(m, nwords);
     spv_free(m);
     return w;
 }
 
-static SpvId luma(B* b, SpvId c) {  // FSR's cheap luma: 0.5 r + 0.5 b + g
-    SpvId r = ext(b, b->tf, c, 0), g = ext(b, b->tf, c, 1), bl = ext(b, b->tf, c, 2);
-    return add(b, mul(b, add(b, r, bl), C(b, 0.5f)), g);
+static SpvId gather(Mod* d, SpvId si, SpvId uv, uint32_t comp) {
+    Spv* m = &d->m;
+    SpvId r = spv_id(m);
+    SPV_OP(d->b.f, SpvOpImageGather, d->b.tv4, r, si, uv, spv_const_u32(m, comp));
+    return r;
+}
+
+static SpvId luma4(B* b, SpvId r, SpvId g, SpvId bl) {  // FSR's cheap luma on a 2x2 quad: 0.5 r + 0.5 b + g
+    return v4add(b, v4scale(b, v4add(b, r, bl), C(b, 0.5f)), g);
+}
+
+static SpvId quad_rgb(B* b, SpvId qR, SpvId qG, SpvId qB, uint32_t idx) {
+    return vec3(b, ext(b, b->tf, qR, idx), ext(b, b->tf, qG, idx), ext(b, b->tf, qB, idx));
 }
 
 // FsrEasuSetF: one bilinear quadrant's contribution to the direction and length
@@ -228,30 +252,49 @@ static void easu_tap(B* b, SpvId* aC, SpvId* aW, SpvId offx, SpvId offy, SpvId d
 }
 
 // EASU. con0 = (scale x, scale y, offset x, offset y): input position = output pixel * scale + offset
+//       con1 = (1/in_w, 1/in_h, 0, 0)
 uint32_t* fsr_easu_spirv(size_t* nwords) {
     Mod d;
     memset(&d, 0, sizeof d);
-    fsr_begin(&d);
+    fsr_begin(&d, 1);
     B* b = &d.b;
     Spv* m = &d.m;
     SpvId img = op1(b, SpvOpLoad, d.t_img_in, d.v_in);
+    SpvId smp = op1(b, SpvOpLoad, d.t_smp, d.v_smp);
+    SpvId t_si = spv_type(m, SpvOpTypeSampledImage, (uint32_t[]){d.t_img_in}, 1);
+    SpvId si = op2(b, SpvOpSampledImage, t_si, img, smp);
     SpvId fx = op1(b, SpvOpConvertSToF, b->tf, d.ox), fy = op1(b, SpvOpConvertSToF, b->tf, d.oy);
     SpvId ppx = add(b, mul(b, fx, ext(b, b->tf, d.con[0], 0)), ext(b, b->tf, d.con[0], 2));
     SpvId ppy = add(b, mul(b, fy, ext(b, b->tf, d.con[0], 1)), ext(b, b->tf, d.con[0], 3));
     SpvId fpx = ext1(b, b->tf, GLSLFloor, ppx), fpy = ext1(b, b->tf, GLSLFloor, ppy);
     ppx = sub(b, ppx, fpx);
     ppy = sub(b, ppy, fpy);
-    SpvId ix = op1(b, SpvOpConvertFToS, b->ti, fpx), iy = op1(b, SpvOpConvertFToS, b->ti, fpy);
-    // 12 taps:   b c
-    //          e f g h
-    //          i j k l
-    //            n o
-    SpvId cb = fetch(&d, img, ix, iy, 0, -1), cc = fetch(&d, img, ix, iy, 1, -1);
-    SpvId ce = fetch(&d, img, ix, iy, -1, 0), cf = fetch(&d, img, ix, iy, 0, 0), cg = fetch(&d, img, ix, iy, 1, 0), ch = fetch(&d, img, ix, iy, 2, 0);
-    SpvId ci = fetch(&d, img, ix, iy, -1, 1), cj = fetch(&d, img, ix, iy, 0, 1), ck = fetch(&d, img, ix, iy, 1, 1), cl = fetch(&d, img, ix, iy, 2, 1);
-    SpvId cn = fetch(&d, img, ix, iy, 0, 2), co = fetch(&d, img, ix, iy, 1, 2);
-    SpvId bL = luma(b, cb), cL = luma(b, cc), eL = luma(b, ce), fL = luma(b, cf), gL = luma(b, cg), hL = luma(b, ch);
-    SpvId iL = luma(b, ci), jL = luma(b, cj), kL = luma(b, ck), lL = luma(b, cl), nL = luma(b, cn), oL = luma(b, co);
+    // 12 taps via 4 2x2 textureGathers per channel (hardware CLAMP_TO_EDGE):
+    //          b c      p0 = (fpx + 1, fpy + 0) * rcp -> .w=b(0,-1), .z=c(1,-1)
+    //        e f g h    p1 = (fpx + 0, fpy + 1) * rcp -> .x=i(-1,1), .y=j(0,1), .z=f(0,0), .w=e(-1,0)
+    //        i j k l    p2 = (fpx + 2, fpy + 1) * rcp -> .x=k(1,1),  .y=l(2,1), .z=h(2,0), .w=g(1,0)
+    //          n o      p3 = (fpx + 1, fpy + 2) * rcp -> .x=n(0,2),  .y=o(1,2)
+    SpvId rx = ext(b, b->tf, d.con[1], 0), ry = ext(b, b->tf, d.con[1], 1);
+    SpvId u0 = mul(b, fpx, rx), u1 = mul(b, add(b, fpx, C(b, 1)), rx), u2 = mul(b, add(b, fpx, C(b, 2)), rx);
+    SpvId v0 = mul(b, fpy, ry), v1 = mul(b, add(b, fpy, C(b, 1)), ry), v2 = mul(b, add(b, fpy, C(b, 2)), ry);
+    SpvId p0 = op2(b, SpvOpCompositeConstruct, b->tv2, u1, v0);
+    SpvId p1 = op2(b, SpvOpCompositeConstruct, b->tv2, u0, v1);
+    SpvId p2 = op2(b, SpvOpCompositeConstruct, b->tv2, u2, v1);
+    SpvId p3 = op2(b, SpvOpCompositeConstruct, b->tv2, u1, v2);
+    SpvId q0R = gather(&d, si, p0, 0), q0G = gather(&d, si, p0, 1), q0B = gather(&d, si, p0, 2);
+    SpvId q1R = gather(&d, si, p1, 0), q1G = gather(&d, si, p1, 1), q1B = gather(&d, si, p1, 2);
+    SpvId q2R = gather(&d, si, p2, 0), q2G = gather(&d, si, p2, 1), q2B = gather(&d, si, p2, 2);
+    SpvId q3R = gather(&d, si, p3, 0), q3G = gather(&d, si, p3, 1), q3B = gather(&d, si, p3, 2);
+    SpvId q0L = luma4(b, q0R, q0G, q0B), q1L = luma4(b, q1R, q1G, q1B);
+    SpvId q2L = luma4(b, q2R, q2G, q2B), q3L = luma4(b, q3R, q3G, q3B);
+    SpvId bL = ext(b, b->tf, q0L, 3), cL = ext(b, b->tf, q0L, 2);
+    SpvId iL = ext(b, b->tf, q1L, 0), jL = ext(b, b->tf, q1L, 1), fL = ext(b, b->tf, q1L, 2), eL = ext(b, b->tf, q1L, 3);
+    SpvId kL = ext(b, b->tf, q2L, 0), lL = ext(b, b->tf, q2L, 1), hL = ext(b, b->tf, q2L, 2), gL = ext(b, b->tf, q2L, 3);
+    SpvId nL = ext(b, b->tf, q3L, 0), oL = ext(b, b->tf, q3L, 1);
+    SpvId cb = quad_rgb(b, q0R, q0G, q0B, 3), cc = quad_rgb(b, q0R, q0G, q0B, 2);
+    SpvId ci = quad_rgb(b, q1R, q1G, q1B, 0), cj = quad_rgb(b, q1R, q1G, q1B, 1), cf = quad_rgb(b, q1R, q1G, q1B, 2), ce = quad_rgb(b, q1R, q1G, q1B, 3);
+    SpvId ck = quad_rgb(b, q2R, q2G, q2B, 0), cl = quad_rgb(b, q2R, q2G, q2B, 1), ch = quad_rgb(b, q2R, q2G, q2B, 2), cg = quad_rgb(b, q2R, q2G, q2B, 3);
+    SpvId cn = quad_rgb(b, q3R, q3G, q3B, 0), co = quad_rgb(b, q3R, q3G, q3B, 1);
     SpvId one = C(b, 1);
     SpvId nx = sub(b, one, ppx), ny = sub(b, one, ppy);
     SpvId dirx = C(b, 0), diry = C(b, 0), len = C(b, 0);
@@ -294,7 +337,7 @@ uint32_t* fsr_easu_spirv(size_t* nwords) {
 uint32_t* fsr_rcas_spirv(size_t* nwords) {
     Mod d;
     memset(&d, 0, sizeof d);
-    fsr_begin(&d);
+    fsr_begin(&d, 0);
     B* b = &d.b;
     SpvId img = op1(b, SpvOpLoad, d.t_img_in, d.v_in);
     //    b
@@ -304,10 +347,11 @@ uint32_t* fsr_rcas_spirv(size_t* nwords) {
     SpvId cf = fetch(&d, img, d.ox, d.oy, 1, 0), ch = fetch(&d, img, d.ox, d.oy, 0, 1);
     SpvId mn4 = vmin(b, vmin(b, cb, cd), vmin(b, cf, ch));
     SpvId mx4 = vmax(b, vmax(b, cb, cd), vmax(b, cf, ch));
-    // hitMin = min(mn4, e) / (4 mx4); hitMax = (1 - max(mx4, e)) / (4 mn4 - 4)
+    // hitMin = min(mn4, e) / (4 mx4); hitMax = (1 - max(mx4, e)) / min(4 mn4 - 4, -1e-5)
     SpvId four = splat(b, C(b, 4)), onev = splat(b, C(b, 1));
     SpvId hitMin = vdiv(b, vmin(b, mn4, ce), vmul(b, four, vmax(b, mx4, splat(b, C(b, 1.0f / 65536.0f)))));
-    SpvId hitMax = vdiv(b, vsub(b, onev, vmax(b, mx4, ce)), vsub(b, vmul(b, four, mn4), four));
+    SpvId hitMaxDen = vmin(b, vsub(b, vmul(b, four, mn4), four), splat(b, C(b, -1e-5f)));
+    SpvId hitMax = vdiv(b, vsub(b, onev, vmax(b, mx4, ce)), hitMaxDen);
     SpvId negMin = op1(b, SpvOpFNegate, b->tv3, hitMin);
     SpvId lobeRGB = vmax(b, negMin, hitMax);
     SpvId lobe = fmax_(b, fmax_(b, ext(b, b->tf, lobeRGB, 0), ext(b, b->tf, lobeRGB, 1)), ext(b, b->tf, lobeRGB, 2));
@@ -324,7 +368,7 @@ uint32_t* fsr_rcas_spirv(size_t* nwords) {
 void fsr_easu_consts(float c[12], uint32_t w, uint32_t h, uint32_t W, uint32_t H) {
     float sx = (float)w / (float)W, sy = (float)h / (float)H;
     c[0] = sx; c[1] = sy; c[2] = 0.5f * sx - 0.5f; c[3] = 0.5f * sy - 0.5f;
-    c[4] = c[5] = c[6] = c[7] = 0;
+    c[4] = w ? 1.0f / (float)w : 0.0f; c[5] = h ? 1.0f / (float)h : 0.0f; c[6] = c[7] = 0;
     c[8] = (float)w; c[9] = (float)h; c[10] = (float)W; c[11] = (float)H;
 }
 void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops) {

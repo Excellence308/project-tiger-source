@@ -9,12 +9,19 @@ typedef uint32_t SpvId;
 typedef struct { uint32_t* w; size_t n, cap; } SpvWords;
 
 typedef struct {
+    uint32_t key[8];
+    uint32_t hash;
+    int nkey;
+    SpvId id;
+} SpvCacheEntry;
+
+typedef struct {
     SpvId next_id;
     SpvWords caps, exts, imports, memmodel, entries, modes, names, decos, globals, funcs;
     SpvId glsl;  // GLSL.std.450 import
-    // type and constant cache: key words -> id
-    struct { uint32_t key[8]; int nkey; SpvId id; } cache[1024];
-    int ncache;
+    // type and constant cache: key words -> id (open-addressed hash table)
+    SpvCacheEntry* cache;
+    size_t cache_cap, cache_n;
 } Spv;
 
 void spv_init(Spv* m);
@@ -87,7 +94,7 @@ enum {
     SpvOpBitFieldInsert = 201, SpvOpBitFieldSExtract = 202, SpvOpBitFieldUExtract = 203,
     SpvOpBitReverse = 204, SpvOpBitCount = 205, SpvOpDPdx = 207, SpvOpDPdy = 208,
     SpvOpGroupNonUniformQuadBroadcast = 365, SpvOpGroupNonUniformQuadSwap = 366,
-    SpvOpLoopMerge = 246, SpvOpSelectionMerge = 247, SpvOpLabel = 248, SpvOpBranch = 249,
+    SpvOpPhi = 245, SpvOpLoopMerge = 246, SpvOpSelectionMerge = 247, SpvOpLabel = 248, SpvOpBranch = 249,
     SpvOpBranchConditional = 250, SpvOpSwitch = 251, SpvOpKill = 252, SpvOpReturn = 253,
     SpvOpUnreachable = 255,
 };
