@@ -249,7 +249,7 @@ typedef struct {
     int valid;
     u64 batch;
     ShaderEnt *vs, *ps;
-    u64 tg_gen, tex_gen;
+    u64 tg_gen, tex_gen, dma_gen;
     int depth_written, stencil_written;
     Target* col[8];
     Target* dep;
@@ -409,6 +409,7 @@ static struct {
     u64 dma_bd[1024], dma_ba[1024];  // 64 KiB pages pending copies write (bd) or touch at all (ba)
     int dma_big;                     // copies too large for the page bits: scan the list
     int ndma;
+    u64 dma_gen;
     u64 dma_lo, dma_hi;  // bounds of all pending DMA destinations and sources (quick rejects)
     u64 dma_gpu, dma_cpu, dma_cpu_fast, dma_waits, dma_staged, dma_fill_bytes, dma_copy_bytes, dma_why[6];
     u64 cp_staged;
@@ -2562,6 +2563,7 @@ int d1_draw_cp_write(u64 addr, const void* src, u64 len, int label) {
                     vkCmdCopyBuffer(D.cb, D.up_buf, buf, 1, &c);
                     D.dma[D.ndma] = (typeof(D.dma[0])){addr, addr + len, (u64)(uintptr_t)(D.up_map + D.up_off), D.tl_val + 1, 0, 0, 1};
                     dma_note(&D.dma[D.ndma++]);
+                    D.dma_gen++;
                     d1_draw_ndma = D.ndma;
                     D.up_off += (u32)aligned;
                     D.cp_staged++;
@@ -2893,6 +2895,7 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
         D.dma_burst[D.ndma_burst++] = (typeof(D.dma_burst[0])){dst, dst + n, sa, sb_end};
     D.dma[D.ndma] = (typeof(D.dma[0])){dst, dst + n, csrc, D.tl_val + 1, val, (u8)fill, (u8)staged};
     dma_note(&D.dma[D.ndma++]);
+    D.dma_gen++;
     d1_draw_ndma = D.ndma;
     // later command-processor writes to either range go into the batch after this copy
     // (dma_overlap in their clash checks)
@@ -6782,6 +6785,25 @@ retry:
     }
     if (!any_color && !dep) { skip("no render target"); goto out; }
 
+    // Mid-frame async batch kickoff at a natural render-pass boundary so the GPU starts
+    // executing earlier passes while d1 GPU continues recording the rest of the frame.
+    {
+        static int batch_draws = -1;
+        if (__builtin_expect(batch_draws < 0, 0)) {
+            const char* e = getenv("D1_BATCH_DRAWS");
+            batch_draws = e ? atoi(e) : 1800;
+        }
+        if (__builtin_expect(batch_draws > 0 && D.recording &&
+                             D.slot[D.cur].ndraw >= (u32)batch_draws &&
+                             (!D.rendering || D.pass_depth != dep ||
+                              memcmp(D.pass_color, col, sizeof col) != 0 ||
+                              memcmp(D.pass_slice, slice, sizeof slice) != 0), 0)) {
+            D.why[2]++;
+            flush_locked_mode(0);
+            begin_batch();
+        }
+    }
+
     // depth / stencil clear through DB_RENDER_CONTROL: clear instead of drawing.
     // Normal draws defer ensure_pass() until AFTER texture/descriptor binding so uploads and
     // region/stencil copies do not open and immediately tear down an empty render pass.
@@ -6887,10 +6909,11 @@ retry:
     const u32* users[2] = {&sh[0x4C], &sh[0x0C]};
     u64 ds_batch = D.flushes + 1;
     int cur_nwb = __atomic_load_n(&g_nwb_watch, __ATOMIC_RELAXED);
-    int can_ds_fast = draw_cache_on() && D.recording && !D.ndma && !g_cap_on &&
+    int can_ds_fast = draw_cache_on() && D.recording && !g_cap_on &&
                       D.last_ds.valid && D.last_ds.batch == ds_batch &&
                       D.last_ds.vs == vs && D.last_ds.ps == ps &&
                       D.last_ds.tg_gen == D.tg_gen && D.last_ds.tex_gen == D.tex_gen &&
+                      D.last_ds.dma_gen == D.dma_gen &&
                       D.last_ds.depth_written == depth_written &&
                       D.last_ds.stencil_written == stencil_written &&
                       D.last_ds.dep == dep && !D.last_ds.has_wb_watch &&
@@ -7118,7 +7141,7 @@ retry:
                 }
             }
         }
-        if (draw_cache_on() && fit_ds_cache && !D.ndma && !g_cap_on &&
+        if (draw_cache_on() && fit_ds_cache && !g_cap_on &&
             D.tex_deferred == deferred_before && D.flushes + 1 == ds_batch &&
             ntb == cur_nt && ntb <= DRAW_DS_MAX_RES && cur_ns <= DRAW_DS_MAX_RES) {
             D.last_ds.valid = 1;
@@ -7127,6 +7150,7 @@ retry:
             D.last_ds.ps = ps;
             D.last_ds.tg_gen = D.tg_gen;
             D.last_ds.tex_gen = D.tex_gen;
+            D.last_ds.dma_gen = D.dma_gen;
             D.last_ds.depth_written = depth_written;
             D.last_ds.stencil_written = stencil_written;
             memcpy(D.last_ds.col, col, sizeof col);
