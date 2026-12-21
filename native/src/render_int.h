@@ -29,6 +29,14 @@ typedef struct ShaderEnt {
     u8 crop_tried;               // 1 once lazy crop_uv=1 translation has been attempted on canonical entry
     uint16_t raw_user_mask;      // bit k (0..15): emitted SPIR-V may read initial push.user[k]
     uint16_t user_vsharp_mask;   // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
+    // Shader compiler telemetry (populated in translate_compile(), read by D1_GPU_PROF=1)
+    uint16_t nblocks;
+    uint16_t n_mul_legacy;
+    uint16_t n_exec_sel;
+    uint16_t n_mimg;
+    uint8_t emits_kill;
+    uint8_t is_structured;
+    uint8_t has_loops;
     // flattened scalar loads (GcnFlat): filled per draw by the renderer
     GcnFlat* flat;
     int nflat, nvsh, unflat;
@@ -68,8 +76,9 @@ typedef struct {
     u32 instances;
 } DrawInfo;
 
-// Pending GPU DMA count (0 in the common case, lets hot readers skip cross-TU calls)
+// Pending GPU DMA count and aggregate [lo, hi) address envelope (hi == 0 when ndma == 0).
 extern int d1_draw_ndma;
+extern u64 d1_draw_dma_lo, d1_draw_dma_hi;
 // Cached renderer enabled flag (-1 uninit, 0 disabled, 1 enabled)
 extern int d1_render_enabled_flag;
 
@@ -89,8 +98,6 @@ static inline int d1_mem_valid_inline(u64 addr, u64 len) {
 }
 
 static inline int d1_desc_value_fast(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
-    if (__builtin_expect(d1_draw_ndma != 0, 0))
-        return d1_desc_value_slow(ctx, r, dwords, out);
     const u32* user = ((const DescCtx*)ctx)->user;
     int nl = r->nlevels;
     if (__builtin_expect(nl == 1, 1)) {
@@ -98,6 +105,8 @@ static inline int d1_desc_value_fast(void* ctx, const GcnRef* r, int dwords, u32
         u64 a = p + r->offs[0];
         u64 len = (u64)(u32)dwords * 4ull;
         if (__builtin_expect(!d1_mem_valid_inline(a, len), 0)) return -1;
+        if (__builtin_expect(a < d1_draw_dma_hi && a + len > d1_draw_dma_lo, 0))
+            return d1_desc_value_slow(ctx, r, dwords, out);
         if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a, 32);
         else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a, 16);
         else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a, len);
@@ -114,11 +123,15 @@ static inline int d1_desc_value_fast(void* ctx, const GcnRef* r, int dwords, u32
         u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
         u64 a0 = p + r->offs[0];
         if (__builtin_expect(!d1_mem_valid_inline(a0, 8), 0)) return -1;
+        if (__builtin_expect(a0 < d1_draw_dma_hi && a0 + 8ull > d1_draw_dma_lo, 0))
+            return d1_desc_value_slow(ctx, r, dwords, out);
         u64 pv;
         memcpy(&pv, (const void*)(uintptr_t)a0, 8);
         u64 a1 = (pv & 0xffffffffffull) + r->offs[1];
         u64 len = (u64)(u32)dwords * 4ull;
         if (__builtin_expect(!d1_mem_valid_inline(a1, len), 0)) return -1;
+        if (__builtin_expect(a1 < d1_draw_dma_hi && a1 + len > d1_draw_dma_lo, 0))
+            return d1_desc_value_slow(ctx, r, dwords, out);
         if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a1, 32);
         else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a1, 16);
         else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a1, len);

@@ -22,8 +22,8 @@ void d1_gpu_frame_stats(void);
 
 #define CACHE (1 << 18)
 static ShaderEnt* g_cache[CACHE];
-#define FAST_CACHE 512
-static ShaderEnt* g_fast[2][FAST_CACHE];
+#define FAST_SETS 512
+static struct { ShaderEnt* way[2]; } g_fast[2][FAST_SETS];
 static u64 g_variants, g_stale, g_cache_full, g_distinct[2], g_shared;
 #define CONTENT (1 << 17)
 static struct { u64 h; ShaderEnt* e; } g_content[CONTENT];
@@ -44,9 +44,9 @@ static inline void render_lock(void) { if (__builtin_expect(!g_render_batch_dept
 static inline void render_unlock(void) { if (__builtin_expect(!g_render_batch_depth, 0)) pthread_mutex_unlock(&g_lock); }
 static _Atomic u64 g_code_epoch = 1;
 static _Atomic int g_summary_due;
-// 4096-bit page bloom filter of 16 KiB guest pages that have held translated shaders.
+// 65536-bit page bloom filter of 16 KiB guest pages that have held translated shaders.
 // Lets DMA/CP writes to non-shader memory skip bumping g_code_epoch mid-frame.
-static _Atomic u64 g_shader_page_bloom[64];
+static _Atomic u64 g_shader_page_bloom[1024];
 int d1_render_enabled_flag = -1;
 
 extern u64 d1_mem_maps_gen(void);
@@ -98,7 +98,7 @@ void d1_render_batch_yield(void) {
 }
 
 static inline u32 shader_page_bit(u64 pg) {
-    return (u32)((pg ^ (pg >> 12)) & 4095u);
+    return (u32)((pg * 0x9E3779B97F4A7C15ull) >> 48);
 }
 static void note_shader_pages(u64 addr, u32 dwords) {
     if (!addr || !dwords) return;
@@ -192,32 +192,35 @@ int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
 }
 #define desc_value d1_desc_value
 
-static inline int mem_valid_pg(u64 addr, u64 len, u64* last_pg) {
+static inline int mem_valid_pg(u64 addr, u64 len, u64* last_pg_base) {
+    if (__builtin_expect(addr < D1_GPU_VA_LIMIT && len <= D1_GPU_PAGE && (addr - *last_pg_base) <= (D1_GPU_PAGE - len), 1))
+        return 1;
     if (__builtin_expect((addr - 1ull) < D1_GPU_VA_LIMIT - 1ull &&
                          (len - 1ull) < D1_GPU_PAGE &&
                          ((addr ^ (addr + len - 1ull)) < D1_GPU_PAGE), 1)) {
         u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
-        if (__builtin_expect(p0 == *last_pg, 1)) return 1;
         u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
         if (__builtin_expect((w >> (p0 & 63)) & 1, 1)) {
-            *last_pg = p0;
+            if (p0) *last_pg_base = p0 << D1_GPU_PAGE_SHIFT;
             return 1;
         }
     }
     return d1_mem_valid(addr, len);
 }
 
-static inline int desc_value_pg(const u32* user, const GcnRef* r, int dwords, u32 out[8], u64* last_pg) {
-    if (__builtin_expect(d1_draw_ndma != 0, 0)) {
-        DescCtx dc = {user};
-        return d1_desc_value_slow(&dc, r, dwords, out);
-    }
+static inline int desc_value_pg(const u32* user, const GcnRef* r, int dwords, u32 out[8],
+                                u64* last_pg_base, u64 dma_lo, u64 dma_hi,
+                                int* last_u2, u32* last_o0, u64* last_p2) {
     int nl = r->nlevels;
     if (__builtin_expect(nl == 1, 1)) {
         u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
         u64 a = p + r->offs[0];
         u64 len = (u64)(u32)dwords * 4ull;
-        if (__builtin_expect(!mem_valid_pg(a, len, last_pg), 0)) return -1;
+        if (__builtin_expect(!mem_valid_pg(a, len, last_pg_base), 0)) return -1;
+        if (__builtin_expect(a < dma_hi && a + len > dma_lo, 0)) {
+            DescCtx dc = {user};
+            return d1_desc_value_slow(&dc, r, dwords, out);
+        }
         if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a, 32);
         else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a, 16);
         else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a, len);
@@ -231,14 +234,31 @@ static inline int desc_value_pg(const u32* user, const GcnRef* r, int dwords, u3
         return 0;
     }
     if (__builtin_expect(nl == 2, 1)) {
-        u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
-        u64 a0 = p + r->offs[0];
-        if (__builtin_expect(!mem_valid_pg(a0, 8, last_pg), 0)) return -1;
-        u64 pv;
-        memcpy(&pv, (const void*)(uintptr_t)a0, 8);
-        u64 a1 = (pv & 0xffffffffffull) + r->offs[1];
+        u64 p1;
+        if (r->user == *last_u2 && r->offs[0] == *last_o0) {
+            p1 = *last_p2;
+        } else {
+            u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
+            u64 a0 = p + r->offs[0];
+            if (__builtin_expect(!mem_valid_pg(a0, 8, last_pg_base), 0)) return -1;
+            if (__builtin_expect(a0 < dma_hi && a0 + 8ull > dma_lo, 0)) {
+                DescCtx dc = {user};
+                return d1_desc_value_slow(&dc, r, dwords, out);
+            }
+            u64 pv;
+            memcpy(&pv, (const void*)(uintptr_t)a0, 8);
+            p1 = pv & 0xffffffffffull;
+            *last_u2 = r->user;
+            *last_o0 = r->offs[0];
+            *last_p2 = p1;
+        }
+        u64 a1 = p1 + r->offs[1];
         u64 len = (u64)(u32)dwords * 4ull;
-        if (__builtin_expect(!mem_valid_pg(a1, len, last_pg), 0)) return -1;
+        if (__builtin_expect(!mem_valid_pg(a1, len, last_pg_base), 0)) return -1;
+        if (__builtin_expect(a1 < dma_hi && a1 + len > dma_lo, 0)) {
+            DescCtx dc = {user};
+            return d1_desc_value_slow(&dc, r, dwords, out);
+        }
         if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a1, 32);
         else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a1, 16);
         else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a1, len);
@@ -268,13 +288,18 @@ static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
 // texture and later with a 2D one (the UI quad shader: a 1x1 white texture, then icons), so
 // each set of types gets its own translation: 4 bits per image, the T# type and int/float.
 // Writes directly into out_t[i] so draw.c can reuse the already-fetched T# descriptors.
-static inline u64 image_sig(const GcnResource* im, int n, const u32* user, u32 out_t[STAGE_MAX_RES][8], u64* last_pg) {
+static inline u64 image_sig(const GcnResource* im, int n, const u32* user, u32 out_t[STAGE_MAX_RES][8], u64* last_pg_base) {
     u64 sig = 0;
     int lim = n < STAGE_MAX_RES ? n : STAGE_MAX_RES;
+    u64 dma_lo = d1_draw_dma_lo, dma_hi = d1_draw_dma_hi;
+    int last_u2 = -1;
+    u32 last_o0 = 0;
+    u64 last_p2 = 0;
     for (int i = 0; i < lim; i++) {
         u32* d = out_t[i];
         u32 type = 9, is_int = 0;
-        if (__builtin_expect(!desc_value_pg(user, &im[i].ref, 8, d, last_pg), 1)) {
+        if (__builtin_expect(!desc_value_pg(user, &im[i].ref, 8, d, last_pg_base, dma_lo, dma_hi,
+                                            &last_u2, &last_o0, &last_p2), 1)) {
             type = d[3] >> 28;
             u32 nfmt = (d[1] >> 26) & 0xFu;
             is_int = (nfmt == 4u || nfmt == 5u);
@@ -445,6 +470,13 @@ static ShaderEnt* translate_compile(ShaderEnt* e, u64 addr, u64 fetch, int stage
         e->nvsh = out.nflat_vsharp;
         e->raw_user_mask = out.raw_user_mask;
         e->user_vsharp_mask = out.user_vsharp_mask;
+        e->nblocks = out.nblocks;
+        e->n_mul_legacy = out.n_mul_legacy;
+        e->n_exec_sel = out.n_exec_sel;
+        e->n_mimg = out.n_mimg;
+        e->emits_kill = out.emits_kill;
+        e->is_structured = out.is_structured;
+        e->has_loops = out.has_loops;
         e->unflat = out.unflat_loads;
         g_unflat_shaders += out.unflat_loads > 0;
         g_flat_shaders += out.nflat > 0;
@@ -510,28 +542,43 @@ static inline u32 fast_slot_idx(u64 addr, u64 fetch, u64 link) {
 }
 
 static inline ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr,
-                                   const u32* ps_cntl, u64 link, DescCache* dcache, u64 epoch, u64* last_pg) {
+                                   const u32* ps_cntl, u64 link, DescCache* dcache, u64 epoch, u64* last_pg_base) {
     int sidx = stage == GCN_STAGE_PS ? 1 : 0;
-    ShaderEnt** sl = &g_fast[sidx][fast_slot_idx(addr, fetch, link)];
-    ShaderEnt* e = *sl;
+    typeof(g_fast[0][0])* set = &g_fast[sidx][fast_slot_idx(addr, fetch, link)];
+    ShaderEnt* e = set->way[0];
+    int hit = 0;
     if (__builtin_expect(e && e->addr == addr && e->fetch == fetch && e->link == link && !e->dead, 1)) {
+        hit = 1;
+    } else {
+        ShaderEnt* e1 = set->way[1];
+        if (e1 && e1->addr == addr && e1->fetch == fetch && e1->link == link && !e1->dead) {
+            set->way[1] = e;
+            set->way[0] = e1;
+            e = e1;
+            hit = 1;
+        }
+    }
+    if (__builtin_expect(hit, 1)) {
         if (__builtin_expect(e->checked_epoch != epoch, 0)) {
             if (__builtin_expect(code_same(e), 1)) {
                 e->checked_epoch = epoch;
             } else {
                 e->dead = 1;
                 g_stale++;
-                *sl = NULL;
+                set->way[0] = NULL;
                 e = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, ~0ull, link, epoch);
-                if (e && !e->dead) *sl = e;
+                if (e && !e->dead) set->way[0] = e;
             }
         }
     } else {
         e = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, ~0ull, link, epoch);
-        if (e && !e->dead) *sl = e;
+        if (e && !e->dead) {
+            set->way[1] = set->way[0];
+            set->way[0] = e;
+        }
     }
     if (__builtin_expect(!e || e->status == ST_FAIL || !e->nimages, 0)) return e;
-    u64 sig = image_sig(e->images, e->nimages, user, dcache->img[sidx], last_pg);
+    u64 sig = image_sig(e->images, e->nimages, user, dcache->img[sidx], last_pg_base);
     if (__builtin_expect(sig == e->sig, 1)) {
         dcache->valid[sidx] = 1;
         return e;
@@ -654,7 +701,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
     g_draws++;
     g_frame_draws++;
     u64 epoch = current_code_epoch();
-    u64 desc_pg = ~0ull;
+    u64 desc_pg = D1_GPU_VA_LIMIT;
     u64 vs = sh_addr(sh, 0x48), ps = sh_addr(sh, 0x08);
     const u32* vs_user = &sh[0x4C];
     const u32* ps_user = &sh[0x0C];

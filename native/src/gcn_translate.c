@@ -640,9 +640,15 @@ static void mem_load_n(T* t, SpvId a64, SpvId byte_off, int n, SpvId* vals) {
     mem_load_aligned_n(t, g, n, vals);
 }
 static void mem_load_const_n(T* t, SpvId a64, uint32_t const_off, int n, SpvId* vals) {
-    SpvId g = t->spv_opt ? mem_addr_add_const(t, a64, const_off)
-                         : emit(t, SpvOpIAdd, t->t_u64, 2, a64, emit(t, SpvOpUConvert, t->t_u64, 1, ku(t, const_off)));
-    g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, g, spv_const_u64(&t->m, ~3ull));
+    SpvId g;
+    if (t->spv_opt && (const_off & 3u) == 0) {
+        g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, a64, spv_const_u64(&t->m, ~3ull));
+        g = mem_addr_add_const(t, g, const_off);
+    } else {
+        g = t->spv_opt ? mem_addr_add_const(t, a64, const_off)
+                       : emit(t, SpvOpIAdd, t->t_u64, 2, a64, emit(t, SpvOpUConvert, t->t_u64, 1, ku(t, const_off)));
+        g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, g, spv_const_u64(&t->m, ~3ull));
+    }
     mem_load_aligned_n(t, g, n, vals);
 }
 // Decode V# base address (w0, w1). When direct_vsharp=1, bit 47 (w1 & 0x8000) is a wavefront-uniform
@@ -739,9 +745,15 @@ static void mem_load_vsharp_n(T* t, SpvId base, SpvId is_direct, SpvId byte_off,
     mem_load_vsharp_aligned_n(t, g, is_direct, n, vals);
 }
 static void mem_load_vsharp_const_n(T* t, SpvId base, SpvId is_direct, uint32_t const_off, int n, SpvId* vals) {
-    SpvId g = t->spv_opt ? mem_addr_add_const(t, base, const_off)
-                         : emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, ku(t, const_off)));
-    g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, g, spv_const_u64(&t->m, ~3ull));
+    SpvId g;
+    if (t->spv_opt && (const_off & 3u) == 0) {
+        g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, base, spv_const_u64(&t->m, ~3ull));
+        g = mem_addr_add_const(t, g, const_off);
+    } else {
+        g = t->spv_opt ? mem_addr_add_const(t, base, const_off)
+                       : emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, ku(t, const_off)));
+        g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, g, spv_const_u64(&t->m, ~3ull));
+    }
     mem_load_vsharp_aligned_n(t, g, is_direct, n, vals);
 }
 static SpvId mem_load_vsharp_addr(T* t, SpvId aligned_addr, SpvId is_direct) {
@@ -2328,13 +2340,29 @@ static void do_mimg(T* t, const GcnInst* in) {
                           : emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[1], kf(t, 1.5f)), kf(t, 2.0f));
             SpvId f = ext(t, t->t_f32, GLSLRoundEven, 1, c[2]);
             SpvId nu = fneg(t, u), nv = fneg(t, v), p1 = t->cf1, n1 = kf(t, -1.0f);
-            SpvId X[6] = {p1, n1, u, u, u, nu}, Y[6] = {nv, nv, p1, n1, nv, nv}, Z[6] = {nu, u, v, nv, p1, n1};
-            SpvId x = X[5], y = Y[5], z = Z[5];
-            for (int k = 4; k >= 0; k--) {
-                SpvId is = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, kf(t, (float)k));
-                x = sel(t, t->t_f32, is, X[k], x);
-                y = sel(t, t->t_f32, is, Y[k], y);
-                z = sel(t, t->t_f32, is, Z[k], z);
+            SpvId x, y, z;
+            if (t->spv_opt) {
+                SpvId is0 = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, t->cf0);
+                SpvId is1 = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, t->cf1);
+                SpvId is2 = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, kf(t, 2.0f));
+                SpvId is3 = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, kf(t, 3.0f));
+                SpvId is4 = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, kf(t, 4.0f));
+                // The reference chain defaults to face 5 for out-of-range and NaN inputs too.
+                SpvId pos_x = emit(t, SpvOpLogicalOr, t->t_bool, 2, is2,
+                                   emit(t, SpvOpLogicalOr, t->t_bool, 2, is3, is4));
+                x = sel(t, t->t_f32, is0, p1, sel(t, t->t_f32, is1, n1, sel(t, t->t_f32, pos_x, u, nu)));
+                y = sel(t, t->t_f32, is2, p1, sel(t, t->t_f32, is3, n1, nv));
+                z = sel(t, t->t_f32, is0, nu, sel(t, t->t_f32, is1, u,
+                        sel(t, t->t_f32, is2, v, sel(t, t->t_f32, is3, nv, sel(t, t->t_f32, is4, p1, n1)))));
+            } else {
+                SpvId X[6] = {p1, n1, u, u, u, nu}, Y[6] = {nv, nv, p1, n1, nv, nv}, Z[6] = {nu, u, v, nv, p1, n1};
+                x = X[5]; y = Y[5]; z = Z[5];
+                for (int k = 4; k >= 0; k--) {
+                    SpvId is = emit(t, SpvOpFOrdEqual, t->t_bool, 2, f, kf(t, (float)k));
+                    x = sel(t, t->t_f32, is, X[k], x);
+                    y = sel(t, t->t_f32, is, Y[k], y);
+                    z = sel(t, t->t_f32, is, Z[k], z);
+                }
             }
             c[0] = x; c[1] = y; c[2] = z;
             offset = 0;
