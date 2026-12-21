@@ -66,7 +66,7 @@ static struct {
     u64 import_align;
     struct Import { u64 va, len, dev; VkBuffer buf; VkDeviceMemory mem; int seen, bk; u64 bk_off; } imp[MAX_IMPORTS];
     int nimp;
-    struct ImpSpan { u64 va, end; VkBuffer buf; } imp_sorted[MAX_IMPORTS];
+    struct ImpSpan { u64 va, end, dev; VkBuffer buf; } imp_sorted[MAX_IMPORTS];
     int nimp_sorted;
     _Atomic u64 imp_seq;  // seqlock over imp_sorted[] (even = stable, odd = updating)
     u64 imp_gen;
@@ -453,12 +453,12 @@ static int sync_memory_cb(VkCommandBuffer cb) {
     }
     if (g_nbk) removed += backings_release(g_regions, n, max_id, &idle);
     // Keep imp_sorted[] sorted by va ascending and publish under seqlock so d1_vk_guest_buffer()
-    // can do lock-free O(log N) binary search + thread-local MRU lookups with zero contention.
+    // and d1_vk_guest_dev() can do lock-free O(log N) binary search + thread-local MRU lookups.
     if (added || removed) {
         static struct ImpSpan tmp[MAX_IMPORTS];
         int ns = vk.nimp;
         for (int i = 0; i < ns; i++) {
-            struct ImpSpan s = {vk.imp[i].va, vk.imp[i].va + vk.imp[i].len, vk.imp[i].buf};
+            struct ImpSpan s = {vk.imp[i].va, vk.imp[i].va + vk.imp[i].len, vk.imp[i].dev, vk.imp[i].buf};
             int j = i;
             while (j > 0 && (tmp[j - 1].va > s.va || (tmp[j - 1].va == s.va && tmp[j - 1].end < s.end))) {
                 tmp[j] = tmp[j - 1];
@@ -472,6 +472,7 @@ static int sync_memory_cb(VkCommandBuffer cb) {
         for (int i = 0; i < ns; i++) {
             __atomic_store_n(&vk.imp_sorted[i].va, tmp[i].va, __ATOMIC_RELAXED);
             __atomic_store_n(&vk.imp_sorted[i].end, tmp[i].end, __ATOMIC_RELAXED);
+            __atomic_store_n(&vk.imp_sorted[i].dev, tmp[i].dev, __ATOMIC_RELAXED);
             __atomic_store_n(&vk.imp_sorted[i].buf, tmp[i].buf, __ATOMIC_RELAXED);
         }
         __atomic_store_n(&vk.nimp_sorted, ns, __ATOMIC_RELAXED);
@@ -578,7 +579,7 @@ int d1vk_sep_ds_layout(void) { return g_sep_ds_layout; }
 int d1vk_extra_ok(void) { return extra[0].len && !extra[0].bad; }
 int d1vk_extra2_ok(void) { return extra[1].len && !extra[1].bad; }
 
-// Guest address range -> (buffer, offset), if it lies inside one imported map.
+// Guest address range -> imported map span, if it lies completely inside one imported map.
 // Lock-free 4-slot thread-local MRU + O(log N) binary search over imp_sorted[], synchronized
 // against sync_memory_cb() via the imp_seq seqlock.
 static __thread struct {
@@ -587,7 +588,7 @@ static __thread struct {
     struct ImpSpan slot[4];
 } t_imp_mru;
 
-int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
+static int guest_imp_lookup(u64 addr, u64 len, struct ImpSpan* out) {
     u64 end = addr + len;
     if (__builtin_expect(end < addr, 0)) return -1;
     u64 seq = __atomic_load_n(&vk.imp_seq, __ATOMIC_ACQUIRE);
@@ -595,8 +596,7 @@ int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
         for (int i = 0; i < 4; i++) {
             if (t_imp_mru.slot[i].buf != VK_NULL_HANDLE &&
                 addr >= t_imp_mru.slot[i].va && end <= t_imp_mru.slot[i].end) {
-                *buf = t_imp_mru.slot[i].buf;
-                *off = addr - t_imp_mru.slot[i].va;
+                *out = t_imp_mru.slot[i];
                 return 0;
             }
         }
@@ -621,6 +621,7 @@ int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
             int idx = lo - 1;
             hit.va = __atomic_load_n(&vk.imp_sorted[idx].va, __ATOMIC_RELAXED);
             hit.end = __atomic_load_n(&vk.imp_sorted[idx].end, __ATOMIC_RELAXED);
+            hit.dev = __atomic_load_n(&vk.imp_sorted[idx].dev, __ATOMIC_RELAXED);
             hit.buf = __atomic_load_n(&vk.imp_sorted[idx].buf, __ATOMIC_RELAXED);
             if (addr >= hit.va && end <= hit.end) found = 1;
         }
@@ -634,12 +635,26 @@ int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
                 t_imp_mru.next = 0;
             }
             t_imp_mru.slot[t_imp_mru.next++ & 3] = hit;
-            *buf = hit.buf;
-            *off = addr - hit.va;
+            *out = hit;
             return 0;
         }
         return -1;
     }
+}
+
+int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
+    struct ImpSpan hit;
+    if (guest_imp_lookup(addr, len, &hit) != 0) return -1;
+    *buf = hit.buf;
+    *off = addr - hit.va;
+    return 0;
+}
+
+int d1_vk_guest_dev(u64 addr, u64 len, u64* out_dev) {
+    struct ImpSpan hit;
+    if (guest_imp_lookup(addr, len, &hit) != 0 || !hit.dev) return -1;
+    *out_dev = hit.dev + (addr - hit.va);
+    return 0;
 }
 u64 d1_vk_mem_table(void) { return vk.table_dev; }
 VkDevice d1vk_device(void) { return vk.dev; }
