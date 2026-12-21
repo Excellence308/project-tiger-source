@@ -76,6 +76,15 @@ typedef enum {
     IMG_XFER_DST,        // TRANSFER_DST_OPTIMAL (copy/blit/clear dst)
 } ImgUse;
 
+#define MAX_PENDING_LABELS 256
+typedef struct {
+    VkBuffer buf;
+    u64 off;
+    u64 addr;
+    u32 len;
+    u8 data[8];
+} PendingLabel;
+
 typedef struct {
     VkImageMemoryBarrier2 img[32];
     u32 nimg;
@@ -109,6 +118,8 @@ typedef struct {
     u64 rec_batch;     // batch number (D.flushes + 1) that last recorded work on this target
     u8 wb_dirty;       // linear (tile 8) color target with pending coalesced writeback
     u32 wb_pitch;
+    u32 wb_draws;
+    u64 wb_vs, wb_ps;
     u64 stamp;         // last use; the newest shape at an address is the one textures see
     u64 gen;           // bumped by every draw into it
     u64 wstamp;        // when it was last drawn into (global order)
@@ -278,6 +289,11 @@ static struct {
     // guest memory the command stream wrote during this batch
     struct { u64 a, b; } wr[MAX_WRITES];
     int nwr;
+    // deferred & coalesced GPU fence labels (flushed outside render passes)
+    PendingLabel plab[MAX_PENDING_LABELS];
+    int nplab;
+    int label_wr_pending;
+    u64 labels_deferred, labels_coalesced, label_flushes;
     int deferring;  // command-stream writes now go through the GPU queue, in order with the draws
     u64 deferred, labels;
     u64 why[8];     // batches run, by reason
@@ -923,6 +939,8 @@ static void wait_idle_locked(void) {
         D.ndma = 0; d1_draw_ndma = 0; D.dma_lo = ~0ull; D.dma_hi = 0;
         memset(D.dma_bd, 0, sizeof D.dma_bd); memset(D.dma_ba, 0, sizeof D.dma_ba); D.dma_big = 0;
         D.buf_wr_stage = 0; D.buf_wr_access = 0; D.buf_rd_stage = 0;
+        D.nplab = 0;
+        D.label_wr_pending = 0;
         D.ndma_burst = 0;
     }
 }
@@ -934,6 +952,8 @@ static void begin_batch(void) {
     Slot* sl = &D.slot[D.cur];
     slot_retire(sl);
     D.cb = sl->cb; D.pool = sl->pool; D.fence = sl->fence; D.dpool = sl->dpool;
+    D.nplab = 0;
+    D.label_wr_pending = 0;
     D.ndma_burst = 0;
     D.last_pipe = VK_NULL_HANDLE;
     D.last_bound_set = VK_NULL_HANDLE;
@@ -1201,52 +1221,142 @@ static void write_snapshots(const char* dir, Dump* dumps, int ndump) {
     d1_log("[capture] %d render-target snapshots saved in %s/targets", ndump, dir);
 }
 
+// Read-only consumer & producer probe for linear (tile == 8) RT writeback targets.
+#define WB_WATCH_MAX 8
+typedef struct {
+    u64 addr, end;
+    u32 w, h, pitch;
+    VkFormat fmt;
+    u64 vs_addr, ps_addr;
+    u32 draws_in_pass;
+    u64 wb_count;
+    u64 v_reads;
+    u64 t_reads;
+    u64 dma_reads;
+} WbWatch;
+static WbWatch g_wb_watch[WB_WATCH_MAX];
+static int g_nwb_watch;
+static u64 g_wb_lo = ~0ull, g_wb_hi;
+
+static void wb_watch_hit(u64 base, u64 bytes, int kind) {
+    int n = __atomic_load_n(&g_nwb_watch, __ATOMIC_ACQUIRE);
+    u64 end = bytes ? base + bytes : base + 1;
+    if (end < base) end = ~0ull;
+    for (int i = 0; i < n; i++) {
+        if (base < g_wb_watch[i].end && end > g_wb_watch[i].addr) {
+            if (kind == 0) __atomic_fetch_add(&g_wb_watch[i].v_reads, 1, __ATOMIC_RELAXED);
+            else if (kind == 1) __atomic_fetch_add(&g_wb_watch[i].t_reads, 1, __ATOMIC_RELAXED);
+            else __atomic_fetch_add(&g_wb_watch[i].dma_reads, 1, __ATOMIC_RELAXED);
+        }
+    }
+}
+static inline void wb_watch_check(u64 base, u64 bytes, int kind) {
+    if (__builtin_expect(g_nwb_watch && base < g_wb_hi && base + bytes > g_wb_lo, 0))
+        wb_watch_hit(base, bytes, kind);
+}
+static inline void wb_watch_check_vsharp(u64 base, u64 bytes) {
+    wb_watch_check(base, bytes, 0);
+}
+
+static int sync_labels_opt(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("D1_SYNC_LABELS");
+        on = e && *e && strcmp(e, "0");
+        if (on) d1_log("[draw] D1_SYNC_LABELS=1: fence labels end the render pass and flush immediately");
+    }
+    return on;
+}
+
+// Drain deferred GPU fence labels with ONE synchronization2 barrier followed by back-to-back
+// vkCmdUpdateBuffer calls (all entries in D.plab[] are pairwise disjoint). Must be called only
+// when !D.rendering. Does NOT set D.buf_wr_stage so subsequent draws do not pay a COPY -> SHADER
+// barrier; D.label_wr_pending orders any later transfer/CP/writeback command against these writes.
+static void flush_pending_labels(void) {
+    if (!D.nplab) return;
+    BarList bl = {0};
+    VkPipelineStageFlags2 src_stage = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT |
+                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                      VK_PIPELINE_STAGE_2_COPY_BIT |
+                                      D.buf_wr_stage | D.buf_rd_stage;
+    VkAccessFlags2 src_access = VK_ACCESS_2_TRANSFER_WRITE_BIT | D.buf_wr_access;
+    bar_add_mem(&bl, src_stage, src_access,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    bar_flush(&bl);
+    for (int i = 0; i < D.nplab; i++) {
+        const PendingLabel* p = &D.plab[i];
+        vkCmdUpdateBuffer(D.cb, p->buf, p->off, p->len, p->data);
+    }
+    D.nplab = 0;
+    D.label_flushes++;
+    D.label_wr_pending = 1;
+    D.ndma_burst = 0;
+}
+
 // Flush coalesced linear (tile 8) color RT writebacks once per render pass.
 static void flush_writebacks(void) {
     if (!D.nwb) return;
-    struct { Target* t; VkBuffer gb; u64 go, len; u32 pitch; } jobs[16];
+    struct { Target* t; VkBuffer gb; u64 go, len, vs_addr, ps_addr; u32 pitch, draws_in_pass; } jobs[16];
     int nj = 0;
     for (int i = 0; i < D.nwb; i++) {
         Target* t = D.wb_list[i];
+        u32 pitch = t->wb_pitch, draws_in_pass = t->wb_draws;
+        u64 vs_addr = t->wb_vs, ps_addr = t->wb_ps;
         t->wb_dirty = 0;
-        u32 bpp = fmt_bytes(t->fmt), pitch = t->wb_pitch;
+        t->wb_draws = 0;
+        u32 bpp = fmt_bytes(t->fmt);
         if (!bpp || pitch < t->w || !t->h) continue;
         u64 len = (u64)pitch * (t->h - 1) * bpp + (u64)t->w * bpp;
         VkBuffer gb; u64 go;
         if (d1_vk_guest_buffer(t->addr, len, &gb, &go)) continue;
-        jobs[nj++] = (typeof(jobs[0])){t, gb, go, len, pitch};
+        jobs[nj++] = (typeof(jobs[0])){t, gb, go, len, vs_addr, ps_addr, pitch, draws_in_pass};
     }
     D.nwb = 0;
     if (!nj) return;
     BarList bl = {0};
-    if (D.buf_wr_stage || D.buf_rd_stage) {
-        bar_add_mem(&bl, D.buf_wr_stage | D.buf_rd_stage, D.buf_wr_access,
+    if (D.buf_wr_stage || D.buf_rd_stage || D.label_wr_pending) {
+        VkPipelineStageFlags2 ss = D.buf_wr_stage | D.buf_rd_stage |
+                                   (D.label_wr_pending ? VK_PIPELINE_STAGE_2_COPY_BIT : 0);
+        VkAccessFlags2 sa = D.buf_wr_access |
+                            (D.label_wr_pending ? VK_ACCESS_2_TRANSFER_WRITE_BIT : 0);
+        bar_add_mem(&bl, ss, sa,
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         D.buf_wr_stage = 0; D.buf_wr_access = 0; D.buf_rd_stage = 0;
+        D.label_wr_pending = 0;
     }
     for (int i = 0; i < nj; i++) {
         img_use(&bl, jobs[i].t->img, &jobs[i].t->state, VK_IMAGE_ASPECT_COLOR_BIT, IMG_XFER_SRC);
         jobs[i].t->rec_batch = D.flushes + 1;
     }
     bar_flush(&bl);
-    static struct { u64 addr; u32 w, h, pitch; VkFormat fmt; } wb_seen[8];
-    static int nwb_seen;
     for (int i = 0; i < nj; i++) {
         Target* t = jobs[i].t;
-        if (__builtin_expect(nwb_seen < 8, 0)) {
-            int dup = 0;
-            for (int k = 0; k < nwb_seen; k++) {
-                if (wb_seen[k].addr == t->addr && wb_seen[k].w == t->w && wb_seen[k].h == t->h &&
-                    wb_seen[k].fmt == t->fmt && wb_seen[k].pitch == jobs[i].pitch) {
-                    dup = 1;
-                    break;
-                }
+        int found = -1;
+        for (int k = 0; k < g_nwb_watch; k++) {
+            if (g_wb_watch[k].addr == t->addr && g_wb_watch[k].w == t->w && g_wb_watch[k].h == t->h &&
+                g_wb_watch[k].fmt == t->fmt && g_wb_watch[k].pitch == jobs[i].pitch) {
+                found = k;
+                break;
             }
-            if (!dup) {
-                wb_seen[nwb_seen++] = (typeof(wb_seen[0])){t->addr, t->w, t->h, jobs[i].pitch, t->fmt};
-                d1_log("[draw] linear writeback target: 0x%lx %ux%u pitch %u fmt %u (%lu KB)",
-                       t->addr, t->w, t->h, jobs[i].pitch, (u32)t->fmt, jobs[i].len >> 10);
-            }
+        }
+        if (found >= 0) {
+            g_wb_watch[found].wb_count++;
+        } else if (g_nwb_watch < WB_WATCH_MAX) {
+            int idx = g_nwb_watch;
+            u64 end = t->addr + jobs[i].len;
+            g_wb_watch[idx] = (WbWatch){
+                .addr = t->addr, .end = end,
+                .w = t->w, .h = t->h, .pitch = jobs[i].pitch, .fmt = t->fmt,
+                .vs_addr = jobs[i].vs_addr, .ps_addr = jobs[i].ps_addr,
+                .draws_in_pass = jobs[i].draws_in_pass,
+                .wb_count = 1,
+            };
+            if (t->addr < g_wb_lo) __atomic_store_n(&g_wb_lo, t->addr, __ATOMIC_RELAXED);
+            if (end > g_wb_hi) __atomic_store_n(&g_wb_hi, end, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_nwb_watch, idx + 1, __ATOMIC_RELEASE);
+            d1_log("[draw] linear writeback target: 0x%lx %ux%u pitch %u fmt %u (%lu KB) VS 0x%lx PS 0x%lx (%u draws)",
+                   t->addr, t->w, t->h, jobs[i].pitch, (u32)t->fmt, jobs[i].len >> 10,
+                   jobs[i].vs_addr, jobs[i].ps_addr, jobs[i].draws_in_pass);
         }
         VkBufferImageCopy c = {jobs[i].go, jobs[i].pitch, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {t->w, t->h, 1}};
         vkCmdCopyImageToBuffer(D.cb, t->img, t->state.layout, jobs[i].gb, 1, &c);
@@ -1265,6 +1375,7 @@ static void end_rendering(void) {
     vkCmdEndRendering(D.cb);
     D.rendering = 0;
     flush_writebacks();
+    flush_pending_labels();
     dump_pass_targets();
 }
 
@@ -1279,6 +1390,7 @@ static void flush_locked_mode(int wait) {
 static void flush_locked_mode_ex(int wait, int vk_locked) {
     if (D.recording) {
         end_rendering();
+        flush_pending_labels();
         memset(D.pass_color, 0, sizeof D.pass_color);
         D.pass_depth = NULL;
         D.ndma_burst = 0;
@@ -1408,6 +1520,8 @@ void d1_draw_note_gpu_write(u64 addr, u64 len) {
         int clash = D.nwr >= MAX_WRITES || dma_overlap(addr, len);
         for (int i = 0; i < D.nwr && !clash; i++)
             if (addr < D.wr[i].b && addr + len > D.wr[i].a) clash = 1;
+        for (int i = 0; i < D.nplab && !clash; i++)
+            if (addr < D.plab[i].addr + D.plab[i].len && addr + len > D.plab[i].addr) clash = 1;
         if (clash) { D.why[5]++; flush_locked(); }  // an earlier draw may still read the old contents
     }
     if (D.nwr < MAX_WRITES) { D.wr[D.nwr].a = addr; D.wr[D.nwr].b = addr + len; D.nwr++; }
@@ -1813,6 +1927,11 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
     u32 w0 = v[0], w1 = v[1];
     u64 base = w0 | (u64)(w1 & 0xffff) << 32;
     if (!base || (base & 3)) return 0;
+    {
+        u32 ws = (w1 >> 16) & 0x3fff;
+        u64 wb = (u64)w2 * (ws ? ws : 1);
+        if (wb) wb_watch_check_vsharp(base, wb);
+    }
     D.n_snap++;
     u64 room = (base >= g_slo && base < g_shi) ? in_stream(base) : 0;
     u64 gen = 0;
@@ -1946,35 +2065,78 @@ int d1_draw_cp_write(u64 addr, const void* src, u64 len, int label) {
             if (addr < D.wr[i].b && addr + len > D.wr[i].a) clash = 1;
         VkBuffer buf; u64 off;
         if (clash && !(addr & 3) && !(len & 3) && len <= 65536 && d1_vk_guest_buffer(addr, len, &buf, &off) == 0) {
-            end_rendering();
-            if (!label && (D.ndma & 511) == 511) dma_prune();
-            if (D.buf_wr_stage || D.buf_rd_stage) {
-                BarList bl = {0};
-                bar_add_mem(&bl, D.buf_wr_stage | D.buf_rd_stage, D.buf_wr_access,
-                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-                bar_flush(&bl);
-                D.buf_wr_stage = 0; D.buf_wr_access = 0; D.buf_rd_stage = 0;
+            if (label && !sync_labels_opt() && len <= 8) {
+                int coalesced = 0;
+                for (int i = 0; i < D.nplab; i++) {
+                    PendingLabel* p = &D.plab[i];
+                    if (p->buf == buf && p->off == off && p->len == (u32)len) {
+                        memcpy(p->data, src, len);
+                        D.labels++;
+                        D.labels_coalesced++;
+                        D.deferring = 1;
+                        coalesced = 1;
+                        break;
+                    }
+                    if ((p->buf == buf && off < p->off + p->len && p->off < off + len) ||
+                        (addr < p->addr + p->len && p->addr < addr + len)) {
+                        end_rendering();
+                        flush_pending_labels();
+                        break;
+                    }
+                }
+                if (!coalesced) {
+                    if (D.nplab >= MAX_PENDING_LABELS) {
+                        end_rendering();
+                        flush_pending_labels();
+                    }
+                    PendingLabel* p = &D.plab[D.nplab++];
+                    p->buf = buf;
+                    p->off = off;
+                    p->addr = addr;
+                    p->len = (u32)len;
+                    memcpy(p->data, src, len);
+                    D.deferring = 1;
+                    D.labels++;
+                    D.labels_deferred++;
+                }
+                taken = 1;
             } else {
-                D.ndma_burst = 0;
+                end_rendering();
+                flush_pending_labels();
+                if (!label && (D.ndma & 511) == 511) dma_prune();
+                if (D.buf_wr_stage || D.buf_rd_stage || D.label_wr_pending) {
+                    BarList bl = {0};
+                    VkPipelineStageFlags2 ss = D.buf_wr_stage | D.buf_rd_stage |
+                                               (D.label_wr_pending ? VK_PIPELINE_STAGE_2_COPY_BIT : 0);
+                    VkAccessFlags2 sa = D.buf_wr_access |
+                                        (D.label_wr_pending ? VK_ACCESS_2_TRANSFER_WRITE_BIT : 0);
+                    bar_add_mem(&bl, ss, sa,
+                                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                    bar_flush(&bl);
+                    D.buf_wr_stage = 0; D.buf_wr_access = 0; D.buf_rd_stage = 0;
+                    D.label_wr_pending = 0;
+                } else {
+                    D.ndma_burst = 0;
+                }
+                u64 aligned = (len + 255ull) & ~255ull;
+                if (!label && D.ndma < MAX_DMA && (u64)D.up_off + aligned <= D.up_end) {
+                    // Through the HOST_CACHED upload ring, and noted like a staged DMA copy: the
+                    // command processor's own reads (flattened descriptor loads) see it with zero GPU wait.
+                    memcpy(D.up_map + D.up_off, src, len);
+                    VkBufferCopy c = {D.up_off, off, len};
+                    vkCmdCopyBuffer(D.cb, D.up_buf, buf, 1, &c);
+                    D.dma[D.ndma] = (typeof(D.dma[0])){addr, addr + len, (u64)(uintptr_t)(D.up_map + D.up_off), D.tl_val + 1, 0, 0, 1};
+                    dma_note(&D.dma[D.ndma++]);
+                    d1_draw_ndma = D.ndma;
+                    D.up_off += (u32)aligned;
+                    D.cp_staged++;
+                } else vkCmdUpdateBuffer(D.cb, buf, off, len, src);
+                D.buf_wr_stage |= VK_PIPELINE_STAGE_2_COPY_BIT;
+                D.buf_wr_access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                D.deferring = 1;
+                if (label) D.labels++; else D.deferred++;
+                taken = 1;
             }
-            u64 aligned = (len + 255ull) & ~255ull;
-            if (!label && D.ndma < MAX_DMA && (u64)D.up_off + aligned <= D.up_end) {
-                // Through the HOST_CACHED upload ring, and noted like a staged DMA copy: the
-                // command processor's own reads (flattened descriptor loads) see it with zero GPU wait.
-                memcpy(D.up_map + D.up_off, src, len);
-                VkBufferCopy c = {D.up_off, off, len};
-                vkCmdCopyBuffer(D.cb, D.up_buf, buf, 1, &c);
-                D.dma[D.ndma] = (typeof(D.dma[0])){addr, addr + len, (u64)(uintptr_t)(D.up_map + D.up_off), D.tl_val + 1, 0, 0, 1};
-                dma_note(&D.dma[D.ndma++]);
-                d1_draw_ndma = D.ndma;
-                D.up_off += (u32)aligned;
-                D.cp_staged++;
-            } else vkCmdUpdateBuffer(D.cb, buf, off, len, src);
-            D.buf_wr_stage |= VK_PIPELINE_STAGE_2_COPY_BIT;
-            D.buf_wr_access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            D.deferring = 1;
-            if (label) D.labels++; else D.deferred++;
-            taken = 1;
         } else if (clash) {
             D.why[6]++;
             flush_locked();  // can't put it in the batch: run the batch first
@@ -2149,6 +2311,7 @@ static void dma_read_locked(u64 a, void* out, u64 len) {
 }
 int d1_draw_dma_pending(void) { return D.ndma; }
 void d1_draw_dma_read(u64 a, void* out, u64 len) {
+    if (len) wb_watch_check(a, len, 2);
     if (!D.ndma || a >= D.dma_hi || a + len <= D.dma_lo || !dma_bits_maybe(D.dma_bd, a, len)) { memcpy(out, (const void*)(uintptr_t)a, len); return; }
     if (g_holding || g_batch_depth) { dma_read_locked(a, out, len); return; }  // from inside a draw or batch
     pthread_mutex_lock(&D.m);
@@ -2172,6 +2335,7 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
         off = getenv("D1_SYNC_DMA") && atoi(getenv("D1_SYNC_DMA"));
         if (off) d1_log("[draw] D1_SYNC_DMA: DMA copies stop the GPU and run on the CPU (old way)");
     }
+    if (!fill && n) wb_watch_check(src, n, 2);
     if (off || !D.ok || !D.tl) return 0;
     // reasons a copy still runs the old way (stop, wait, CPU copy), counted for the log
     if (!n || n > (256u << 20)) { D.dma_why[0]++; return 0; }
@@ -2236,19 +2400,25 @@ int d1_draw_dma(u64 dst, u64 src, u64 n, int fill, u32 val) {
         staged = 1;
     }
     end_rendering();
+    flush_pending_labels();
     // Disjoint DMA burst coalescing: emit a targeted transfer barrier before the first DMA in a
     // burst (synchronizing prior draws/writes), and between DMAs inside a burst ONLY when the
     // new src/dst overlaps an earlier un-barriered DMA in the current burst.
     u64 sa = (!fill && !staged) ? src : 0;
     u64 sb_end = (!fill && !staged) ? src + n : 0;
     if (D.ndma_burst == 0) {
-        if (D.buf_wr_stage || D.buf_rd_stage) {
+        if (D.buf_wr_stage || D.buf_rd_stage || D.label_wr_pending) {
             BarList bl = {0};
-            bar_add_mem(&bl, D.buf_wr_stage | D.buf_rd_stage, D.buf_wr_access,
+            VkPipelineStageFlags2 ss = D.buf_wr_stage | D.buf_rd_stage |
+                                       (D.label_wr_pending ? VK_PIPELINE_STAGE_2_COPY_BIT : 0);
+            VkAccessFlags2 sa_acc = D.buf_wr_access |
+                                    (D.label_wr_pending ? VK_ACCESS_2_TRANSFER_WRITE_BIT : 0);
+            bar_add_mem(&bl, ss, sa_acc,
                         VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT,
                         VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
             bar_flush(&bl);
             D.buf_wr_stage = 0; D.buf_wr_access = 0; D.buf_rd_stage = 0;
+            D.label_wr_pending = 0;
         }
     } else {
         int overlap = D.ndma_burst >= MAX_DMA_BURST;
@@ -5175,6 +5345,11 @@ static TexBind texture_view(const GcnResource* r, const u32 t[8], Target* dep, i
     int p2d = d1_draw_promote_1d();
     const int ph_to_img[6] = {p2d ? 0 : 2, 0, 1, 0, p2d ? 0 : 2, 0};
     if (g_cap_on) note_texture(r->type, t);
+    {
+        u64 tbase = ((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8;
+        u64 tbytes = (u64)((t[2] & 0x3fff) + 1) * (((t[2] >> 14) & 0x3fff) + 1) * 4ull;
+        wb_watch_check(tbase, tbytes < 256 ? 256 : tbytes, 1);
+    }
     u32 type = r->type;
     int ph = type == 8 ? 0 : type == 10 ? 2 : type == 11 ? 3 : type == 12 ? 4 : type == 13 ? 5 : 1;
     if (ph == 1) {
@@ -5348,6 +5523,7 @@ static void ensure_pass(Target* const* col, const u32* slice, const ImgUse* col_
     else if (any_tb_bar) D.pb_tb_bar++;
     else if (D.buf_wr_stage) D.pb_buf_wr++;
     end_rendering();
+    flush_pending_labels();
     if (dep && res_raised()) {
         // With a raised render resolution, a depth buffer the game still sizes for 1080p would cut
         // every pass it is in down to its size: make our image of it as large as the colour
@@ -5672,6 +5848,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
         }
         u64 flen = (u64)f->dwords * 4ull;
         if (ok && d1_mem_valid_fast(a, flen)) {
+            wb_watch_check_vsharp(a, flen);
             if (has_dma) dma_read_locked(a, out, flen);
             else memcpy(out, (const void*)(uintptr_t)a, flen);
         } else {
@@ -5718,7 +5895,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     // completely eliminating read-back stalls on mapped GPU memory.
     ent->dgen = 0;
     ent->vgen = 0;
-    if (g_nstreams || g_ndumps || D.vram_ok) {
+    if (g_nstreams || g_ndumps || D.vram_ok || g_nwb_watch) {
         u64 before_d = D.dump_snaps;
         u64 before_v = D.vram_vb_hits;
         for (int i = 0; i < e->nvsh; i++) snap_vsharp_ex(blk + e->vsh[i], 1);
@@ -6342,10 +6519,14 @@ retry:
             if (!bpp || pitch < col[i]->w) continue;
             if (col[i]->wb_dirty) {
                 col[i]->wb_pitch = pitch;
+                col[i]->wb_draws++;
                 D.writebacks_coalesced++;
             } else {
                 col[i]->wb_dirty = 1;
                 col[i]->wb_pitch = pitch;
+                col[i]->wb_draws = 1;
+                col[i]->wb_vs = vs ? vs->addr : 0;
+                col[i]->wb_ps = ps ? ps->addr : 0;
                 if (D.nwb < 16) D.wb_list[D.nwb++] = col[i];
             }
         }
@@ -6755,8 +6936,25 @@ int d1_draw_init(void) {
 
 void d1_draw_stats(void) {
     if (!D.ok && !D.draws) return;
-    d1_log("[draw] %lu draws, %lu skipped (%s), %d targets, %d pipelines, %lu GPU batches, %lu writes and %lu fence labels kept in order on the GPU",
-           D.draws, D.skipped, D.skip_reason[0] ? D.skip_reason : "-", D.ntg, D.npipes, D.flushes, D.deferred, D.labels);
+    d1_log("[draw] %lu draws, %lu skipped (%s), %d targets, %d pipelines, %lu GPU batches, %lu writes and %lu fence labels kept in order on the GPU (%lu deferred, %lu coalesced, %lu flushes)",
+           D.draws, D.skipped, D.skip_reason[0] ? D.skip_reason : "-", D.ntg, D.npipes, D.flushes, D.deferred, D.labels,
+           D.labels_deferred, D.labels_coalesced, D.label_flushes);
+    {
+        int nw = __atomic_load_n(&g_nwb_watch, __ATOMIC_ACQUIRE);
+        if (nw > 0) {
+            char wb_buf[1024];
+            int o = 0;
+            for (int i = 0; i < nw && o < (int)sizeof(wb_buf) - 120; i++) {
+                const WbWatch* w = &g_wb_watch[i];
+                u64 vr = __atomic_load_n(&w->v_reads, __ATOMIC_RELAXED);
+                u64 tr = __atomic_load_n(&w->t_reads, __ATOMIC_RELAXED);
+                u64 dr = __atomic_load_n(&w->dma_reads, __ATOMIC_RELAXED);
+                o += snprintf(wb_buf + o, sizeof(wb_buf) - (size_t)o, "%s[%d] 0x%lx %ux%u (%lu wb, V# %lu, T# %lu, DMA %lu)",
+                              i ? " " : "", i, w->addr, w->w, w->h, w->wb_count, vr, tr, dr);
+            }
+            d1_log("[draw] linear writebacks: %s", wb_buf);
+        }
+    }
     d1_log("[draw] descriptor tables: %lu private copies, %lu pointers redirected to them, %lu constant buffers copied out of command streams; %lu texture-region copies (%lu UV-cropped), %lu reinterpreted targets, %lu compute image copies, %lu stencil copies (%lu native sview), %lu targets copied back to game memory (%lu KB, %lu coalesced)",
            D.shadowed, D.redirected, D.cb_snaps, D.region_copies, D.region_cropped, D.alias_copies, D.cs_copies, D.stencil_copies, D.stencil_native,
            D.writebacks, D.writeback_bytes >> 10, D.writebacks_coalesced);
