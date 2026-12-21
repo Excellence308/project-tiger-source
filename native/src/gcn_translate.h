@@ -33,14 +33,18 @@ typedef struct {
     int sampler_binding_base;   // ... of the first sampler (default 0 = GCN_MAX_RES)
     int flatten;                // scalar loads through user-data pointers read a per-draw copy (see GcnFlat)
     int direct_flat;            // vs_flat/ps_flat push constants hold direct 64-bit Vulkan device addresses (skip mem_xlate)
+    int promote_1d_to_2d;       // emit Dim2D/Dim2D_Array for GCN 1D/1D_ARRAY (type 8/12) images
+    int crop_uv;                // emit dynamically uniform per-slot 2D UV crop via push constants (GCN_PUSH_CROP_SIZE)
 } GcnShaderIn;
 
 #define GCN_MAX_RES 32
 typedef struct {
-    int binding;     // descriptor set 0 binding
+    int binding;        // descriptor set 0 binding
     GcnRef ref;
-    uint32_t type;   // images: T# type field (8 1D, 9 2D, 10 3D, 11 cube, 12 1D array, 13 2D array)
-    int is_int;      // images: integer sampled type
+    uint32_t type;      // images: T# type field (8 1D, 9 2D, 10 3D, 11 cube, 12 1D array, 13 2D array)
+    int is_int;         // images: integer sampled type
+    uint8_t load_only;  // images: 1 if only accessed via image_load* (0 if any sample/gather/lod touches it)
+    uint8_t is_cmp;     // samplers: 1 if used by image_sample_c* / image_gather4_c* (compareEnable=VK_TRUE)
 } GcnResource;
 
 // Flattening (as shadPS4 does): a scalar load whose address is known from user data (a load
@@ -79,11 +83,19 @@ typedef struct {
 //                                 g + mem_table[(g >> 14) & (GCN_MEM_PAGES - 1)]
 //   offset 8:  uint32 vs_user[16] the vertex shader's user SGPRs
 //   offset 72: uint32 ps_user[16] the pixel shader's user SGPRs
-//   offset 136: uint64 vs_flat   guest address (or direct BDA if direct_flat=1) of VS flattened loads
-//   offset 144: uint64 ps_flat   ... the pixel shader's
+//   offset 136: uint64 vs_flat     guest address (or direct BDA if direct_flat=1) of VS flattened loads
+//   offset 144: uint64 ps_flat     ... the pixel shader's
+//   When crop_uv=1 (GCN_PUSH_CROP_SIZE = 168):
+//   offset 152: uint32 crop_mask   bit i (0..15) = VS image i cropped; bit 16+i = PS image i cropped
+//   offset 156: uint32 crop_pad    padding for 8-byte alignment
+//   offset 160: uint64 crop_bda    direct Vulkan device address of float crop_params[32][8] (32 B/slot):
+//                                  {scale_x, scale_y, min_u, min_v, max_u, max_v, 0, 0}
 #define GCN_PUSH_SIZE 152
 #define GCN_PUSH_VS_FLAT 136
 #define GCN_PUSH_PS_FLAT 144
+#define GCN_PUSH_CROP_MASK 152
+#define GCN_PUSH_CROP_BDA 160
+#define GCN_PUSH_CROP_SIZE 168
 #define GCN_PUSH_VS_USER 8
 #define GCN_MEM_PAGE_SHIFT 14
 #define GCN_MEM_PAGES (1u << 21)
