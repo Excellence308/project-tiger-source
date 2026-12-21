@@ -415,7 +415,7 @@ static struct {
     u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, dump_user_skipped, depth_bounds_draws, partial_clears, depth_grown;
     u64 stencil_native, bar_cmds, bar_imgs;
     u64 pb_targets, pb_use, pb_feedback, pb_tb_bar, pb_buf_wr, pb_closed;
-    u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad, vsharp_direct;
+    u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad, vsharp_direct, vsh_cache_hits;
     struct { u64 base, nb, batch, gen; u32 bytes; } snapc[4096];  // buffers copied in this batch (gen: the table dump copied from)
     struct { u64 a, s, batch, hash; u32 len; } cec[4096];    // last snap-free table copy per address
     int async_irq;
@@ -1954,8 +1954,11 @@ static void streams_bounds(void) {
 #define NDUMPS 2048
 _Static_assert((NDUMPS & (NDUMPS - 1)) == 0, "NDUMPS must be power of 2");
 static struct { u64 a, b, gen, nb, batch; } g_dumps[NDUMPS];  // nb: our copy of it (in batch), made when first pointed at
+static struct { u64 a, b; } g_dumps_ab[NDUMPS];               // compact [a, b) copy for cache-friendly sparse scans (4/line)
 static int g_dump_head, g_ndumps;
 static u64 g_dump_gen, g_didx_synced, g_dlo = ~0ull, g_dhi;
+static u32 g_dfind_streak;
+static u64 g_dfind_window_gen;
 static u64 g_dbloom[1024];  // 64K bits over 256-byte granules
 // Lazy, epoch-tagged open-addressed hash index keyed by 256-byte granule (g = a >> 8).
 // dump_note() only appends to g_dumps[] in O(1); didx_sync() builds/updates g_didx[] on demand
@@ -2119,17 +2122,61 @@ static void dump_note(u64 a, u64 len) {
     int k = g_dump_head;
     u64 b = a + len;
     g_dumps[k] = (typeof(g_dumps[0])){a, b, ++g_dump_gen, 0, 0};
+    g_dumps_ab[k].a = a;
+    g_dumps_ab[k].b = b;
     g_dump_head = (k + 1) & (NDUMPS - 1);
     if (g_ndumps < NDUMPS) g_ndumps++;
     if (a < g_dlo) g_dlo = a;
     if (b > g_dhi) g_dhi = b;
     D.ce_snaps++;
 }
+static int dump_find_linear(u64 a) {
+    g_didx_walks++;
+    int head = g_dump_head, n = g_ndumps;
+    int n1 = head < n ? head : n;
+    int stop1 = head - n1;
+    u64 lo = ~0ull, hi = 0;
+    for (int k = head - 1; k >= stop1; k--) {
+        u64 da = g_dumps_ab[k].a, db = g_dumps_ab[k].b;
+        if (a >= da && a < db) return k;
+        if (da < lo) lo = da;
+        if (db > hi) hi = db;
+    }
+    int rem = n - n1;
+    if (rem > 0) {
+        int stop2 = NDUMPS - rem;
+        for (int k = NDUMPS - 1; k >= stop2; k--) {
+            u64 da = g_dumps_ab[k].a, db = g_dumps_ab[k].b;
+            if (a >= da && a < db) return k;
+            if (da < lo) lo = da;
+            if (db > hi) hi = db;
+        }
+    }
+    if (n > 0) { g_dlo = lo; g_dhi = hi; }
+    return -1;
+}
 // the newest dump holding a, or -1
 static inline int dump_find(u64 a) {
-    if (a < g_dlo || a >= g_dhi) return -1;
-    if (__builtin_expect(g_dump_gen != g_didx_synced, 0)) didx_sync();
-    if (a < g_dlo || a >= g_dhi) return -1;
+    if (!g_ndumps || a < g_dlo || a >= g_dhi) return -1;
+    u64 pending = g_dump_gen - g_didx_synced;
+    if (__builtin_expect(pending != 0, 0)) {
+        if (pending < 64) {
+            didx_sync();
+        } else {
+            if (g_dump_gen - g_dfind_window_gen >= NDUMPS) {
+                g_dfind_streak = 0;
+                g_dfind_window_gen = g_dump_gen;
+            }
+            if (g_dfind_streak < 16) {
+                g_dfind_streak++;
+                return dump_find_linear(a);
+            }
+            didx_sync();
+            g_dfind_streak = 0;
+            g_dfind_window_gen = g_dump_gen;
+        }
+        if (a < g_dlo || a >= g_dhi) return -1;
+    }
     { u32 x = act_bit(a >> 8); if (!((g_dbloom[x >> 6] >> (x & 63)) & 1)) return -1; }
     if (__builtin_expect(!g_didx_overflow, 1)) {
         u64 g = a >> 8;
@@ -2150,12 +2197,7 @@ static inline int dump_find(u64 a) {
             }
         }
     }
-    g_didx_walks++;
-    for (int j = 1; j <= g_ndumps; j++) {
-        int k = (g_dump_head - j + NDUMPS) & (NDUMPS - 1);
-        if (a >= g_dumps[k].a && a < g_dumps[k].b) return k;
-    }
-    return -1;
+    return dump_find_linear(a);
 }
 // the newest dump holding a: its generation (0 if none) and end
 static u64 in_dump(u64 a, u64* end) {
@@ -2168,6 +2210,7 @@ static u64 in_dump(u64 a, u64* end) {
 static u64 tex_sum(const u8* p, u64 n);
 static u64 dma_done_tl(void);
 static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va);
+static inline void vram_poll_cpu_invalidations(void);
 static u64 g_vram_gen = 1;
 
 // Bit 47 of the 48-bit V# base address (w1 bit 15 = 0x8000u) is never set on PS4 guest VAs
@@ -2179,6 +2222,35 @@ static inline int encode_direct_vsharp(u32* v, u32 w1, u64 dev, u64 bytes) {
     v[1] = (w1 & 0xffff0000u) | (u32)((dev >> 32) & 0x7fffu) | 0x8000u;
     D.vsharp_direct++;
     return 1;
+}
+
+// Per-batch 512-entry direct-mapped memo cache for static V# descriptors (VRAM slab or direct
+// guest BDA, or verified no-op misses outside streams/dumps/DMA/writeback watches). Resets every
+// batch (batch == D.flushes + 1) so VRAM slab LRU timestamps (last_tl/last_used) stay accurate.
+#define VSH_CACHE_SIZE 512
+_Static_assert((VSH_CACHE_SIZE & (VSH_CACHE_SIZE - 1)) == 0, "VSH_CACHE_SIZE must be power of 2");
+typedef struct {
+    u32 w0, w1, w2, w3;
+    u32 out_w0, out_w1;
+    u64 base, end;
+    u64 batch, vgen;
+    u8 allow_vram, is_vram, is_direct, ret;
+} VshCacheEnt;
+static VshCacheEnt g_vsh_cache[VSH_CACHE_SIZE];
+
+static inline int use_vsh_cache(void) {
+    static int v = -1;
+    if (__builtin_expect(v < 0, 0)) {
+        const char* e = getenv("D1_NO_VSH_CACHE");
+        v = !(e && *e && strcmp(e, "0"));
+    }
+    return v;
+}
+
+static inline u32 vsh_cache_idx(u32 w0, u32 w1, u32 w2, u32 w3, int allow_vram) {
+    u64 h = ((u64)w0 | ((u64)w1 << 32)) ^ ((u64)w2 * 0x9E3779B97F4A7C15ull) ^
+            ((u64)w3 << 13) ^ (u64)(u32)allow_vram;
+    return (u32)((h * 0x9E3779B97F4A7C15ull) >> 55);
 }
 
 // A buffer descriptor (V#) at v whose memory is inside a command stream or CE dump: copy that
@@ -2203,39 +2275,90 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
     if (!base || (base & 3)) return 0;
     u32 stride = (w1 >> 16) & 0x3fff;
     u64 raw_bytes = (u64)w2 * (stride ? stride : 1);
-    if (raw_bytes) wb_watch_check_vsharp(base, raw_bytes);
     D.n_snap++;
+    if (!raw_bytes) return 0;
+    u64 end = base + raw_bytes;
+    if (end < base) end = ~0ull;
+    u64 batch = D.flushes + 1;
+    int use_cache = use_vsh_cache();
+    u32 cidx = 0;
+    if (__builtin_expect(use_cache, 1)) {
+        cidx = vsh_cache_idx(w0, w1, w2, w3, allow_vram);
+        const VshCacheEnt* ce = &g_vsh_cache[cidx];
+        if (ce->w0 == w0 && ce->w1 == w1 && ce->w2 == w2 && ce->w3 == w3 &&
+            ce->allow_vram == (u8)allow_vram && ce->batch == batch) {
+            if (ce->is_vram) vram_poll_cpu_invalidations();
+            if (ce->vgen == g_vram_gen &&
+                !(g_nstreams && ce->base < g_shi && ce->end > g_slo) &&
+                !(g_ndumps && ce->base < g_dhi && ce->end > g_dlo) &&
+                !(D.ndma && dma_dst_overlap(ce->base, ce->end - ce->base)) &&
+                !(g_nwb_watch && ce->base < g_wb_hi && ce->end > g_wb_lo)) {
+                D.vsh_cache_hits++;
+                if (ce->ret) {
+                    v[0] = ce->out_w0;
+                    v[1] = ce->out_w1;
+                    if (ce->is_vram) D.vram_vb_hits++;
+                    if (ce->is_direct) D.vsharp_direct++;
+                }
+                return ce->ret;
+            }
+        }
+    }
+    wb_watch_check_vsharp(base, raw_bytes);
     u64 room = (base >= g_slo && base < g_shi) ? in_stream(base) : 0;
     u64 gen = 0;
     if (!room) {
         if (g_ndumps && base >= g_dlo && base < g_dhi) {
-            u64 end = 0;
-            gen = in_dump(base, &end);
-            if (gen) room = end - base;  // at least what the dump wrote; more if the memory after it is valid
+            u64 dend = 0;
+            gen = in_dump(base, &dend);
+            if (gen) room = dend - base;  // at least what the dump wrote; more if the memory after it is valid
         }
         if (!room) {
             int direct = allow_vram && d1_draw_direct_vsharp();
+            int ret = 0, is_vram = 0, is_direct = 0;
             if (allow_vram && (allow_vram == 1 || (w3 & 0x78000u))) {
                 if (D.vram_ok && raw_bytes >= 64 && raw_bytes <= (16u << 20)) {
                     u64 vva = 0;
                     if (vram_vb_lookup(base, raw_bytes, &vva)) {
+                        is_vram = 1;
                         if (direct && D.vram_dev &&
-                            encode_direct_vsharp(v, w1, D.vram_dev + (vva - VRAM_CACHE_VA), raw_bytes))
-                            return 1;
-                        v[0] = (u32)vva;
-                        v[1] = (w1 & 0xffff0000u) | (u32)((vva >> 32) & 0xffff);
-                        return 1;
+                            encode_direct_vsharp(v, w1, D.vram_dev + (vva - VRAM_CACHE_VA), raw_bytes)) {
+                            is_direct = 1;
+                        } else {
+                            v[0] = (u32)vva;
+                            v[1] = (w1 & 0xffff0000u) | (u32)((vva >> 32) & 0xffff);
+                        }
+                        ret = 1;
                     }
                 }
-                if (direct && allow_vram == 1 && base >= 0x10000 && raw_bytes > 0) {
+                if (!ret && direct && allow_vram == 1 && base >= 0x10000 && raw_bytes > 0) {
                     u64 chk = raw_bytes < 16 ? 16 : ((raw_bytes + 3ull) & ~3ull);
                     u64 gdev = 0;
                     if (d1_vk_guest_dev(base, chk, &gdev) == 0 &&
-                        encode_direct_vsharp(v, w1, gdev, raw_bytes))
-                        return 1;
+                        encode_direct_vsharp(v, w1, gdev, raw_bytes)) {
+                        is_direct = 1;
+                        ret = 1;
+                    }
                 }
             }
-            return 0;
+            if (__builtin_expect(use_cache, 1) &&
+                !(g_nstreams && base < g_shi && end > g_slo) &&
+                !(g_ndumps && base < g_dhi && end > g_dlo) &&
+                !(D.ndma && dma_dst_overlap(base, end - base)) &&
+                !(g_nwb_watch && base < g_wb_hi && end > g_wb_lo)) {
+                g_vsh_cache[cidx] = (VshCacheEnt){
+                    .w0 = w0, .w1 = w1, .w2 = w2, .w3 = w3,
+                    .out_w0 = ret ? v[0] : 0,
+                    .out_w1 = ret ? v[1] : 0,
+                    .base = base, .end = end,
+                    .batch = D.flushes + 1, .vgen = g_vram_gen,
+                    .allow_vram = (u8)allow_vram,
+                    .is_vram = (u8)is_vram,
+                    .is_direct = (u8)is_direct,
+                    .ret = (u8)ret,
+                };
+            }
+            return ret;
         }
     }
     if (D.ndma && dma_dst_overlap(base, 16)) return 0;  // a DMA copy into it is still to run
@@ -3451,9 +3574,16 @@ static VramBuf* vram_ht_insert_promoted(u64 base, u64 bytes, u64 slab_off, u64 s
 
 static int vram_range_has_dump(u64 base, u64 end) {
     if (!g_ndumps || base >= g_dhi || end <= g_dlo) return 0;
-    for (int j = 1; j <= g_ndumps; j++) {
-        int k = (g_dump_head - j + NDUMPS) % NDUMPS;
-        if (base < g_dumps[k].b && g_dumps[k].a < end) return 1;
+    int head = g_dump_head, n = g_ndumps;
+    int n1 = head < n ? head : n;
+    int stop1 = head - n1;
+    for (int k = head - 1; k >= stop1; k--)
+        if (base < g_dumps_ab[k].b && g_dumps_ab[k].a < end) return 1;
+    int rem = n - n1;
+    if (rem > 0) {
+        int stop2 = NDUMPS - rem;
+        for (int k = NDUMPS - 1; k >= stop2; k--)
+            if (base < g_dumps_ab[k].b && g_dumps_ab[k].a < end) return 1;
     }
     return 0;
 }
@@ -6329,6 +6459,45 @@ static void dyn_apply(const DynState* n) {
     if (g_dyn_sets == before) g_dyn_skips++;
 }
 
+static inline int flat_mem_valid_cached(u64 addr, u64 len, u64* last_pg) {
+    u64 end = addr + len;
+    u64 last = len ? end - 1 : addr;
+    if (__builtin_expect(addr != 0 && end >= addr && last < D1_GPU_VA_LIMIT, 1)) {
+        u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+        if (__builtin_expect(p0 == (last >> D1_GPU_PAGE_SHIFT), 1)) {
+            if (__builtin_expect(p0 == *last_pg, 1)) return 1;
+            u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+            if (__builtin_expect((w >> (p0 & 63)) & 1, 1)) {
+                *last_pg = p0;
+                return 1;
+            }
+        }
+    }
+    return d1_mem_valid(addr, len);
+}
+
+static inline u64 hash_dwords(const u32* p, u32 dwords) {
+    u64 h0 = 0xcbf29ce484222325ull ^ ((u64)dwords * 0x9E3779B97F4A7C15ull);
+    u64 h1 = 0x9E3779B97F4A7C15ull ^ ((u64)dwords * 0x100000001b3ull);
+    u32 i = 0;
+    for (; i + 4 <= dwords; i += 4) {
+        u64 w0, w1;
+        memcpy(&w0, p + i, 8);
+        memcpy(&w1, p + i + 2, 8);
+        h0 = (h0 ^ w0) * 0x100000001b3ull;
+        h1 = (h1 ^ w1) * 0x100000001b3ull;
+    }
+    u64 h = (h0 ^ (h1 >> 17)) * 0x100000001b3ull;
+    if (i + 2 <= dwords) {
+        u64 w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * 0x100000001b3ull;
+        i += 2;
+    }
+    if (i < dwords) h = (h ^ (u64)p[i]) * 0x100000001b3ull;
+    return h ^ (h >> 33);
+}
+
 static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     if (!e || !e->nflat || !D.sh_ok) return 0;
     u32 dwords = e->flat_dwords;
@@ -6337,10 +6506,10 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     u32 need = (bytes + 63u) & ~63u;
     u32* blk = g_flat_tmp;  // assembled and snapped entirely in L1-cached RAM
     int has_dma = D.ndma != 0;
-    // Cache the last resolved multi-level pointer to avoid redundant pointer-chain derefs
+    // Cache the last resolved multi-level pointer and last validated 16 KiB page
     int last_user = -1, last_nl = 0;
     u32 last_o0 = 0, last_o1 = 0;
-    u64 last_p = 0;
+    u64 last_p = 0, last_valid_pg = ~0ull;
     int last_ok = 0;
     for (int i = 0; i < e->nflat; i++) {
         const GcnFlat* f = &e->flat[i];
@@ -6361,8 +6530,8 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
                 p = user[f->ref.user] | (u64)(user[f->ref.user + 1] & 0xff) << 32;
                 for (int l = 0; l + 1 < nl && ok; l++) {
                     u64 pa = p + f->ref.offs[l], pv = 0;
-                    if (!(ok = d1_mem_valid_fast(pa, 8))) break;
-                    if (has_dma) dma_read_locked(pa, &pv, 8);
+                    if (!(ok = flat_mem_valid_cached(pa, 8, &last_valid_pg))) break;
+                    if (__builtin_expect(has_dma, 0)) dma_read_locked(pa, &pv, 8);
                     else memcpy(&pv, (const void*)(uintptr_t)pa, 8);
                     p = pv & 0xffffffffffull;
                 }
@@ -6373,17 +6542,28 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
             a = p + f->ref.offs[nl - 1];
         }
         u64 flen = (u64)f->dwords * 4ull;
-        if (ok && d1_mem_valid_fast(a, flen)) {
+        if (__builtin_expect(ok && flat_mem_valid_cached(a, flen, &last_valid_pg), 1)) {
             wb_watch_check_vsharp(a, flen);
-            if (has_dma) dma_read_locked(a, out, flen);
-            else memcpy(out, (const void*)(uintptr_t)a, flen);
+            if (__builtin_expect(has_dma, 0)) {
+                dma_read_locked(a, out, flen);
+            } else {
+                const void* src = (const void*)(uintptr_t)a;
+                switch (f->dwords) {
+                case 1: memcpy(out, src, 4); break;
+                case 2: memcpy(out, src, 8); break;
+                case 4: memcpy(out, src, 16); break;
+                case 8: memcpy(out, src, 32); break;
+                case 16: memcpy(out, src, 64); break;
+                default: memcpy(out, src, flen); break;
+                }
+            }
         } else {
             memset(out, 0, flen);  // the GPU would have read the zero page
         }
     }
 
     u64 batch = D.flushes + 1;
-    u64 rh = hash_bytes(blk, bytes);
+    u64 rh = hash_dwords(blk, dwords);
     u32 bi = (u32)(((uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 53) & (FC_BUCKETS - 1);
     typeof(g_fc[0])* bkt = &g_fc[bi];
     for (int w = 0; w < FC_WAYS; w++) {
@@ -6421,7 +6601,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     // completely eliminating read-back stalls on mapped GPU memory.
     ent->dgen = 0;
     ent->vgen = 0;
-    if (g_nstreams || g_ndumps || D.vram_ok || g_nwb_watch || d1_draw_direct_vsharp()) {
+    if (e->nvsh && (g_nstreams || g_ndumps || D.vram_ok || g_nwb_watch || d1_draw_direct_vsharp())) {
         u64 before_d = D.dump_snaps;
         u64 before_v = D.vram_vb_hits;
         for (int i = 0; i < e->nvsh; i++) snap_vsharp_ex(blk + e->vsh[i], 1);
@@ -7738,8 +7918,8 @@ void d1_draw_stats(void) {
     d1_log("[draw] stream buffers reused %lu times, %lu not copied (no room); tables same as last dump %lu, %lu not copied (no room)",
            D.snap_reuse, D.snap_fail, D.ce_same, D.ce_fail);
     if (d1_draw_flatten())
-        d1_log("[draw] flattened loads: %lu per-draw blocks (%lu KB), %lu reused from the draw before, %lu without room; %lu table dumps went straight to game memory; %lu batches ended early for room",
-               D.flat_fills, D.flat_dwords_total / 256, g_flat_reuse, D.flat_bad, D.ce_flat, D.why[7]);
+        d1_log("[draw] flattened loads: %lu per-draw blocks (%lu KB), %lu reused from the draw before, %lu without room; %lu V# cache hits; %lu table dumps went straight to game memory; %lu batches ended early for room",
+               D.flat_fills, D.flat_dwords_total / 256, g_flat_reuse, D.flat_bad, D.vsh_cache_hits, D.ce_flat, D.why[7]);
     if (d1_draw_flatten())
         d1_log("[draw] flattened draws: %lu, %lu with loads left reading tables from memory; %lu direct-BDA V# descriptors; %lu table dumps tracked, %lu buffers read from that memory copied at draws, %lu dumps copied for user-data pointers (%lu dead user-data slots skipped); table dumps %s",
                g_flat_draws, g_unflat_draws, D.vsharp_direct, D.ce_snaps, D.dump_snaps, D.dump_copies, D.dump_user_skipped, flat_dump_mode() >= 2 ? "copied per dump (D1_FLAT_DUMP=copy)" : flat_dump_mode() == 1 ? "tracked: buffers read there are copied at each draw (default)" : "not looked at (D1_FLAT_DUMP=0)");
