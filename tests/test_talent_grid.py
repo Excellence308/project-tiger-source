@@ -77,6 +77,25 @@ class TalentGridTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     tg.abilities(132, [0, bad_idx])
 
+    def test_missing_abilities_are_distinct_from_selected_row_zero(self):
+        tg = self.tg
+        blob, nodes = make_step_blob(tg, [
+            # An option for row zero and a global option. Neither selects an ability.
+            (tg.NO_SET, [(0x1001, 0, 0xFF, 1), (0x1002, 0xFF, 0xFF, 3)], [42]),
+            (tg.NO_SET, [(tg.NO_SET, 0xFF, 0, 1)], []),  # Stormtrance
+            (tg.NO_SET, [(0x1003, 7, 7, 3)], []),       # jump
+        ])
+        empty = [{"slot": i, "row": 0xFF, "options": []} for i in range(5)]
+        with patch.object(tg, "read_grid", return_value=(0x12345678, blob, nodes)):
+            self.assertEqual(tg.abilities(1, [])["slots"], empty)
+            self.assertEqual(tg.abilities(1, [0])["slots"], empty)
+            selected = tg.abilities(1, [0, 1])["slots"]
+            self.assertEqual(selected[1], {"slot": 1, "row": 0, "options": ["0x00001001"]})
+            self.assertEqual(selected[3], empty[3])
+            jump = tg.abilities(1, [0, 2])["slots"]
+            self.assertEqual(jump[1], empty[1])
+            self.assertEqual(jump[3], {"slot": 3, "row": 7, "options": ["0x00001003"]})
+
     @unittest.skipUnless(
         os.environ.get("D1_EBOOT") and Path(os.environ["D1_EBOOT"]).is_file(),
         "D1_EBOOT not set; skipping live-package talent-grid test",

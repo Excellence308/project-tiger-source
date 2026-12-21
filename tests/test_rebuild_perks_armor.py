@@ -57,16 +57,29 @@ class ArmourAbilityOptions(unittest.TestCase):
         self.grid([(0x0DED366D, 5)])
         self.assertEqual(self.rp.ability_options_for_spec(self.tg, "7"), [])
 
+    def rebuild_slots(self, subclass, *args):
+        output = io.StringIO()
+        argv = ["rebuild_perks.py", "--subclass", subclass, *args]
+        with (
+            patch.object(self.rp, "load_talent_grid", return_value=self.tg),
+            patch.object(sys, "argv", argv),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(self.rp.main(), 0)
+        return json.loads(output.getvalue())["slots"]
+
+    def test_all_nodes_off_clears_old_abilities_but_a_missing_grid_leaves_them_alone(self):
+        self.grid([])
+        self.assertIsNone(self.rebuild_slots("0xFFFF:"))
+        self.assertEqual(self.rebuild_slots("7:"), [{"slot": i, "row": 0xFF, "options": []} for i in range(5)])
+
     def test_rebuild_merges_only_equipped_armor_options_when_enabled(self):
         self.grid([(1, 3)])
         with patch.object(self.tg, "abilities", side_effect=lambda *_: {
             "slots": [{"slot": 3, "row": 3, "options": ["0x00000002"]}]
-        }), patch.object(self.rp, "load_talent_grid", return_value=self.tg):
+        }):
             def rebuild(*args):
-                output = io.StringIO()
-                with patch.object(sys, "argv", ["rebuild_perks.py", "--subclass", "0:0", *args]), redirect_stdout(output):
-                    self.assertEqual(self.rp.main(), 0)
-                return json.loads(output.getvalue())["slots"][0]["options"]
+                return self.rebuild_slots("0:0", *args)[0]["options"]
 
             option = "--armor-ability-options"
             boots = ("--item", "7:0")
