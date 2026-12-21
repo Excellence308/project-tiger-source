@@ -23,6 +23,7 @@
 #include <math.h>
 #include <sys/stat.h>
 
+#include "gcn_tile.h"
 #include "render_int.h"
 #include "spirv.h"
 #include "vk_int.h"
@@ -5255,11 +5256,13 @@ void d1_draw_capture_save(const char* dir) {
 // textures: read from game memory, untiled on the CPU, uploaded once and kept while the
 // memory behind them stays the same.
 //
-// Layout (checked against textures from frame captures): tiling index 13 stores elements
-// (pixels, or 4x4 blocks for BC formats) in 8x8 tiles, Morton order inside a tile, tiles in
-// rows. Mipmapped textures are padded to powers of two, each level to whole tiles; levels
-// follow each other, and a level holds all array slices (slice count padded to a power of two,
-// so a cube's 6 faces take 8 slots). Index 8 is plain rows (linear).
+// Layout (checked against textures from frame captures and PS4 Liverpool GCN rules): tiling
+// index 13 stores elements (pixels, or 4x4 blocks for BC formats) in 8x8 tiles, Morton order
+// inside a tile, tiles in rows. Index 14 (2D_THIN1) adds Liverpool 8-pipe / 8-or-16-bank macro
+// tiling with per-slice bank rotation and 1D micro-tile fallback on small mip levels (see
+// gcn_tile.h). Mipmapped textures are padded to powers of two, each level to whole tiles;
+// levels follow each other, and a level holds all array slices (slice count padded to a power
+// of two, so a cube's 6 faces take 8 slots). Index 8 is plain rows (linear).
 #define TEX_HASH 16384
 #define MAX_TEX 8192
 typedef struct Tex {
@@ -5339,6 +5342,7 @@ typedef struct {
     u32 vol, depth, dep[16];  // 3D textures: depth, and per level
     u64 off[16], lsize[16];  // per level: offset, bytes per slice slot (3D thick: per group of 4)
     u32 pe[16];              // per level: pitch in elements
+    u8 ltile[16];            // per level: effective tile mode (mode 14 small mips fall back to 13)
     u64 total;
 } TexLayout;
 
@@ -5349,7 +5353,9 @@ static int tex_layout(const u32 t[8], u32 type, TexLayout* L) {
     if (!L->fmt) return -1;
     L->tile = (t[3] >> 20) & 0x1f;
     L->vol = type == 10;
-    if (L->tile != 13 && L->tile != 8 && !(L->vol && L->tile == 19)) return -2;
+    if (L->tile != 13 && L->tile != 14 && L->tile != 8 && !(L->vol && L->tile == 19)) return -2;
+    GcnMacroTile mt = {0};
+    if (L->tile == 14 && !gcn_tile14_params(L->bpe, &mt)) return -2;
     L->w = (t[2] & 0x3fff) + 1;
     L->h = ((t[2] >> 14) & 0x3fff) + 1;
     L->one_d = type == 8 || type == 12;
@@ -5362,19 +5368,35 @@ static int tex_layout(const u32 t[8], u32 type, TexLayout* L) {
     if (L->slices > 2048) return -3;
     if (L->tile == 8 && (L->levels > 1 || L->slices > 1)) return -2;
     if (L->one_d && L->blk > 1) return -1;
+    int pow2 = ((t[3] >> 25) & 1) != 0;
     if (L->vol) {
-        // 3D: slices of a thin layout one after another, or (tile 19, 1D thick) 8x8x4 micro tiles
+        // 3D: slices of a thin layout one after another (mode 13 or 14), or (tile 19, 1D thick) 8x8x4 micro tiles
         L->depth = (t[4] & 0x1fff) + 1;
         if (L->tile == 8 || L->depth > 2048 || L->blk > 1) return -2;
         if (L->tile == 19 && L->levels > 1) return -2;
+        u32 base_w = pitch > L->w ? pitch : L->w;
         int mip3 = L->levels > 1;
-        u32 bw = mip3 ? pow2up(pitch > L->w ? pitch : L->w) : (pitch > L->w ? pitch : L->w);
+        u32 bw = mip3 ? pow2up(base_w) : base_w;
         u32 bh = mip3 ? pow2up(L->h) : L->h, bd = mip3 ? pow2up(L->depth) : L->depth;
         u64 off3 = 0;
         for (u32 l = 0; l < L->levels; l++) {
-            u32 ew = bw >> l ? bw >> l : 1, eh = bh >> l ? bh >> l : 1, ed = bd >> l ? bd >> l : 1;
-            ew = (ew + 7) & ~7u; eh = (eh + 7) & ~7u;
-            if (L->tile == 19) ed = (ed + 3) & ~3u;
+            u32 ew, eh, ed;
+            if (L->tile == 14) {
+                ew = (base_w >> l) ? (base_w >> l) : 1;
+                eh = (L->h >> l) ? (L->h >> l) : 1;
+                ed = (L->depth >> l) ? (L->depth >> l) : 1;
+                if (pow2 || mip3) { ew = pow2up(ew); eh = pow2up(eh); ed = pow2up(ed); }
+                int macro = gcn_tile14_is_macro_mip(l, ew, eh, &mt);
+                gcn_tile14_slice_align(ew, eh, L->bpe, macro, &mt, &ew, &eh);
+                L->ltile[l] = macro ? 14 : 13;
+            } else {
+                ew = bw >> l ? bw >> l : 1;
+                eh = bh >> l ? bh >> l : 1;
+                ed = bd >> l ? bd >> l : 1;
+                ew = (ew + 7) & ~7u; eh = (eh + 7) & ~7u;
+                if (L->tile == 19) ed = (ed + 3) & ~3u;
+                L->ltile[l] = (u8)L->tile;
+            }
             L->pe[l] = ew;
             L->lsize[l] = (u64)ew * eh * L->bpe;  // one slice
             L->dep[l] = (L->depth >> l) ? L->depth >> l : 1;
@@ -5386,16 +5408,33 @@ static int tex_layout(const u32 t[8], u32 type, TexLayout* L) {
         return 0;
     }
     int mip = L->levels > 1;
-    L->slots = mip && L->slices > 1 ? pow2up(L->slices) : L->slices;
-    u32 bw = mip ? pow2up(pitch > L->w ? pitch : L->w) : (pitch > L->w ? pitch : L->w);
+    int p2 = L->tile == 14 ? (pow2 || mip) : mip;
+    L->slots = p2 && L->slices > 1 ? pow2up(L->slices) : L->slices;
+    u32 base_w = pitch > L->w ? pitch : L->w;
+    u32 bw = mip ? pow2up(base_w) : base_w;
     u32 bh = mip ? pow2up(L->h) : L->h;
     u64 off = 0;
     for (u32 l = 0; l < L->levels; l++) {
-        u32 lw = bw >> l, lh = bh >> l;
-        if (!lw) lw = 1;
-        if (!lh) lh = 1;
-        u32 ew = (lw + L->blk - 1) / L->blk, eh = (lh + L->blk - 1) / L->blk;
-        if (L->tile == 13) { ew = (ew + 7) & ~7u; eh = (eh + 7) & ~7u; }
+        u32 ew, eh;
+        if (L->tile == 14) {
+            u32 lw = base_w >> l, lh = L->h >> l;
+            if (!lw) lw = 1;
+            if (!lh) lh = 1;
+            ew = (lw + L->blk - 1) / L->blk;
+            eh = (lh + L->blk - 1) / L->blk;
+            if (p2) { ew = pow2up(ew); eh = pow2up(eh); }
+            int macro = gcn_tile14_is_macro_mip(l, ew, eh, &mt);
+            gcn_tile14_slice_align(ew, eh, L->bpe, macro, &mt, &ew, &eh);
+            L->ltile[l] = macro ? 14 : 13;
+        } else {
+            u32 lw = bw >> l, lh = bh >> l;
+            if (!lw) lw = 1;
+            if (!lh) lh = 1;
+            ew = (lw + L->blk - 1) / L->blk;
+            eh = (lh + L->blk - 1) / L->blk;
+            if (L->tile == 13) { ew = (ew + 7) & ~7u; eh = (eh + 7) & ~7u; }
+            L->ltile[l] = (u8)L->tile;
+        }
         L->pe[l] = ew;
         L->lsize[l] = (u64)ew * eh * L->bpe;
         L->off[l] = off;
@@ -5406,9 +5445,13 @@ static int tex_layout(const u32 t[8], u32 type, TexLayout* L) {
 }
 
 // untile one slice of one level into tightly packed rows (w x h elements)
-static void tex_untile(u8* dst, const u8* src, u32 w, u32 h, u32 pe, u32 bpe, u32 tile) {
+static void tex_untile(u8* dst, const u8* src, u32 w, u32 h, u32 pe, u32 bpe, u32 tile, u32 slice) {
     if (tile == 8) {
         for (u32 y = 0; y < h; y++) memcpy(dst + (u64)y * w * bpe, src + (u64)y * pe * bpe, (u64)w * bpe);
+        return;
+    }
+    if (tile == 14) {
+        gcn_untile_2d_thin(dst, src, w, h, pe, bpe, slice, g_morton);
         return;
     }
     u32 tx = pe / 8;
@@ -5630,13 +5673,13 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
             if (L->tile == 19) tex_untile_thick(D.ts_map + o, src + L->off[l], ew, eh, L->dep[l], L->pe[l], L->bpe);
             else
                 for (u32 z = 0; z < L->dep[l]; z++)
-                    tex_untile(D.ts_map + o + (u64)z * ew * eh * L->bpe, src + L->off[l] + L->lsize[l] * z, ew, eh, L->pe[l], L->bpe, L->tile);
+                    tex_untile(D.ts_map + o + (u64)z * ew * eh * L->bpe, src + L->off[l] + L->lsize[l] * z, ew, eh, L->pe[l], L->bpe, L->ltile[l], z);
             o += (u64)ew * eh * L->bpe * L->dep[l];
             continue;
         }
         rg[l] = (VkBufferImageCopy){o, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, L->slices}, {0, 0, 0}, {lw, lh, 1}};
         for (u32 s = 0; s < L->slices; s++) {
-            tex_untile(D.ts_map + o, src + L->off[l] + L->lsize[l] * s, ew, eh, L->pe[l], L->bpe, L->tile);
+            tex_untile(D.ts_map + o, src + L->off[l] + L->lsize[l] * s, ew, eh, L->pe[l], L->bpe, L->ltile[l], s);
             o += (u64)ew * eh * L->bpe;
         }
     }
