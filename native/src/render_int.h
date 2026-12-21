@@ -35,6 +35,8 @@ typedef struct ShaderEnt {
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
 int d1_draw_direct_flat(void);  // flattened loads use direct 64-bit Vulkan device addresses
+int d1_draw_promote_1d(void);   // 1D/1D_ARRAY images promoted to 2D/2D_ARRAY
+int d1_draw_crop_uv(void);      // dynamically uniform 2D UV crop for partial target reads
 
 // binding layout of the one descriptor set every draw uses
 #define BIND_VS_IMG 0
