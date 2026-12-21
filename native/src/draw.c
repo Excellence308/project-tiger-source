@@ -1139,12 +1139,14 @@ static void wait_idle_locked(void) {
     }
 }
 
+static void dma_prune(void);
 static int g_dyn_ok;  // the dynamic-state cache below is valid for the command buffer
 static void begin_batch(void) {
     if (D.recording) return;
     u64 tb0 = now_ns();
     Slot* sl = &D.slot[D.cur];
     slot_retire(sl);
+    if (D.ndma) dma_prune();
     D.cb = sl->cb; D.pool = sl->pool; D.fence = sl->fence; D.dpool = sl->dpool;
     D.nplab = 0;
     D.plab_lo = ~0ull;
@@ -2228,7 +2230,7 @@ static inline int encode_direct_vsharp(u32* v, u32 w1, u64 dev, u64 bytes) {
 // Per-batch 512-entry direct-mapped memo cache for static V# descriptors (VRAM slab or direct
 // guest BDA, or verified no-op misses outside streams/dumps/DMA/writeback watches). Resets every
 // batch (batch == D.flushes + 1) so VRAM slab LRU timestamps (last_tl/last_used) stay accurate.
-#define VSH_CACHE_SIZE 512
+#define VSH_CACHE_SIZE 2048
 _Static_assert((VSH_CACHE_SIZE & (VSH_CACHE_SIZE - 1)) == 0, "VSH_CACHE_SIZE must be power of 2");
 typedef struct {
     u32 w0, w1, w2, w3;
@@ -2251,7 +2253,7 @@ static inline int use_vsh_cache(void) {
 static inline u32 vsh_cache_idx(u32 w0, u32 w1, u32 w2, u32 w3, int allow_vram) {
     u64 h = ((u64)w0 | ((u64)w1 << 32)) ^ ((u64)w2 * 0x9E3779B97F4A7C15ull) ^
             ((u64)w3 << 13) ^ (u64)(u32)allow_vram;
-    return (u32)((h * 0x9E3779B97F4A7C15ull) >> 55);
+    return (u32)((h * 0x9E3779B97F4A7C15ull) >> 53);
 }
 
 // A buffer descriptor (V#) at v whose memory is inside a command stream or CE dump: copy that
@@ -2290,8 +2292,8 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
             ce->allow_vram == (u8)allow_vram && ce->batch == batch) {
             if (ce->is_vram) vram_poll_cpu_invalidations();
             if (ce->vgen == g_vram_gen &&
-                !(g_nstreams && ce->base < g_shi && ce->end > g_slo) &&
-                !(g_ndumps && ce->base < g_dhi && ce->end > g_dlo) &&
+                !(g_nstreams && in_stream(ce->base)) &&
+                !(g_ndumps && ce->base >= g_dlo && ce->base < g_dhi) &&
                 !(D.ndma && dma_dst_overlap(ce->base, ce->end - ce->base)) &&
                 !(g_nwb_watch && ce->base < g_wb_hi && ce->end > g_wb_lo)) {
                 D.vsh_cache_hits++;
@@ -2343,8 +2345,7 @@ static int snap_vsharp_ex(u32* v, int allow_vram) {
                 }
             }
             if (__builtin_expect(use_cache, 1) &&
-                !(g_nstreams && base < g_shi && end > g_slo) &&
-                !(g_ndumps && base < g_dhi && end > g_dlo) &&
+                !(g_ndumps && base >= g_dlo && base < g_dhi) &&
                 !(D.ndma && dma_dst_overlap(base, end - base)) &&
                 !(g_nwb_watch && base < g_wb_hi && end > g_wb_lo)) {
                 g_vsh_cache[cidx] = (VshCacheEnt){
