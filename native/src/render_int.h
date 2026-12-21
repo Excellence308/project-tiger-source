@@ -23,6 +23,7 @@ typedef struct ShaderEnt {
     int nflat, nvsh, unflat;
     u32 flat_dwords;
     uint16_t vsh[GCN_MAX_FLAT_VSHARP];
+    uint16_t raw_user_mask;  // bit k (0..15): emitted SPIR-V may read initial push.user[k]
     // samples of the code it was made from: the game loads shaders into memory it reuses, so a
     // later shader at the same address must not get this translation
     u32 chk[16], fchk[4];

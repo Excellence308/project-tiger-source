@@ -331,6 +331,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
         e->flat_dwords = out.flat_dwords;
         memcpy(e->vsh, out.flat_vsharp, sizeof e->vsh);
         e->nvsh = out.nflat_vsharp;
+        e->raw_user_mask = out.raw_user_mask;
         e->unflat = out.unflat_loads;
         g_unflat_shaders += out.unflat_loads > 0;
         g_flat_shaders += out.nflat > 0;
