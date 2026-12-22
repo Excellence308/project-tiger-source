@@ -404,7 +404,10 @@ float displayPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
                                &s.startItems},
                               {"##teleport", "F10 test teleport (Test server only)",
                                "Adds a Teleport forward button to the in-game F10 panel, for getting past stuck doors and checking load zones. It works on the Test server only; Our servers and This PC ignore it.", &s.teleport}};
+    // Only a release that has the native files (bin\\native) offers to run them.
+    static const bool hasNative = GetFileAttributesW((d1lw::ownExeDir() + L"\\bin\\native\\shadPS4.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
     for (const Toggle& t : toggles) {
+        if (t.value == &s.native && !hasNative) continue;
         toggle(t.id, ImVec2(x, y), rowW, t.label, t.hint, *t.value);
         y += toggleHeight(t.hint, rowW) + S(4);
     }

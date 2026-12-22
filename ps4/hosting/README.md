@@ -28,7 +28,9 @@ the end lists what that means.
                                d1-slot start           checks every D1R_* value (slot, tester, session, addresses,
                                   │                    store and log folders, activity, account), writes
                                   │                    <env dir>/<slot>.env, then starts the set under one of
-                                  │                    systemd (d1set@<slot>.service) or a process group + pid file
+                                  │                    systemd (d1set@<slot>.service) or a process group + pid file;
+                                  │                    returns when :443 accepts or the set has ended
+                                  │                    (a failed start, at once), at the latest after 280 s
                                   ▼
                                d1-set-run <slot>       one set, every time:
                                   │                      1. a self-signed certificate for the sign-on names
@@ -344,6 +346,9 @@ Host-side scripts of the hosted server, kept here so the host can deploy this fo
 
 - `d1-autodeploy`: every few minutes, builds the newest green commit on `main`, stages it, runs a headless canary, syncs
   `sessions/*.env`, flips `current`, then watches the next three sets and rolls back on a panic.
-  `/etc/d1-autodeploy.mode` is `dry`, `live` or `off`.
+  `/etc/d1-autodeploy.mode` is `dry`, `live` or `off`. While `/etc/d1-autodeploy.scripts-sync` exists it also installs
+  the commit's slot scripts, `activities.allow` and the friends-sync and retention units (without it, the deploy feed
+  only lists what differs). It replaces `d1-autodeploy`, `d1-deploy` and `d1-rollback` themselves only if that file
+  has a line `self`.
 - `d1-deploy`: the same build and publish by hand, for one commit (`--dry-run` only resolves it).
 - `d1-rollback`: points `current` at the previous release (or the one named); running sets are untouched.

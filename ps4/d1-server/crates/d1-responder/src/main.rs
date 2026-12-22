@@ -3250,6 +3250,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_ACCOUNT_FILE", "<unset>", "oracle-encoded account object, served with D1_PROFILE_FILE (e.g. currencies in field [6])"),
     ("D1_PUSH_ON_IDLE", "1", "Deliver profile/account/loadout pushes as soon as the connection is idle (0 = wait for the 5 s echo)"),
     ("D1_QUEST_STARTER", "<unset>", "1 = a new Guardian holds their class's starter quest at step 0 (Escape the Cosmodrome) from the first sign-on (our stand-in for the original's grant), and A Guardian Rises' completion swaps it for step 1; needs D1_STORE=1"),
+    ("D1_QUEST_VALUES", "<unset>", "1 = 503 and 205 carry the played character's starter-quest progress, so the class vendor offers step 1's turn-in, and that 904 swaps step 1 for step 2; needs D1_STORE=1 and D1_SOCIAL=1"),
     ("D1_ITEM_LOCK", "1", "Keep an item lock (406) in the store; 0 = accept it without keeping it (the lock is lost)"),
     ("D1_ORACLE_SERVE", "1", "Run one d1-oracle process for every codec call instead of one per call (0 = one per call)"),
     ("D1_ORACLE_WORKDIR", "<unset>", "Working folder for the d1-oracle calls a live equip makes (art arrangement, default dyes, weapon stats)"),
@@ -3338,8 +3339,8 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_COMPLETION_FROM_TABLE", "<unset>", "1 = a completed activity also writes its own completion byte from the activity table, so the Director unlocks its destinations (#1067)"),
     ("D1_DROP_LIGHT", "<unset>", "1 = an item the server creates (purchase, Cryptarch decode, reward grant) carries the Light it was given as its level (#1070)"),
     ("D1_DECODE_AT_GUARDIAN_LIGHT", "<unset>", "1 = the Cryptarch decodes an engram at or above the Guardian's Light from the equipped gear (needs D1_LIGHT_FROM_GEAR=1 and the player store), up to the tier's cap (Rare 365, Legendary 390, Exotic 400); unset = the best Light held in the bucket (the stand-in)"),
-    ("D1_ENGRAM_SOURCES", "<unset>", "1 = a Cryptarch decode gives only items sharing a manifest sourceHash with the engram (an engram with none: items with a source some engram has, or none; so no raid-only item), and the item is served with its talent grid (auto-unlocked nodes; random-node steps stay open). Empty pool: the old pool. Off: any equippable item of the slot, tier and class, no grid."),
-    ("D1_STACK_ITEM_USE", "<unset>", "1 = a 402 on a stack item (no instance) takes one from that stack and pushes the change: a consumable's use, e.g. Heavy Ammo Synthesis (needs the player store). Unset = as before (answered, nothing changes)"),
+    ("D1_ENGRAM_SOURCES", "<unset>", "1 = a Cryptarch decode gives only items sharing a manifest sourceHash with the engram (an engram with none: items with a source some engram has, or none; so no raid-only item), and a decoded, bought or given weapon or armour piece is served with its talent grid (auto-unlocked nodes; random-node steps stay open). Empty pool: the old pool. Off: any equippable item of the slot, tier and class, no grid."),
+    ("D1_STACK_ITEM_USE", "<unset>", "1 = a 402 on an ammo synthesis (a stack item, no instance) takes one from that stack and pushes the change; other consumables are left alone (needs the player store). Unset = as before (answered, nothing changes)"),
     ("D1_VENDOR_SALES", "<unset>", "vendor-sales.tsv (d1-oracle vendor-sales write): apply 901 purchases and push the account and profile"),
     ("D1_VENDOR_PROFILE_OBJ", "<unset>", "the served profile as a decoded C object (purchases add items to it)"),
     ("D1_VENDOR_ITEM_TEMPLATE", "<unset>", "a decoded 0x80801732 item element, the template for bought instances"),
@@ -3454,7 +3455,8 @@ fn served_503_body() -> Vec<u8> {
         return raw;
     }
     if let Some((b503, _)) = unlock_flag_override() {
-        return splice_503_soid(b503, env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001));
+        let b503 = splice_503_soid(b503, env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001));
+        return with_quest_values(b503, d1_bap::with_unlock_values_503);
     }
     // `D1_503_FIELDS="0:64,0xD1..:64"` - comma-separated `value:bits`, each emitted as
     // `present=1 || value`. Lets us bisect which fields the action graph needs without
@@ -3477,10 +3479,25 @@ fn served_503_body() -> Vec<u8> {
         return d1_bap::investment_503_fields(&fields);
     }
     // ⭐ THE DEFAULT: ten unlock flags at value 2, with the run's own account SOID spliced in.
-    d1_bap::with_unlock_clock_503(
+    let b503 = d1_bap::with_unlock_clock_503(
         &d1_bap::investment_503_unlocks_raw_for(env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001)),
         unlock_clock(),
-    )
+    );
+    with_quest_values(b503, d1_bap::with_unlock_values_503)
+}
+
+/// `D1_QUEST_VALUES`: the playing character's quest progress, last (the splice follows the flags).
+fn with_quest_values(body: Vec<u8>, splice: fn(&[u8], &[(u16, u32)]) -> Option<Vec<u8>>) -> Vec<u8> {
+    let values = investment::starter_quest::unlock_values();
+    if values.is_empty() {
+        return body;
+    }
+    let Some(out) = splice(&body, &values) else {
+        warn!("      ⛔ D1_QUEST_VALUES: {values:?} could not be added - served without");
+        return body;
+    };
+    warn!("      ⭐ D1_QUEST_VALUES: serving unlock values {values:?}");
+    out
 }
 
 /// The 205 response body this responder actually sends. Same contract as [`served_503_body`].
@@ -3491,9 +3508,10 @@ fn served_205_body() -> Vec<u8> {
         return raw;
     }
     if let Some((_, b205)) = unlock_flag_override() {
-        return b205;
+        return with_quest_values(b205, d1_bap::with_unlock_values_205);
     }
-    d1_bap::with_unlock_clock_205(d1_bap::investment_205_unlocks_body(), unlock_clock())
+    let b205 = d1_bap::with_unlock_clock_205(d1_bap::investment_205_unlocks_body(), unlock_clock());
+    with_quest_values(b205, d1_bap::with_unlock_values_205)
 }
 
 /// `D1_UNLOCK_CLOCK`: unset, empty or `0` = off; `now` = the Unix seconds (UTC) read once at the first serve and frozen for the process, so 503 and 205 never straddle a second; a long-running responder needs a restart to advance it;

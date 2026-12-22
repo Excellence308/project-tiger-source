@@ -122,7 +122,7 @@ std::string safeLaunchArgs(const std::vector<std::string>& args) {
     const auto add = [&](const std::string& w) { out += (out.empty() ? "" : " ") + w; };
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string a = lowered(args[i]);
-        if (a == "--dry-run" || a == "--orbit" || a == "--mission1" || a == "--tower") {
+        if (a == "--dry-run" || a == "--orbit" || a == "--mission1" || a == "--tower" || a == "--test") {
             add(a);
         } else if (a == "--activity") {  // the activity index: digits only, else not copied
             const std::string v = i + 1 < args.size() ? args[i + 1] : std::string();

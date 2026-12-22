@@ -5,6 +5,7 @@ back (join response, simulation packets, heartbeat timing, --ah-object-at and --
 Uses a cut-down schema, so it runs without the private exported one."""
 
 import json
+import select
 import socket
 import struct
 import tempfile
@@ -64,9 +65,13 @@ class FakeClient:
         self.sock.sendall(struct.pack(">BBI", 1, 1, len(sealed)) + sealed)
 
     def next_push(self, timeout=0.05):
-        """Read one host notification, with a real socket timeout as a watchdog."""
-        self.sock.settimeout(timeout)
+        """Read one host notification; socket.timeout if none starts within `timeout`."""
         while True:
+            # `timeout` waits for a frame to start only: giving up halfway through one would
+            # lose the bytes already read and break every frame after it.
+            if not select.select([self.sock], [], [], timeout)[0]:
+                raise socket.timeout
+            self.sock.settimeout(30)
             kind, body = read_frame(self.sock)
             plain = self.rx.open(body)
             msg_type = struct.unpack_from(">H", plain)[0]
@@ -148,6 +153,14 @@ class ActivityHostSession(unittest.TestCase):
             pushes += c.pushes(0.03)
         return start, pushes
 
+    def poll_until(self, c, pushes, done):
+        """Send type 15 and add to `pushes` until done(pushes), for up to 30 s."""
+        deadline = time.monotonic() + 30
+        while not done(pushes):
+            self.assertLess(time.monotonic(), deadline, "timed out waiting for host pushes")
+            c.notify(15, b"\x00")
+            pushes += c.pushes(0.03)
+
     def test_join_response_and_first_simulation_packet(self):
         c = self.start("--ah-baselines", "0x10/3/0")
         pushes = c.pushes(0.5)
@@ -159,13 +172,11 @@ class ActivityHostSession(unittest.TestCase):
 
     def test_default_heartbeat_without_world_state_keeps_empty_type_eleven(self):
         c = self.start("--ah-heartbeat", "0.01")
-        # The join is processed on a separate thread. Wait for its response before
-        # timing heartbeats, rather than assuming Windows schedules it within 100 ms.
-        initial = c.pushes(0.5)
-        self.assertIn(b.AH_JOIN_RESPONSE, [subtype for _, subtype, _ in initial])
-        _, pushes = self.run_client(c, 0.4)
-        heartbeats = [data for _, subtype, data in initial + pushes if subtype == b.AH_ESTABLISH]
-        self.assertGreaterEqual(len(heartbeats), 2)
+        # The join and the heartbeats come from a separate thread: wait for them.
+        pushes = []
+        self.poll_until(c, pushes, lambda got: [s for _, s, _ in got].count(b.AH_ESTABLISH) >= 2)
+        self.assertIn(b.AH_JOIN_RESPONSE, [subtype for _, subtype, _ in pushes])
+        heartbeats = [data for _, subtype, data in pushes if subtype == b.AH_ESTABLISH]
         self.assertTrue(all(data == b"" for data in heartbeats))
 
     def test_heartbeats_keep_their_interval_across_object_steps(self):
@@ -190,12 +201,19 @@ class ActivityHostSession(unittest.TestCase):
     def test_on_rule_steps_an_object_when_the_client_reports(self):
         c = self.start("--ah-heartbeat", "0.1:-1", "--ah-baselines", "0x10/3/0,0x10/3/1",
                        "--ah-on", '15/^41=>0@0x10:3:1:0x80809002={"0": 2}')
-        start, pushes = self.run_client(c, 3.2, reports=[(0.6, b"\x41")])
-        sims = [(t - start, objects_in(self.schema, d)) for t, s, d in pushes if s == b.AH_SIMULATION]
-        before = [o[(0x10, 3, 1)] for t, o in sims if t < 0.55]
-        after = [o[(0x10, 3, 1)] for t, o in sims if t > 1.1]
-        self.assertTrue(before and all(state is None for state in before))
-        self.assertTrue(after and all(state == {0: 2} for state in after))
+
+        def states(got):
+            return [objects_in(self.schema, d)[(0x10, 3, 1)] for _, s, d in got if s == b.AH_SIMULATION]
+
+        pushes = []
+        self.poll_until(c, pushes, lambda got: len(states(got)) >= 4)  # join packet and heartbeats
+        before = len(states(pushes))
+        c.notify(15, b"\x41")
+        self.poll_until(c, pushes, lambda got: states(got).count({0: 2}) >= 4)
+        seen = states(pushes)
+        changed = seen.index({0: 2})
+        self.assertGreaterEqual(changed, before)  # not before the report
+        self.assertEqual(seen, [None] * changed + [{0: 2}] * (len(seen) - changed))
         self.assertEqual(sum("--ah-on rule 0 matched" in line for line in self.logs), 1)
 
     def test_events_log_records_frames_and_host_messages(self):

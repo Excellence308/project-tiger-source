@@ -21,8 +21,11 @@
 //! ⚠ Two models exist for quests; this uses the Snapshot (instances in the profile), never the legacy
 //! `store::PlayerStore` objective counters: the original sends step swaps, not counters.
 //!
-//! What this does not do (next work): steps 1-6 end with Tower actions (vendor turn-in 904, equip);
-//! only step 0's end (A Guardian Rises' completion) has evidence and is in [`STEP_ENDS`].
+//! `D1_QUEST_VALUES=1` (default off) serves the held step as an unlock value, so the class vendor
+//! offers step 1's turn-in, and ends step 1 on it.
+//!
+//! What this does not do (next work): steps 2-6 end with Tower actions (vendor turn-in 904, equip);
+//! only the ends of step 0 ([`STEP_ENDS`]) and step 1 are known.
 
 use std::sync::Mutex;
 
@@ -54,6 +57,36 @@ pub const ROOTS: [(u32, u16); 3] = [(0, 7862), (1, 7854), (2, 7870)];
 /// Rises' last objective (FIND THE SHIP).
 pub const STEP_ENDS: [(u32, u32, u16); 3] =
     [(0, 0, A_GUARDIAN_RISES), (1, 0, A_GUARDIAN_RISES), (2, 0, A_GUARDIAN_RISES)];
+
+/// The responder knob for quest progress (the 503/205 unlock values and the turn-in): off unless `1`.
+pub const VALUES_KNOB: &str = "D1_QUEST_VALUES";
+
+pub fn values_enabled() -> bool {
+    std::env::var(VALUES_KNOB).is_ok_and(|v| v.trim() == "1")
+}
+
+/// By class, 56578: the unlock value index of the starter questline, and the `(vendor, interaction)`
+/// that turns in its step 1. Read from build 56578's own vendor definitions: the interaction's condition
+/// is `value[index] == 200`.
+const VALUE_INDEX: [u16; 3] = [795, 787, 803];
+const TURN_INS: [(u8, i16); 3] = [(9, 31), (10, 25), (11, 26)];
+
+/// The held step as the client reads it: it offers a vendor's turn-in at `100 * (step + 1)`.
+fn values_of(s: &Snapshot) -> Vec<(u16, u32)> {
+    held(s, s.class_type).map(|(_, step)| (VALUE_INDEX[s.class_type as usize], 100 * (step + 1))).into_iter().collect()
+}
+
+/// The unlock values of the character the current connection plays; none with the knob off.
+pub fn unlock_values() -> Vec<(u16, u32)> {
+    if !values_enabled() {
+        return Vec::new();
+    }
+    crate::player_store::view(|s| {
+        let profile = s.chr().profile_object.clone()?;
+        let class_type = crate::player_store::guardian_class(Some(&profile)).unwrap_or(0).into();
+        Some(values_of(&Snapshot { profile, class_type, ..Default::default() }))
+    }).flatten().unwrap_or_default()
+}
 
 /// The content index of step `step` (0-based) of `class`'s starter questline, by the manifest's
 /// own position, never by index arithmetic.
@@ -133,11 +166,26 @@ pub fn advance(s: &mut Snapshot, activity: u16, template: &[u8]) -> Result<Optio
     if !STEP_ENDS.iter().any(|e| *e == (class, step, activity)) {
         return Ok(None);
     }
+    swap(s, class, instance, step, template).map(Some)
+}
+
+/// A vendor's turn-in of the held step 1. `Ok(None)`: not that class's vendor, reply or step.
+pub fn turn_in(s: &mut Snapshot, vendor: u8, a: i16, template: &[u8]) -> Result<Option<String>, String> {
+    let class = s.class_type;
+    if TURN_INS.get(class as usize) != Some(&(vendor, a)) {
+        return Ok(None);
+    }
+    let Some((instance, 1)) = held(s, class) else { return Ok(None) };
+    swap(s, class, instance, 1, template).map(Some)
+}
+
+/// The held step is deleted and the next one given.
+fn swap(s: &mut Snapshot, class: u32, instance: u64, step: u32, template: &[u8]) -> Result<String, String> {
     let next = step_content(class, step + 1).map_err(|e| format!("starter quest: step {step} is held, step {} is unresolved ({e}); not advanced", step + 1))?;
     s.remove_instance(instance)?;
     let soid = new_step(s, next, template)?;
     super::bounties::live_order(&mut s.log);
-    Ok(Some(format!("starter quest: step {step} {instance:#x} deleted, step {} ({next}) given as {soid:#x}", step + 1)))
+    Ok(format!("starter quest: step {step} {instance:#x} deleted, step {} ({next}) given as {soid:#x}", step + 1))
 }
 
 // ── the runtime ─────────────────────────────────────────────────────────────────────────────────
@@ -458,6 +506,32 @@ mod tests {
             assert_eq!(advance(&mut s, A_GUARDIAN_RISES, &T), Ok(None));
             assert_eq!(s, done);
         }
+    }
+
+    #[test]
+    fn the_class_vendor_turns_in_step_1_and_nothing_else_does() {
+        for class in 0..3 {
+            let (vendor, a) = TURN_INS[class as usize];
+            let mut s = as_class(class);
+            assert_eq!(values_of(&s), []);
+            grant_first(&mut s, &T, false).unwrap();
+            assert_eq!(values_of(&s), [(VALUE_INDEX[class as usize], 100)]);
+            // Step 0 is not turned in.
+            assert_eq!(turn_in(&mut s, vendor, a, &T), Ok(None));
+            advance(&mut s, A_GUARDIAN_RISES, &T).unwrap();
+            assert_eq!(values_of(&s), [(VALUE_INDEX[class as usize], 200)]);
+            let before = s.clone();
+            let (other, other_a) = TURN_INS[(class as usize + 1) % 3];
+            assert_eq!(turn_in(&mut s, other, other_a, &T), Ok(None), "another class's vendor");
+            assert_eq!(turn_in(&mut s, vendor, a + 1, &T), Ok(None));
+            assert_eq!(s, before);
+            let (old, _) = held(&s, class).unwrap();
+            turn_in(&mut s, vendor, a, &T).unwrap().unwrap();
+            assert_eq!(held(&s, class).unwrap().1, 2);
+            assert_eq!(s.locate(old), None);
+            assert_eq!(values_of(&s), [(VALUE_INDEX[class as usize], 300)]);
+        }
+        assert_eq!(step_content(0, 1), Ok(7864));
     }
 
     #[test]

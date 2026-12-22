@@ -1166,7 +1166,8 @@ fn hook_lines(log: &std::path::Path) -> Vec<String> {
 
 async fn wait_for_lines(log: &std::path::Path, n: usize) -> Vec<String> {
     let mut v = Vec::new();
-    for _ in 0..50 {
+    // up to 30 s: a slow CI machine takes seconds to run a hook
+    for _ in 0..300 {
         v = hook_lines(log);
         if v.len() >= n {
             break;
@@ -1537,6 +1538,9 @@ async fn a_dropped_admin_request_still_ends_the_tester() {
     let m = managed_with(Duration::from_secs(20), ready.port, host.port, NEVER, "admindrop").await;
     let (_s1, mut r1, a) = hello_ok(&m.url, "orbit").await;
     assert_eq!(a["ok"], true);
+    // the hello can be answered before the start hook has written its line (the ready port is
+    // already up), and the end kills a hook that is still running: wait for the line
+    assert_eq!(wait_for_lines(&m.log, 1).await, ["start-orbit-1"]);
     // the caller gives up right after sending: nobody reads the answer
     let mut s = TcpStream::connect(m.admin).await.unwrap();
     let body = r#"{"tester":"alice"}"#;

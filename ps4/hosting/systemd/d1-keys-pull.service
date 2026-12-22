@@ -4,4 +4,6 @@ Description=D1 tester keys from the website into the relay's keys file
 After=network-online.target
 [Service]
 Type=oneshot
+User=d1relay
+Group=d1relay
 ExecStart=/srv/d1/slots/d1-keys-pull

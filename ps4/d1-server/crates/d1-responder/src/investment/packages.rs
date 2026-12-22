@@ -42,7 +42,7 @@ pub const PACKAGE_GLIMMER: u32 = 500;
 pub const FACTION_PACKAGE_MOTES: u32 = 4;
 /// The package token's client bucket: reward pseudo-items, granted and never kept.
 const TEMPORARY: u8 = 0x13;
-const GEAR_BUCKETS: [u8; 8] = [0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0a, 0x0b];
+pub(crate) const GEAR_BUCKETS: [u8; 8] = [0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0a, 0x0b];
 
 fn sales() -> &'static std::collections::HashMap<(u8, u16), crate::vendor::Sale> {
     static S: std::sync::OnceLock<std::collections::HashMap<(u8, u16), crate::vendor::Sale>> = std::sync::OnceLock::new();
@@ -135,6 +135,12 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
     // vendor's definition): the live server acknowledged it. shortcut: a gift it may carry (one did,
     // live) is not given, until the item is known.
     if sale == -1 {
+        use super::starter_quest as q;
+        if b == 0 && q::values_enabled() {
+            if let Some(what) = q::turn_in(s, v.index, a, template).map_err(|e| Refusal::new(Status::NoRoom, e))? {
+                return Ok(format!("vendor {} interaction {a}: {what}", v.index));
+            }
+        }
         if let Some(&line) = offers().get(&(v.index, a)) {
             // The offer's first reply accepts; any other gives nothing.
             if b != 0 {
@@ -189,6 +195,27 @@ mod tests {
     use super::*;
     use crate::investment::snapshot::tests::snapshot;
     use crate::investment::snapshot::Touch;
+    const T: [u8; crate::investment::snapshot::element::BYTES] = [0; crate::investment::snapshot::element::BYTES];
+
+    #[test]
+    fn a_quest_turn_in_needs_the_knob_and_the_first_reply() {
+        use super::super::starter_quest as q;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = snapshot();
+        s.class_type = 0;
+        s.minted = vec![0xD100_0000_0000_0901, 0xD100_0000_0000_0902];
+        q::grant_first(&mut s, &T, true).unwrap();
+        let before = s.clone();
+        // The knob is off: the answer sells nothing, as before.
+        interact(&mut s, 9, 31, 0, -1, &T).unwrap();
+        assert_eq!(s, before);
+        std::env::set_var(q::VALUES_KNOB, "1");
+        interact(&mut s, 9, 31, 1, -1, &T).unwrap();
+        assert_eq!(s, before, "another reply");
+        let what = interact(&mut s, 9, 31, 0, -1, &T).unwrap();
+        std::env::remove_var(q::VALUES_KNOB);
+        assert_eq!(q::held(&s, 0).map(|h| h.1), Some(2), "{what}");
+    }
 
     fn dead_orbit() -> Snapshot {
         let mut s = snapshot();

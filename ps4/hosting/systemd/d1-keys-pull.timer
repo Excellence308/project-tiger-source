@@ -4,5 +4,6 @@ Description=Pull the D1 tester keys every minute
 [Timer]
 OnBootSec=30
 OnUnitActiveSec=60
+AccuracySec=5
 [Install]
 WantedBy=timers.target

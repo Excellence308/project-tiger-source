@@ -11,6 +11,7 @@ import re
 import shlex
 from pathlib import Path
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
@@ -343,6 +344,7 @@ class ProcessSupervisor(unittest.TestCase):
             'D1R_LOG_DIR': f'{self.root}/logs/talice/s1', 'D1H_STORE_ROOT': f'{self.root}/store',
             'D1H_LOG_ROOT': f'{self.root}/logs', 'D1H_ENV_DIR': str(self.envdir), 'D1H_ENV_FILE': str(self.settings),
             'D1H_SUPERVISOR': 'process', 'D1H_SET_RUN_BIN': str(self.standin), 'D1H_TEST': '1',
+            'D1H_START_WAIT': '0',   # the stand-in never listens; the tests of the wait set their own
             'D1_STORE': '1', 'D1_RELAY_KEY': 'not-for-the-servers',
         }
         self.addCleanup(self.stop)
@@ -379,6 +381,42 @@ class ProcessSupervisor(unittest.TestCase):
         self.assertTrue(wait_for(lambda: not alive(int(pid))), 'the set is gone')
         self.assertFalse(self.pidfile.exists())
         self.assertFalse((self.envdir / '2.env').exists())
+
+    def test_a_set_that_dies_at_once_fails_the_start(self):
+        self.standin.write_text('#!/bin/bash\nexit 1\n', encoding='utf-8')
+        began = time.time()
+        r = self.slot('start', D1H_START_WAIT='60')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertLess(time.time() - began, 20)
+        self.assertIn('ended before it answered', r.stderr)
+
+    def test_a_slow_set_is_left_running(self):
+        r = self.slot('start', D1H_START_WAIT='3')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(alive(int(self.pidfile.read_text(encoding='utf-8').split()[0])))
+
+    def test_start_returns_as_soon_as_the_set_answers(self):
+        with socket.socket() as s:
+            s.bind(('127.77.2.2', 0))
+            s.listen()
+            began = time.time()
+            r = self.slot('start', D1H_START_WAIT='60', D1H_READY_PORT=str(s.getsockname()[1]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.time() - began, 20)
+
+    def test_a_stop_is_not_blocked_by_a_waiting_start(self):
+        for mode in ('', 'mkdir'):
+            with self.subTest(mode or 'flock'):
+                extra = {'D1H_LOCK_MODE': mode, 'D1H_LOCK_WAIT': '5'}
+                e = {k: v for k, v in os.environ.items() if not k.startswith(('D1H_', 'D1R_', 'D1_'))}
+                e.update(self.env, D1H_START_WAIT='60', **extra)
+                start = subprocess.Popen([BASH, './d1-slot', 'start'], cwd=HOSTING, stderr=subprocess.PIPE, text=True, env=e)
+                self.addCleanup(start.kill)
+                self.assertTrue(wait_for(self.pidfile.exists))
+                r = self.slot('stop', **extra)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                _, err = start.communicate(timeout=30)
+                self.assertEqual(start.returncode, 1, err)
 
     def test_the_runner_stand_in_counts_only_with_d1h_test(self):
         r = sh('-c', '. ./d1h-common.sh; d1h_set_runner', env={**self.env})
@@ -502,6 +540,38 @@ class ProcessSupervisor(unittest.TestCase):
 
 FULL_GAME = ('[launch]\nD1_AH_SCRIPTS=0\n[server]\nD1_AH_SCRIPTS=1\nD1_AH_SCRIPTS_SIDECAR=${NODE} sidecar.mjs\n'
              'D1_AH_PUBLIC_HOST=1\nD1_AH_WORLDS=${FIXTURES}/worlds\n')
+
+
+@needs_linux
+class SystemdStartWait(unittest.TestCase):
+    """d1-slot start under systemd, with a stand-in systemctl that answers `show` from a file."""
+
+    def start(self, show, wait):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'show').write_text(show, encoding='utf-8')
+            fake = root / 'systemctl'
+            fake.write_text('#!/bin/bash\ncase $1 in show) cat "$(dirname "$0")/show";; is-active) exit 3;; esac\n',
+                            encoding='utf-8')
+            os.chmod(fake, 0o755)
+            (root / 'hosting.env').write_text('', encoding='utf-8')
+            os.chmod(root / 'hosting.env', 0o600)
+            return sh('./d1-slot', 'start', env={
+                'PATH': f'{t}:{os.environ["PATH"]}', 'D1R_SLOT': '2', 'D1R_TESTER': 'talice', 'D1R_SESSION': 'orbit',
+                'D1R_LAB_ADDR': '127.77.2.2', 'D1R_LOOP_ADDR': '127.77.2.1', 'D1R_STORE_DIR': f'{t}/store/talice',
+                'D1R_LOG_DIR': f'{t}/logs/talice/s1', 'D1H_STORE_ROOT': f'{t}/store', 'D1H_LOG_ROOT': f'{t}/logs',
+                'D1H_ENV_DIR': f'{t}/set-env', 'D1H_ENV_FILE': f'{t}/hosting.env', 'D1H_SUPERVISOR': 'systemd',
+                'D1H_TEST': '1', 'D1H_START_WAIT': str(wait)})
+
+    def test_only_a_failed_or_inactive_unit_without_a_queued_job_has_ended(self):
+        for show in ('ActiveState=failed\n', 'ActiveState=inactive\nJob=\n'):
+            with self.subTest(show):
+                r = self.start(show, 60)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn('ended before it answered', r.stderr)
+        for show in ('ActiveState=activating\n', 'ActiveState=inactive\nJob=812\n', 'ActiveState=active\n', ''):
+            with self.subTest(show):
+                self.assertEqual(self.start(show, 2).returncode, 0)
 
 
 @needs_bash

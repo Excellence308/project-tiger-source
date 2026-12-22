@@ -4279,10 +4279,18 @@ pub fn stage_push_item(push: &Path, soid: u64, element: &[u8]) -> anyhow::Result
 
 /// [`write_push`] with one new item: its encoded element and SOID beside the push
 /// (`.item`, `.soid`), as a purchase writes them (`vendor::publish`).
-fn write_push_with_item(encoded: &[u8], item: Option<(u64, &[u8])>) -> anyhow::Result<()> {
+pub fn write_push_with_item(encoded: &[u8], item: Option<(u64, &[u8])>) -> anyhow::Result<()> {
     if let Some(push) = profile_push_file() {
+        // One writer at a time per player: two at once (kill XP and a purchase) both found the files free, and
+        // one item was stored with the other's bytes.
+        static WRITERS: Mutex<BTreeMap<PathBuf, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+        let writer: &'static Mutex<()> =
+            WRITERS.lock().unwrap_or_else(|e| e.into_inner()).entry(push.clone()).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))));
+        let _one = writer.lock().unwrap_or_else(|e| e.into_inner());
         // One push at a time: wait for the previous one to be delivered.
         wait_for_push_taken();
+        // Not taken in all that time: this one replaces it. It goes first, so the reader can't pair it with the new item.
+        let _ = std::fs::remove_file(&push);
         if let Some((soid, element)) = item {
             stage_push_item(&push, soid, element)?;
         }
@@ -7937,6 +7945,32 @@ mod tests {
         assert_eq!(reader.join().unwrap(), vec![("0xd100000000000602".into(), vec![1]), ("0xd100000000000603".into(), vec![2])]);
     }
 
+    /// Two writers for one player: each item goes out with its own bytes.
+    #[test]
+    fn two_writers_never_mix_their_items() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempdir("two-writers");
+        let push = d.0.join("profile-push.bin");
+        std::env::set_var("D1_PROFILE_PUSH_FILE", &push);
+        let writers: Vec<_> = (1..=4u8)
+            .map(|n| std::thread::spawn(move || (0..5).for_each(|_| write_push_with_item(&[9; 8], Some((n.into(), &[n; 64]))).unwrap())))
+            .collect();
+        let mut got = 0;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while got < 20 && std::time::Instant::now() < end {
+            if std::fs::rename(&push, push.with_extension("sent")).is_ok() {
+                let (soid, item) = (std::fs::read_to_string(push.with_extension("soid")).unwrap(), std::fs::read(push.with_extension("item")).unwrap());
+                std::fs::remove_file(push.with_extension("item")).unwrap();
+                assert_eq!(soid, format!("{:#x}", item[0]));
+                got += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        writers.into_iter().for_each(|w| w.join().unwrap());
+        std::env::remove_var("D1_PROFILE_PUSH_FILE");
+        assert_eq!(got, 20);
+    }
+
     /// #1371: an empty element never replaces a stored one, and a push's item and soid are renamed into place.
     #[test]
     fn an_empty_item_never_replaces_a_stored_one_and_the_writer_is_atomic() {
@@ -8393,7 +8427,8 @@ mod tests {
         let mut want0 = before0.clone();
         want0[0x30..0x34].copy_from_slice(&1u32.to_le_bytes());
         want0[0x38..0x3C].copy_from_slice(&1f32.to_le_bytes());
-        assert_eq!(after0, want0, "peer: only the level words change");
+        assert!(fill_vehicle_object(&mut want0), "the fixture's vehicle names the Ghost");
+        assert_eq!(after0, want0, "peer: only the level words and the vehicle's object change");
         let mut want2 = before2.clone();
         want2[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(after2, want2, "roster card: only the level word changes");

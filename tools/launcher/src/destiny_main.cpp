@@ -26,6 +26,7 @@
 //   Destiny.exe --tower              start at once: the Tower, by the story's own door
 //   Destiny.exe --activity <index>   the Mission 1 session with that story mission, strike or raid (our servers only; tools/launcher/activities.tsv);
 //                                    alone it starts at once, with --mission1 it is the same
+//   Destiny.exe --test --orbit       with a session or --activity: start it on the Test server instead of our servers
 //   Destiny.exe --dry-run [session]  print the commands each session would run; start nothing
 #include <windows.h>
 #include <shellapi.h>
@@ -227,6 +228,7 @@ struct App {
         bool set = false;
         d1l::Session session = d1l::Session::Orbit;
         int activity = 0;
+        bool test = false;  // the Play was for the Test server
     } playAfterTerms;
     bool withdrawAsked = false;  // the Withdraw confirm is on screen (button 3 withdraws)
     d1ui::TermsAct termsAct = d1ui::TermsAct::None;  // what the last frame's terms screen asked for (run after the frame)
@@ -1125,8 +1127,10 @@ void chooseGameRunner(const std::wstring& root) {
     if (!d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).native) return;
     const std::wstring dir = root + L"\\bin\\native";
     if (!app.hosted || !exists(dir + L"\\shadPS4.exe") || !exists(dir + L"\\SDL3.dll")) {
-        const std::wstring why = app.hosted ? L"this install has no native files (bin\\native)" : L"it needs Our servers or the Test server";
+        const bool files = exists(dir + L"\\shadPS4.exe") && exists(dir + L"\\SDL3.dll");
+        const std::wstring why = files ? L"it needs Our servers or the Test server" : L"this install has no native files (bin\\native)";
         logEvent(L"Run without the emulator: not used, " + why + L"; Play uses the emulator");
+        if (!files) return;  // Settings doesn't show the option without the files, so it can't be turned off there: nothing to warn about
         app.gameWarning = L"Run without the emulator is on, but " + why + L". Playing with the emulator.";
         return;
     }
@@ -1535,7 +1539,8 @@ void beginChecks(d1l::Session s);
 void start(d1l::Session s, int activity = 0) {
     if (app.phase != Phase::Choose || app.checking.load()) return;
     if (termsUndecided()) {  // no answer to the tester terms yet (also for a --orbit / --mission1 / --tower start): ask first, then this Play goes ahead
-        app.playAfterTerms = {true, s, activity};
+        app.playAfterTerms = {true, s, activity, app.testRequested};
+        app.testRequested = false;
         app.termsGate = true;
         app.termsView = {};
         logEvent(L"Play pressed: the tester terms are shown first");
@@ -1596,7 +1601,7 @@ void start(d1l::Session s, int activity = 0) {
     app.testerId.clear();  // a new Play: the id of an earlier one does not carry over
     app.autoReportSent = false;
     d1_upload::setTesterId(std::string());  // nor into a report about this Play when it fails before launch (This PC, or a refused hosted start)
-    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.hosted ? L", our servers" : L", This PC"));
+    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.testPlay ? (app.hosted ? L", the Test server" : L", This PC (test)") : app.hosted ? L", our servers" : L", This PC"));
     d1l::LocalRelay local;  // D1_LOCAL_RELAY_URL: Play goes to the tester's own relay, no request to the website for an address
     if (app.hosted) {
         if (!app.testPlay) local = d1_hosted::localRelay();
@@ -1667,7 +1672,7 @@ void requestAddress() {
     }
     app.relayStage = true;
     app.phase = Phase::Checking;
-    logEvent(L"address request started (our servers)");
+    logEvent(app.testPlay ? L"address request started (the Test server)" : L"address request started (our servers)");
     showChoice(false);
     setStatus(L"Connecting to our servers\x2026", describe(app.session));
     const unsigned gen = ++app.relayGen;
@@ -2838,6 +2843,7 @@ void runPending() {
             if (app.playAfterTerms.set) {  // the Play that asked: either answer lets it go ahead
                 const App::PlayAfterTerms go = app.playAfterTerms;
                 app.playAfterTerms = {};
+                app.testRequested = go.test;
                 start(go.session, go.activity);
             }
         }
@@ -3257,6 +3263,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (cliActivity > 0 && picked.empty()) { picked.push_back(d1l::Session::Mission1); autostart = kIdMission; }  // --activity alone: Mission 1 with it
     if (badActivityArg) {
         emit("usage: Destiny.exe --activity <index> [--mission1]   (the index is a positive number from tools/launcher/activities.tsv)\n");
+        return 2;
+    }
+    if (app.testRequested && !autostart) {
+        emit("usage: Destiny.exe --test --orbit|--mission1|--tower|--activity <index>   (starts that session on the Test server)\n");
         return 2;
     }
     app.activity = cliActivity;  // a --dry-run shows the start with it; a real start sets it again in start()

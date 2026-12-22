@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # d1-slot start|stop [--dry-run] - the relay's --launch-cmd / --stop-cmd.
 # Reads the relay's D1R_* environment, checks every value, writes <D1H_ENV_DIR>/<slot>.env and starts or stops that
-# slot's set (d1-set-run). Returns at once: the relay itself waits for D1R_LAB_ADDR:443 (ready) up to its --ready-timeout.
+# slot's set (d1-set-run). start then returns when D1R_LAB_ADDR:443 accepts (exit 0) or the set has ended (exit 1); a set
+# still starting after 280 s is left alone (exit 0), for the relay's --ready-timeout to judge.
 #
 # Two ways to supervise a set (D1H_SUPERVISOR, see d1h-common.sh):
 #   systemd  d1set@<slot>.service (the hosted server: own cgroup, memory and CPU limits, servers as D1H_SRV_USER).
@@ -111,6 +112,7 @@ rest=${D1R_LOG_DIR:-}; rest=${rest#"$LOG_ROOT/$D1R_TESTER/"}
 [[ ${D1R_LOG_DIR:-} == "$LOG_ROOT/$D1R_TESTER/"* && $rest =~ ^[A-Za-z0-9_-]{1,64}$ ]] || die "D1R_LOG_DIR must be $LOG_ROOT/<tester>/<session id>"
 
 # One start or stop of a slot at a time: the busy checks and the start below run under the slot's lock.
+D1H_LOCKD=   # d1h_lock sets it when it uses a mkdir lock; never take it from the environment
 if [[ $dry != 1 ]]; then mkdir -p "$ENV_DIR"; chmod 755 "$ENV_DIR"; d1h_lock "$ENV_DIR/$slot" || exit 2; fi
 # One set per tester: refuse if another running slot already serves this tester.
 for f in "$ENV_DIR"/*.env; do
@@ -180,5 +182,28 @@ else
     trap "rm -f \"$pf\"" EXIT
     trap "exit 143" TERM INT
     "$@"' _ "$ENV_DIR/$slot.pid" "$(d1h_set_runner)" "$slot" </dev/null >/dev/null 2>&1 9>&- &
+  set_pid=$!
   for _ in $(seq 1 20); do [[ -s $ENV_DIR/$slot.pid ]] && break; sleep 0.1; done
 fi
+
+# Wait until the set answers or ends, so one that dies at once fails the start now and not at the relay's
+# --ready-timeout. The lock goes first: a stop must not wait for this.
+exec 9>&-
+if [[ -n $D1H_LOCKD ]]; then rm -rf "$D1H_LOCKD"; trap - EXIT; fi
+SECONDS=0; port=443; bound=280   # the relay's --ready-timeout is 300
+if [[ ${D1H_TEST:-} == 1 ]]; then port=${D1H_READY_PORT:-$port}; bound=${D1H_START_WAIT:-$bound}; fi
+set_ended() {
+  if [[ $sup == systemd ]]; then
+    # "activating" is still starting, and so is "inactive" while the --no-block start job is queued.
+    local s; s=$(systemctl show -p ActiveState -p Job "d1set@$slot.service" 2>/dev/null) || return 1
+    grep -qE '^ActiveState=(failed|inactive)$' <<<"$s" && ! grep -qE '^Job=[1-9]' <<<"$s"
+  else
+    ! kill -0 "$set_pid" 2>/dev/null   # not the pid file: a slow machine may not have written it yet
+  fi
+}
+while (( SECONDS < bound )); do
+  (exec 3<>"/dev/tcp/$D1R_LAB_ADDR/$port") 2>/dev/null && exit 0
+  if set_ended; then echo "d1-slot: the set in slot $slot ended before it answered on port $port" >&2; exit 1; fi
+  sleep 1
+done
+exit 0

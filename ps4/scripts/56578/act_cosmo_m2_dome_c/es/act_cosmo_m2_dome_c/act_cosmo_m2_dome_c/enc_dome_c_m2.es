@@ -166,7 +166,7 @@ def wait_fall(boss):
 
 # The pipe room's squads are pointed at the pipe-room objective and the guards and waves at the guards objective, and each squad that moves is
 # tasked before it is placed or moved on (a placed squad without a task stands where it spawned). The pipe room and the guards are one script
-# and the waves another, each walking a table in the generator. The live capture places sq_t2_fallen_wave02a and b with the second-wave squads, so they are placed there. The reference script never names them: inferred (ours), the tier-2 twin of wave02a follows wave02a's tasks and the twin of wave02b stays untasked like wave02b.
+# and the waves another, each walking a table in the generator. The live capture places sq_t2_fallen_wave02a and b with the second-wave squads, so they are placed there. The reference script never names them: inferred (ours), the tier-2 twin of wave02a follows wave02a's tasks. The reference gives wave02b, its twin and wave03c no task either; untasked, they stayed in their spawn rooms and the final fight never ended (seen on our servers, 21 Dec), so ours sends wave02b and its twin to wave 2's root task and wave03c to wave 3's.
 def begin_pipe_room():
     obj_placement_m2_o3a.arm()
     for sq in [sq_fallen_piperoom01a, sq_fallen_piperoom01b, sq_fallen_piperoom02a, sq_fallen_piperoom02b, sq_fallen_piperoom_reinf01]:
@@ -255,6 +255,8 @@ script run_waves():
     sleep(2.7)
     sq_fallen_wave02a.set_task("0x52670312")
     sq_t2_fallen_wave02a.set_task("0x52670312")
+    sq_fallen_wave02b.set_task("0x52670312")
+    sq_t2_fallen_wave02b.set_task("0x52670312")
     sleep(0.2)
     sq_fallen_wave02d.set_task("0xB4CD5448")
     sleep(0.3)
@@ -269,6 +271,7 @@ script run_waves():
     sleep(2.7)
     sq_fallen_wave03b.set_task("0x2C9B98FD")
     place_squads([sq_fallen_wave03b], [])
+    sq_fallen_wave03c.set_task("0x2C9B98FD")
     sleep_until(squads_dead([sq_fallen_wave03a], []))
     sq_fallen_wave03a.set_task("0x91058B27")
     sq_fallen_wave03b.set_task("0x91058B27")

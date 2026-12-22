@@ -126,20 +126,24 @@ impl Served {
 enum Job {
     Request(Request),
     TurnIn(ops::ItemSelector),
-    /// `D1_STACK_ITEM_USE`: a consumable's use, one taken from its stack (Heavy Ammo Synthesis).
+    /// `D1_STACK_ITEM_USE`: an ammo synthesis's use, one taken from its stack.
     Consume(ops::ItemSelector),
 }
 
-/// `D1_STACK_ITEM_USE` (only `1` is on): a 402 on a stack item takes one from the stack (see [`stack_use`]).
+/// `D1_STACK_ITEM_USE` (only `1` is on): a 402 on an ammo synthesis takes one from its stack (see [`stack_use`]).
 fn stack_use_knob() -> bool {
     std::env::var("D1_STACK_ITEM_USE").is_ok_and(|v| v.trim() == "1")
 }
+
+/// The ammo syntheses (content indices 714, 716, 718). Another consumable's effect is not served yet, so
+/// using one must not take it.
+const SYNTHESES: [i16; 3] = [714, 716, 718];
 
 /// A 402 on a STACK item (no instance: `{instanced 0, instance 0, content, n}`) is the use of a consumable, e.g. Heavy
 /// Ammo Synthesis. `n` is how many the client holds (native runs: 1 held 1, 5 held 5, then 4), not an action. Stock
 /// answers it through the dismantle path, which needs an instance: OK, and nothing changes. Off: as before.
 fn stack_use(item: &ops::ItemSelector, n: i32, on: bool) -> bool {
-    on && !item.instanced && item.instance == 0 && item.index >= 0 && n > 0
+    on && !item.instanced && item.instance == 0 && SYNTHESES.contains(&item.index) && n > 0
 }
 
 /// One of `item`'s content taken from its stack; refused (nothing changes) when the stack is empty.
@@ -254,6 +258,7 @@ mod tests {
             assert!(stack_use(&stack, held, true), "the last field is the count held, not an action");
         }
         assert!(!stack_use(&stack, 0, true));
+        assert!(!stack_use(&ops::ItemSelector { index: 715, ..stack }, 1, true), "another consumable is left alone");
         assert!(!stack_use(&stack, 1, false), "off: as before");
         assert!(!stack_use(&gear, 1, true), "an instance stays the dismantle path");
         let mut s = snapshot();
