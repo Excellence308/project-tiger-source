@@ -199,6 +199,11 @@ A missing score, a board encoding error or a superseding mission step skips the 
 and still sends phase 7. A new join discards outstanding results. A busy control file delays
 publication without replaying the rewards. Keep the phase 7 file available.
 
+The hosted watcher queues unsent store commands in memory, in cue order with their original
+character targets. It retries on each poll while the host runs, independently of the results
+command. Once a batch is published, a slow store cannot cause a second grant. Stopping the
+watcher discards any unsent batches and logs their count.
+
 Only the reward display comes from the sample row. The host uses the joined player key,
 credited kills, death and orb creation reports, and elapsed world ticks from the first
 scheduled sensor update through the final step. A PvE precision source is still unknown,

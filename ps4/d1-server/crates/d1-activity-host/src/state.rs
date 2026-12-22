@@ -3017,7 +3017,11 @@ impl ActivityInstance {
                 Ok(Ok(ControlFrames::Clients(_))) if *asked_at != self.frames_installed => {
                     tracing::info!("control: sensor clients {file} superseded by a mission step");
                 }
-                Ok(Ok(ControlFrames::Clients(frame))) => self.sensor_payload = Some(frame),
+                Ok(Ok(ControlFrames::Clients(frame))) => {
+                    // d1-agr-replay.py waits for this acknowledgement before starting the wave.
+                    tracing::info!("control: sensor clients {file} ({} bytes)", frame.len());
+                    self.sensor_payload = Some(frame);
+                }
                 Ok(Ok(ControlFrames::Postgame { board, phase })) => {
                     self.pending_results = Some(PendingResults {
                         board, phase, first_send: None, generation: *asked_at,
@@ -5486,17 +5490,14 @@ mod tests {
         let file = include_str!("../../../../fixtures/56578/mission/agr-steps-hand-played.txt");
         let mut lines = file.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
         let request = lines.find(|l| l.contains("agr-outro104-clear26-request105.draft.txt")).unwrap();
-        let slice = request.split_whitespace().last().unwrap().parse().unwrap();
+        let slice = request.split_whitespace().last().unwrap().parse::<u32>().unwrap();
         let register = lines.next().unwrap();
         assert!(register.ends_with("agr-outro105-register.draft.txt"));
-        // Before #1435 lands, exercise the same arrival trigger with the
-        // existing delay as its timeout. Afterwards check the actual target.
-        let timeout = match StepWhen::parse(register.split_whitespace().nth(1).unwrap()).unwrap() {
-            StepWhen::AfterPrevious(delay) => delay,
-            StepWhen::OnSlice { slice: target, timeout } => { assert_eq!(target, slice); timeout }
-            _ => panic!("unexpected outro registration trigger"),
+        let when = StepWhen::parse(register.split_whitespace().nth(1).unwrap()).unwrap();
+        let StepWhen::OnSlice { slice: target, timeout } = when else {
+            panic!("outro registration must wait for arrival");
         };
-        let when = StepWhen::OnSlice { slice, timeout };
+        assert_eq!(target, slice);
         let (mut i, now) = hold_fixture(false, &[when.clone()]);
         i.on_client_message(&slice_image(None, Some((slice, 2))), now);
         assert!(!i.advance_mission(now + Duration::from_secs(1)));
@@ -5668,12 +5669,18 @@ mod tests {
         assert!(i.sensor_payload.is_none(), "nothing is served before the build finishes");
         i.poll_control();
         assert!(i.sensor_payload.is_none());
-        go.send(()).unwrap();
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while i.sensor_payload.is_none() && Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            i.poll_control();
-        }
+        let log = dir.join("host.log");
+        let subscriber = tracing_subscriber::fmt().with_ansi(false)
+            .with_writer(std::fs::File::create(&log).unwrap()).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            go.send(()).unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while i.sensor_payload.is_none() && Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                i.poll_control();
+            }
+        });
+        assert!(std::fs::read_to_string(log).unwrap().contains("control: sensor clients F:/list.txt (2 bytes)"));
         assert_eq!(i.sensor_payload.as_deref(), Some(&[0xE0, 11][..]));
         assert!(i.control_builds.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

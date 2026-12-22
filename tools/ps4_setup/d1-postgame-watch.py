@@ -31,6 +31,7 @@ from the host's `connection N is account 0x...` line, and the character from the
 #.. account 0x.., ..: character 0x..` line in LOGS/responder.log. A character not found is not guessed: that
 instance's store states are skipped (the lists still publish). With D1_MP off nothing changes.
 Sends no input and reads no game memory. Ends when the activity host (AH_PID) stops."""
+from collections import deque
 import os, re, shutil, sys, tempfile, time
 
 ARCADIA_HASH = 2390487995  # the Arcadia's item hash, as the brief's `give` line names it
@@ -95,6 +96,7 @@ class Watcher:
         self.run, self.logs, self.fx, self.ah_pid = run, logs, fx, ah_pid
         self.fixed = None if store is None else (True, bool(store), control or '')  # tests pin the mode
         self.mp_fixed = mp
+        self.pending_store = deque()
         self.accounts = {}  # connection -> account, from the activity host's `connection N is account` lines
         self.sleep, self.clock = sleep, clock
         self.alive = alive or (lambda: os.path.exists(f'/proc/{ah_pid}'))
@@ -202,21 +204,34 @@ class Watcher:
         self.put(file, target)
         self.wait_taken(target, self.taken_wait, f'profile push ({what})')
 
+    @staticmethod
+    def publish_control(control, text):
+        """Both readers rename the file to take it. Publish a complete batch only if the slot is free."""
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=os.path.dirname(control)) as tmp:
+            tmp.write(text)
+            tmp.flush()
+            try:
+                os.link(tmp.name, control)
+            except FileExistsError:
+                return False
+        return True
+
     def store_state(self, lines, what, control):
-        """One batch of store commands: written whole, after the last batch was taken (the store renames the
-        file to take it, so a second write over an untaken file would lose the first)."""
         if not control:
             self.note(f'no store control file: {what} not sent'); return
-        if not self.wait_taken(control, self.taken_wait, 'the store control file'):
-            self.note(f'store still busy, {what} not sent')
-            return
-        # The reward forwarder appends kill lines to this same file. Never
-        # replace a grant that arrived while the watcher prepared its batch.
-        with open(control, 'ab', buffering=0) as f:
-            f.write(''.join(l + '\n' for l in lines).encode('ascii'))
-        self.note(f'store control ({what}): ' + '; '.join(lines))
-        self.wait_taken(control, self.taken_wait, f'store commands ({what})')
-        self.sleep(self.settle)  # the store applies the batch after taking it, then pushes its own profile
+        # Freeze the character and command order at the cue, including across later sign-ons.
+        self.pending_store.append((control, what, lines))
+
+    def flush_store(self):
+        while self.pending_store:
+            control, what, lines = self.pending_store[0]
+            if not self.publish_control(control, '\n'.join(lines) + '\n'):
+                return  # a previous batch or the kill forwarder owns the file, retry next poll
+            # The store owns this batch now. A slow take must never repeat a grant.
+            self.pending_store.popleft()
+            self.note(f'store control ({what}): ' + '; '.join(lines))
+            self.wait_taken(control, self.taken_wait, f'store commands ({what})')
+            self.sleep(self.settle)  # the store applies the batch, then pushes its own profile
 
     def state(self, name, character=None, mp=False):
         """One profile state. In a multi-player set (`mp`) the store lines go to `character` alone, or are not sent."""
@@ -262,15 +277,8 @@ class Watcher:
         control = os.path.join(self.run, 'ah-control.txt')
         target = '' if conn is None else f'@{conn}'
         pair = f"postgame{target} 0x4786c0e0 {self.need['scoreboard']}\t{self.need['phase7']}\n"
-        # Publish a complete line without replacing a different connection's
-        # pending command. The host atomically renames the file when taking it.
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.run) as tmp:
-            tmp.write(pair)
-            tmp.flush()
-            try:
-                os.link(tmp.name, control)
-            except FileExistsError:
-                return False
+        if not self.publish_control(control, pair):
+            return False
         # Once linked, the host owns this command. A slow take must never
         # cause a second publication after the first file disappears.
         self.wait_taken(control, self.taken_wait, 'postgame lists')
@@ -340,8 +348,8 @@ class Watcher:
                     if st['quick']:
                         self.rifle()
                     self.state('owned', who(), mp)
-            # A busy mailbox needs another poll even without new log lines.
-            # Keep the reward and rifle writes outside the retry path.
+            # Retry each mailbox independently, even without new log lines.
+            self.flush_store()
             for conn, st in insts.items():
                 if st['pending'] and self.publish_results(conn):
                     st.update(pending=False, done=True)
@@ -354,6 +362,8 @@ class Watcher:
             elif self.clock() > self.start_timeout:
                 self.note('the activity host never started'); break
             self.sleep(self.poll)
+        if self.pending_store:
+            self.note(f'watcher stopped with {len(self.pending_store)} unsent store batches')
         return 0
 
 

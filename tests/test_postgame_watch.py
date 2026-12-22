@@ -43,10 +43,10 @@ class Watch(unittest.TestCase):
         self.extras = []  # the .item and .soid beside each (None when absent)
         self.published = []
 
-    def sleep(self, _seconds):
-        for path, sink in ((self.control, self.taken),):
-            if path.exists():
-                sink.append(path.read_text().splitlines()); path.unlink()
+    def sleep(self, _seconds, take_store=True):
+        if take_store and self.control.exists():
+            self.taken.append(self.control.read_text().splitlines())
+            self.control.unlink()
         push = self.run_dir / 'profile-push.bin'
         if push.exists():
             self.pushed.append(push.read_bytes()); push.unlink()
@@ -101,8 +101,44 @@ class Watch(unittest.TestCase):
         self.control.write_text('kill 0x7\n')
         self.assertFalse(w.publish_results(5))
         w.store_state(['xp 900'], 'test', self.control)
+        w.flush_store()
         self.assertEqual(ah.read_text(), 'clients@7 0x1 another list\n')
         self.assertEqual(self.control.read_text(), 'kill 0x7\n')
+
+    def test_busy_store_retries_targeted_batches_in_order_without_repeating_results(self):
+        self.mp_logs([5, 7])
+        self.control.write_text('kill 0x7\n')
+        w = self.watcher(True, control=True)
+        w.mp_fixed = True
+        w.poll = 60
+        w.taken_wait = 120
+        w.alive = iter([True, True, True, True, False]).__next__
+        elapsed = 0
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            self.sleep(seconds, take_store=elapsed > w.taken_wait)
+
+        w.sleep = sleep
+        self.assertEqual(w.run_loop(), 0)
+        self.assertEqual(self.taken.pop(0), ['kill 0x7'])
+        a, b = '0xd10100000aaaa101', '0xd10100000bbbb101'
+        self.assertEqual(self.taken, [[f'as {c} {line}' for line in batch]
+                                     for batch in (['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487995'])
+                                     for c in (a, b)])
+        self.assertEqual([p.split()[0] for p in self.published], ['postgame@5', 'postgame@7'])
+
+    def test_slow_store_take_does_not_repeat_a_published_grant(self):
+        w = self.watcher(True, control=True)
+        w.sleep = lambda _: None
+        w.store_state(['give 2390487995'], 'reward', self.control)
+        w.flush_store()
+        self.assertIn('NOT taken', self.log())
+        self.sleep(0)
+        w.flush_store()
+        self.sleep(0)
+        self.assertEqual(self.taken, [['give 2390487995']])
 
     def test_busy_mailbox_retries_without_another_cue_or_duplicate_rewards(self):
         self.quick_cue()
