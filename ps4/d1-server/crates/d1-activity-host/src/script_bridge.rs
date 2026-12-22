@@ -4249,8 +4249,10 @@ impl ScriptBridge {
     /// (`player_spawned_initial`, which a member who never died also sends on joining) is neither a
     /// revival nor the end of a wipe; only 566 or 3615 are. LAB: 51539 test target.
     fn wipe_image(&mut self, died: bool, revived: bool, now: Instant) {
-        // A leaver's death can still be queued in the public instance it was in.
-        let died = died && !self.reporter.is_some_and(|k| self.left_players.contains(&k));
+        // A leaver's report can still be queued in the public instance it was in.
+        if self.reporter.is_some_and(|k| self.left_players.contains(&k)) {
+            return;
+        }
         if revived {
             match self.wipe {
                 // After the lifetime 3: the client's respawn is the end of the wipe. Before it, a
