@@ -11,7 +11,6 @@ void d1_gpu_frame_stats(void);
 // shows whether every shader the game uses translates, not only those in a capture. It also
 // logs what the next steps need: display buffer tiling and the texture formats in use.
 #include <pthread.h>
-#include <sched.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -20,6 +19,7 @@ void d1_gpu_frame_stats(void);
 #include "d1cascade.h"
 #include "gcn.h"
 #include "render_int.h"
+#include "vk_int.h"
 
 #define CACHE (1 << 18)
 static ShaderEnt* g_cache[CACHE];
@@ -66,7 +66,7 @@ static inline int enabled(void) {
 }
 
 // Batch-scoped locking for the d1 GPU thread. Strict lock hierarchy everywhere:
-//   cq_lock -> D.m -> render.c:g_lock -> vk.lock -> mem_lock
+//   cq_lock -> g_present_gate -> D.m -> render.c:g_lock -> vk.lock -> mem_lock
 // d1_render_summary() (on d1:status/exit) acquires g_summary_lock -> g_lock and NEVER D.m.
 void d1_render_batch_begin(void) {
     if (!enabled()) return;
@@ -94,9 +94,21 @@ void d1_render_batch_resume(void) {
     pthread_mutex_lock(&g_lock);
     g_render_batch_depth = 1;
 }
+
+// Publish the draw waiter only after taking the gate. When a batch sees that
+// waiter, dropping both batch locks and passing through the gate lets the
+// presenter acquire D.m first. A scheduler yield can race right back into D.m.
+// The gate is released before requesting vk.lock, even on resize/error paths.
+static pthread_mutex_t g_present_gate = PTHREAD_MUTEX_INITIALIZER;
+void d1_render_present_lock(void) {
+    pthread_mutex_lock(&g_present_gate);
+    d1_draw_lock();
+    pthread_mutex_unlock(&g_present_gate);
+}
 void d1_render_batch_yield(void) {
     if (d1_render_batch_pause()) {
-        sched_yield();
+        pthread_mutex_lock(&g_present_gate);
+        pthread_mutex_unlock(&g_present_gate);
         d1_render_batch_resume();
     }
 }

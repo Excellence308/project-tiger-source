@@ -25,7 +25,7 @@ XLATE_HEADERS = src/gcn_translate.h src/d1translation.h src/spirv.h src/gcn.h
 gcnxlate: tools/gcnxlate.c $(XLATE) $(XLATE_HEADERS)
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcnxlate.c $(XLATE) -pthread -ldl -lm
 
-d1native: build/hle_table.c $(SRCS) src/stub.S src/d1.h src/fsr.h src/ui.h src/frame_stats.h src/vk_int.h src/render_int.h src/d1cascade.h src/d1detile.h src/d1prewarm.h src/gcn_tile.h $(XLATE_HEADERS)
+d1native: build/hle_table.c $(SRCS) src/stub.S src/d1.h src/fsr.h src/ui.h src/frame_stats.h src/input_timing.h src/vk_int.h src/render_int.h src/d1cascade.h src/d1detile.h src/d1prewarm.h src/gcn_tile.h $(XLATE_HEADERS)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) build/hle_table.c build/nid_names.c src/stub.S $(LDFLAGS)
 
 build/hle_table.c: gen_hle.py $(SRCS)
@@ -38,7 +38,8 @@ xlate_vktest: tools/xlate_vktest.c $(XLATE) $(XLATE_HEADERS)
 
 # Linux, Vulkan headers only. The tests include the production code and discard
 # unused sections so no device or game inputs are needed.
-PACING_TESTS := frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm recording translation_cache
+PACING_TESTS := frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm recording translation_cache \
+                pipeline_overlap texture_ranges gpu_work frame_pacing input_present
 check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
 	@set -e; for t in $^; do ./$$t; done
 	D1_SYNC_SHADERS=1 ./build/shader_pair_test
@@ -48,6 +49,8 @@ check-display: build/video_gamma_test build/fsr_test
 	./build/video_gamma_test
 	./build/fsr_test
 
+build/frame_pacing_test: EXTRA_SRC = src/draw.c
+build/input_present_test: src/hle_gpu.c
 build/video_gamma_test: src/hle_gpu.c
 build/fsr_test: tools/fsr_test.c src/fsr.c src/spirv.c src/fsr.h src/spirv.h
 	@mkdir -p build

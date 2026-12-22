@@ -299,10 +299,24 @@ Not yet tested in the game, or between two PCs.
   across the whole window and its slowest 1%. Use draw counts and bytes to check whether
   two runs had comparable workloads.
   `[slow-flip]` breaks down the longest interval and shows the work recorded for that flip.
+  Both this line and the per-frame means in `[present]` split the wait for the renderer
+  draw lock from the wait for the Vulkan queue lock. At a batch yield, a waiting
+  presenter gets the draw lock before recording resumes.
   Recording can run ahead of presentation. Command buffer elapsed time includes translation,
   uploads and pipeline waits, so these numbers overlap. On Linux the command thread CPU
   time covers all work between queued flips and excludes time asleep or descheduled.
   This field stays zero without a dedicated Linux command thread.
+- `[input-latency]` with late input timing enabled reports median and p95 software delay for first-person mouse look
+  on Linux. Each sample starts at the SDL motion handler, follows the newest motion
+  applied to the late camera view, and ends when Vulkan returns from presenting that
+  frame. The two stage percentiles are independent. Read the total directly.
+  Device polling, time before SDL handles the event, scanout and display processing
+  are outside this measurement. A queued frame may still be replaced before scanout.
+  Repeated motion timestamps and unmatched frames are skipped. Zero samples provide
+  no latency estimate. Check the `[interp]` timing line at startup and move the mouse
+  in first person with late latching enabled.
+- `[draw]` counts whole-image barriers saved when successive color writes target
+  disjoint array layers. Sampling, copies and reuse of a layer still synchronize.
 - `[dialog]`: system dialogs the game tried to show, with their text or error code. They
   are answered immediately, since there's no UI to show them in.
 - On a crash you get the faulting thread, the address as `eboot.bin+0x...` and a rough
@@ -417,10 +431,12 @@ Keep all captures private. The default directory is `~/.local/share/d1native/cap
   (the old way). By default the interrupt is raised by a separate thread once the GPU is done, and
   the GPU thread records the next frame meanwhile.
 - `D1_SYNC_PIPELINES=1`: build each new pipeline on the GPU thread when a draw first needs it (the
-  calling thread waits during compilation). By default a worker compiles a cold pipeline
-  while the renderer prepares indices and constants. Binding waits for completion so the
-  first draw is preserved. Cold compiles can still stall a frame. The pipeline log reports
-  first-use waits. The slow-flip log includes wait time for the longest present interval.
+  calling thread waits during compilation). By default two to four workers can compile
+  independent pipelines concurrently. After a miss the renderer prepares up to 256 draws
+  within the same pass, then records them in order before a clear or pass end. Capture and
+  full GPU profiling keep immediate binding. Cold compiles can still stall a frame.
+  `[draw] pipeline overlap` counts groups with multiple pending jobs. The slow-flip log
+  includes time blocked on pipelines for the longest present interval.
   Depth-only draws omit the pixel stage when it cannot discard pixels or write depth.
 - Linux remembers up to 32 pipelines that made a draw wait at least 1 ms. A background
   worker rebuilds them on later launches. A match requires identical pipeline state and

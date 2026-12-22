@@ -1293,16 +1293,24 @@ static void overlay_record(VkCommandBuffer cb, int f, VkImage sc, VkPipelineStag
 }
 
 // Show guest display buffer `addr` (BGRA8, `pitch` pixels per row; 0 = black) in the window.
-static u64 pt_fence, pt_acq, pt_lock, pt_rec, pt_pres, pt_n;
+typedef struct {
+    u64 fence, acquire, draw_lock, queue_lock, record, present, count;
+} PresentTimes;
+static PresentTimes pt;
+static pthread_mutex_t pt_lock = PTHREAD_MUTEX_INITIALIZER;
 static u64 pns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000ull + t.tv_nsec; }
 void d1_vk_stats(void) {
-    if (!pt_n) return;
-    double k = 1e-6 / pt_n;
+    // Snapshot whole samples on the status thread. Never log under a renderer lock.
+    pthread_mutex_lock(&pt_lock);
+    PresentTimes t = pt;
+    pt = (PresentTimes){0};
+    pthread_mutex_unlock(&pt_lock);
+    if (!t.count) return;
+    double k = 1e-6 / t.count;
     d1_log("[present] %lu frames shown (%s); per frame: waiting for the previous one %.2f ms, getting a window image %.2f ms, "
-           "waiting for the renderer %.2f ms, copying %.2f ms, handing to the compositor %.2f ms",
-           pt_n, vk.present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : vk.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo",
-           pt_fence * k, pt_acq * k, pt_lock * k, pt_rec * k, pt_pres * k);
-    pt_fence = pt_acq = pt_lock = pt_rec = pt_pres = pt_n = 0;
+           "waiting for the draw lock %.2f ms, queue lock %.2f ms, copying %.2f ms, handing to the compositor %.2f ms",
+           t.count, vk.present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : vk.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo",
+           t.fence * k, t.acquire * k, t.draw_lock * k, t.queue_lock * k, t.record * k, t.present * k);
 }
 int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
     if (!d1_vk_ready()) return -1;
@@ -1318,7 +1326,7 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
         if (vk.sc_extent.width && d1_input_window_pixels(&ww, &wh) == 0 && (ww != vk.sc_extent.width || wh != vk.sc_extent.height)) {
             VkSurfaceCapabilitiesKHR caps;
             if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps) == VK_SUCCESS && caps.currentExtent.width == 0xFFFFFFFF) {
-                d1_draw_lock();
+                d1_render_present_lock();
                 pthread_mutex_lock(&vk.lock);
                 make_swapchain();
                 pthread_mutex_unlock(&vk.lock);
@@ -1333,11 +1341,11 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
     VkBufferImageCopy ov_copy[4];
     int ov_nc = (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) ? overlay_prepare(f, vk.sc_extent.width, vk.sc_extent.height, ov_copy) : 0;
     u64 q2 = pns();
-    d1_draw_lock();  // lock order: draw lock, then queue lock
+    d1_render_present_lock();  // lock order: draw lock, then queue lock
+    u64 draw_acquired = pns();
     int draw_locked = 1;
     pthread_mutex_lock(&vk.lock);
     u64 q3 = pns(), q4 = q3, presented = 0;
-    pt_fence += q1 - q0; pt_acq += q2 - q1; pt_lock += q3 - q2;
     int rc = -1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { make_swapchain(); goto out; }
     if (r && r != VK_SUBOPTIMAL_KHR) { d1_log("[vk] acquire failed: %d", r); goto out; }
@@ -1474,10 +1482,7 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);
     u64 q5 = pns();
-    pt_pres += q5 - q4;
     if (addr && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) presented = q5;
-    pt_rec += q4 - q3;
-    pt_n++;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
     else if (r) d1_log("[vk] present failed: %d", r);
     static int first;
@@ -1489,7 +1494,18 @@ out:
     pthread_mutex_unlock(&vk.lock);
     if (draw_locked) d1_draw_unlock();
     if (presented && work) {
+        pthread_mutex_lock(&pt_lock);
+        pt.fence += q1 - q0;
+        pt.acquire += q2 - q1;
+        pt.draw_lock += draw_acquired - q2;
+        pt.queue_lock += q3 - draw_acquired;
+        pt.record += q4 - q3;
+        pt.present += presented - q4;
+        pt.count++;
+        pthread_mutex_unlock(&pt_lock);
         PresentSample s = {*work, q1 - q0, q2 - q1, q3 - q2, q4 - q3, presented - q4};
+        s.draw_lock_ns = draw_acquired - q2;
+        if (!shown || !drawn) s.work.input = (InputTiming){0};  // black, test or fallback image
         d1_ui_frame_presented(presented, &s);
     }
     return rc;

@@ -2,6 +2,10 @@
 // Successful Vulkan present intervals. Keep just the longest 1% of a full window.
 #pragma once
 #include <stdint.h>
+#include <stdlib.h>
+
+#include "input_timing.h"
+#define D1_PRESENT_TIMING 1
 
 // Carried by value in the flip queue. Recording can run ahead of presentation.
 typedef struct {
@@ -9,11 +13,13 @@ typedef struct {
     uint64_t invalidations, promotions, draws;
     uint64_t pipeline_wait_ns, spill_bytes, deferred;
     uint64_t thread_cpu_ns;
+    InputTiming input;
 } FrameWork;
 
 typedef struct {
     FrameWork work;
     uint64_t fence, acquire, lock, submit, present;
+    uint64_t draw_lock_ns;
 } PresentSample;
 
 #define FRAME_WINDOW_LIMIT 10000
@@ -75,4 +81,40 @@ static inline double frame_low(const FrameWindow* w, unsigned k) {
     uint64_t total = 0;
     for (unsigned i = 0; i < k; i++) total += w->slow[i];
     return total ? 1e9 * k / total : 0;
+}
+
+// Present thread only. One newest contributing motion per served view, counted
+// once even when a later extract sees the same pending or in-flight counts.
+// The first successful present precedes the first interval in a pacing window.
+typedef struct {
+    uint64_t last_motion_ns;
+    unsigned n;
+    uint64_t to_view[FRAME_WINDOW_LIMIT + 1];
+    uint64_t from_view[FRAME_WINDOW_LIMIT + 1];
+    uint64_t total[FRAME_WINDOW_LIMIT + 1];
+} InputWindow;
+
+static inline void input_window_add(InputWindow* w, InputTiming t, uint64_t presented) {
+    if (t.motion_ns <= w->last_motion_ns || t.view_ns < t.motion_ns || presented < t.view_ns ||
+        w->n >= FRAME_WINDOW_LIMIT + 1) return;
+    w->last_motion_ns = t.motion_ns;
+    unsigned i = w->n++;
+    w->to_view[i] = t.view_ns - t.motion_ns;
+    w->from_view[i] = presented - t.view_ns;
+    w->total[i] = presented - t.motion_ns;
+}
+
+static inline int input_compare_ns(const void* x, const void* y) {
+    uint64_t a = *(const uint64_t*)x, b = *(const uint64_t*)y;
+    return (a > b) - (a < b);
+}
+
+typedef struct { double median_ms, p95_ms; } InputPercentiles;
+
+// Only sort at the ten-second report, outside the draw and Vulkan locks.
+static inline InputPercentiles input_percentiles(uint64_t* ns, unsigned n) {
+    if (!n) return (InputPercentiles){0};
+    qsort(ns, n, sizeof *ns, input_compare_ns);
+    return (InputPercentiles){(ns[(n - 1) / 2] * 0.5 + ns[n / 2] * 0.5) / 1e6,
+                              ns[(95 * n - 1) / 100] / 1e6};
 }

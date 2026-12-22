@@ -178,6 +178,7 @@ typedef struct {
     ImgState sub_state;
     // layered targets (the game renders a 3D colour-grading table one slice per draw)
     u32 layers;
+    u64 color_layers;  // unsynchronized single-layer attachment uses, valid only for pure colour output
     VkImageView lview[64];  // attachment view of each layer
     VkImage vol_img;        // the same layers as a 3D image, for 3D texture reads
     ImgMem vol_mem;
@@ -479,7 +480,7 @@ static struct {
     u64 cp_staged;
     u64 w_slot, w_dma, w_tex, w_draw, n_snap, n_snapcopy, snap_bytes, fl_ns_wait;
     u64 dma_bar_saved, ds_new, ds_reuse, ds_full, tex_row_copies, ce_snaps, dump_snaps, dump_copies, dump_user_skipped, depth_bounds_draws, partial_clears, depth_grown;
-    u64 stencil_native, bar_cmds, bar_imgs;
+    u64 stencil_native, bar_cmds, bar_imgs, layer_bar_saved;
     u64 pb_targets, pb_use, pb_feedback, pb_tb_bar, pb_buf_wr, pb_closed;
     u64 dep_detached, dep_preserved, depth_no_ps;
     u64 snap_reuse, snap_fail, ce_same, ce_fail, ce_flat, flat_fills, flat_dwords_total, flat_bad, vsharp_direct, vsh_cache_hits;
@@ -1836,8 +1837,12 @@ static void flush_writebacks(void) {
     D.buf_wr_access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
 }
 
+static unsigned queued_draws;
+static void drain_draws(void);
+
 static void end_rendering(void) {
     if (!D.rendering) return;
+    if (__builtin_expect(queued_draws != 0, 0)) drain_draws();
     vkCmdEndRendering(D.cb);
     if (__builtin_expect(D.prof_idx >= 0, 0)) {
         Slot* sl = &D.slot[D.cur];
@@ -5575,7 +5580,7 @@ static int pipe_async(void) {
     on = getenv("D1_SYNC_PIPELINES") == NULL;
     if (!on) { d1_log("[draw] D1_SYNC_PIPELINES: pipelines are built when first needed, on the GPU thread (old way)"); return on; }
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    int n = ncpu <= 8 ? 2 : (int)(ncpu - 4);
+    int n = (int)(ncpu / 2);
     if (n < 2) n = 2;
     if (n > 4) n = 4;
     int started = 0;
@@ -5621,6 +5626,9 @@ static VkPipeline pipe_ready(struct PipeEnt* slot) {
     return slot->p;
 }
 static VkPipeline pipe_resolve(struct PipeEnt* slot, const ShaderEnt* vm, const ShaderEnt* pm) {
+    // A pass break during draw preparation or another draw using the same
+    // key may have joined this job already.
+    if (!slot->job) return slot->p;
     u64 before = D.pipe_wait_ns;
     int replay = slot->job->prewarm;
     VkPipeline p = pipe_ready(slot);
@@ -5633,7 +5641,8 @@ static VkPipeline pipe_resolve(struct PipeEnt* slot, const ShaderEnt* vm, const 
     if (p && !replay) prewarm_learn(&slot->key, vm, pm, D.pipe_wait_ns - before);
     return p;
 }
-// The renderer alone modifies the table. Resolve before the next lookup can grow it.
+// Only the renderer modifies the table. Slot pointers expire at the next
+// lookup that grows it, so deferred draws retain keys instead.
 static VkPipeline get_pipeline(const PipeKey* k, const ShaderEnt* vm, const ShaderEnt* pm, struct PipeEnt** pending) {
     *pending = NULL;
     if (draw_cache_on()) {
@@ -6041,11 +6050,27 @@ typedef struct Tex {
     int next, live;
 } Tex;
 static Tex g_tex[MAX_TEX];
-static struct { u64 a, b; } g_tex_span[MAX_TEX];  // compact 16B spans for fast tex_note_write()
+static struct { u64 a, b; } g_tex_span[MAX_TEX];
 static u64 g_tex_lo = ~0ull, g_tex_hi;
-static u64 g_tex_bloom[1024];  // 64K bits over 64 KiB pages covered by uploaded textures
+// Each 1 MiB band indexes candidate texture slots. Bands alias modulo the table
+// size, so always check exact spans. One contiguous span per slot makes removal
+// unambiguous even for images covering a full turn of the table.
+#define TEX_BANDS 1024
+#define TEX_BAND_SHIFT 20
+static u64 g_tex_bands[TEX_BANDS][(MAX_TEX + 63) / 64];
 static int g_tex_head[TEX_HASH], g_tex_free = -1, g_ntex, g_tex_inited;
 static u8 g_morton[64];
+
+static void tex_span_index(int idx, u64 a, u64 b, int add) {
+    if (b <= a) return;
+    u64 bit = 1ull << (idx & 63);
+    u64 first = a >> TEX_BAND_SHIFT, last = (b - 1) >> TEX_BAND_SHIFT;
+    for (u64 band = first; band <= last && band < first + TEX_BANDS; band++) {
+        u64* word = &g_tex_bands[band % TEX_BANDS][idx >> 6];
+        if (add) *word |= bit;
+        else *word &= ~bit;
+    }
+}
 
 static void tex_span_note(int idx, u64 a, u64 size) {
     u64 b = a + size;
@@ -6053,12 +6078,7 @@ static void tex_span_note(int idx, u64 a, u64 size) {
     g_tex_span[idx].b = b;
     if (a < g_tex_lo) g_tex_lo = a;
     if (b > g_tex_hi) g_tex_hi = b;
-    if (size <= (64ull << 20)) {
-        for (u64 pg = a >> 16; pg <= (b - 1) >> 16; pg++) {
-            u32 bit = dma_bit(pg);
-            g_tex_bloom[bit >> 6] |= 1ull << (bit & 63);
-        }
-    }
+    tex_span_index(idx, a, b, 1);
 }
 
 static void tex_init(void) {
@@ -6294,7 +6314,8 @@ static u64 tex_sum(const u8* p, u64 n) {
 
 static void tex_free(Tex* x) {
     int idx = (int)(x - g_tex);
-    if (idx >= 0 && idx < MAX_TEX) g_tex_span[idx].b = 0;
+    tex_span_index(idx, g_tex_span[idx].a, g_tex_span[idx].b, 0);
+    g_tex_span[idx].b = 0;
     retire_image(&x->img, &x->mem, &x->view);
     D.tex_bytes -= x->bytes;
     x->bytes = 0;
@@ -6352,17 +6373,50 @@ static void tex_evict(u64 need) {
         D.tex_evicted++;
     }
 }
-// A new texture over memory that older ones described: the game reused that memory (streaming),
-// so the old images are stale. Dropped unless still in use.
-static void tex_drop_overlapping(const Tex* x) {
-    for (int i = 0; i < g_ntex; i++) {
-        Tex* o = &g_tex[i];
-        if (o == x || !o->live || !o->img) continue;
-        if (o->addr < x->addr + x->size && x->addr < o->addr + o->size && D.now - o->used > 1000000000ull) {
-            tex_remove(i);
-            D.tex_stale++;
+static inline int tex_overlap_hit(int i, const Tex* fresh) {
+    Tex* o = &g_tex[i];
+    if (!fresh) {
+        o->checked = 0;
+        o->wr_tl = D.tl_val + 1;
+        return 1;
+    }
+    if (o != fresh && D.now - o->used > 1000000000ull) {
+        tex_remove(i);
+        D.tex_stale++;
+    }
+    return 0;
+}
+
+// Union candidates in slot order. Removal only clears the current bit, so
+// streaming can retire matching images while walking the index under the draw lock.
+static inline void tex_overlaps(u64 a, u64 end, const Tex* fresh) {
+    if (end <= a || a >= g_tex_hi || end <= g_tex_lo) return;
+    u64 first = a >> TEX_BAND_SHIFT, last = (end - 1) >> TEX_BAND_SHIFT;
+    int dirtied = 0;
+    if (last - first >= 16) {
+        // Wide ranges are cheaper to scan once than to combine many masks.
+        for (int i = 0; i < g_ntex; i++)
+            if (a < g_tex_span[i].b && g_tex_span[i].a < end)
+                dirtied |= tex_overlap_hit(i, fresh);
+    } else {
+        for (int base = 0; base < g_ntex; base += 64) {
+            u64 mask = g_tex_bands[first % TEX_BANDS][base >> 6];
+            for (u64 band = first + 1; band <= last; band++)
+                mask |= g_tex_bands[band % TEX_BANDS][base >> 6];
+            while (mask) {
+                int i = base + __builtin_ctzll(mask);
+                mask &= mask - 1;
+                if (a < g_tex_span[i].b && g_tex_span[i].a < end)
+                    dirtied |= tex_overlap_hit(i, fresh);
+            }
         }
     }
+    if (dirtied) D.tex_gen++;
+}
+
+// New images can reuse streamed memory. Keep views that are still in use.
+static void tex_drop_overlapping(const Tex* x) {
+    tex_overlaps(x->addr, x->addr + x->size, x);
 }
 
 static void note_unsupported(u32 dfmt, u32 nfmt, u32 tile, u32 type) {
@@ -6635,26 +6689,7 @@ static Tex* texture_upload_tex(const u32 t[8], u32 type) {
 
 // game memory changed through the GPU: textures there are checked again on next use
 static void tex_note_write(u64 a, u64 len) {
-    if (len < 4096 || !g_ntex || a >= g_tex_hi || a + len <= g_tex_lo) return;
-    if (len <= (1u << 20)) {
-        int maybe = 0;
-        for (u64 pg = a >> 16; pg <= (a + len - 1) >> 16; pg++) {
-            u32 bit = dma_bit(pg);
-            if ((g_tex_bloom[bit >> 6] >> (bit & 63)) & 1) { maybe = 1; break; }
-        }
-        if (!maybe) return;
-    }
-    u64 end = a + len;
-    int dirtied = 0;
-    for (int i = 0; i < g_ntex; i++) {
-        u64 tb = g_tex_span[i].b;
-        if (tb && g_tex_span[i].a < end && a < tb) {
-            g_tex[i].checked = 0;
-            g_tex[i].wr_tl = D.tl_val + 1;
-            dirtied = 1;
-        }
-    }
-    if (dirtied) D.tex_gen++;
+    if (len >= 4096) tex_overlaps(a, a + len, NULL);
 }
 
 static VkBuffer g_s8_buf;
@@ -7049,6 +7084,32 @@ static void depth_load_clear(VkRenderingAttachmentInfo* da, VkRenderingAttachmen
     cl->aspectMask = 0;
 }
 
+// Each lview spans exactly one array layer. The first colour barrier covers
+// the entire image, including all following disjoint loads, blends and stores.
+// Keep the pending colour writer for the eventual whole-image read or reuse.
+// Only this function records IMG_COLOR_ATT for a target. Other uses replace
+// the writer or add readers (including feedback in GENERAL), ending the run.
+static void color_attachment_use(BarList* bl, Target* const* col, const u32* slice, const ImgUse* use, int i) {
+    Target* t = col[i];
+    if (t->layers > 1 && use[i] == IMG_COLOR_ATT) {
+        u64 layers = 1ull << slice[i];
+        // The pass loop processes each target once, even across multiple output slots.
+        for (int j = i + 1; j < 8; j++) {
+            if (col[j] != t) continue;
+            if (use[j] != IMG_COLOR_ATT) { layers = ~0ull; break; }
+            layers |= 1ull << slice[j];
+        }
+        if (t->state.wr_stage == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT &&
+            !t->state.rd_stage && t->color_layers && !(t->color_layers & layers)) {
+            t->color_layers |= layers;
+            D.layer_bar_saved++;
+            return;
+        }
+        t->color_layers = layers;
+    }
+    img_use(bl, t->img, &t->state, VK_IMAGE_ASPECT_COLOR_BIT, use[i]);
+}
+
 static void ensure_pass(Target* const* col, const u32* slice, const ImgUse* col_use,
                         Target* dep, ImgUse dep_use, const TexBind* tb, int ntb, int tb_same_pass_ok,
                         VkClearAttachment* load_clear) {
@@ -7131,7 +7192,7 @@ static void ensure_pass(Target* const* col, const u32* slice, const ImgUse* col_
         int dup = 0;
         for (int j = 0; j < i; j++) if (col[j] == col[i]) { dup = 1; break; }
         if (dup) continue;
-        img_use(&bl, col[i]->img, &col[i]->state, VK_IMAGE_ASPECT_COLOR_BIT, col_use[i]);
+        color_attachment_use(&bl, col, slice, col_use, i);
         if (col[i]->fresh) { col[i]->fresh = 0; D.tg_gen++; }
         col[i]->rec_batch = D.flushes + 1;
     }
@@ -7515,6 +7576,97 @@ static void dyn_apply(const DynState* n) {
     }
     g_dyn_ok = 1;
     if (g_dyn_sets == before) g_dyn_skips++;
+}
+
+static inline void record_draw(VkPipeline pipe, VkDescriptorSet set, const void* push, u32 push_size,
+                               const DynState* state, int indexed, VkBuffer ibuf, u64 ioff,
+                               VkIndexType itype, u32 count, u32 inst) {
+    if (pipe != D.last_pipe) {
+        vkCmdBindPipeline(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        D.last_pipe = pipe;
+    }
+    if (set != D.last_bound_set) {
+        vkCmdBindDescriptorSets(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pl, 0, 1, &set, 0, NULL);
+        D.last_bound_set = set;
+    }
+    vkCmdPushConstants(D.cb, D.pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, push_size, push);
+    dyn_apply(state);
+    if (indexed) {
+        if (ibuf != D.last_ibuf || ioff != D.last_ioff || itype != D.last_itype) {
+            vkCmdBindIndexBuffer(D.cb, ibuf, ioff, itype);
+            D.last_ibuf = ibuf; D.last_ioff = ioff; D.last_itype = itype;
+        }
+        vkCmdDrawIndexed(D.cb, count, inst, 0, 0, 0);
+    } else {
+        vkCmdDraw(D.cb, count, inst, 0, 0);
+    }
+}
+
+// Once a pipeline misses, continue preparing draws in the same rendering
+// instance so independent compiles can overlap. Snapshot only the final
+// Vulkan arguments. Descriptors and buffers belong to this batch, and no
+// guest pointers, transient register arrays or table slots survive a draw.
+// Always replay in issue order, including intervening cache hits.
+enum { DRAW_QUEUE_CAP = 256 };
+typedef struct {
+    VkPipeline pipe;
+    PipeKey key;
+    const ShaderEnt *vm, *pm;
+    VkDescriptorSet set;
+    u32 push_size;
+    u32 push[GCN_PUSH_CROP_SIZE / 4];
+    DynState state;
+    int indexed;
+    VkBuffer ibuf;
+    u64 ioff;
+    VkIndexType itype;
+    u32 count, inst;
+} QueuedDraw;
+static QueuedDraw draw_queue[DRAW_QUEUE_CAP];
+static u64 deferred_draws, deferred_groups, deferred_multi;
+
+static void drain_draws(void) {
+    unsigned jobs = 0;
+    for (unsigned i = 0; i < queued_draws; i++) {
+        QueuedDraw* q = &draw_queue[i];
+        VkPipeline pipe = q->pipe;
+        if (!pipe) {
+            struct PipeEnt* slot = pipe_slot(&q->key, key_hash(&q->key));
+            jobs += slot->job != NULL;
+            pipe = pipe_resolve(slot, q->vm, q->pm);
+            if (!pipe) { skip("pipeline"); continue; }
+        }
+        record_draw(pipe, q->set, q->push, q->push_size, &q->state,
+                    q->indexed, q->ibuf, q->ioff, q->itype, q->count, q->inst);
+    }
+    deferred_draws += queued_draws;
+    deferred_groups++;
+    deferred_multi += jobs > 1;
+    queued_draws = 0;
+}
+
+__attribute__((noinline))
+static void queue_draw(VkPipeline pipe, const struct PipeEnt* pending, const ShaderEnt* vm, const ShaderEnt* pm,
+                       VkDescriptorSet set, const void* push, u32 push_size, const DynState* state,
+                       int indexed, VkBuffer ibuf, u64 ioff, VkIndexType itype, u32 count, u32 inst) {
+    QueuedDraw* q = &draw_queue[queued_draws++];
+    q->pipe = pipe;
+    if (pending) {
+        q->key = pending->key;
+        q->vm = vm;
+        q->pm = pm;
+    }
+    q->set = set;
+    q->push_size = push_size;
+    memcpy(q->push, push, push_size);
+    q->state = *state;
+    q->indexed = indexed;
+    q->ibuf = ibuf;
+    q->ioff = ioff;
+    q->itype = itype;
+    q->count = count;
+    q->inst = inst;
+    if (queued_draws == DRAW_QUEUE_CAP) drain_draws();
 }
 
 static inline int flat_mem_valid_cached(u64 addr, u64 len, u64* last_pg_base) {
@@ -8047,7 +8199,10 @@ retry:
             if (cl.aspectMask) {
                 VkClearRect cr = {depth_clear_rect(ctx, D.pass_extent, scaled_depth), 0, 1};
                 if (!full_clear_rect(cr.rect, D.pass_extent)) D.partial_clears++;
-                if (cr.rect.extent.width && cr.rect.extent.height) vkCmdClearAttachments(D.cb, 1, &cl, 1, &cr);
+                if (cr.rect.extent.width && cr.rect.extent.height) {
+                    if (queued_draws) drain_draws();
+                    vkCmdClearAttachments(D.cb, 1, &cl, 1, &cr);
+                }
             }
             dep->gen++;
             dep->wstamp = ++D.wctr;
@@ -8608,21 +8763,16 @@ rebind_ds:
     if (D.last_ds.valid && D.last_ds.set == set && D.last_ds.batch == ds_batch)
         D.last_ds.pass_id = D.pass_id;
 
-    // fixed-function state (skip redundant pipeline & descriptor-set binds within the batch)
-    if (pending_pipe) {
-        pipe = pipe_resolve(pending_pipe, vm, pm);
-        if (!pipe) { skip("pipeline"); goto out; }
-    }
     if (original_ps && !ps) D.depth_no_ps++;
-    if (pipe != D.last_pipe) {
-        vkCmdBindPipeline(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        D.last_pipe = pipe;
+    // Captures and full profiling need the current pipeline immediately.
+    if (__builtin_expect(g_cap_on || g_gpu_prof == GPU_PROF_ALL, 0)) {
+        if (queued_draws) drain_draws();
+        if (pending_pipe) {
+            pipe = pipe_resolve(pending_pipe, vm, pm);
+            pending_pipe = NULL;
+            if (!pipe) { skip("pipeline"); goto out; }
+        }
     }
-    if (set != D.last_bound_set) {
-        vkCmdBindDescriptorSets(D.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, D.pl, 0, 1, &set, 0, NULL);
-        D.last_bound_set = set;
-    }
-    vkCmdPushConstants(D.cb, D.pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, push_crop ? GCN_PUSH_CROP_SIZE : GCN_PUSH_SIZE, push.bytes);
     u32 vte = ctx[0x206];
     float xs = vte & 1 ? f32(ctx[0x10F]) : 1, xo = vte & 2 ? f32(ctx[0x110]) : 0;
     float ys = vte & 4 ? f32(ctx[0x111]) : 1, yo = vte & 8 ? f32(ctx[0x112]) : 0;
@@ -8652,11 +8802,11 @@ rebind_ds:
     if (sx1 > (s32)D.pass_extent.width || !sx1) sx1 = (s32)D.pass_extent.width;
     if (sy1 > (s32)D.pass_extent.height || !sy1) sy1 = (s32)D.pass_extent.height;
     if (sx0 >= sx1 || sy0 >= sy1) { skip("empty scissor"); goto out; }
+    DynState n;
     {
         // The fixed-function state, worked out in full and then set only where it differs from
         // what this command buffer last had (most draws repeat the draw before; each set costs a
         // driver call and marks the driver's state dirty).
-        DynState n;
         n.vp = vp;
         n.sc = (VkRect2D){{sx0, sy0}, {(u32)(sx1 - sx0), (u32)(sy1 - sy0)}};
         u32 su = ctx[0x205];
@@ -8728,7 +8878,6 @@ rebind_ds:
                 }
             }
         }
-        dyn_apply(&n);
     }
 
     u32 inst = di->instances ? di->instances : 1;
@@ -8738,21 +8887,19 @@ rebind_ds:
         skip("huge draw");
         goto out;
     }
+    u32 push_size = push_crop ? GCN_PUSH_CROP_SIZE : GCN_PUSH_SIZE;
+    if (__builtin_expect(pending_pipe || queued_draws, 0)) {
+        queue_draw(pipe, pending_pipe, vm, pm, set, push.bytes, push_size, &n,
+                   indexed, ibuf, ioff, itype, count, inst);
+    } else {
+        record_draw(pipe, set, push.bytes, push_size, &n, indexed, ibuf, ioff, itype, count, inst);
+    }
     {
         Slot* sl = &D.slot[D.cur];
         u64* r = sl->recent[sl->ndraw % 8];
         r[0] = vs ? vs->addr : 0; r[1] = ps ? ps->addr : 0;
         sl->ndraw++;
         if ((u64)count * inst > sl->big_n) { sl->big_n = (u64)count * inst; sl->big_vs = r[0]; sl->big_ps = r[1]; }
-    }
-    if (indexed) {
-        if (ibuf != D.last_ibuf || ioff != D.last_ioff || itype != D.last_itype) {
-            vkCmdBindIndexBuffer(D.cb, ibuf, ioff, itype);
-            D.last_ibuf = ibuf; D.last_ioff = ioff; D.last_itype = itype;
-        }
-        vkCmdDrawIndexed(D.cb, count, inst, 0, 0, 0);
-    } else {
-        vkCmdDraw(D.cb, count, inst, 0, 0);
     }
     if (__builtin_expect(D.prof_idx >= 0, 0)) {
         GpuProfPass* pp = &D.slot[D.cur].prof_pass[D.prof_idx];
@@ -9319,9 +9466,9 @@ void d1_draw_stats(int exiting) {
     d1_log("[draw] descriptor tables: %lu private copies, %lu pointers redirected to them, %lu constant buffers copied out of command streams; %lu texture-region copies (%lu UV-cropped across %lu crop draws, %lu lazy crop modules, %lu fallbacks), %lu reinterpreted targets, %lu compute image copies, %lu stencil copies (%lu native sview), %lu targets copied back to game memory (%lu KB, %lu coalesced)",
            D.shadowed, D.redirected, D.cb_snaps, D.region_copies, D.region_cropped, D.crop_draws, D.crop_mods, D.crop_fallbacks, D.alias_copies, D.cs_copies, D.stencil_copies, D.stencil_native,
            D.writebacks, D.writeback_bytes >> 10, D.writebacks_coalesced);
-    d1_log("[draw] sync2 barriers: %lu vkCmdPipelineBarrier2 calls (%lu image transitions); pass breaks: targets=%lu, use=%lu, feedback=%lu, tb_bar=%lu, buf_wr=%lu, closed=%lu; unused depth: %lu detached, %lu kept in open pass, %lu depth-only draws avoided pixel shading",
+    d1_log("[draw] sync2 barriers: %lu vkCmdPipelineBarrier2 calls (%lu image transitions); pass breaks: targets=%lu, use=%lu, feedback=%lu, tb_bar=%lu, buf_wr=%lu, closed=%lu; unused depth: %lu detached, %lu kept in open pass, %lu depth-only draws avoided pixel shading; %lu disjoint layer barriers saved",
            D.bar_cmds, D.bar_imgs, D.pb_targets, D.pb_use, D.pb_feedback, D.pb_tb_bar, D.pb_buf_wr, D.pb_closed,
-           D.dep_detached, D.dep_preserved, D.depth_no_ps);
+           D.dep_detached, D.dep_preserved, D.depth_no_ps, D.layer_bar_saved);
     d1_log("[draw] batches run because of: interrupt %lu, end of submission %lu, DMA copy %lu, other %lu, write clash %lu, unqueueable write %lu",
            D.why[1], D.why[2], D.why[3], D.why[0], D.why[5], D.why[6]);
     d1_log("[draw] DMA copies: %lu GPU (%lu staged, %lu KB fill, %lu KB copy), %lu idle CPU fast-path, %lu read waits; "
@@ -9350,6 +9497,9 @@ void d1_draw_stats(int exiting) {
     }
     d1_log("[draw] command-processor writes put in order through the upload ring: %lu", D.cp_staged);
     prewarm_stats();
+    if (deferred_groups)
+        d1_log("[draw] pipeline overlap: %lu draws across %lu groups, %lu with multiple jobs",
+               deferred_draws, deferred_groups, deferred_multi);
     d1_log("[draw] pipelines: %lu built on worker threads, %lu taken from the driver's cache at once, %lu built on the GPU thread; %lu first-use waits (%.2f ms)",
            D.pipe_async, D.pipe_cached, D.pipe_sync, D.pipe_waits, D.pipe_wait_ns / 1e6);
     d1_log("[draw] texture bindings: %lu new descriptor sets, %lu reused within the batch, %lu batches ended early (sets used up); %lu barriers saved between DMA copies; %lu target rows copied for 1D reads (%lu direct); %lu draws with the depth bounds test; %lu depth/stencil clears limited to a scissor rectangle; %lu depth buffers grown to their colour targets",

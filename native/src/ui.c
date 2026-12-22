@@ -92,6 +92,10 @@ static u64 g_last_present;
 // log even when the short rolling HUD excludes them.
 void d1_ui_frame_presented(u64 ns, const PresentSample* sample) {
     static FrameWindow window;
+#ifdef D1_LATE_INPUT_TIMING
+    static InputWindow input;
+    input_window_add(&input, sample->work.input, ns);
+#endif
     if (g_last_present && ns > g_last_present) {
         u64 dt = ns - g_last_present;
         float ms = (float)(dt / 1e6);
@@ -108,6 +112,20 @@ void d1_ui_frame_presented(u64 ns, const PresentSample* sample) {
                    window.n, window.elapsed / 1e9, 1e9 * window.n / window.elapsed,
                    frame_low(&window, k), k, frame_low(&window, j), j,
                    window.slow[0] / 1e6, window.over16, window.over33);
+#ifdef D1_LATE_INPUT_TIMING
+            if (input.n) {
+                InputPercentiles a = input_percentiles(input.to_view, input.n);
+                InputPercentiles b = input_percentiles(input.from_view, input.n);
+                InputPercentiles total = input_percentiles(input.total, input.n);
+                d1_log("[input-latency] %u fresh late-latched mouse samples, software median/p95 ms, "
+                       "SDL handler to view %.2f/%.2f, view to present return %.2f/%.2f, "
+                       "total %.2f/%.2f (excludes device and display latency)",
+                       input.n, a.median_ms, a.p95_ms, b.median_ms, b.p95_ms, total.median_ms, total.p95_ms);
+                input.n = 0;  // retain the last motion across reporting boundaries
+            } else {
+                d1_log("[input-latency] 0 fresh late-latched mouse samples");
+            }
+#endif
             FrameCosts c = frame_costs(&window, k);
             d1_log("[slow-frames] slowest 1%% (%u flips): %u waited for pipelines (%.2f ms), "
                    "translation %.2f ms, uploads %.2f ms total",
@@ -121,10 +139,11 @@ void d1_ui_frame_presented(u64 ns, const PresentSample* sample) {
             const FrameWork* w = &s->work;
             u64 in_present = s->fence + s->acquire + s->lock + s->submit + s->present;
             d1_log("[slow-flip] before present %.2f ms, fence/resize %.2f, acquire/UI %.2f, "
-                   "locks %.2f, copy/submit %.2f, present %.2f | %lu draws, command buffers %.2f ms, "
+                   "draw lock %.2f, queue lock %.2f, copy/submit %.2f, present %.2f | %lu draws, command buffers %.2f ms, "
                    "translation %.2f ms, pipeline wait %.2f ms, upload %.2f ms (%lu KiB, %lu KiB overflow, "
                    "%lu deferred), %lu VB/IB invalidations, %lu promotions, command thread CPU %.2f ms",
-                   (window.slow[0] > in_present ? window.slow[0] - in_present : 0) / 1e6, s->fence / 1e6, s->acquire / 1e6, s->lock / 1e6,
+                   (window.slow[0] > in_present ? window.slow[0] - in_present : 0) / 1e6, s->fence / 1e6, s->acquire / 1e6,
+                   s->draw_lock_ns / 1e6, (s->lock - s->draw_lock_ns) / 1e6,
                    s->submit / 1e6, s->present / 1e6, w->draws, w->command_ns / 1e6, w->translate_us / 1e3,
                    w->pipeline_wait_ns / 1e6, w->upload_ns / 1e6, w->upload_bytes >> 10, w->spill_bytes >> 10,
                    w->deferred, w->invalidations, w->promotions, w->thread_cpu_ns / 1e6);

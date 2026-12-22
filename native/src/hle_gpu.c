@@ -826,8 +826,8 @@ static u64 gpu_thread_cpu(void) {
 }
 #endif
 
-static void queue_flip(int idx, s64 arg) {
-    FrameWork work = {0};
+static void queue_flip(int idx, s64 arg, InputTiming input) {
+    FrameWork work = {.input = input};
     d1_render_frame(&work);
 #ifdef __linux__
     if (last_gpu_cpu) {
@@ -974,6 +974,7 @@ typedef struct {
     int idx; s64 arg;         // flips
     u32* marker; u32 mn;      // flips: the command buffer whose tail holds the flip marker
     int q; u32 next;          // W_RING
+    InputTiming input;        // W_FLIP: immutable across both host queues
 } Work;
 #define WQ 4096
 static Work g_wq[WQ];
@@ -1002,7 +1003,7 @@ static void work_run(const Work* w) {
         // Ensure all draws for this frame are submitted before presenting the display buffer.
         if (d1_render_has_pending()) d1_render_flush_why(2);
         d1_capture_frame_boundary(w->idx);
-        queue_flip(w->idx, w->arg);
+        queue_flip(w->idx, w->arg, w->input);
         break;
     case W_RFLIP:
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
@@ -1010,7 +1011,7 @@ static void work_run(const Work* w) {
         if (w->dcb) { process((u32*)w->dcb, w->dn, 0, 0x40); do_flip_marker((u32*)w->dcb, 0x40); }
         if (d1_render_has_pending()) d1_render_flush_why(2);
         d1_capture_frame_boundary(w->idx);
-        queue_flip(w->idx, w->arg);
+        queue_flip(w->idx, w->arg, w->input);
         break;
     case W_RING: ring_run(w->q, w->next); break;
     }
@@ -1133,8 +1134,11 @@ s32 sceGnmSubmitCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32** ccb, 
 HLE(libSceGnmDriver)
 s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz,
                                       u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
-    submit(count, dcb, dsz, ccb, csz);
     Work w = {W_FLIP};
+#ifdef D1_LATE_INPUT_TIMING
+    w.input = d1_input_take_flip((u64)dcb);
+#endif
+    submit(count, dcb, dsz, ccb, csz);
     w.idx = (int)buf_idx; w.arg = flip_arg;
     if (count && dcb && dsz) { w.marker = dcb[count - 1]; w.mn = dsz[count - 1] / 4; }
     work_push(&w);

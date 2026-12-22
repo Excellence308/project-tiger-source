@@ -65,6 +65,7 @@ int d1_draw_display_image(u64 addr, VkImage* img, VkImageView* view, u32* w, u32
 // updating its tracked ImgState and returning the layout to use.
 VkImageLayout d1_draw_transition_display(VkCommandBuffer cb, u64 addr, int for_compute);
 void d1_draw_lock(void);
+void d1_render_present_lock(void);  // returns with the draw lock held, release with d1_draw_unlock()
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev);
 void d1vk_set_extra_map2(u64 va, u64 len, u64 dev);
 int d1vk_extra_ok(void);
