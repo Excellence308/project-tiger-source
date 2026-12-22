@@ -16,7 +16,8 @@ static void check(unsigned opcode, unsigned format, unsigned pack, unsigned unpa
         packs += out.spirv[i + 4] == pack;
         unpacks += out.spirv[i + 4] == unpack;
     }
-    assert(packs == 1 && unpacks == 2);
+    // v_cvt_pkrtz_f16_f32 (opcode 47) also unpacks once to enforce round-toward-zero.
+    assert(packs == 1 && unpacks == (opcode == 47 ? 3u : 2u));
     gcn_translate_free(&out);
 }
 
