@@ -39,7 +39,8 @@
 #                  into $D1_DATA/appimage/ and started from there, so stopping it stops the game)
 #   D1_USE_OWN=1   inside the Linux release zip (a bin/linux/ folder next to this one's folder) the servers and the emulator of the
 #                  zip are used; this keeps your own D1_SRC, D1_EMU, D1_SERVER_BIN and D1_EMU_BIN instead
-#   D1_WIDTH / D1_HEIGHT   render size for config (e.g. 2560 / 1440; blank = 1920x1080)
+#   D1_LAUNCHER_WIDTH / D1_LAUNCHER_HEIGHT   render size for config (e.g. 2560 / 1440; blank = 1920x1080); the Windows launcher's names
+#                  (the older D1_WIDTH / D1_HEIGHT still work)
 #   D1_FPS, D1_FULLSCREEN, D1_OVERLAY, D1_FPS_FAST_GUARD, D1_FPS_FLOOR, D1_MOUSE_*, D1_KBM_PROMPTS, D1_PC_LAYOUT, D1_PAD_KEEP_KEYBOARD, D1_TELEPORT
 #                  passed on to the emulator when set (the launcher's Settings; D1_LINUX_EMU_ENV does the same by hand)
 #   D1_PLAYER_NAME the Guardian name a run signs in as (3 to 16 letters, digits, _ or -; default D1Guardian): users.json user 1000's
@@ -50,7 +51,7 @@
 #   D1_LAUNCHER_ITEMS_PORT=N  hosted: a free local port (1024-65535) for the item manager on our servers; the relay client listens on 127.0.0.1:N
 #                  when the server offers items and says so in RUN/relay-items.txt (N, none or cannot-bind). The launcher chooses it
 #   D1_LAUNCHER_TOWER_NPCS=0  This PC: turns off "Tower characters" (the characters of all three Tower areas, on by default)
-#   D1_FPS60=1     the 60 Hz engine clock client patch (ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml) instead of the stock 30 Hz one: the
+#   D1_LAUNCHER_FPS60=1   (the older D1_FPS60=1 still works) the 60 Hz engine clock client patch (ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml) instead of the stock 30 Hz one: the
 #                  launcher's "Frame rate above 30 (experimental)". Off by default: above 30 the first mission's Breach -> Divide
 #                  transition has a confirmed crash (project issue 662)
 #
@@ -77,6 +78,16 @@ END='# <<< D1 local redirects'
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/d1reimagined"
 CONF="$CONF_DIR/linux.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
+# One set of setting names on all three systems: the Windows launcher's (launcher.env). The older Linux names D1_FPS60, D1_WIDTH and
+# D1_HEIGHT still work when the new one is not set, so nobody loses a setting; the new one wins when both are.
+adopt_setting_names() {
+    if [[ -n "${D1_LAUNCHER_FPS60:-}" ]]; then
+        if [[ "$D1_LAUNCHER_FPS60" == 0 ]]; then D1_FPS60=""; else D1_FPS60=1; fi
+    fi
+    [[ -z "${D1_LAUNCHER_WIDTH:-}" ]] || D1_WIDTH="$D1_LAUNCHER_WIDTH"
+    [[ -z "${D1_LAUNCHER_HEIGHT:-}" ]] || D1_HEIGHT="$D1_LAUNCHER_HEIGHT"
+}
+adopt_setting_names
 # The Linux release zip: this file is <root>/linux/d1-linux.sh and <root>/bin/linux/ holds the servers and the emulator (an AppImage).
 # They are used unless D1_USE_OWN=1 (a developer testing their own build).
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
