@@ -56,6 +56,11 @@ int main(int argc, char** argv) {
            target == (void*)hle__sigprocmask ? "direct" : hle_trace_on ? "trace entry" : "OTHER");
     for (g_verbose = 0; g_verbose <= 2; g_verbose += 2)   // 2: every call also logs
         if (!round_trips((SetjmpFn)sj, (LongjmpFn)lj, g_verbose ? 3 : 100000)) { puts("FAIL: wrong setjmp value"); return 1; }
-    puts("ok: longjmp returns to setjmp");
+    mprotect((void*)(lj & ~0xfffull), 0x2000, PROT_READ | PROT_WRITE);   // d1native installs it before protect_module
+    install_longjmp_guard();
+    if (call[0] != 0x0F) { puts("FAIL: the longjmp guard was not installed"); return 1; }
+    protect_module(m);
+    if (!round_trips((SetjmpFn)sj, (LongjmpFn)lj, 100000)) { puts("FAIL: wrong setjmp value with the guard"); return 1; }
+    puts("ok: longjmp returns to setjmp, with and without the guard");
     return 0;
 }
