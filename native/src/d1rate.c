@@ -197,17 +197,125 @@ static const struct { u64 va; u8 width; s32 at30; u8 code[4]; } k_imm[] = {
 };
 static int g_imm_ok;
 static u32 g_imm_rate;
-static void write_immediates(u32 n, int live) {
-    if (!g_imm_ok || n == g_imm_rate || !n) return;
-    for (unsigned i = 0; i < sizeof k_imm / sizeof *k_imm; i++) {
+static s32* g_gw_slots; // 3 RW near-data slots: ground window limit (x2) and start value
+
+static int parse_gw_cmp_tail(u64 site, u32* len_out, u8* kind_out, u8* cc_out, u64* taken_out) {
+    const u8* p = (const u8*)(site + 4);
+    if (p[0] >= 0x70 && p[0] <= 0x7F) {
+        *len_out = 6;
+        *kind_out = 1; // short Jcc
+        *cc_out = (u8)(p[0] & 0x0F);
+        *taken_out = site + 6 + (s64)(s8)p[1];
+        return 1;
+    }
+    if (p[0] == 0x0F && (p[1] & 0xF0) == 0x80) {
+        s32 rel = 0;
+        memcpy(&rel, p + 2, 4);
+        *len_out = 10;
+        *kind_out = 1; // near Jcc
+        *cc_out = (u8)(p[1] & 0x0F);
+        *taken_out = site + 10 + (s64)rel;
+        return 1;
+    }
+    if (p[0] == 0x0F && (p[1] & 0xF0) == 0x90 && (p[2] & 0xC0) == 0xC0) {
+        *len_out = 7;
+        *kind_out = 2; // setcc reg8
+        *cc_out = (u8)(p[1] & 0x0F);
+        *taken_out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int install_ground_window_stubs(void) {
+    static const u8 mov16[7] = {0xC7, 0x43, 0x50, 0x10, 0x00, 0x00, 0x00};
+    u32 cmp_len[2] = {0};
+    u8 cmp_kind[2] = {0}, cmp_cc[2] = {0};
+    u64 cmp_taken[2] = {0};
+    for (unsigned i = 0; i < 2; i++) {
+        u64 site = EB + k_imm[i].va - 3;
+        if (!code_is(k_imm[i].va - 3, k_imm[i].code, 4) ||
+            !parse_gw_cmp_tail(site, &cmp_len[i], &cmp_kind[i], &cmp_cc[i], &cmp_taken[i])) {
+            d1_log("[rate] ground-window ticks left alone: unexpected code at eboot+0x%lx", k_imm[i].va - 3);
+            return 0;
+        }
+    }
+    if (!code_is(k_imm[2].va - 3, mov16, sizeof mov16)) {
+        d1_log("[rate] ground-window ticks left alone: unexpected code at eboot+0x%lx", k_imm[2].va - 3);
+        return 0;
+    }
+    s32* slots = (s32*)d1_near_rw_alloc(EB + k_imm[0].va - 3, 3 * sizeof(s32));
+    if (!slots) return 0;
+    slots[0] = 4;
+    slots[1] = 4;
+    slots[2] = 16;
+    u8* stubs[3];
+    for (unsigned i = 0; i < 3; i++) {
+        stubs[i] = d1_near_alloc(EB + k_imm[i].va - 3, 64);
+        if (!stubs[i]) return 0;
+    }
+    // Sites 0 and 1: cmp dword [rdi+0x50], <rw slot>; followed by original Jcc or setcc
+    for (unsigned i = 0; i < 2; i++) {
+        u64 site = EB + k_imm[i].va - 3;
+        u8* p = stubs[i];
+        static const u8 pre[] = {0x48, 0x8D, 0x64, 0x24, 0x80, 0x50};  // lea rsp,[rsp-128]; push rax
+        memcpy(p, pre, sizeof pre); p += sizeof pre;
+        *p++ = 0x8B; *p++ = 0x05;                                      // mov eax, [rip + slot]
+        s32 d = (s32)((s64)(u64)&slots[i] - (s64)(u64)(p + 4));
+        memcpy(p, &d, 4); p += 4;
+        *p++ = 0x39; *p++ = 0x47; *p++ = 0x50;                         // cmp [rdi+0x50], eax
+        static const u8 post[] = {0x58, 0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00}; // pop rax; lea rsp,[rsp+128]
+        memcpy(p, post, sizeof post); p += sizeof post;
+        if (cmp_kind[i] == 1) {
+            *p++ = 0x0F; *p++ = (u8)(0x80 | cmp_cc[i]);                // jcc taken
+            d = (s32)((s64)cmp_taken[i] - (s64)(u64)(p + 4));
+            memcpy(p, &d, 4); p += 4;
+        } else {
+            memcpy(p, (const void*)(site + 4), 3); p += 3;             // setcc reg8
+        }
+        *p++ = 0xE9;                                                   // jmp fallthrough
+        d = (s32)((s64)(site + cmp_len[i]) - (s64)(u64)(p + 4));
+        memcpy(p, &d, 4);
+        u8 j[10];
+        memset(j, 0x90, cmp_len[i]);
+        j[0] = 0xE9;
+        d = (s32)((s64)(u64)stubs[i] - (s64)(site + 5));
+        memcpy(j + 1, &d, 4);
+        memcpy((void*)site, j, cmp_len[i]);
+        d1_detour_track_code(site, cmp_len[i]);
+    }
+    // Site 2: mov dword [rbx+0x50], <rw slot>
+    {
+        u64 site = EB + k_imm[2].va - 3;
+        u8* p = stubs[2];
+        static const u8 pre[] = {0x48, 0x8D, 0x64, 0x24, 0x80, 0x50};
+        memcpy(p, pre, sizeof pre); p += sizeof pre;
+        *p++ = 0x8B; *p++ = 0x05;
+        s32 d = (s32)((s64)(u64)&slots[2] - (s64)(u64)(p + 4));
+        memcpy(p, &d, 4); p += 4;
+        *p++ = 0x89; *p++ = 0x43; *p++ = 0x50;                         // mov [rbx+0x50], eax
+        static const u8 post[] = {0x58, 0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00};
+        memcpy(p, post, sizeof post); p += sizeof post;
+        *p++ = 0xE9;
+        d = (s32)((s64)(site + 7) - (s64)(u64)(p + 4));
+        memcpy(p, &d, 4);
+        u8 j[7] = {0xE9, 0, 0, 0, 0, 0x90, 0x90};
+        d = (s32)((s64)(u64)stubs[2] - (s64)(site + 5));
+        memcpy(j + 1, &d, 4);
+        memcpy((void*)site, j, 7);
+        d1_detour_track_code(site, 7);
+    }
+    g_gw_slots = slots;
+    return 1;
+}
+
+static void update_ground_window(u32 n) {
+    if (!g_imm_ok || !g_gw_slots || n == g_imm_rate || !n) return;
+    for (unsigned i = 0; i < 3; i++) {
         s32 t = ticks_for(k_imm[i].at30, 30.0f / (float)n);
         if (t < 1) t = 1;
-        if (k_imm[i].width == 1) {
-            s8 v = (s8)(t > 127 ? 127 : t);
-            if (live) d1_code_poke(EB + k_imm[i].va, &v, 1); else memcpy((void*)(EB + k_imm[i].va), &v, 1);
-        } else {
-            if (live) d1_code_poke(EB + k_imm[i].va, &t, 4); else memcpy((void*)(EB + k_imm[i].va), &t, 4);
-        }
+        if (k_imm[i].width == 1 && t > 127) t = 127;
+        __atomic_store_n(&g_gw_slots[i], t, __ATOMIC_RELEASE);
     }
     g_imm_rate = n;
 }
@@ -255,17 +363,12 @@ static void install_rules(void) {
             d = (s32)((s64)(u64)t - (s64)(site + 5));
             memcpy(j + 1, &d, 4);
             memcpy((void*)site, j, 9);
+            d1_detour_track_code(site, 9);
             d1_log("[rate] recoil follows 30 Hz kicks at any frame rate (D1_RECOIL_FIX=0 to leave it)");
         }
     }
     if (!g_rules) { d1_log("[rate] D1_RATE_RULES=0: the jump, ground-window, weapon, spinner and cursor rules stay unscaled"); return; }
-    g_imm_ok = 1;
-    for (unsigned i = 0; i < sizeof k_imm / sizeof *k_imm; i++)
-        if (!code_is(k_imm[i].va - 3, k_imm[i].code, 4)) {
-            g_imm_ok = 0;
-            d1_log("[rate] ground-window ticks left alone: unexpected code at eboot+0x%lx", k_imm[i].va - 3);
-            break;
-        }
+    g_imm_ok = install_ground_window_stubs();
     static const u8 s_time[6] = {0x81, 0xCA, 0xFF, 0x03, 0x00, 0x00};       // or edx, 0x3ff
     static const u8 s_take[5] = {0xC5, 0xFA, 0x10, 0x4D, 0x9C};             // vmovss xmm1, [rbp-0x64]
     static const u8 s_store[6] = {0xC4, 0xC1, 0x7A, 0x11, 0x46, 0x34};      // vmovss [r14+0x34], xmm0
@@ -353,7 +456,7 @@ static void apply_rate_locked(u32 n) {
     *(volatile u64*)(t + 0x38) = n;
     *(volatile u64*)(t + 0x40) = (u64)(1000000.0 / n + 0.5);
     *(volatile float*)(c + 0x08) = 1.0f / (float)n;
-    write_immediates(n, 1);
+    update_ground_window(n);
 }
 
 static void request_rate(u32 n) {
@@ -392,6 +495,7 @@ static void on_clock_set_tick(u64* r, float* x) {
 
 static void on_clock_update(u64* r, float* x) {
     (void)r; (void)x;
+    d1_tele_tick();
     atomic_fetch_add_explicit(&g_clock_updates, 1, memory_order_relaxed);
     if (!atomic_load_explicit(&g_pending_rate, memory_order_acquire)) return;
     pthread_mutex_lock(&g_clk_m);
@@ -461,6 +565,7 @@ static void install_clock_continuity(void) {
     s32 d = (s32)((s64)(u64)stub - (s64)(site + 5));
     memcpy(j + 1, &d, 4);
     memcpy((void*)site, j, 5);
+    d1_detour_track_code(site, 5);
     g_clock_hooks_ok = 1;
     d1_log("[rate] engine clock keeps elapsed seconds continuous across rate changes");
 }
@@ -559,6 +664,7 @@ static u64 adaptive_deadline(PresentPacer* p, u64 now, u64 period, u64 budget) {
 }
 
 u64 d1_present_wait(PresentPacer* p, u64 now, u64 gnm, u64 video) {
+    if (!p) return now;
     u64 cadence = atomic_load_explicit(&g_present_cadence, memory_order_acquire);
     u64 period = (u32)cadence;
     if (cadence != p->cadence) *p = (PresentPacer){.cadence = cadence};
@@ -762,23 +868,79 @@ static int install_render_pacer(void) {
         return 0;
     }
     u64 branch_end = EB + CADENCE_BRANCH + sizeof cadence_branch;
-    u8* stub = d1_near_alloc(branch_end, 24);
-    if (!stub) return 0;
-    g_render_period_slot = (u64*)(stub + 16);
+    u8* stub = d1_near_alloc(branch_end, 16);
+    u64* slot = (u64*)d1_near_rw_alloc(branch_end, sizeof(u64));
+    if (!stub || !slot) return 0;
+    s64 slot_disp = (s64)(u64)slot - (s64)(u64)(stub + 7);
+    if (slot_disp > 0x7fff0000ll || slot_disp < -0x7fff0000ll) return 0;
+    g_render_period_slot = slot;
     __atomic_store_n(g_render_period_slot, render_period_for(g_render_fps), __ATOMIC_RELEASE);
-    // add rcx, [rip + 9] (stub+16); jmp back to mov r12, rcx
-    u8 c[12] = {0x48, 0x03, 0x0D, 9, 0, 0, 0, 0xE9};
-    s32 d = (s32)((s64)(EB + CADENCE_ADD + 4) - (s64)(u64)(stub + sizeof c));
+    // add rcx, [rip + slot_disp]; jmp back to mov r12, rcx
+    u8 c[12] = {0x48, 0x03, 0x0D, 0, 0, 0, 0, 0xE9};
+    s32 d = (s32)slot_disp;
+    memcpy(c + 3, &d, 4);
+    d = (s32)((s64)(EB + CADENCE_ADD + 4) - (s64)(u64)(stub + sizeof c));
     memcpy(c + 8, &d, 4);
     memcpy(stub, c, sizeof c);
     d = (s32)((s64)(u64)stub - (s64)branch_end);
     memcpy((void*)(branch_end - 4), &d, 4);
+    d1_detour_track_code(branch_end - 4, 4);
     return 1;
 }
 
 // ------------------------------------------------------------------------------------------
-// the rate at boot
-static void put_f32(u64 va, float v) { memcpy((void*)(EB + va), &v, 4); }
+// the rate at boot (boot-time stubs read atomic RW near-data slots so live rate changes
+// never mutate executable code)
+static u32* g_time_slots; // [0]=period f32 bits, [1]=rate u32, [2]=step f32 bits
+
+static void update_time_slots(u32 rate) {
+    if (!g_time_slots || !rate) return;
+    float per = 1001.0f / (float)rate, step = 1000.0f / (float)rate;
+    u32 pb = 0, sb = 0;
+    memcpy(&pb, &per, 4);
+    memcpy(&sb, &step, 4);
+    __atomic_store_n(&g_time_slots[0], pb, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_time_slots[1], rate, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_time_slots[2], sb, __ATOMIC_RELEASE);
+}
+
+static int install_time_control_stubs(u32 rate) {
+    static const u64 vas[3] = {0x592A03, 0x592A17, 0x592A21};
+    u32* slots = (u32*)d1_near_rw_alloc(EB + vas[0], 3 * sizeof(u32));
+    if (!slots) return 0;
+    u8* stubs[3];
+    for (int i = 0; i < 3; i++) {
+        stubs[i] = d1_near_alloc(EB + vas[i], 48);
+        if (!stubs[i]) return 0;
+    }
+    g_time_slots = slots;
+    update_time_slots(rate);
+    for (int i = 0; i < 3; i++) {
+        u64 site = EB + vas[i];
+        u8* p = stubs[i];
+        static const u8 pre[] = {0x48, 0x8D, 0x64, 0x24, 0x80, 0x50}; // lea rsp,[rsp-128]; push rax
+        memcpy(p, pre, sizeof pre); p += sizeof pre;
+        *p++ = 0x8B; *p++ = 0x05;                                     // mov eax, [rip + slot]
+        s32 d = (s32)((s64)(u64)&slots[i] - (s64)(u64)(p + 4));
+        memcpy(p, &d, 4); p += 4;
+        *p++ = 0x89; *p++ = 0x85;                                     // mov [rbp + disp32], eax
+        memcpy(p, (const void*)(site + 2), 4); p += 4;
+        static const u8 post[] = {0x58, 0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00};
+        memcpy(p, post, sizeof post); p += sizeof post;
+        *p++ = 0xE9;                                                  // jmp site + 10
+        d = (s32)((s64)(site + 10) - (s64)(u64)(p + 4));
+        memcpy(p, &d, 4);
+        u8 j[10];
+        memset(j, 0x90, sizeof j);
+        j[0] = 0xE9;
+        d = (s32)((s64)(u64)stubs[i] - (s64)(site + 5));
+        memcpy(j + 1, &d, 4);
+        memcpy((void*)site, j, sizeof j);
+        d1_detour_track_code(site, sizeof j);
+    }
+    return 1;
+}
+
 static void set_boot_rate(int want_interp) {
     static const u8 p[6] = {0xC7, 0x85, 0xBC, 0xFE, 0xFF, 0xFF}, r[6] = {0xC7, 0x85, 0xC4, 0xFE, 0xFF, 0xFF},
                     s[6] = {0xC7, 0x85, 0xC8, 0xFE, 0xFF, 0xFF};
@@ -806,11 +968,7 @@ static void set_boot_rate(int want_interp) {
         g_sim_rate = sim;
         g_render_fps = want < 0 ? g_boot_rate : want;
         g_target = sim;
-        if (sim != g_boot_rate) {
-            put_f32(0x592A03 + 6, 1001.0f / (float)sim);
-            memcpy((void*)(EB + 0x592A17 + 6), &sim, 4);
-            put_f32(0x592A21 + 6, 1000.0f / (float)sim);
-        }
+        install_time_control_stubs((u32)sim);
         // Decoupled sim + interpolated render requires wall-time accumulator (override off)
         u8* ov = (u8*)(EB + 0x18DCAA4);
         if (*ov != 0) { *ov = 0; d1_log("[rate] engine ticks by elapsed time (fixed-clock override off)"); }
@@ -823,15 +981,16 @@ static void set_boot_rate(int want_interp) {
     g_sim_rate = coupled;
     g_render_fps = coupled;
     g_target = coupled;
-    if (coupled != g_boot_rate) {
-        put_f32(0x592A03 + 6, 1001.0f / (float)coupled);
-        memcpy((void*)(EB + 0x592A17 + 6), &coupled, 4);
-        put_f32(0x592A21 + 6, 1000.0f / (float)coupled);
-    }
+    install_time_control_stubs((u32)coupled);
     u8* ov = (u8*)(EB + 0x18DCAA4);
     if (g_target > 30 && *ov == 1) { *ov = 0; d1_log("[rate] engine ticks by elapsed time (fixed-clock override off)"); }
+    // Always normalize +0x28 to +0x08 at boot in coupled mode: +0x08 is identical at 60 Hz and
+    // follows any live rate change without ever modifying executable code at runtime.
     static const u8 oc60[4] = {0x48, 0x03, 0x4E, 0x28}, oc[4] = {0x48, 0x03, 0x4E, 0x08};
-    if (g_target != 60 && code_is(0x594A3B, oc60, 4)) memcpy((void*)(EB + 0x594A3B), oc, 4);
+    if (code_is(0x594A3B, oc60, 4)) {
+        memcpy((void*)(EB + 0x594A3B), oc, 4);
+        d1_detour_track_code(EB + 0x594A3B, 4);
+    }
     d1_log("[rate] frame rate %d%s (the patch file set %d; coupled mode)", g_target, want > 0 ? " from the settings" : "", g_boot_rate);
 }
 
@@ -899,7 +1058,7 @@ static void* rate_thread(void* a) {
         u32 n = *(volatile u32*)(c + 4), ticks = *(volatile u32*)(c + 0x0C);
         float tick = *(volatile float*)(c + 0x08);
         u64 flips = d1_flip_count();
-        write_immediates(n, 1);  // the clock is set up again after loads
+        update_ground_window(n);  // keep ground window synced if the clock is reset after loads
         if (!rate || (n && n != rate && n == (u32)g_target)) rate = n;
         if (have && dt > 0 && ticks >= last_ticks && n && (!prev_n || n == prev_n)) {
             double tps = (ticks - last_ticks) / dt, game = tps * tick;
@@ -983,7 +1142,7 @@ void d1_rate_boot(void) {
     g_guard = g_decoupled ? 0 : g_set.fps_guard;
     if (!g_decoupled) install_clock_continuity();
     install_rules();
-    write_immediates((u32)g_target, 0);
+    update_ground_window((u32)g_target);
     if (g_imm_ok) d1_log("[rate] ground window: %d ticks", ticks_for(4, 30.0f / (float)g_target));
     d1_log("[rate] presenting %s; mode %s", d1_flip_immediate() ? "each frame as it arrives" : "on a 60 Hz timer",
            g_decoupled ? "decoupled fixed-sim + interpolated render"
@@ -1025,17 +1184,9 @@ void d1_rate_set(int n) {
         return;
     }
     if (n < 30 || n > 240) return;
-    // the boot values too, so a loading screen that sets the clock up again keeps the new rate
-    static const u8 p[6] = {0xC7, 0x85, 0xBC, 0xFE, 0xFF, 0xFF};
-    if (code_is(0x592A03, p, 6)) {
-        float per = 1001.0f / (float)n, step = 1000.0f / (float)n;
-        d1_code_poke(EB + 0x592A03 + 6, &per, 4);
-        d1_code_poke(EB + 0x592A17 + 6, &n, 4);
-        d1_code_poke(EB + 0x592A21 + 6, &step, 4);
-    }
+    // Update RW time-control slots so any loading screen clock setup keeps the new rate without SMC.
+    update_time_slots((u32)n);
     if (n > 30) *(volatile u8*)(EB + 0x18DCAA4) = 0;  // ticks by elapsed time
-    static const u8 oc60[4] = {0x48, 0x03, 0x4E, 0x28}, oc[4] = {0x48, 0x03, 0x4E, 0x08};
-    if (code_is(0x594A3B, oc60, 4)) d1_code_poke(EB + 0x594A3B, oc, 4);  // +0x08 is the same at 60, and right at any other rate
     g_target = n;
     g_sim_rate = n;
     g_render_fps = n;

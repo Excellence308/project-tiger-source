@@ -208,7 +208,7 @@ static void test_motion(void) {
 
 static void test_view(void) {
     CamPose out = {.fwd = {1}, .up = {0, 0, 1}};
-    tl_live = tl_blend = out;
+    tl_blend = out;
     rotate_cam_late(&tl_blend, 0.25f, 0);
     tl_out[0] = (u64)out.pos;
     tl_out[1] = (u64)out.fwd;
@@ -216,16 +216,24 @@ static void test_view(void) {
     tl_late_motion = now_ns();
     tl_view_input.extract_tick = 37;
     tl_serve = 1;
-    on_getter_after();  // ordinary first view
-    assert(!tl_view_input.view_ns);
+    // Outside build_view scope: neither camera output nor timing is touched.
+    tl_in_build_view = 0;
     tl_rebuilding = 1;
-    on_getter_after();  // mismatched guest output
-    assert(!tl_view_input.view_ns);
-    out = tl_live;
+    on_getter_after();
+    assert(!tl_view_input.view_ns && out.fwd[1] == 0.0f);
+    // Inside build_view scope, ordinary first view (not rebuilding): writes pose, no late-latch timing.
+    tl_in_build_view = 1;
+    tl_rebuilding = 0;
+    on_getter_after();
+    assert(!tl_view_input.view_ns && out.fwd[1] == tl_blend.fwd[1]);
+    // Inside build_view scope, rebuilding MAIN_VIEW: writes pose and stamps timing.
+    out = (CamPose){.fwd = {1}, .up = {0, 0, 1}};
+    tl_rebuilding = 1;
     on_getter_after();
     assert(tl_view_input.motion_ns == tl_late_motion && tl_view_input.view_ns >= tl_late_motion);
     assert(tl_view_input.extract_tick == 37);
     assert(out.fwd[1] == tl_blend.fwd[1]);
+    tl_in_build_view = 0;
     tl_rebuilding = 0;
     tl_serve = 0;
 }
@@ -261,13 +269,15 @@ static void test_capped_refresh(void) {
     assert(prepare_world_view() && !prepare_world_view());
     assert(fabsf(tl_blend.fwd[1] - sinf(-5 * k_rad_per_count)) < 1e-6f);
     assert(!tl_view_input.view_ns && tl_late_motion == g_pending_time.yaw_ns);
-    CamPose out = tl_live;
+    CamPose out = {.fwd = {1}, .up = {0, 0, 1}};
     tl_out[0] = (u64)out.pos;
     tl_out[1] = (u64)out.fwd;
     tl_out[2] = (u64)out.up;
+    tl_in_build_view = 1;
     tl_rebuilding = 1;
     on_getter_after();
     tl_rebuilding = 0;
+    tl_in_build_view = 0;
     assert(out.fwd[1] == tl_blend.fwd[1] && tl_view_input.motion_ns == g_pending_time.yaw_ns);
     PoseSample pose;
     FpFrame stored;

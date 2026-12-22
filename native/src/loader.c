@@ -138,7 +138,7 @@ static void* find_hle(const char* nid, const char* lib) {
         if (!strcmp(g_hle[i].nid, nid) && !strcmp(g_hle[i].lib, lib)) {
             if (!hle_trace_on || g_hle[i].data || i >= 4096) return g_hle[i].fn;
             if (!hle_thunks) {
-                hle_thunks = mmap(NULL, 4096 * 32, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                hle_thunks = mmap(NULL, 4096 * 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                 if (hle_thunks == MAP_FAILED) die("trace thunks");
             }
             u8* p = hle_thunks + i * 32;
@@ -732,9 +732,9 @@ static void install_guards(void) {
         d1_log("[guard] Sparrow guard not installed: the code at eboot+0x7423df is not what build 56578 has");
         return;
     }
-    u8* t = d1_near_alloc(site, 64);
-    if (!t) { d1_log("[guard] Sparrow guard not installed: no room near the eboot"); return; }
-    u8* sink = t + 32;
+    u8* t = d1_near_alloc(site, 32);
+    u8* sink = d1_near_rw_alloc(site, 32);
+    if (!t || !sink) { d1_log("[guard] Sparrow guard not installed: no room near the eboot"); return; }
     memset(sink, 0, 32);
     u8 code[] = {0x4D, 0x85, 0xED,                    // test r13, r13
                  0x75, 0x07,                          // jnz +7
@@ -747,6 +747,7 @@ static void install_guards(void) {
     u8 j[5] = {0xE9};
     put32(j + 1, (s64)(u64)t - (s64)(site + 5));
     memcpy((void*)site, j, 5);
+    d1_detour_track_code(site, 5);
     d1_log("[guard] Sparrow guard installed at eboot+0x7423df (D1_SPARROW_GUARD=0 to leave it out)");
 }
 
@@ -1161,13 +1162,24 @@ static void* game_main(void* arg) {
 // ------------------------------------------------------------------------------------------
 static void usage(void) {
     fprintf(stderr,
-            "usage: d1native <game-dir> [user-dir]\n"
+            "usage: d1native [--capabilities] <game-dir> [user-dir]\n"
+            "  --capabilities: print machine-readable client capabilities and exit 0\n"
             "  game-dir: the folder with eboot.bin, sce_module/ and the game's data (your own copy)\n"
             "            set D1_BASE=<dir> if the base game's files are in a separate folder\n"
             "  user-dir: writable folder for /data, /temp0, /download0, saves\n"
             "            (default ~/.local/share/d1native)\n"
             "env: D1_VERBOSE=2 logs every call, D1_TIMEOUT=<seconds> stops the run after that long\n");
     exit(2);
+}
+
+static void print_capabilities(void) {
+    puts("native-client");
+    puts("contained-net");
+    puts("low-port-offset");
+    puts("wx-sealed");
+    puts("ymm-trampolines");
+    puts("decoupled-interp");
+    puts("relay-items-env");
 }
 
 static void* watchdog(void* arg) {
@@ -1228,6 +1240,12 @@ static const char* emu_style_start(int argc, char** argv) {
 #endif
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--capabilities")) {
+            print_capabilities();
+            return 0;
+        }
+    }
 #ifdef _WIN32
     const char* emu_game = emu_style_start(argc, argv);
     if (emu_game) { argc = 2; argv[1] = (char*)emu_game; }
@@ -1264,7 +1282,7 @@ int main(int argc, char** argv) {
     snprintf(rpath, sizeof rpath, "%s/d1native-report.txt", udir);
     g_report = fopen(rpath, "w");
 
-    stub_code = mmap(NULL, MAX_STUBS * 32, PROT_READ | PROT_WRITE | PROT_EXEC,
+    stub_code = mmap(NULL, MAX_STUBS * 32, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     measure_tsc();
     d1_log("d1native: game dir %s, user dir %s, TSC %.3f GHz", g_app0, g_userdir, tsc_freq / 1e9);
@@ -1310,11 +1328,22 @@ int main(int argc, char** argv) {
     install_guards();
     apply_resolution();
     d1_settings_load();
+    d1_ui_font_preload();
     d1_guards_install();
     d1_mouse_install();
     d1_rate_boot();
     d1_shadnet_start();
+    if (stub_code) {
+        __builtin___clear_cache((char*)stub_code, (char*)stub_code + (size_t)num_stubs * 32);
+        if (mprotect(stub_code, MAX_STUBS * 32, PROT_READ | PROT_EXEC)) die("failed to seal stub page (W^X)");
+    }
+    if (hle_thunks) {
+        __builtin___clear_cache((char*)hle_thunks, (char*)hle_thunks + 4096 * 32);
+        if (mprotect(hle_thunks, 4096 * 32, PROT_READ | PROT_EXEC)) die("failed to seal trace thunk page (W^X)");
+    }
     for (int i = 0; i < g_num_modules; i++) protect_module(&g_modules[i]);
+    if (d1_detour_seal() != 0) die("failed to seal trampolines and patched code pages (W^X)");
+    d1_log("[wx] sealed trampolines, stubs, and patched code pages to RX");
     install_crash_handler();
 #ifdef D1_PGO_GEN
     pgo_start();

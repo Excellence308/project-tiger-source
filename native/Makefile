@@ -87,19 +87,31 @@ check-xlate: xlate_vktest
 # Linux, Vulkan headers only. The tests include the production code and discard
 # unused sections so no device or game inputs are needed.
 PACING_TESTS := gcn_tile sampler np_id frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
-                texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue interp
+                texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue interp mouse_device
 check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
 	@set -e; for t in $^; do ./$$t; done
 	D1_SYNC_SHADERS=1 ./build/shader_pair_test
 
-# The production loader maps the private ELF at 0x400000, so this test needs PIE.
-.PHONY: check-guards
-check-guards: build/render_guard_test
-	./$<
+# The production loader maps the private ELF at 0x400000, so these tests need PIE.
+.PHONY: check-guards check-capabilities
+check-guards: build/render_guard_test build/wx_trampoline_test check-capabilities
+	./build/render_guard_test
+	./build/wx_trampoline_test
+
+check-capabilities: d1native
+	@set -eu; caps=$$(./d1native --capabilities); \
+	for cap in native-client contained-net low-port-offset wx-sealed ymm-trampolines decoupled-interp relay-items-env; do \
+	    printf '%s\n' "$$caps" | grep -qx "$$cap" || { echo "missing capability: $$cap" >&2; exit 1; }; \
+	done; \
+	echo "d1native --capabilities passed"
 
 build/render_guard_test: tools/render_guard_test.c src/loader.c src/d1guard.c src/detour.c $(wildcard src/*.h)
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/detour.c $(LDFLAGS)
+
+build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c $(wildcard src/*.h)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(LDFLAGS)
 
 # Run the launcher adapter with a settings-only executable in an empty directory.
 check-settings: build/settings_test
@@ -127,6 +139,7 @@ build/gcn_tile_test build/texture_ranges_test: src/gcn_tile.c
 build/frame_pacing_test: EXTRA_SRC = src/draw.c
 build/display_pacer_test: src/d1rate.c src/detour.c
 build/interp_test: src/d1interp.c
+build/mouse_device_test: src/d1mouse.c src/d1tele.c
 build/input_latency_test: src/d1interp.c src/d1mouse.c src/hle_gpu.c
 build/event_queue_test: src/hle_kernel.c
 build/swapchain_test: src/vk.c

@@ -34,6 +34,7 @@
 
 #include "d1.h"
 #include "settings.h"
+#include "trampoline.h"
 
 #define EB 0x400000ull
 
@@ -65,7 +66,7 @@ static u64 g_mouse_generation;
 static float g_zoom_yaw = 1.0f, g_zoom_pitch = 1.0f;
 static int g_last_aiming;
 static u64 g_cursor_ms;       // last frame the menu cursor update ran
-static u64 g_mouse_recent_ms; // last time raw mouse motion arrived
+static atomic_int g_active_input_dev; // explicit active input device (D1InputDevice)
 static u64 g_last_look_ms;    // last time player 0's look pass ran outside menus
 static int g_installed;
 static int g_native_look_ok;
@@ -76,9 +77,17 @@ static u64 now_ms(void) {
     return (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static int mouse_recently_used(u64 now) {
-    u64 t = __atomic_load_n(&g_mouse_recent_ms, __ATOMIC_RELAXED);
-    return g_set.mouse && t && now - t < 3000;
+void d1_input_note_device(D1InputDevice dev) {
+    if (dev == D1_INPUT_DEV_KBM || dev == D1_INPUT_DEV_GAMEPAD)
+        atomic_store_explicit(&g_active_input_dev, (int)dev, memory_order_relaxed);
+}
+
+D1InputDevice d1_input_active_device(void) {
+    return (D1InputDevice)atomic_load_explicit(&g_active_input_dev, memory_order_relaxed);
+}
+
+static int kbm_active(void) {
+    return g_set.mouse && d1_input_active_device() == D1_INPUT_DEV_KBM;
 }
 
 static u64 look_state_base(void) {
@@ -101,7 +110,7 @@ void d1_mouse_add(float dx, float dy) {
     g_dx += dx;
     g_dy += dy;
     pthread_mutex_unlock(&g_mm);
-    __atomic_store_n(&g_mouse_recent_ms, now_ms(), __ATOMIC_RELAXED);
+    d1_input_note_device(D1_INPUT_DEV_KBM);
 }
 
 // Focus or capture lost. Leave the game's raw counts and look state alone.
@@ -245,6 +254,7 @@ static void on_look(u64* r, float* x) {
     (void)x;
     u64 r13 = r[3], rbp = r[11];
     if (r13 != EB + VA_PLAYER0_INPUT) return;
+    d1_tele_tick();
 
     // Restore deferred +0x2D4 (stick pitch) from the previous mouse pass before anything reads it.
     if (tl_lp.pending_vert_state) {
@@ -392,7 +402,7 @@ static void on_assist(u64* r, float* x) {
     u64 input = 0;
     memcpy(&input, (const void*)(rbp - 0x348), 8);
     if (input != EB + VA_PLAYER0_INPUT) return;
-    if (!tl_lp.mouse_pass && !mouse_recently_used(now_ms())) return;
+    if (!tl_lp.mouse_pass && !kbm_active()) return;
     float zero = 0.0f;
     memcpy((void*)(rbp - 0x58), &zero, 4);
     memcpy((void*)(rbp - 0x54), &zero, 4);
@@ -426,7 +436,7 @@ static void on_recoil_offset(u64* r, float* x) {
 // 0x921B07: neutralize content pitch target and auto-look-centering latch for player 0 under mouse
 static void on_recenter(u64* r, float* x) {
     (void)x;
-    if (!mouse_recently_used(now_ms()) || d1_mouse_menu()) return;
+    if (!kbm_active() || d1_mouse_menu()) return;
     u64 r14 = r[2], r13 = r[3], rbp = r[11];
     u64 ls = look_state_base();
     if (!ls || r14 != ls || r13 != 0) return;
@@ -438,7 +448,7 @@ static void on_recenter(u64* r, float* x) {
 // 0x921F6F: neutralize soft pitch-limit spring rate for player 0 under mouse (hard clamp intact)
 static void on_pitch_spring(u64* r, float* x) {
     (void)x;
-    if (!mouse_recently_used(now_ms()) || d1_mouse_menu()) return;
+    if (!kbm_active() || d1_mouse_menu()) return;
     u64 r14 = r[2], r13 = r[3], rbp = r[11];
     u64 saved_player_off = 0;
     memcpy(&saved_player_off, (const void*)(rbp - 0x248), 8);
@@ -452,8 +462,8 @@ static void on_pitch_spring(u64* r, float* x) {
 static int g_fov_ok;
 static float g_last_written = -1, g_last_ratio = 1, g_last_default;
 static int g_unflagged;
-static const u8 k_jne[2] = {0x75, 0x2B}, k_nops[2] = {0x90, 0x90};
-static int g_jne_nopped;
+static const u8 k_jne[2] = {0x75, 0x2B};
+static u32* g_fov_override_active; // RW near-data flag read by the boot-time FOV stub
 
 // the camera settings object, found the way the game's 0x526F80 does
 static const u8* camera_settings(void) {
@@ -479,21 +489,20 @@ static const u8* camera_settings(void) {
     return d1_mem_valid(addr, 0x20) ? (const u8*)addr : NULL;
 }
 
-static void fov_jne(int nop) {
-    u8* at = (u8*)(EB + 0x8F0308);
-    if (nop && !g_jne_nopped && !memcmp(at, k_jne, 2)) { d1_code_poke((u64)at, k_nops, 2); g_jne_nopped = 1; }
-    if (!nop && g_jne_nopped) { d1_code_poke((u64)at, k_jne, 2); g_jne_nopped = 0; }
-}
-
 static void on_fov(u64* r, float* x) {
     (void)x;
     float custom = g_set.fov;
     float* slot = (float*)(EB + 0x18DCA70);
     if (custom <= 0) {
-        if (g_jne_nopped) { fov_jne(0); *slot = -1; g_last_written = -1; g_last_ratio = 1; }
+        if (g_fov_override_active && __atomic_load_n(g_fov_override_active, __ATOMIC_RELAXED)) {
+            __atomic_store_n(g_fov_override_active, 0u, __ATOMIC_RELEASE);
+            *slot = -1;
+            g_last_written = -1;
+            g_last_ratio = 1;
+        }
         return;
     }
-    fov_jne(1);
+    if (g_fov_override_active) __atomic_store_n(g_fov_override_active, 1u, __ATOMIC_RELEASE);
     u64 r13 = r[3], view;
     memcpy(&view, (void*)(r13 + 8), 8);
     float ratio = g_last_ratio;
@@ -522,6 +531,46 @@ static void on_fov(u64* r, float* x) {
     *slot = custom * ratio;
 }
 
+// Boot-time FOV stub covering 0x8F0300..0x8F030A (mov rax,[r13+8]; test byte [rax+1],0x80; jne +0x2B).
+// Reads atomic *g_fov_override_active in RW near-data so toggling custom FOV never mutates code.
+static int install_fov_stub(const u8 s_fov[8]) {
+    u64 site = EB + 0x8F0300;
+    if (!d1_module_by_addr(site) || memcmp((void*)site, s_fov, 8) || memcmp((void*)(site + 8), k_jne, 2))
+        return 0;
+    u32* flag = (u32*)d1_near_rw_alloc(site, sizeof(u32));
+    u8* t = d1_near_alloc(site, 512);
+    if (!flag || !t) return 0;
+    *flag = 0;
+    g_fov_override_active = flag;
+    u8* p = tramp_emit_save(t);
+    p = tramp_emit_call_host(p, on_fov);
+    p = tramp_emit_restore(p);
+    // mov rax, [r13 + 8]
+    memcpy(p, s_fov, 4); p += 4;
+    // cmp dword [rip + flag], 0
+    s64 flag_disp = (s64)(u64)flag - (s64)(u64)(p + 7);
+    if (flag_disp > 0x7fff0000ll || flag_disp < -0x7fff0000ll) return 0;
+    *p++ = 0x83; *p++ = 0x3D; p = tramp_put32(p, flag_disp); *p++ = 0x00;
+    // jne .override
+    *p++ = 0x75;
+    u8* jne_disp = p++;
+    // stock path: test byte [rax + 1], 0x80; jnz EB+0x8F0335; jmp EB+0x8F030A
+    memcpy(p, s_fov + 4, 4); p += 4;
+    *p++ = 0x0F; *p++ = 0x85; p = tramp_put32(p, (s64)(EB + 0x8F0335) - (s64)(u64)(p + 4));
+    *p++ = 0xE9; p = tramp_put32(p, (s64)(EB + 0x8F030A) - (s64)(u64)(p + 4));
+    // .override: test byte [rax + 1], 0x80; jmp EB+0x8F030A (same flags as stock NOP'd jne)
+    *jne_disp = (u8)(p - (jne_disp + 1));
+    memcpy(p, s_fov + 4, 4); p += 4;
+    *p++ = 0xE9; p = tramp_put32(p, (s64)(EB + 0x8F030A) - (s64)(u64)(p + 4));
+    u8 j[10];
+    memset(j, 0x90, sizeof j);
+    j[0] = 0xE9;
+    tramp_put32(j + 1, (s64)(u64)t - (s64)(site + 5));
+    memcpy((void*)site, j, sizeof j);
+    d1_detour_track_code(site, sizeof j);
+    return 1;
+}
+
 void d1_mouse_install(void) {
     static const u8 s_cursor[7]   = {0x41, 0x8B, 0x9F, 0x10, 0x02, 0x00, 0x00};
     static const u8 s_look[7]     = {0x48, 0x89, 0x9D, 0xE0, 0xFC, 0xFF, 0xFF};
@@ -543,7 +592,7 @@ void d1_mouse_install(void) {
     int sp = d1_detour(0x921F6F, s_spring, 8, on_pitch_spring);
     g_installed = c && l;
     g_native_look_ok = l && r;
-    g_fov_ok = !memcmp((void*)(EB + 0x8F0308), k_jne, 2) && d1_detour(0x8F0300, s_fov, 8, on_fov);
+    g_fov_ok = install_fov_stub(s_fov);
     d1_log("[mouse] menu cursor %s, native KBM look %s (restore %d zoom %d assist %d recoil %d recenter %d spring %d), custom FOV %s",
            c ? "on" : "NOT FOUND", g_native_look_ok ? "on (1:1, sprint-free)" : "fallback",
            r, z, a, rc, rn, sp, g_fov_ok ? "available" : "NOT FOUND");

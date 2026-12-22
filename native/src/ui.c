@@ -326,19 +326,23 @@ void d1_ui_frame_presented(u64 ns, const PresentSample* sample) {
 // ---- font ----
 static stbtt_bakedchar g_chars[96];
 static u8* g_atlas;
-static int g_aw, g_ah, g_px, g_font_tried, g_font_ok;
+static int g_aw, g_ah, g_px, g_baked_px, g_font_ok;
 static u8* g_ttf;
 static int g_line;  // line height in pixels
+enum { FONT_UNINIT = 0, FONT_LOADING = 1, FONT_READY = 2, FONT_FAILED = 3 };
+static atomic_int g_font_state;
 
-static void font_load(void) {
-    g_font_tried = 1;
+static void* font_load_worker(void* arg) {
+    (void)arg;
+    pthread_setname_np(pthread_self(), "d1:font");
     char path[512] = "";
     FILE* p = popen("fc-match -f '%{file}' 'sans-serif:style=Regular' 2>/dev/null", "r");
     if (p) { if (!fgets(path, sizeof path, p)) path[0] = 0; pclose(p); }
     const char* fallbacks[] = {path, "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
                                "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                                "/usr/share/fonts/TTF/DejaVuSans.ttf", NULL};
-    for (int i = 0; fallbacks[i] && !g_ttf; i++) {
+    u8* loaded = NULL;
+    for (int i = 0; fallbacks[i] && !loaded; i++) {
         if (!fallbacks[i][0]) continue;
         FILE* f = fopen(fallbacks[i], "rb");
         if (!f) continue;
@@ -347,22 +351,47 @@ static void font_load(void) {
         fseek(f, 0, SEEK_SET);
         u8* d = n > 0 && n < (64 << 20) ? malloc(n) : NULL;
         if (d && fread(d, 1, n, f) == (size_t)n && stbtt_GetFontOffsetForIndex(d, 0) >= 0) {
-            g_ttf = d;
+            loaded = d;
             d1_log("[ui] font: %s", fallbacks[i]);
         } else free(d);
         fclose(f);
     }
-    if (!g_ttf) d1_log("[ui] no font found (fontconfig's sans-serif, Noto, DejaVu, Liberation): the F10 panel has no text");
+    if (loaded) {
+        g_ttf = loaded;
+        atomic_store_explicit(&g_font_state, FONT_READY, memory_order_release);
+    } else {
+        d1_log("[ui] no font found (fontconfig's sans-serif, Noto, DejaVu, Liberation): the F10 panel has no text");
+        atomic_store_explicit(&g_font_state, FONT_FAILED, memory_order_release);
+    }
+    return NULL;
 }
+
+// Starts asynchronous font discovery off the Vulkan present thread (safe to call at boot).
+void d1_ui_font_preload(void) {
+    int expected = FONT_UNINIT;
+    if (!atomic_compare_exchange_strong(&g_font_state, &expected, FONT_LOADING)) return;
+    pthread_t th;
+    if (pthread_create(&th, NULL, font_load_worker, NULL) == 0) {
+        pthread_detach(th);
+    } else {
+        atomic_store_explicit(&g_font_state, FONT_FAILED, memory_order_release);
+    }
+}
+
 static void font_bake(int px) {
-    if (!g_font_tried) font_load();
-    if (!g_ttf || px == g_px) return;
+    g_px = px;
+    g_line = (int)(px * 1.25f);
+    int st = atomic_load_explicit(&g_font_state, memory_order_acquire);
+    if (st == FONT_UNINIT) {
+        d1_ui_font_preload();
+        return;
+    }
+    if (st != FONT_READY || !g_ttf || px == g_baked_px) return;
     g_aw = g_ah = px > 28 ? 1024 : 512;
     free(g_atlas);
     g_atlas = calloc((size_t)g_aw * g_ah, 1);
     g_font_ok = g_atlas && stbtt_BakeFontBitmap(g_ttf, 0, (float)px, g_atlas, g_aw, g_ah, 32, 96, g_chars) != 0;
-    g_px = px;
-    g_line = (int)(px * 1.25f);
+    g_baked_px = px;
 }
 
 // ---- drawing into the canvas (0xAARRGGBB colours, opaque output) ----
@@ -618,8 +647,16 @@ void d1_teleport(float metres, char* status, int n);
 static char g_tele_status[160], g_items_status[256];
 static char g_url_request[256];
 float d1_ui_teleport_distance(void) { return g_set.teleport_distance; }
-void d1_ui_teleport_status(const char* s) { snprintf(g_tele_status, sizeof g_tele_status, "%s", s); }
-void d1_ui_items_status(const char* s) { snprintf(g_items_status, sizeof g_items_status, "%s", s); }
+void d1_ui_teleport_status(const char* s) {
+    pthread_mutex_lock(&g_um);
+    snprintf(g_tele_status, sizeof g_tele_status, "%s", s);
+    pthread_mutex_unlock(&g_um);
+}
+void d1_ui_items_status(const char* s) {
+    pthread_mutex_lock(&g_um);
+    snprintf(g_items_status, sizeof g_items_status, "%s", s);
+    pthread_mutex_unlock(&g_um);
+}
 // the address the main thread should open in the browser (empty: none)
 int d1_ui_take_url(char* out, int n) {
     pthread_mutex_lock(&g_um);
@@ -643,6 +680,7 @@ static void tab_tester(void) {
     if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_set.teleport_distance, g_tele_status, sizeof g_tele_status);
     text(cx + U(256), cy + U(4), "Hotkey: F1", COL_DIM);
     cy += g_line + U(14);
+    d1_tele_status(g_tele_status, sizeof g_tele_status);
     if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
     heading("Item manager");
     if (button_at(cx, cy, U(240), g_line + U(6), "Open item manager", 0)) {

@@ -190,12 +190,20 @@ int main(void) {
     PoseSample sample;
     assert(pose_sample(3, SLOT, &sample, NULL) && !cam_jumped(&start, &end, 1));
     blend_cam(&start, &end, sample.alpha, &tl_blend);
-    tl_live = end;
     tl_serve = 1;
+    // Outside build_view call-frame scope: outputs must remain untouched.
     float vis[6] = {0, end.fov, end.fp_fov}, fov = end.fov;
+    tl_in_build_view = 0;
     tl_vis_out = (u64)vis;
     on_vis_after();
     on_fov_after(&fov);
+    assert(vis[1] == end.fov && fov == end.fov && vis[2] == end.fp_fov);
+    // Inside build_view call-frame scope: blended FOV and FP FOV are served.
+    tl_in_build_view = 1;
+    tl_vis_out = (u64)vis;
+    on_vis_after();
+    on_fov_after(&fov);
+    tl_in_build_view = 0;
     assert(vis[1] == 1.125f && fov == vis[1] && vis[2] == 0.8125f);
 
     // A new generation in the same slot starts fresh. An older draw cannot

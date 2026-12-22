@@ -57,6 +57,7 @@
 
 #include "d1.h"
 #include "d1preview.h"
+#include "trampoline.h"
 #include "ui.h"
 
 #define EB 0x400000ull
@@ -273,7 +274,7 @@ static int frame_serial(u32* out) {
 }
 
 static void set_xmm0(float* x, float v) {
-    memset(x, 0, 16);
+    memset(x, 0, 32);
     x[0] = v;
 }
 
@@ -419,6 +420,7 @@ static void flush_cam_vis_clear(void) {
 }
 
 static int on_director(float* x) {
+    d1_tele_tick();
     u32 ticks = 0;
     float h = tick_h(&ticks);
     u64 now = now_ns();
@@ -886,8 +888,10 @@ static void gate_wait(u64 deadline, GateTiming* t) {
     atomic_fetch_sub(&g_gate_waiters, 1);
 }
 
-int d1_submit_sleep(u64 caller, u32 us) {
-    if (caller != EB + GATE_RETURN || !tl_gate.label) return 0;
+static _Atomic(D1SubmitSleepHook) g_submit_sleep_hook;
+
+static int submit_sleep_run(u32 us) {
+    if (!tl_gate.label) return 0;
     u64 start = now_ns(), deadline = start + (u64)us * 1000;
     if (g_gate_wake)
         gate_wait(deadline, &tl_gate.timing);
@@ -896,6 +900,27 @@ int d1_submit_sleep(u64 caller, u32 us) {
     tl_gate.timing.sleeps++;
     tl_gate.timing.sleep_ns += now_ns() - start;
     return 1;
+}
+
+static PS4_SYSV_ABI s32 submit_sleep_callsite_thunk(u32 us) {
+    if (!submit_sleep_run(us))
+        nanosleep(&(struct timespec){us / 1000000, (long)(us % 1000000) * 1000}, NULL);
+    return 0;
+}
+
+static int submit_sleep_default(u64 caller, u32 us) {
+    if (caller != EB + GATE_RETURN) return 0;
+    return submit_sleep_run(us);
+}
+
+void d1_submit_sleep_register(D1SubmitSleepHook fn) {
+    atomic_store_explicit(&g_submit_sleep_hook, fn, memory_order_release);
+}
+
+int d1_submit_sleep(u64 caller, u32 us) {
+    D1SubmitSleepHook fn = atomic_load_explicit(&g_submit_sleep_hook, memory_order_acquire);
+    if (fn) return fn(caller, us);
+    return submit_sleep_default(caller, us);
 }
 
 static void gate_begin(u64 record, const u64* queue_slot, const u64* label_slot) {
@@ -1025,15 +1050,15 @@ static CamPose g_cam_prev, g_cam_cur;
 static u32 g_cam_ticks, g_cam_snaps_seen, g_cam_span = 1, g_cam_tick;
 static int g_cam_have, g_cam_quarantine;
 static float g_span_yaw, g_span_pitch;  // Stage 3: mouse angles absorbed into (g_cam_cur - g_cam_prev)
-static int g_build_lock;
-static __thread CamPose tl_blend, tl_live;
+static pthread_mutex_t g_cam_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread CamPose tl_blend;
 static __thread struct {
     MouseTiming motion;
     float yaw, pitch;
     u64 director;
     int refresh;
 } tl_late;
-static __thread int tl_serve, tl_have_late;
+static __thread int tl_serve, tl_have_late, tl_in_build_view;
 static __thread u64 tl_out[3];
 static __thread u64 tl_vis_out;
 
@@ -1314,7 +1339,6 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     // for the weapon. Arm the capped refresh even if the mouse is idle now.
     tl_serve = have_blend;
     tl_have_late = refresh || fabsf(late_y) > 1e-6f || fabsf(late_p) > 1e-6f;
-    if (tl_serve || tl_have_late) tl_live = now;
     if (tl_have_late) tl_late = (typeof(tl_late)){motion, late_y, late_p, p, refresh};
 }
 
@@ -1379,19 +1403,20 @@ static void on_view_before(InterpRegs* r) {
     tl_serve = 0;
     tl_have_late = 0;
     u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
-    if (cam && !__atomic_exchange_n(&g_build_lock, 1, __ATOMIC_ACQUIRE)) {
+    if (cam) {
+        pthread_mutex_lock(&g_cam_lock);
         camera_update(cam, rec, ticks_now, pkt_alpha, &fp);
-        __atomic_store_n(&g_build_lock, 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_cam_lock);
     }
     pkt_stash_put(r->rdi, rec, ticks_now, pkt_alpha, &fp);
 }
 
 static void on_getter_after(void) {
-    if (!tl_serve || !tl_out[0] || !tl_out[1] || !tl_out[2]) return;
+    if (!tl_in_build_view || !tl_serve || !tl_out[0] || !tl_out[1] || !tl_out[2]) return;
     float* pos = (float*)tl_out[0];
     float* fwd = (float*)tl_out[1];
     float* up  = (float*)tl_out[2];
-    if (memcmp(pos, tl_live.pos, 12) || memcmp(fwd, tl_live.fwd, 12) || memcmp(up, tl_live.up, 12)) return;
+    if (!d1_mem_valid_fast((u64)pos, 12) || !d1_mem_valid_fast((u64)fwd, 12) || !d1_mem_valid_fast((u64)up, 12)) return;
     memcpy(pos, tl_blend.pos, 12);
     memcpy(fwd, tl_blend.fwd, 12);
     memcpy(up,  tl_blend.up,  12);
@@ -1406,24 +1431,24 @@ static void on_getter_after(void) {
 }
 
 static void on_fov_after(float* x) {
-    if (!tl_serve) return;
-    if (memcmp(&x[0], &tl_live.fov, 4) == 0) x[0] = tl_blend.fov;
+    if (!tl_in_build_view || !tl_serve) return;
+    if (isfinite(tl_blend.fov) && tl_blend.fov > 0.0f) x[0] = tl_blend.fov;
 }
 
 static void on_vis_after(void) {
     u64 vis = tl_vis_out;
     tl_vis_out = 0;
-    if (!tl_serve || !vis || !d1_mem_valid_fast(vis, 0x18)) return;
+    if (!tl_in_build_view || !tl_serve || !vis || !d1_mem_valid_fast(vis, 0x18)) return;
     u8* v = (u8*)vis;
-    if (memcmp(v + 0x04, &tl_live.fov, 4) == 0)
+    if (isfinite(tl_blend.fov) && tl_blend.fov > 0.0f)
         memcpy(v + 0x04, &tl_blend.fov, 4);
-    if (tl_live.fp_fov > 0.0f && tl_blend.fp_fov > 0.0f && memcmp(v + 0x08, &tl_live.fp_fov, 4) == 0)
+    if (tl_blend.fp_fov > 0.0f && isfinite(tl_blend.fp_fov))
         memcpy(v + 0x08, &tl_blend.fp_fov, 4);
-    else if (memcmp(v + 0x08, &tl_live.fov, 4) == 0)
+    else if (isfinite(tl_blend.fov) && tl_blend.fov > 0.0f)
         memcpy(v + 0x08, &tl_blend.fov, 4);
-    if (memcmp(v + 0x0C, &tl_live.dof[1], 4) == 0) memcpy(v + 0x0C, &tl_blend.dof[1], 4);
-    if (memcmp(v + 0x10, &tl_live.dof[2], 4) == 0) memcpy(v + 0x10, &tl_blend.dof[2], 4);
-    if (memcmp(v + 0x14, &tl_live.dof[0], 4) == 0) memcpy(v + 0x14, &tl_blend.dof[0], 4);
+    memcpy(v + 0x0C, &tl_blend.dof[1], 4);
+    memcpy(v + 0x10, &tl_blend.dof[2], 4);
+    memcpy(v + 0x14, &tl_blend.dof[0], 4);
 }
 
 static __thread u64 tl_time_block;
@@ -1482,28 +1507,55 @@ static void skin_slot_step(SkinSlot* s, u32 handle, Xform* root, Xform* nodes, u
                            u32 tick_now, float alpha, float jump_limit, u64* blend_cnt, u64* snap_cnt) {
     if (!nodes || !count || count > MAX_NODES) return;
     if (root && !xform_finite(root)) return;
-    spin_lock(&s->lock);
+    u32 need_cap = count < 64 ? 64 : count;
+    Xform* alloc_prev = NULL;
+    Xform* alloc_cur = NULL;
+    u32 alloc_cap = 0;
+    // Grow node storage outside the spinlock so heap allocation never runs under a user-space spinlock.
+    for (;;) {
+        spin_lock(&s->lock);
+        if (count <= s->cap) break;
+        u32 cur_cap = s->cap;
+        if (alloc_prev && alloc_cur && alloc_cap >= count) {
+            if (s->prev_nodes && cur_cap) {
+                u32 copy_n = s->count < cur_cap ? s->count : cur_cap;
+                if (copy_n) {
+                    memcpy(alloc_prev, s->prev_nodes, (size_t)copy_n * sizeof(Xform));
+                    memcpy(alloc_cur,  s->cur_nodes,  (size_t)copy_n * sizeof(Xform));
+                }
+            }
+            Xform* old_prev = s->prev_nodes;
+            Xform* old_cur = s->cur_nodes;
+            s->prev_nodes = alloc_prev;
+            s->cur_nodes = alloc_cur;
+            s->cap = alloc_cap;
+            alloc_prev = old_prev;
+            alloc_cur = old_cur;
+            break;
+        }
+        spin_unlock(&s->lock);
+        free(alloc_prev);
+        free(alloc_cur);
+        alloc_cap = need_cap;
+        alloc_prev = malloc((size_t)alloc_cap * sizeof(Xform));
+        alloc_cur  = malloc((size_t)alloc_cap * sizeof(Xform));
+        if (!alloc_prev || !alloc_cur) {
+            free(alloc_prev);
+            free(alloc_cur);
+            spin_lock(&s->lock);
+            s->valid = 0;
+            spin_unlock(&s->lock);
+            return;
+        }
+    }
     // Check order before identity: a delayed draw of a retired weapon must
     // never evict the new occupant of the same slot.
     s32 dtick = (s32)(tick_now - s->last_tick);
     if (s->valid && dtick < 0 && dtick >= -2) {
         spin_unlock(&s->lock);
+        free(alloc_prev);
+        free(alloc_cur);
         return;
-    }
-    if (count > s->cap) {
-        u32 ncap = count < 64 ? 64 : count;
-        Xform* np = realloc(s->prev_nodes, (size_t)ncap * sizeof(Xform));
-        Xform* nc = realloc(s->cur_nodes,  (size_t)ncap * sizeof(Xform));
-        if (!np || !nc) {
-            if (np) s->prev_nodes = np;
-            if (nc) s->cur_nodes = nc;
-            s->valid = 0;
-            spin_unlock(&s->lock);
-            return;
-        }
-        s->prev_nodes = np;
-        s->cur_nodes = nc;
-        s->cap = ncap;
     }
     int has_root = root != NULL;
     size_t nbytes = (size_t)count * sizeof(Xform);
@@ -1521,6 +1573,8 @@ static void skin_slot_step(SkinSlot* s, u32 handle, Xform* root, Xform* nodes, u
         memcpy(s->cur_nodes, nodes, nbytes);
         if (snap_cnt) cnt_add(snap_cnt, 1);
         spin_unlock(&s->lock);
+        free(alloc_prev);
+        free(alloc_cur);
         return;
     }
     if (tick_now != s->last_tick) {
@@ -1560,6 +1614,8 @@ static void skin_slot_step(SkinSlot* s, u32 handle, Xform* root, Xform* nodes, u
         }
     }
     spin_unlock(&s->lock);
+    free(alloc_prev);
+    free(alloc_cur);
 }
 
 // 0x897FD9 and 0x898016 run after animation/cloth solve and FP twin fill,
@@ -1798,9 +1854,14 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
         }
 #endif
         on_view_before(r);
+        tl_in_build_view++;
         return 0;
-    case H_X6_VIEW_BEFORE: on_view_before(r); return 0;
+    case H_X6_VIEW_BEFORE:
+        on_view_before(r);
+        tl_in_build_view++;
+        return 0;
     case H_X6_VIEW_AFTER: case H_VIEW_AFTER:
+        if (tl_in_build_view > 0) tl_in_build_view--;
         tl_serve = tl_have_late = 0;
         input_exchange(&g_view_input, tl_view_packet, tl_view_input);
         return 0;
@@ -1890,30 +1951,10 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
 }
 
 // ------------------------------------------------------------------------------------------
-// Compact SysV-safe trampoline emitter (red-zone safe, dynamic 16-byte stack align, XMM0-15)
-static u8* put32(u8* w, s64 v) { s32 x = (s32)v; memcpy(w, &x, 4); return w + 4; }
-static u8* emit_xmm(u8* w, int i, u32 disp, int load) {
-    *w++ = 0xF3;
-    if (i >= 8) *w++ = 0x44;
-    *w++ = 0x0F;
-    *w++ = load ? 0x6F : 0x7F;
-    *w++ = (u8)(0x84 | ((i & 7) << 3));
-    *w++ = 0x24;
-    return put32(w, disp);
-}
+// Unified AVX/YMM-safe trampoline emitter (red-zone safe, 32-byte aligned, full YMM0-15)
+static u8* put32(u8* w, s64 v) { return tramp_put32(w, v); }
 static u8* emit_enter(u8* w, u32 id) {
-    static const u8 pro[] = {
-        0x48, 0x8D, 0x64, 0x24, 0x80,                                           // lea rsp, [rsp-128]
-        0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57,                               // push rax..rdi
-        0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,                         // push r8..r11
-        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,                         // push r12..r15
-        0x9C,                                                                   // pushfq
-        0x48, 0x89, 0xE3,                                                       // mov rbx, rsp
-        0x48, 0x83, 0xE4, 0xF0,                                                 // and rsp, -16
-        0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00                                // sub rsp, 256
-    };
-    memcpy(w, pro, sizeof pro); w += sizeof pro;
-    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 0);
+    w = tramp_emit_save(w);
     // Call PS4_SYSV_ABI interp_handler(rdi = rbx, rsi = rsp, edx = id)
     *w++ = 0x48; *w++ = 0x89; *w++ = 0xDF;                                      // mov rdi, rbx
     *w++ = 0x48; *w++ = 0x89; *w++ = 0xE6;                                      // mov rsi, rsp
@@ -1923,19 +1964,7 @@ static u8* emit_enter(u8* w, u32 id) {
     *w++ = 0xFF; *w++ = 0xD0;                                                   // call rax
     return w;
 }
-static u8* emit_leave(u8* w) {
-    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 1);
-    static const u8 epi[] = {
-        0x48, 0x89, 0xDC,                                                       // mov rsp, rbx
-        0x9D,                                                                   // popfq
-        0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C,                         // pop r15..r12
-        0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58,                         // pop r11..r8
-        0x5F, 0x5E, 0x5D, 0x5B, 0x5A, 0x59, 0x58,                               // pop rdi..rax
-        0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00                          // lea rsp, [rsp+128]
-    };
-    memcpy(w, epi, sizeof epi); w += sizeof epi;
-    return w;
-}
+static u8* emit_leave(u8* w) { return tramp_emit_restore(w); }
 static int emit_rel32(u8* w, const u8* at, u8 op, u64 target) {
     s64 rel = (s64)target - (s64)((u64)(uintptr_t)at + 5);
     if (rel < -0x7fffffffll || rel > 0x7fffffffll) return 0;
@@ -2005,6 +2034,7 @@ static int install_site(const InterpSite* s) {
     memset(jmp, 0x90, sizeof jmp);
     if (!emit_rel32(jmp, (const u8*)site_va, 0xE9, (u64)(uintptr_t)t)) return 0;
     memcpy((void*)site_va, jmp, s->len);
+    d1_detour_track_code(site_va, s->len);
     return 1;
 }
 
@@ -2017,6 +2047,7 @@ static int install_preview_layers(void) {
     if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
         !install_site(&k_layer_select)) return 0;
     memset(tick, 0x90, sizeof call);
+    d1_detour_track_code((u64)tick, sizeof call);
     return 1;
 }
 
@@ -2099,6 +2130,24 @@ int d1_interp_boot(void) {
     int boundaries = g_interp_on && install_site(&k_gate_sites[0]) && install_site(&k_gate_sites[1]);
     g_gate_enabled = boundaries && d1_module_by_addr(EB + GATE_LABEL) &&
         !memcmp((const void*)(EB + GATE_RETURN - 10), gate_loop, sizeof gate_loop);
+    if (g_gate_enabled) {
+        // Redirect the gate's sceKernelUsleep call site directly at boot so hle_kernel.c
+        // does not need to inspect build-56578 return addresses on every usleep.
+        u64 call_site = EB + GATE_RETURN - 5;
+        u8* stub = d1_near_alloc(call_site, 16);
+        if (stub) {
+            u64 fn = (u64)(uintptr_t)submit_sleep_callsite_thunk;
+            u8 tr[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
+            memcpy(tr + 2, &fn, 8);
+            memcpy(stub, tr, sizeof tr);
+            u8 call_patch[5];
+            if (emit_rel32(call_patch, (const u8*)call_site, 0xE8, (u64)(uintptr_t)stub)) {
+                memcpy((void*)call_site, call_patch, sizeof call_patch);
+                d1_detour_track_code(call_site, sizeof call_patch);
+            }
+        }
+        d1_submit_sleep_register(submit_sleep_default);
+    }
     const char* wake = getenv("D1_SUBMIT_WAKE");
     g_gate_wake = g_gate_enabled && !(wake && *wake == '0');
     d1_log("[interp] submit counter wait: %s", g_gate_wake ? "graphics IRQ recheck" : "stock");

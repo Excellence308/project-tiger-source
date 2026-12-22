@@ -79,7 +79,10 @@ extern Module g_modules[MAX_MODULES];
 extern int g_num_modules;
 Module* d1_module_by_addr(u64 addr);
 u8* d1_near_alloc(u64 near, u32 n);
-void d1_code_poke(u64 addr, const void* bytes, u32 n);
+u8* d1_near_rw_alloc(u64 near, u32 n);
+void d1_detour_track_code(u64 addr, u32 n);
+int d1_detour_seal(void);
+int d1_detour_is_sealed(void);
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
 enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX };
 int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
@@ -98,9 +101,20 @@ int d1_mouse_look_active(void);
 MouseTiming d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
                                     float* in_flight_pitch, int* active_out);
 int d1_mouse_refresh_angles(MouseTiming* motion, float* yaw, float* pitch);
+typedef enum {
+    D1_INPUT_DEV_NONE = 0,
+    D1_INPUT_DEV_KBM = 1,
+    D1_INPUT_DEV_GAMEPAD = 2,
+} D1InputDevice;
+void d1_input_note_device(D1InputDevice dev);
+D1InputDevice d1_input_active_device(void);
 void d1_mouse_reset_timing(void);
+int d1_tele_tick(void);
+int d1_tele_status(char* out, int n);
 FlipTiming d1_input_take_flip(u64 dcb_array);
 #ifdef __linux__
+typedef int (*D1SubmitSleepHook)(u64 caller, u32 us);
+void d1_submit_sleep_register(D1SubmitSleepHook fn);
 int d1_submit_sleep(u64 caller, u32 us);
 void d1_submit_irq(u64 gnm_ns, u64 dispatch_ns);
 void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value);

@@ -163,16 +163,20 @@ static void poll_pad(PadState* s) {
         {7, B_L3}, {8, B_R3}, {9, B_L1}, {10, B_R1}, {11, B_UP}, {12, B_DOWN}, {13, B_LEFT},
         {14, B_RIGHT}, {20, B_TOUCHPAD},
     };
+    int pad_active = 0;
     for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
-        if (pSDL_GetGamepadButton(pad, map[i].sdl)) s->buttons |= map[i].ps;
+        if (pSDL_GetGamepadButton(pad, map[i].sdl)) { s->buttons |= map[i].ps; pad_active = 1; }
     // merged with the keyboard and mouse: each stick and trigger takes whichever is pushed further
     // (a connected pad at rest used to overwrite WASD and the mouse's fire and aim)
-#define STICK(f, a) { u8 v = axis8(pSDL_GetGamepadAxis(pad, a)); if (abs((int)v - 128) > abs((int)s->f - 128)) s->f = v; }
+#define STICK(f, a) { s16 raw_ = pSDL_GetGamepadAxis(pad, a); if (abs((int)raw_) > 6000) pad_active = 1; u8 v = axis8(raw_); if (abs((int)v - 128) > abs((int)s->f - 128)) s->f = v; }
     STICK(lx, 0) STICK(ly, 1) STICK(rx, 2) STICK(ry, 3)
 #undef STICK
-    u8 l2 = trig8(pSDL_GetGamepadAxis(pad, 4)), r2 = trig8(pSDL_GetGamepadAxis(pad, 5));
+    s16 raw_l2 = pSDL_GetGamepadAxis(pad, 4), raw_r2 = pSDL_GetGamepadAxis(pad, 5);
+    if (raw_l2 > 3000 || raw_r2 > 3000) pad_active = 1;
+    u8 l2 = trig8(raw_l2), r2 = trig8(raw_r2);
     if (l2 > s->l2) s->l2 = l2;
     if (r2 > s->r2) s->r2 = r2;
+    if (pad_active) d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
 }
 
 // Keyboard and mouse (settings.c has the layout; d1mouse.c feeds the mouse to the game's own look
@@ -216,10 +220,12 @@ static void poll_keyboard(PadState* s) {
         g_blocked = 0;
     }
     int menu = d1_mouse_menu();
+    int kbm_used = 0;
     for (int a = 0; a < D1_NACT; a++) {
         const D1Action* ac = &d1_actions[a];
         u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
         if (!((k0 && k0 < n && k[k0]) || (k1 && k1 < n && k[k1]))) continue;
+        kbm_used = 1;
         s->buttons |= ac->buttons;
         u8 v = ac->dir < 0 ? 0 : 255;
         if (ac->axis == AX_LX) s->lx = v;
@@ -227,8 +233,9 @@ static void poll_keyboard(PadState* s) {
         else if (ac->axis == AX_RX) s->rx = v;
         else if (ac->axis == AX_RY) s->ry = v;
     }
-    if (k[41]) s->buttons |= menu ? B_CIRCLE : B_OPTIONS;  // Esc
+    if (k[41]) { s->buttons |= menu ? B_CIRCLE : B_OPTIONS; kbm_used = 1; }  // Esc
     if (g_set.mouse) {
+        if (g_mb & 31) kbm_used = 1;
         if (menu) {
             if (g_mb & 1) s->buttons |= B_CROSS;
             if (g_mb & 4) s->buttons |= B_CIRCLE;
@@ -238,9 +245,10 @@ static void poll_keyboard(PadState* s) {
             if (g_mb & 2) s->buttons |= B_R3;
             if (g_mb & 8) s->buttons |= B_SQUARE;
             if (g_mb & 16) s->buttons |= B_CIRCLE;
-            if (ms_now() < g_wheel_until) s->buttons |= B_TRIANGLE;
+            if (ms_now() < g_wheel_until) { s->buttons |= B_TRIANGLE; kbm_used = 1; }
         }
     }
+    if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
     if (s->buttons & B_L2) s->l2 = 255;
     if (s->buttons & B_R2) s->r2 = 255;
 }
@@ -267,22 +275,27 @@ static int port_answers(int port) {
     return up;
 }
 
-// The hosted run's own answer: d1-linux.sh writes relay-items.txt next to emulator.log (our stdout)
-// as the relay client's items port, "none" or "cannot-bind"; it is rewritten when a reconnect
-// changes it. Returns 0 when there is no such file (not a hosted start, or no items port asked for).
+// The hosted run's own answer: explicit D1_RELAY_ITEMS env var if provided, otherwise
+// relay-items.txt next to emulator.log (our stdout via /proc/self/fd/1 on Linux). Contains
+// the relay client's items port, "none" or "cannot-bind"; rewritten when a reconnect changes it.
+// Returns 0 when there is no such file (not a hosted start, or no items port asked for).
 static int relay_items(char* out, int n) {
     char path[4096];
+    const char* env_path = getenv("D1_RELAY_ITEMS");
+    if (env_path && *env_path) {
+        snprintf(path, sizeof path, "%s", env_path);
+    } else {
 #ifdef _WIN32
-    return 0;   // hosted-run hand-off file: found through /proc/self/fd/1 on Linux
-    ssize_t l = 0;
+        return 0;   // hosted-run hand-off file: found through /proc/self/fd/1 on Linux
 #else
-    ssize_t l = readlink("/proc/self/fd/1", path, sizeof path - 32);
+        ssize_t l = readlink("/proc/self/fd/1", path, sizeof path - 32);
+        if (l <= 0) return 0;
+        path[l] = 0;
+        char* slash = strrchr(path, '/');
+        if (!slash) return 0;
+        strcpy(slash + 1, "relay-items.txt");
 #endif
-    if (l <= 0) return 0;
-    path[l] = 0;
-    char* slash = strrchr(path, '/');
-    if (!slash) return 0;
-    strcpy(slash + 1, "relay-items.txt");
+    }
     FILE* f = fopen(path, "r");
     if (!f) return 0;
     int got = fgets(out, n, f) != NULL;
@@ -395,7 +408,7 @@ static void handle_event(const u8* ev) {
         }
         if (b >= 1 && b <= 5) {
             u32 bit = 1u << (b - 1);
-            if (down && !d1_ui_open()) g_mb |= bit;
+            if (down && !d1_ui_open()) { g_mb |= bit; d1_input_note_device(D1_INPUT_DEV_KBM); }
             else if (!down) g_mb &= ~bit;
         }
         break;
@@ -403,7 +416,7 @@ static void handle_event(const u8* ev) {
     case 0x403:  // wheel
         memcpy(&f1, ev + 28, 4);
         if (d1_ui_open()) d1_ui_wheel(f1);
-        else if (f1 != 0 && g_set.mouse) g_wheel_until = ms_now() + 90;
+        else if (f1 != 0 && g_set.mouse) { g_wheel_until = ms_now() + 90; d1_input_note_device(D1_INPUT_DEV_KBM); }
         break;
     case 0x20E: g_focus = 1; break;
     case 0x20F: g_focus = 0; g_mb = 0; break;

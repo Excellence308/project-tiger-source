@@ -46,9 +46,15 @@ typedef struct {
     unsigned result;
 } PresentPacer;
 
-// Called after acquire and overlay preparation, before taking either renderer
-// lock. Returns now or the time we resumed. Set returned to zero on failure.
+// Called pre-acquire (before vkAcquireNextImageKHR and before taking any
+// renderer/queue locks) so no swapchain image is held across a pacing wait.
+// Also remains valid if called before taking renderer locks after prepare.
+// Returns now or the time we resumed. Set returned to zero on failure.
 uint64_t d1_present_wait(PresentPacer* p, uint64_t now, uint64_t gnm, uint64_t video);
+
+static inline void d1_present_pacer_reset(PresentPacer* p) {
+    if (p) *p = (PresentPacer){0};
+}
 
 #ifdef __linux__
 // Keep GNM phase breaks separate. Their old deadline is no longer usable.
