@@ -2418,6 +2418,11 @@ fn player_key_bytes(c: &CharacterRef) -> Option<[u8; 8]> {
     crate::row_encoders::player_key_of_identity(&c.identity)
 }
 
+/// See [`ScriptBridge::present`].
+fn present_of<'a>(players: &'a [CharacterRef], left: &'a std::collections::BTreeSet<[u8; 8]>) -> impl Iterator<Item = &'a CharacterRef> {
+    players.iter().filter(move |p| !player_key_bytes(p).is_some_and(|k| left.contains(&k)))
+}
+
 /// A player's key for the sidecar: the first eight bytes of its identity, in hex.
 pub fn player_key(c: &CharacterRef) -> String {
     c.identity.iter().take(8).map(|b| format!("{b:02x}")).collect()
@@ -4291,7 +4296,7 @@ impl ScriptBridge {
 
     /// The joined players whose connection is still there.
     fn present(&self) -> impl Iterator<Item = &CharacterRef> {
-        self.players.iter().filter(|p| !player_key_bytes(p).is_some_and(|k| self.left_players.contains(&k)))
+        present_of(&self.players, &self.left_players)
     }
 
     /// The member with the player key `player` left the instance (its connection closed, #1549): it no
@@ -4801,7 +4806,7 @@ impl ScriptBridge {
                         }
                     }
                 }
-                let player = self.present().next().map(|c| {
+                let player = present_of(&self.players, &self.left_players).next().map(|c| {
                     u64::from_le_bytes(c.identity.get(..8).and_then(|b| b.try_into().ok()).unwrap_or([0; 8]))
                 });
                 match (run.activity.hashes, player) {
