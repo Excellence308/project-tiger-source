@@ -22,6 +22,9 @@
 #include <strings.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
@@ -133,17 +136,98 @@ const char* sceNetInetNtop(s32 af, const void* src, char* dst, u32 size) {
     return inet_ntop(af == 28 ? AF_INET6 : AF_INET, src, dst, size);
 }
 
-#ifdef _WIN32
-// the lab address the game is told it has is not on this PC: with D1_NET_REDIRECT (127.77.0.2, where the relay
-// listens) the game's 10.77.0.2 means that address, and back
-static void lab_swap(struct in_addr* a, int to_guest) {
+// ---- Contained networking (D1_NET_CONTAINED / D1_NET_CONTAINED_IP / D1_NET_LOW_PORT_OFFSET) ---
+// When D1_NET_CONTAINED is active (either "1" with optional D1_NET_CONTAINED_IP defaulting to
+// 127.0.0.1, or directly an IPv4 address such as "127.77.0.2"; or legacy D1_NET_REDIRECT on Win32),
+// Destiny/Bungie/PSN hostnames resolve locally without root /etc/hosts edits, the guest's lab IP
+// (10.77.0.2) swaps to the contained loopback IP on bind/connect, external non-loopback targets
+// are refused, and D1_NET_LOW_PORT_OFFSET shifts privileged destination ports (< 1024) up so no
+// root CAP_NET_BIND_SERVICE or sysctl is required.
+static int contained_target_ip(struct in_addr* out) {
+    const char* c = getenv("D1_NET_CONTAINED");
+    if (c && *c && strcmp(c, "0")) {
+        if (inet_pton(AF_INET, c, out) == 1) return 1;
+        const char* ip = getenv("D1_NET_CONTAINED_IP");
+        if (ip && *ip && inet_pton(AF_INET, ip, out) == 1) return 1;
+        inet_pton(AF_INET, "127.0.0.1", out);
+        return 1;
+    }
     const char* rd = getenv("D1_NET_REDIRECT");
+    if (rd && *rd && inet_pton(AF_INET, rd, out) == 1) return 1;
+    return 0;
+}
+
+static int host_has_suffix(const char* host, const char* suffix) {
+    size_t hl = strlen(host), sl = strlen(suffix);
+    if (hl < sl) return 0;
+    if (strcasecmp(host + hl - sl, suffix) != 0) return 0;
+    return hl == sl || host[hl - sl - 1] == '.';
+}
+
+static int host_in_d1_hosts_file(const char* host) {
+    const char* path = getenv("D1_NET_HOSTS");
+    if (!path || !*path) return 0;
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    char line[512];
+    int found = 0;
+    while (!found && fgets(line, sizeof line, f)) {
+        char* hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        char* save = NULL;
+        char* tok = strtok_r(line, " \t\r\n", &save);
+        if (!tok) continue; // skip IP column
+        while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+            if (!strcasecmp(tok, host)) { found = 1; break; }
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static int is_contained_hostname(const char* host) {
+    static const char* const suffixes[] = {
+        "bungie.net",
+        "deadorbit.net",
+        "gravityshavings.net",
+        "playstation.net",
+        "playstation.com",
+        "sonyentertainmentnetwork.com",
+        "demonware.net",
+        "scedev.net",
+        "shadps4.net",
+        "graph.facebook.com",
+    };
+    for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; i++)
+        if (host_has_suffix(host, suffixes[i])) return 1;
+    return host_in_d1_hosts_file(host);
+}
+
+static u16 low_port_offset(void) {
+    const char* e = getenv("D1_NET_LOW_PORT_OFFSET");
+    if (!e || !*e) return 0;
+    char* end = NULL;
+    unsigned long v = strtoul(e, &end, 10);
+    if (end == e || *end != 0 || v == 0 || v >= 65536 - 1024) return 0;
+    return (u16)v;
+}
+
+static void apply_low_port_offset(struct sockaddr_in* h) {
+    u16 off = low_port_offset();
+    if (!off) return;
+    u32 ip = ntohl(h->sin_addr.s_addr);
+    u16 port = ntohs(h->sin_port);
+    if (port > 0 && port < 1024 && (ip >> 24) == 127)
+        h->sin_port = htons((u16)(port + off));
+}
+
+static void lab_swap(struct in_addr* a, int to_guest) {
     struct in_addr lab, host;
-    if (!rd || !*rd || inet_pton(AF_INET, guest_ip_env(), &lab) != 1 || inet_pton(AF_INET, rd, &host) != 1) return;
+    if (!contained_target_ip(&host) || inet_pton(AF_INET, guest_ip_env(), &lab) != 1) return;
     if (!to_guest && a->s_addr == lab.s_addr) *a = host;
     else if (to_guest && a->s_addr == host.s_addr) *a = lab;
 }
-#endif
+
 // BSD sockaddr_in: u8 len, u8 family, u16 port, u32 addr, u16 vport, char zero[6]
 static socklen_t to_host_addr(const u8* g, struct sockaddr_in* h) {
     memset(h, 0, sizeof *h);
@@ -151,35 +235,33 @@ static socklen_t to_host_addr(const u8* g, struct sockaddr_in* h) {
     if (!g) return sizeof *h;
     memcpy(&h->sin_port, g + 2, 2);
     memcpy(&h->sin_addr, g + 4, 4);
-    // the game's idea of its own address is the lab address; on the host that is a real alias
-#ifdef _WIN32
+    // In contained mode, map the guest's lab address (10.77.0.2) to the local contained IP.
     lab_swap(&h->sin_addr, 0);
-#endif
     u32 ip = ntohl(h->sin_addr.s_addr);
     if (d1_net_self() && (ip & 0xFFFF0000u) == PEER_GUEST_NET) // another player (or this game): the relay's loopback
         h->sin_addr.s_addr = htonl(g_peer_host | (ip & 0xFFFF));
     return sizeof *h;
 }
-#ifdef _WIN32
-// Contained (D1_NET_REDIRECT set, the launcher's native option): the game reaches the relay on loopback and nothing else, so a numeric
-// address that is not on this PC is refused as the emulator's contained network does (names already all resolve to the relay).
+
 static int contained_refuses(const struct sockaddr_in* h) {
-    const char* rd = getenv("D1_NET_REDIRECT");
-    return rd && *rd && (ntohl(h->sin_addr.s_addr) >> 24) != 127;
+    struct in_addr target;
+    if (!contained_target_ip(&target)) return 0;
+    return (ntohl(h->sin_addr.s_addr) >> 24) != 127;
 }
-#else
-#define contained_refuses(h) 0
-#endif
+
 static void to_guest_addr(const struct sockaddr_in* h, u8* g, u32* glen) {
     if (!g) return;
     u8 tmp[16] = {16, 2};
-    memcpy(tmp + 2, &h->sin_port, 2);
+    u16 port = ntohs(h->sin_port);
     u32 ip = ntohl(h->sin_addr.s_addr);
+    u16 off = low_port_offset();
+    if (off && (ip >> 24) == 127 && port > off && port < (u16)(off + 1024))
+        port = (u16)(port - off);
+    u16 nport = htons(port);
+    memcpy(tmp + 2, &nport, 2);
     if (d1_net_self() && (ip & 0xFFFF0000u) == g_peer_host) ip = PEER_GUEST_NET | (ip & 0xFFFF);
     u32 nip = htonl(ip);
-#ifdef _WIN32
     lab_swap((struct in_addr*)&nip, 1);
-#endif
     memcpy(tmp + 4, &nip, 4);
     u32 n = glen && *glen < 16 ? *glen : 16;
     memcpy(g, tmp, n);
@@ -244,6 +326,7 @@ s32 sceNetConnect(s32 s, const u8* addr, u32 len) {
     struct sockaddr_in h;
     to_host_addr(addr, &h);
     if (contained_refuses(&h)) return net_fail(ECONNREFUSED);
+    apply_low_port_offset(&h);
     char ip[32];
     inet_ntop(AF_INET, &h.sin_addr, ip, sizeof ip);
     int r = connect(s, (struct sockaddr*)&h, sizeof h);
@@ -277,6 +360,7 @@ s32 sceNetSendto(s32 s, const void* buf, u64 n, s32 flags, const u8* addr, u32 a
     if (addr) {
         to_host_addr(addr, &h);
         if (contained_refuses(&h)) return net_fail(ECONNREFUSED);
+        apply_low_port_offset(&h);
         r = sendto(s, buf, n, map_msg_flags(flags), (struct sockaddr*)&h, sizeof h);
     } else {
         r = send(s, buf, n, map_msg_flags(flags));
@@ -298,7 +382,13 @@ HLE(libSceNet)
 s32 sceNetSendmsg(s32 s, const GMsghdr* m, s32 flags) {
     struct sockaddr_in h;
     struct msghdr hm = {0};
-    if (m->name) { to_host_addr(m->name, &h); if (contained_refuses(&h)) return net_fail(ECONNREFUSED); hm.msg_name = &h; hm.msg_namelen = sizeof h; }
+    if (m->name) {
+        to_host_addr(m->name, &h);
+        if (contained_refuses(&h)) return net_fail(ECONNREFUSED);
+        apply_low_port_offset(&h);
+        hm.msg_name = &h;
+        hm.msg_namelen = sizeof h;
+    }
     hm.msg_iov = (struct iovec*)m->iov; // same layout: pointer + 64-bit length
     hm.msg_iovlen = m->iovlen;
     ssize_t r = sendmsg(s, &hm, map_msg_flags(flags));
@@ -370,10 +460,41 @@ s32 sceNetGetSockInfo(s32 s, void* info, s32 n, s32 flags) {
     return 0;
 }
 
-// epoll: we keep the guest's data word per (epoll, socket)
-#define MAX_EP_ITEMS 4096
-static struct { int ep, fd; u64 data; } ep_items[MAX_EP_ITEMS];
+// epoll: bind each (epoll, socket) to a heap EpEntry stored directly in epoll_event.data.ptr
+// for O(1) dispatch on ready events. Removed entries are retired while any waiter is active.
+#define EP_BUCKETS 256
+typedef struct EpEntry {
+    int ep, fd;
+    u64 data;
+    struct EpEntry* next;
+} EpEntry;
+static EpEntry* ep_buckets[EP_BUCKETS];
+static EpEntry* ep_retired;
+static int ep_waiters;
 static pthread_mutex_t ep_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned ep_hash(int ep, int fd) {
+    return (unsigned)(((u32)ep * 2654435761u) ^ ((u32)fd * 40503u)) & (EP_BUCKETS - 1);
+}
+static void ep_retire_locked(EpEntry* e) {
+    if (ep_waiters == 0) { free(e); return; }
+    e->next = ep_retired;
+    ep_retired = e;
+}
+static void ep_drain_retired_locked(void) {
+    if (ep_waiters != 0) return;
+    while (ep_retired) {
+        EpEntry* e = ep_retired;
+        ep_retired = e->next;
+        free(e);
+    }
+}
+static EpEntry* ep_find_locked(int ep, int fd) {
+    for (EpEntry* e = ep_buckets[ep_hash(ep, fd)]; e; e = e->next)
+        if (e->ep == ep && e->fd == fd) return e;
+    return NULL;
+}
+
 static u32 ep_to_host(u32 e) {
     u32 r = 0;
     if (e & 1) r |= EPOLLIN;
@@ -397,48 +518,157 @@ s32 sceNetEpollCreate(const char* name, s32 flags) {
     return ep < 0 ? net_fail(errno) : ep;
 }
 HLE(libSceNet)
-s32 sceNetEpollDestroy(s32 ep) { close(ep); return 0; }
-HLE(libSceNet)
-s32 sceNetEpollControl(s32 ep, s32 op, s32 id, GEpollEvent* ev) {
-    struct epoll_event he = {0};
-    he.data.fd = id;
-    if (ev) he.events = ep_to_host(ev->events);
-    int hop = op == 1 ? EPOLL_CTL_ADD : op == 2 ? EPOLL_CTL_MOD : EPOLL_CTL_DEL;
-    if (epoll_ctl(ep, hop, id, &he)) return net_fail(errno);
+s32 sceNetEpollDestroy(s32 ep) {
+    close(ep);
     pthread_mutex_lock(&ep_lock);
-    int slot = -1;
-    for (int i = 0; i < MAX_EP_ITEMS; i++) {
-        if (ep_items[i].ep == ep && ep_items[i].fd == id && ep_items[i].ep) { slot = i; break; }
-        if (slot < 0 && !ep_items[i].ep) slot = i;
+    for (int b = 0; b < EP_BUCKETS; b++) {
+        EpEntry** pp = &ep_buckets[b];
+        while (*pp) {
+            if ((*pp)->ep == ep) {
+                EpEntry* dead = *pp;
+                *pp = dead->next;
+                ep_retire_locked(dead);
+            } else {
+                pp = &(*pp)->next;
+            }
+        }
     }
-    if (slot >= 0) {
-        if (hop == EPOLL_CTL_DEL) ep_items[slot].ep = 0;
-        else { ep_items[slot].ep = ep; ep_items[slot].fd = id; ep_items[slot].data = ev ? ev->data : 0; }
-    }
+    ep_drain_retired_locked();
     pthread_mutex_unlock(&ep_lock);
     return 0;
 }
 HLE(libSceNet)
+s32 sceNetEpollControl(s32 ep, s32 op, s32 id, GEpollEvent* ev) {
+    int hop = op == 1 ? EPOLL_CTL_ADD : op == 2 ? EPOLL_CTL_MOD : EPOLL_CTL_DEL;
+    struct epoll_event he = {0};
+    if (ev) he.events = ep_to_host(ev->events);
+    if (hop == EPOLL_CTL_ADD) {
+        EpEntry* e = calloc(1, sizeof *e);
+        if (!e) return net_fail(ENOMEM);
+        e->ep = ep;
+        e->fd = id;
+        e->data = ev ? ev->data : 0;
+        he.data.ptr = e;
+        if (epoll_ctl(ep, EPOLL_CTL_ADD, id, &he)) {
+            int err = errno;
+            free(e);
+            return net_fail(err);
+        }
+        pthread_mutex_lock(&ep_lock);
+        unsigned b = ep_hash(ep, id);
+        e->next = ep_buckets[b];
+        ep_buckets[b] = e;
+        pthread_mutex_unlock(&ep_lock);
+        return 0;
+    }
+    if (hop == EPOLL_CTL_MOD) {
+        pthread_mutex_lock(&ep_lock);
+        EpEntry* e = ep_find_locked(ep, id);
+        if (!e) {
+            pthread_mutex_unlock(&ep_lock);
+            return net_fail(ENOENT);
+        }
+        he.data.ptr = e;
+        if (epoll_ctl(ep, EPOLL_CTL_MOD, id, &he)) {
+            int err = errno;
+            pthread_mutex_unlock(&ep_lock);
+            return net_fail(err);
+        }
+        e->data = ev ? ev->data : 0;
+        pthread_mutex_unlock(&ep_lock);
+        return 0;
+    }
+    if (epoll_ctl(ep, EPOLL_CTL_DEL, id, NULL)) return net_fail(errno);
+    pthread_mutex_lock(&ep_lock);
+    EpEntry** pp = &ep_buckets[ep_hash(ep, id)];
+    while (*pp) {
+        if ((*pp)->ep == ep && (*pp)->fd == id) {
+            EpEntry* dead = *pp;
+            *pp = dead->next;
+            ep_retire_locked(dead);
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    ep_drain_retired_locked();
+    pthread_mutex_unlock(&ep_lock);
+    return 0;
+}
+
+#ifdef __linux__
+static int epoll_wait_us(int ep, struct epoll_event* he, int max, s32 timeout_us) {
+    static _Atomic int use_pwait2 = -1;
+    typedef int (*EpPwait2Fn)(int, struct epoll_event*, int, const struct timespec*, const sigset_t*);
+    static _Atomic(EpPwait2Fn) fn_pwait2;
+    int mode = atomic_load_explicit(&use_pwait2, memory_order_acquire);
+    if (mode < 0) {
+        EpPwait2Fn fn = (EpPwait2Fn)dlsym(RTLD_DEFAULT, "epoll_pwait2");
+        atomic_store_explicit(&fn_pwait2, fn, memory_order_release);
+        mode = 1;
+        atomic_store_explicit(&use_pwait2, mode, memory_order_release);
+    }
+    if (mode > 0) {
+        struct timespec ts;
+        const struct timespec* tsp = NULL;
+        if (timeout_us >= 0) {
+            ts.tv_sec = timeout_us / 1000000;
+            ts.tv_nsec = (long)(timeout_us % 1000000) * 1000L;
+            tsp = &ts;
+        }
+        EpPwait2Fn fn = atomic_load_explicit(&fn_pwait2, memory_order_acquire);
+        int r;
+        if (fn) {
+            r = fn(ep, he, max, tsp, NULL);
+        } else {
+#ifdef SYS_epoll_pwait2
+            r = (int)syscall(SYS_epoll_pwait2, ep, he, max, tsp, NULL, (size_t)8);
+#else
+            errno = ENOSYS;
+            r = -1;
+#endif
+        }
+        if (r >= 0 || errno != ENOSYS) return r;
+        atomic_store_explicit(&use_pwait2, 0, memory_order_release);
+    }
+    int ms = timeout_us < 0 ? -1 : (timeout_us + 999) / 1000;
+    return epoll_wait(ep, he, max, ms);
+}
+#else
+static int epoll_wait_us(int ep, struct epoll_event* he, int max, s32 timeout_us) {
+    int ms = timeout_us < 0 ? -1 : (timeout_us + 999) / 1000;
+    return epoll_wait(ep, he, max, ms);
+}
+#endif
+
+HLE(libSceNet)
 s32 sceNetEpollWait(s32 ep, GEpollEvent* out, s32 max, s32 timeout_us) {
     struct epoll_event he[64];
+    if (max <= 0) return 0;
     if (max > 64) max = 64;
-    int ms = timeout_us < 0 ? -1 : (timeout_us + 999) / 1000;
-    int n = epoll_wait(ep, he, max, ms);
-    if (n < 0) return errno == EINTR ? 0 : net_fail(errno);
+    pthread_mutex_lock(&ep_lock);
+    ep_waiters++;
+    pthread_mutex_unlock(&ep_lock);
+
+    int n = epoll_wait_us(ep, he, max, timeout_us);
+    int saved_errno = errno;
+
     pthread_mutex_lock(&ep_lock);
     for (int i = 0; i < n; i++) {
+        EpEntry* e = (EpEntry*)he[i].data.ptr;
         out[i].events = ep_to_guest(he[i].events);
         out[i].pad = 0;
-        out[i].ident = (u64)he[i].data.fd;
-        out[i].data = 0;
-        for (int k = 0; k < MAX_EP_ITEMS; k++)
-            if (ep_items[k].ep == ep && ep_items[k].fd == he[i].data.fd) { out[i].data = ep_items[k].data; break; }
+        out[i].ident = e ? (u64)e->fd : (u64)he[i].data.fd;
+        out[i].data = e ? e->data : 0;
     }
+    ep_waiters--;
+    ep_drain_retired_locked();
     pthread_mutex_unlock(&ep_lock);
+
+    if (n < 0) return saved_errno == EINTR ? 0 : net_fail(saved_errno);
     return n;
 }
 
-// resolver (system resolver: /etc/hosts first, which is where the lab redirects live)
+// resolver (in contained mode resolves Destiny/Bungie/PSN hostnames directly without /etc/hosts)
 static atomic_int next_resolver = 1;
 HLE(libSceNet)
 s32 sceNetResolverCreate(const char* name, s32 pool, s32 flags) { return atomic_fetch_add(&next_resolver, 1); }
@@ -448,14 +678,23 @@ HLE(libSceNet)
 s32 sceNetResolverAbort(s32 id, s32 flags) { return 0; }
 
 static int resolve4(const char* host, struct in_addr* out) {
+    if (!host || !*host) return -1;
 #ifdef _WIN32
-    // no hosts-file redirects without admin rights: D1_NET_REDIRECT (the relay's lab address, 127.77.0.2) answers
-    // every name but the numeric ones and localhost, so the original servers' names reach our servers only
-    const char* rd = getenv("D1_NET_REDIRECT");
     d1n_init();
-    if (rd && *rd && strcmp(host, "localhost") && inet_pton(AF_INET, host, out) != 1) return inet_pton(AF_INET, rd, out) == 1 ? 0 : -1;
 #endif
     if (inet_pton(AF_INET, host, out) == 1) return 0;
+    struct in_addr target;
+    if (contained_target_ip(&target)) {
+        if (!strcasecmp(host, "localhost")) {
+            inet_pton(AF_INET, "127.0.0.1", out);
+            return 0;
+        }
+        if (is_contained_hostname(host) || getenv("D1_NET_REDIRECT")) {
+            *out = target;
+            return 0;
+        }
+        return -1;
+    }
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET;
     int r = getaddrinfo(host, NULL, &hints, &res);
@@ -661,26 +900,33 @@ static int ssl_init(void) {
 }
 
 // ==========================================================================================
-// libSceHttp: templates, connections and requests share one id space
+// libSceHttp: templates, connections and requests share one id space, refcounted under http_lock
 #define MAX_HTTP 512
 #define MAX_HDR 32
 typedef struct { char* name; char* value; } Hdr;
 typedef struct {
     int kind; // 1 template, 2 connection, 3 request
     int parent;
+    int refs;
+    pthread_mutex_t lock;
     char ua[128];
     Hdr hdr[MAX_HDR];
     int nhdr;
     // connection
     char scheme[8], host[256];
     u16 port;
+    int keepalive;
+    // active/pooled socket & TLS state (for keep-alive reuse on request or parent connection)
+    int fd;
+    void* ssl;
+    char conn_scheme[8], conn_host[256];
+    u16 conn_port;
+    int server_keepalive;
     // request
     char method[16], path[2048];
     u64 content_length;
     int chunked_send;
     // response
-    int fd;
-    void* ssl;
     int status;
     int has_len;
     u64 resp_len, resp_read;
@@ -694,50 +940,86 @@ typedef struct {
 static HttpObj* http[MAX_HTTP];
 static pthread_mutex_t http_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void http_close(HttpObj* o) {
+    if (o->ssl) { p_SSL_shutdown(o->ssl); p_SSL_free(o->ssl); o->ssl = NULL; }
+    int fd = __atomic_exchange_n(&o->fd, -1, __ATOMIC_ACQ_REL);
+    if (fd >= 0) close(fd);
+    o->conn_scheme[0] = 0;
+    o->conn_host[0] = 0;
+    o->conn_port = 0;
+}
+
+static void http_destroy(HttpObj* o) {
+    http_close(o);
+    for (int i = 0; i < o->nhdr; i++) { free(o->hdr[i].name); free(o->hdr[i].value); }
+    for (int i = 0; i < o->nrhdr; i++) { free(o->rhdr[i].name); free(o->rhdr[i].value); }
+    free(o->buf);
+    pthread_mutex_destroy(&o->lock);
+    free(o);
+}
+
+static HttpObj* http_acquire(int id) {
+    if (id <= 0 || id >= MAX_HTTP) return NULL;
+    pthread_mutex_lock(&http_lock);
+    HttpObj* o = http[id];
+    if (o) o->refs++;
+    pthread_mutex_unlock(&http_lock);
+    return o;
+}
+
+static void http_release(HttpObj* o) {
+    if (!o) return;
+    int dead;
+    pthread_mutex_lock(&http_lock);
+    dead = (--o->refs == 0);
+    pthread_mutex_unlock(&http_lock);
+    if (dead) http_destroy(o);
+}
+
 static int http_new(int kind, int parent) {
     pthread_mutex_lock(&http_lock);
     int id = 0;
     for (int i = 1; i < MAX_HTTP; i++)
         if (!http[i]) { id = i; break; }
     if (id) {
-        http[id] = calloc(1, sizeof(HttpObj));
-        http[id]->kind = kind;
-        http[id]->parent = parent;
-        http[id]->fd = -1;
-        if (parent && http[parent]) {
+        HttpObj* o = calloc(1, sizeof(HttpObj));
+        if (!o) { pthread_mutex_unlock(&http_lock); return 0; }
+        pthread_mutex_init(&o->lock, NULL);
+        o->kind = kind;
+        o->parent = parent;
+        o->refs = 1;
+        o->fd = -1;
+        if (parent > 0 && parent < MAX_HTTP && http[parent]) {
             HttpObj* p = http[parent];
-            snprintf(http[id]->ua, sizeof http[id]->ua, "%s", p->ua);
-            snprintf(http[id]->scheme, 8, "%s", p->scheme);
-            snprintf(http[id]->host, 256, "%s", p->host);
-            http[id]->port = p->port;
-            http[id]->connect_timeout_us = p->connect_timeout_us;
+            pthread_mutex_lock(&p->lock);
+            snprintf(o->ua, sizeof o->ua, "%s", p->ua);
+            snprintf(o->scheme, 8, "%s", p->scheme);
+            snprintf(o->host, 256, "%s", p->host);
+            o->port = p->port;
+            o->keepalive = p->keepalive;
+            o->connect_timeout_us = p->connect_timeout_us;
             for (int i = 0; i < p->nhdr; i++) {
-                http[id]->hdr[i].name = strdup(p->hdr[i].name);
-                http[id]->hdr[i].value = strdup(p->hdr[i].value);
+                o->hdr[i].name = strdup(p->hdr[i].name);
+                o->hdr[i].value = strdup(p->hdr[i].value);
             }
-            http[id]->nhdr = p->nhdr;
+            o->nhdr = p->nhdr;
+            pthread_mutex_unlock(&p->lock);
         }
+        http[id] = o;
     }
     pthread_mutex_unlock(&http_lock);
     return id;
 }
-static HttpObj* http_get(int id) { return id > 0 && id < MAX_HTTP ? http[id] : NULL; }
-static void http_close(HttpObj* o) {
-    if (o->ssl) { p_SSL_shutdown(o->ssl); p_SSL_free(o->ssl); o->ssl = NULL; }
-    if (o->fd >= 0) { close(o->fd); o->fd = -1; }
-}
+
 static void http_free(int id) {
+    if (id <= 0 || id >= MAX_HTTP) return;
     pthread_mutex_lock(&http_lock);
-    HttpObj* o = http_get(id);
-    if (o) {
-        http_close(o);
-        for (int i = 0; i < o->nhdr; i++) { free(o->hdr[i].name); free(o->hdr[i].value); }
-        for (int i = 0; i < o->nrhdr; i++) { free(o->rhdr[i].name); free(o->rhdr[i].value); }
-        free(o->buf);
-        free(o);
-        http[id] = NULL;
-    }
+    HttpObj* o = http[id];
+    http[id] = NULL;
+    int dead = 0;
+    if (o) dead = (--o->refs == 0);
     pthread_mutex_unlock(&http_lock);
+    if (dead) http_destroy(o);
 }
 
 #define HTTP_ERR_INVALID_ID ((s32)0x80431100)
@@ -785,29 +1067,58 @@ s32 sceHttpsSetSslCallback(s32 id, void* cb, void* arg) { return 0; }
 HLE(libSceHttp)
 s32 sceHttpCreateTemplate(s32 ctx, const char* ua, s32 ver, s32 proxy) {
     int id = http_new(1, 0);
-    if (id) snprintf(http[id]->ua, sizeof http[id]->ua, "%s", ua ? ua : "");
-    return id ? id : HTTP_ERR_INVALID_ID;
+    if (!id) return HTTP_ERR_INVALID_ID;
+    HttpObj* o = http_acquire(id);
+    if (o) {
+        pthread_mutex_lock(&o->lock);
+        snprintf(o->ua, sizeof o->ua, "%s", ua ? ua : "");
+        pthread_mutex_unlock(&o->lock);
+        http_release(o);
+    }
+    return id;
 }
 HLE(libSceHttp)
 s32 sceHttpDeleteTemplate(s32 id) { http_free(id); return 0; }
 HLE(libSceHttp)
-s32 sceHttpSetConnectTimeOut(s32 id, u32 us) { HttpObj* o = http_get(id); if (o) o->connect_timeout_us = us; return 0; }
+s32 sceHttpSetConnectTimeOut(s32 id, u32 us) {
+    HttpObj* o = http_acquire(id);
+    if (o) {
+        pthread_mutex_lock(&o->lock);
+        o->connect_timeout_us = us;
+        pthread_mutex_unlock(&o->lock);
+        http_release(o);
+    }
+    return 0;
+}
 HLE(libSceHttp)
 s32 sceHttpSetResolveRetry(s32 id, s32 n) { return 0; }
 HLE(libSceHttp)
 s32 sceHttpCreateConnectionWithURL(s32 tmpl, const char* url, s32 keepalive) {
     int id = http_new(2, tmpl);
     if (!id) return HTTP_ERR_INVALID_ID;
-    if (parse_url(url, http[id]->scheme, http[id]->host, &http[id]->port, NULL, 0)) { http_free(id); return HTTP_ERR_INVALID_URL; }
+    HttpObj* o = http_acquire(id);
+    if (!o) return HTTP_ERR_INVALID_ID;
+    pthread_mutex_lock(&o->lock);
+    o->keepalive = keepalive != 0;
+    int bad = parse_url(url, o->scheme, o->host, &o->port, NULL, 0);
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
+    if (bad) { http_free(id); return HTTP_ERR_INVALID_URL; }
     return id;
 }
 HLE(libSceHttp)
 s32 sceHttpCreateConnection(s32 tmpl, const char* server, const char* scheme, u16 port, s32 keepalive) {
     int id = http_new(2, tmpl);
     if (!id) return HTTP_ERR_INVALID_ID;
-    snprintf(http[id]->host, 256, "%s", server);
-    snprintf(http[id]->scheme, 8, "%s", scheme ? scheme : "http");
-    http[id]->port = port ? port : (!strcasecmp(http[id]->scheme, "https") ? 443 : 80);
+    HttpObj* o = http_acquire(id);
+    if (!o) return HTTP_ERR_INVALID_ID;
+    pthread_mutex_lock(&o->lock);
+    o->keepalive = keepalive != 0;
+    snprintf(o->host, 256, "%s", server);
+    snprintf(o->scheme, 8, "%s", scheme ? scheme : "http");
+    o->port = port ? port : (!strcasecmp(o->scheme, "https") ? 443 : 80);
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
     return id;
 }
 HLE(libSceHttp)
@@ -821,79 +1132,159 @@ HLE(libSceHttp)
 s32 sceHttpCreateRequestWithURL(s32 conn, s32 method, const char* url, u64 len) {
     int id = http_new(3, conn);
     if (!id) return HTTP_ERR_INVALID_ID;
-    HttpObj* o = http[id];
+    HttpObj* o = http_acquire(id);
+    if (!o) return HTTP_ERR_INVALID_ID;
+    pthread_mutex_lock(&o->lock);
     snprintf(o->method, sizeof o->method, "%s", method_name(method));
-    if (parse_url(url, o->scheme, o->host, &o->port, o->path, sizeof o->path)) { http_free(id); return HTTP_ERR_INVALID_URL; }
+    int bad = parse_url(url, o->scheme, o->host, &o->port, o->path, sizeof o->path);
     o->content_length = len;
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
+    if (bad) { http_free(id); return HTTP_ERR_INVALID_URL; }
     return id;
 }
 HLE(libSceHttp)
 s32 sceHttpCreateRequest2(s32 conn, const char* method, const char* path, u64 len) {
     int id = http_new(3, conn);
     if (!id) return HTTP_ERR_INVALID_ID;
-    HttpObj* o = http[id];
+    HttpObj* o = http_acquire(id);
+    if (!o) return HTTP_ERR_INVALID_ID;
+    pthread_mutex_lock(&o->lock);
     snprintf(o->method, sizeof o->method, "%s", method ? method : "GET");
     if (path && strstr(path, "://")) parse_url(path, o->scheme, o->host, &o->port, o->path, sizeof o->path);
     else snprintf(o->path, sizeof o->path, "%s", path && *path ? path : "/");
     o->content_length = len;
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
     return id;
 }
 HLE(libSceHttp)
 s32 sceHttpDeleteRequest(s32 id) { http_free(id); return 0; }
 HLE(libSceHttp)
 s32 sceHttpAbortRequest(s32 id) {
-    HttpObj* o = http_get(id);
-    if (o && o->fd >= 0) shutdown(o->fd, SHUT_RDWR);
+    HttpObj* o = http_acquire(id);
+    if (o) {
+        int fd = __atomic_load_n(&o->fd, __ATOMIC_ACQUIRE);
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        http_release(o);
+    }
     return 0;
 }
 HLE(libSceHttp)
 s32 sceHttpAddRequestHeader(s32 id, const char* name, const char* value, s32 mode) {
-    HttpObj* o = http_get(id);
+    HttpObj* o = http_acquire(id);
     if (!o) return HTTP_ERR_INVALID_ID;
-    if (mode == 0) // overwrite
-        for (int i = 0; i < o->nhdr; i++)
-            if (!strcasecmp(o->hdr[i].name, name)) { free(o->hdr[i].value); o->hdr[i].value = strdup(value); return 0; }
+    pthread_mutex_lock(&o->lock);
+    if (mode == 0) { // overwrite
+        for (int i = 0; i < o->nhdr; i++) {
+            if (!strcasecmp(o->hdr[i].name, name)) {
+                free(o->hdr[i].value);
+                o->hdr[i].value = strdup(value);
+                pthread_mutex_unlock(&o->lock);
+                http_release(o);
+                return 0;
+            }
+        }
+    }
     if (o->nhdr < MAX_HDR) {
         o->hdr[o->nhdr].name = strdup(name);
         o->hdr[o->nhdr].value = strdup(value);
         o->nhdr++;
     }
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
     return 0;
 }
 HLE(libSceHttp)
 s32 sceHttpRemoveRequestHeader(s32 id, const char* name) {
-    HttpObj* o = http_get(id);
+    HttpObj* o = http_acquire(id);
     if (!o) return HTTP_ERR_INVALID_ID;
+    pthread_mutex_lock(&o->lock);
     for (int i = 0; i < o->nhdr; i++)
         if (!strcasecmp(o->hdr[i].name, name)) {
             free(o->hdr[i].name); free(o->hdr[i].value);
             o->hdr[i--] = o->hdr[--o->nhdr];
         }
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
     return 0;
 }
 HLE(libSceHttp)
-s32 sceHttpSetRequestContentLength(s32 id, u64 len) { HttpObj* o = http_get(id); if (o) o->content_length = len; return 0; }
+s32 sceHttpSetRequestContentLength(s32 id, u64 len) {
+    HttpObj* o = http_acquire(id);
+    if (o) {
+        pthread_mutex_lock(&o->lock);
+        o->content_length = len;
+        pthread_mutex_unlock(&o->lock);
+        http_release(o);
+    }
+    return 0;
+}
 HLE(libSceHttp)
-s32 sceHttpSetChunkedTransferEnabled(s32 id, s32 on) { HttpObj* o = http_get(id); if (o) o->chunked_send = on; return 0; }
+s32 sceHttpSetChunkedTransferEnabled(s32 id, s32 on) {
+    HttpObj* o = http_acquire(id);
+    if (o) {
+        pthread_mutex_lock(&o->lock);
+        o->chunked_send = on;
+        pthread_mutex_unlock(&o->lock);
+        http_release(o);
+    }
+    return 0;
+}
+
+static int http_sock_poll(int fd, int want_write, int timeout_ms) {
+#ifdef _WIN32
+    SOCKET s = (SOCKET)d1n_native(fd);
+    if (s == INVALID_SOCKET) return -1;
+    WSAPOLLFD p = {s, want_write ? POLLWRNORM : POLLRDNORM, 0};
+    int r = WSAPoll(&p, 1, timeout_ms);
+    if (r <= 0) return r;
+    if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    return 1;
+#else
+    struct pollfd p = {fd, want_write ? POLLOUT : POLLIN, 0};
+    int r = poll(&p, 1, timeout_ms);
+    if (r <= 0) return r;
+    if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    return 1;
+#endif
+}
+
+// Check if an idle keep-alive socket is still healthy (not closed/errored by peer).
+static int http_conn_alive(HttpObj* o) {
+    if (o->fd < 0) return 0;
+    // If readable or errored while idle, peer closed or sent unexpected bytes -> discard.
+    int r = http_sock_poll(o->fd, 0, 0);
+    return r == 0;
+}
 
 static ssize_t io_write(HttpObj* o, const void* p, size_t n) {
     size_t done = 0;
     while (done < n) {
-        ssize_t r = o->ssl ? p_SSL_write(o->ssl, (const u8*)p + done, (int)(n - done))
-                           : send(o->fd, (const u8*)p + done, n - done, MSG_NOSIGNAL);
+        if (o->ssl) {
+            int r = p_SSL_write(o->ssl, (const u8*)p + done, (int)(n - done));
+            if (r > 0) { done += (size_t)r; continue; }
+            int e = p_SSL_get_error(o->ssl, r);
+            if ((e == 2 /*WANT_READ*/ || e == 3 /*WANT_WRITE*/) && http_sock_poll(o->fd, e == 3, 60000) > 0)
+                continue;
+            return -1;
+        }
+        ssize_t r = send(o->fd, (const u8*)p + done, n - done, MSG_NOSIGNAL);
         if (r <= 0) return -1;
-        done += r;
+        done += (size_t)r;
     }
     return (ssize_t)done;
 }
 static ssize_t io_read(HttpObj* o, void* p, size_t n) {
     if (o->ssl) {
-        int r = p_SSL_read(o->ssl, p, (int)n);
-        if (r <= 0) {
+        for (;;) {
+            int r = p_SSL_read(o->ssl, p, (int)n);
+            if (r > 0) return r;
             int e = p_SSL_get_error(o->ssl, r);
+            if ((e == 2 /*WANT_READ*/ || e == 3 /*WANT_WRITE*/) && http_sock_poll(o->fd, e == 3, 60000) > 0)
+                continue;
             return e == 6 /*ZERO_RETURN*/ ? 0 : (e == 5 && r == 0 ? 0 : -1);
         }
-        return r;
     }
     return recv(o->fd, p, n, 0);
 }
@@ -903,7 +1294,7 @@ static int fill(HttpObj* o) {
     if (!o->buf) o->buf = malloc(65536);
     ssize_t r = io_read(o, o->buf, 65536);
     if (r <= 0) return 0;
-    o->buf_len = r;
+    o->buf_len = (size_t)r;
     o->buf_pos = 0;
     return 1;
 }
@@ -919,21 +1310,93 @@ static int read_line(HttpObj* o, char* line, size_t cap) {
     return (int)n;
 }
 
+static int http_same_target(const HttpObj* a, const HttpObj* b) {
+    return a->conn_port == b->port && !strcasecmp(a->conn_scheme, b->scheme) && !strcasecmp(a->conn_host, b->host);
+}
+
+// Acquire an existing healthy keep-alive socket from this request or its parent connection.
+static int http_reuse_conn(HttpObj* o) {
+    if (o->fd >= 0) {
+        if (o->keepalive && o->server_keepalive && o->eof && o->buf_pos == o->buf_len &&
+            http_same_target(o, o) && http_conn_alive(o))
+            return 1;
+        http_close(o);
+    }
+    if (!o->keepalive || o->parent <= 0) return 0;
+    HttpObj* p = http_acquire(o->parent);
+    if (!p) return 0;
+    int reused = 0;
+    pthread_mutex_lock(&p->lock);
+    if (p->fd >= 0 && http_same_target(p, o)) {
+        o->fd = p->fd;
+        o->ssl = p->ssl;
+        snprintf(o->conn_scheme, sizeof o->conn_scheme, "%s", p->conn_scheme);
+        snprintf(o->conn_host, sizeof o->conn_host, "%s", p->conn_host);
+        o->conn_port = p->conn_port;
+        p->fd = -1;
+        p->ssl = NULL;
+        p->conn_scheme[0] = 0;
+        p->conn_host[0] = 0;
+        p->conn_port = 0;
+        reused = 1;
+    }
+    pthread_mutex_unlock(&p->lock);
+    http_release(p);
+    if (reused && !http_conn_alive(o)) {
+        http_close(o);
+        return 0;
+    }
+    return reused;
+}
+
+// Return a clean idle keep-alive socket back to the parent connection so subsequent requests
+// under the same connection reuse it without a new TCP/TLS handshake.
+static void http_return_conn(HttpObj* o) {
+    if (o->fd < 0) return;
+    if (!o->keepalive || !o->server_keepalive || !o->eof || o->buf_pos != o->buf_len) {
+        http_close(o);
+        return;
+    }
+    if (o->parent <= 0) return; // keep on o itself if standalone
+    HttpObj* p = http_acquire(o->parent);
+    if (!p) return;
+    pthread_mutex_lock(&p->lock);
+    if (p->fd < 0) {
+        p->fd = o->fd;
+        p->ssl = o->ssl;
+        snprintf(p->conn_scheme, sizeof p->conn_scheme, "%s", o->conn_scheme);
+        snprintf(p->conn_host, sizeof p->conn_host, "%s", o->conn_host);
+        p->conn_port = o->conn_port;
+        o->fd = -1;
+        o->ssl = NULL;
+        o->conn_scheme[0] = 0;
+        o->conn_host[0] = 0;
+        o->conn_port = 0;
+    }
+    pthread_mutex_unlock(&p->lock);
+    http_release(p);
+}
+
 static s32 http_connect(HttpObj* o) {
     struct in_addr a;
     if (resolve4(o->host, &a)) {
         d1_log("[http] %s: host not found (is the lab network up? d1-linux.sh net-up)", o->host);
         return HTTP_ERR_NODNS;
     }
-    o->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(o->port), .sin_addr = a};
+    lab_swap(&sa.sin_addr, 0);
+    if (contained_refuses(&sa)) return HTTP_ERR_NETWORK;
+    apply_low_port_offset(&sa);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return HTTP_ERR_NETWORK;
+    __atomic_store_n(&o->fd, fd, __ATOMIC_RELEASE);
     struct timeval tv = {15, 0};
     if (o->connect_timeout_us) { tv.tv_sec = o->connect_timeout_us / 1000000; tv.tv_usec = o->connect_timeout_us % 1000000; }
     setsockopt(o->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     if (connect(o->fd, (struct sockaddr*)&sa, sizeof sa)) {
         char ip[32];
-        inet_ntop(AF_INET, &a, ip, sizeof ip);
-        d1_log("[http] connect %s (%s:%u) failed: %s", o->host, ip, o->port, strerror(errno));
+        inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof ip);
+        d1_log("[http] connect %s (%s:%u) failed: %s", o->host, ip, ntohs(sa.sin_port), strerror(errno));
         http_close(o);
         return HTTP_ERR_NETWORK;
     }
@@ -944,125 +1407,186 @@ static s32 http_connect(HttpObj* o) {
         o->ssl = p_SSL_new(ssl_ctx);
         p_SSL_set_fd(o->ssl, D1_OSFD(o->fd));
         p_SSL_ctrl(o->ssl, 55 /*SET_TLSEXT_HOSTNAME*/, 0, o->host);
-        if (p_SSL_connect(o->ssl) != 1) {
+        int sr;
+        for (;;) {
+            sr = p_SSL_connect(o->ssl);
+            if (sr == 1) break;
+            int e = p_SSL_get_error(o->ssl, sr);
+            if ((e == 2 /*WANT_READ*/ || e == 3 /*WANT_WRITE*/) && http_sock_poll(o->fd, e == 3, 15000) > 0)
+                continue;
+            break;
+        }
+        if (sr != 1) {
             d1_log("[http] TLS handshake with %s:%u failed", o->host, o->port);
             http_close(o);
             return HTTP_ERR_NETWORK;
         }
     }
+    snprintf(o->conn_scheme, sizeof o->conn_scheme, "%s", o->scheme);
+    snprintf(o->conn_host, sizeof o->conn_host, "%s", o->host);
+    o->conn_port = o->port;
     return 0;
 }
 
 HLE(libSceHttp)
 s32 sceHttpSendRequest(s32 id, const void* body, u64 size) {
-    HttpObj* o = http_get(id);
-    if (!o || o->kind != 3) return HTTP_ERR_INVALID_ID;
-    http_close(o);
-    o->status = 0; o->has_len = 0; o->resp_len = o->resp_read = 0; o->resp_chunked = 0;
-    o->chunk_left = 0; o->eof = 0; o->buf_len = o->buf_pos = 0;
-    for (int i = 0; i < o->nrhdr; i++) { free(o->rhdr[i].name); free(o->rhdr[i].value); }
-    o->nrhdr = 0;
-    s32 r = http_connect(o);
-    if (r) return r;
-    // request head
-    size_t cap = 8192 + o->nhdr * 512, n = 0;
-    char* head = malloc(cap);
-    int default_port = !strcasecmp(o->scheme, "https") ? 443 : 80;
-    n += snprintf(head + n, cap - n, "%s %s HTTP/1.1\r\n", o->method, o->path);
-    if (o->port == default_port) n += snprintf(head + n, cap - n, "Host: %s\r\n", o->host);
-    else n += snprintf(head + n, cap - n, "Host: %s:%u\r\n", o->host, o->port);
-    if (o->ua[0]) n += snprintf(head + n, cap - n, "User-Agent: %s\r\n", o->ua);
-    // Play together: the servers learn this game's address among the players only from this header
-    if (d1_net_self()) n += snprintf(head + n, cap - n, "X-D1-Net-Self: %s\r\n", g_self_text);
-    int have_len = 0;
-    for (int i = 0; i < o->nhdr; i++) {
-        if (!strcasecmp(o->hdr[i].name, "Content-Length")) have_len = 1;
-        if (!strcasecmp(o->hdr[i].name, "Connection") || !strcasecmp(o->hdr[i].name, "Host")) continue;
-        n += snprintf(head + n, cap - n, "%s: %s\r\n", o->hdr[i].name, o->hdr[i].value);
+    HttpObj* o = http_acquire(id);
+    if (!o || o->kind != 3) { http_release(o); return HTTP_ERR_INVALID_ID; }
+    pthread_mutex_lock(&o->lock);
+
+    int reused = http_reuse_conn(o);
+    s32 ret = 0;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        o->status = 0; o->has_len = 0; o->resp_len = o->resp_read = 0; o->resp_chunked = 0;
+        o->chunk_left = 0; o->eof = 0; o->buf_len = o->buf_pos = 0; o->server_keepalive = 0;
+        for (int i = 0; i < o->nrhdr; i++) { free(o->rhdr[i].name); free(o->rhdr[i].value); }
+        o->nrhdr = 0;
+
+        if (!reused) {
+            ret = http_connect(o);
+            if (ret) break;
+        }
+        // request head
+        size_t cap = 8192 + o->nhdr * 512, n = 0;
+        char* head = malloc(cap);
+        int default_port = !strcasecmp(o->scheme, "https") ? 443 : 80;
+        n += snprintf(head + n, cap - n, "%s %s HTTP/1.1\r\n", o->method, o->path);
+        if (o->port == default_port) n += snprintf(head + n, cap - n, "Host: %s\r\n", o->host);
+        else n += snprintf(head + n, cap - n, "Host: %s:%u\r\n", o->host, o->port);
+        if (o->ua[0]) n += snprintf(head + n, cap - n, "User-Agent: %s\r\n", o->ua);
+        // Play together: the servers learn this game's address among the players only from this header
+        if (d1_net_self()) n += snprintf(head + n, cap - n, "X-D1-Net-Self: %s\r\n", g_self_text);
+        int have_len = 0;
+        for (int i = 0; i < o->nhdr; i++) {
+            if (!strcasecmp(o->hdr[i].name, "Content-Length")) have_len = 1;
+            if (!strcasecmp(o->hdr[i].name, "Connection") || !strcasecmp(o->hdr[i].name, "Host")) continue;
+            n += snprintf(head + n, cap - n, "%s: %s\r\n", o->hdr[i].name, o->hdr[i].value);
+        }
+        u64 blen = body ? size : 0;
+        if (!have_len && (blen || o->content_length || !strcmp(o->method, "POST") || !strcmp(o->method, "PUT")))
+            n += snprintf(head + n, cap - n, "Content-Length: %lu\r\n", (unsigned long)(blen ? blen : o->content_length));
+        n += snprintf(head + n, cap - n, "Connection: %s\r\n\r\n", o->keepalive ? "keep-alive" : "close");
+        int ok = io_write(o, head, n) >= 0 && (!blen || io_write(o, body, blen) >= 0);
+        free(head);
+        if (!ok) {
+            http_close(o);
+            if (reused && attempt == 0) { reused = 0; continue; }
+            ret = HTTP_ERR_NETWORK;
+            break;
+        }
+        // response head
+        char line[4096];
+        if (read_line(o, line, sizeof line) < 0 || strncmp(line, "HTTP/", 5)) {
+            http_close(o);
+            if (reused && attempt == 0) { reused = 0; continue; }
+            d1_log("[http] %s %s://%s%s: no response", o->method, o->scheme, o->host, o->path);
+            ret = HTTP_ERR_BAD_RESPONSE;
+            break;
+        }
+        int http10 = !strncmp(line, "HTTP/1.0", 8);
+        int conn_close = http10;
+        o->status = atoi(strchr(line, ' ') ? strchr(line, ' ') + 1 : "0");
+        while (read_line(o, line, sizeof line) > 0) {
+            char* c = strchr(line, ':');
+            if (!c) continue;
+            *c = 0;
+            char* v = c + 1;
+            while (*v == ' ') v++;
+            if (o->nrhdr < MAX_HDR) { o->rhdr[o->nrhdr].name = strdup(line); o->rhdr[o->nrhdr].value = strdup(v); o->nrhdr++; }
+            if (!strcasecmp(line, "Content-Length")) { o->has_len = 1; o->resp_len = strtoull(v, NULL, 10); }
+            if (!strcasecmp(line, "Transfer-Encoding") && strcasestr(v, "chunked")) o->resp_chunked = 1;
+            if (!strcasecmp(line, "Connection")) {
+                if (strcasestr(v, "close")) conn_close = 1;
+                else if (strcasestr(v, "keep-alive")) conn_close = 0;
+            }
+        }
+        if (!strcmp(o->method, "HEAD") || o->status == 204 || o->status == 304) { o->has_len = 1; o->resp_len = 0; }
+        o->server_keepalive = (o->keepalive && !conn_close && (o->has_len || o->resp_chunked));
+        if (o->has_len && o->resp_len == 0 && !o->resp_chunked) {
+            o->eof = 1;
+            http_return_conn(o);
+        }
+        d1_log("[http] %s %s://%s:%u%s -> %d%s%s", o->method, o->scheme, o->host, o->port, o->path, o->status,
+               o->resp_chunked ? " (chunked)" : "", reused ? " (reused)" : "");
+        ret = 0;
+        break;
     }
-    u64 blen = body ? size : 0;
-    if (!have_len && (blen || o->content_length || !strcmp(o->method, "POST") || !strcmp(o->method, "PUT")))
-        n += snprintf(head + n, cap - n, "Content-Length: %lu\r\n", (unsigned long)(blen ? blen : o->content_length));
-    n += snprintf(head + n, cap - n, "Connection: close\r\n\r\n");
-    int ok = io_write(o, head, n) >= 0 && (!blen || io_write(o, body, blen) >= 0);
-    free(head);
-    if (!ok) { http_close(o); return HTTP_ERR_NETWORK; }
-    // response head
-    char line[4096];
-    if (read_line(o, line, sizeof line) < 0 || strncmp(line, "HTTP/", 5)) {
-        d1_log("[http] %s %s://%s%s: no response", o->method, o->scheme, o->host, o->path);
-        http_close(o);
-        return HTTP_ERR_BAD_RESPONSE;
-    }
-    o->status = atoi(strchr(line, ' ') ? strchr(line, ' ') + 1 : "0");
-    int conn_close = 1;
-    while (read_line(o, line, sizeof line) > 0) {
-        char* c = strchr(line, ':');
-        if (!c) continue;
-        *c = 0;
-        char* v = c + 1;
-        while (*v == ' ') v++;
-        if (o->nrhdr < MAX_HDR) { o->rhdr[o->nrhdr].name = strdup(line); o->rhdr[o->nrhdr].value = strdup(v); o->nrhdr++; }
-        if (!strcasecmp(line, "Content-Length")) { o->has_len = 1; o->resp_len = strtoull(v, NULL, 10); }
-        if (!strcasecmp(line, "Transfer-Encoding") && strcasestr(v, "chunked")) o->resp_chunked = 1;
-    }
-    (void)conn_close;
-    if (!strcmp(o->method, "HEAD") || o->status == 204 || o->status == 304) { o->has_len = 1; o->resp_len = 0; }
-    d1_log("[http] %s %s://%s:%u%s -> %d%s", o->method, o->scheme, o->host, o->port, o->path, o->status,
-           o->resp_chunked ? " (chunked)" : "");
-    return 0;
+
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
+    return ret;
 }
 HLE(libSceHttp)
 s32 sceHttpGetStatusCode(s32 id, s32* code) {
-    HttpObj* o = http_get(id);
+    HttpObj* o = http_acquire(id);
     if (!o) return HTTP_ERR_INVALID_ID;
-    if (!o->status) return HTTP_ERR_BEFORE_SEND;
-    *code = o->status;
-    return 0;
+    pthread_mutex_lock(&o->lock);
+    s32 r = o->status ? 0 : HTTP_ERR_BEFORE_SEND;
+    if (!r && code) *code = o->status;
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
+    return r;
 }
 HLE(libSceHttp)
 s32 sceHttpGetResponseContentLength(s32 id, s32* result, u64* len) {
-    HttpObj* o = http_get(id);
+    HttpObj* o = http_acquire(id);
     if (!o) return HTTP_ERR_INVALID_ID;
-    if (!o->status) return HTTP_ERR_BEFORE_SEND;
+    pthread_mutex_lock(&o->lock);
+    if (!o->status) { pthread_mutex_unlock(&o->lock); http_release(o); return HTTP_ERR_BEFORE_SEND; }
     *result = o->has_len && !o->resp_chunked ? 0 : HTTP_ERR_NO_CONTENT_LENGTH;
     *len = o->has_len ? o->resp_len : 0;
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
     return 0;
 }
 HLE(libSceHttp)
 s32 sceHttpReadData(s32 id, u8* data, u64 size) {
-    HttpObj* o = http_get(id);
+    HttpObj* o = http_acquire(id);
     if (!o) return HTTP_ERR_INVALID_ID;
-    if (!o->status) return HTTP_ERR_BEFORE_SEND;
-    if (o->eof || !size) return 0;
+    pthread_mutex_lock(&o->lock);
+    if (!o->status) { pthread_mutex_unlock(&o->lock); http_release(o); return HTTP_ERR_BEFORE_SEND; }
+    if (o->eof || !size) { pthread_mutex_unlock(&o->lock); http_release(o); return 0; }
     u64 got = 0;
+    int io_err = 0;
     while (got < size) {
         if (o->resp_chunked) {
             if (o->chunk_left == 0) {
                 char line[128];
-                if (o->resp_read) read_line(o, line, sizeof line); // CRLF after the previous chunk
-                if (read_line(o, line, sizeof line) < 0) { o->eof = 1; break; }
+                if (o->resp_read && read_line(o, line, sizeof line) < 0) { o->eof = 1; io_err = 1; break; }
+                if (read_line(o, line, sizeof line) < 0) { o->eof = 1; io_err = 1; break; }
                 o->chunk_left = (int)strtol(line, NULL, 16);
                 o->resp_read = 1;
-                if (o->chunk_left == 0) { o->eof = 1; break; }
+                if (o->chunk_left == 0) {
+                    // Consume trailing header lines up to the terminating empty line.
+                    while (read_line(o, line, sizeof line) > 0) {}
+                    o->eof = 1;
+                    break;
+                }
             }
         } else if (o->has_len && o->resp_read >= o->resp_len) {
             o->eof = 1;
             break;
         }
-        if (!fill(o)) { o->eof = 1; break; }
+        if (!fill(o)) { o->eof = 1; io_err = 1; break; }
         u64 avail = o->buf_len - o->buf_pos;
         u64 want = size - got;
-        if (o->resp_chunked && want > (u64)o->chunk_left) want = o->chunk_left;
+        if (o->resp_chunked && want > (u64)o->chunk_left) want = (u64)o->chunk_left;
         if (!o->resp_chunked && o->has_len && want > o->resp_len - o->resp_read) want = o->resp_len - o->resp_read;
         if (want > avail) want = avail;
         memcpy(data + got, o->buf + o->buf_pos, want);
         o->buf_pos += want;
         got += want;
         if (o->resp_chunked) o->chunk_left -= (int)want;
-        else o->resp_read += want;
+        else {
+            o->resp_read += want;
+            if (o->has_len && o->resp_read >= o->resp_len) { o->eof = 1; break; }
+        }
         if (got && o->buf_pos >= o->buf_len && !o->resp_chunked) break; // return what we have
     }
+    if (io_err) http_close(o);
+    else if (o->eof) http_return_conn(o);
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
     return (s32)got;
 }
 
@@ -1183,6 +1707,7 @@ s64 px_sendto(int s, const void* b, u64 n, int f, const u8* a, u32 l) {
         struct sockaddr_in h;
         to_host_addr(a, &h);
         if (contained_refuses(&h)) return px_fail(ECONNREFUSED);
+        apply_low_port_offset(&h);
         r = sendto(s, b, n, map_msg_flags(f), (struct sockaddr*)&h, sizeof h);
     } else {
         r = send(s, b, n, map_msg_flags(f));
@@ -1244,13 +1769,27 @@ int px_select(int n, fd_set* r, fd_set* w, fd_set* e, struct timeval* tv) {
 #endif
 }
 
-// value of a response header of an HTTP request, or NULL
-static const char* http_resp_header(int id, const char* name) {
-    HttpObj* o = http_get(id);
-    if (!o) return NULL;
-    for (int i = 0; i < o->nrhdr; i++)
-        if (!strcasecmp(o->rhdr[i].name, name)) return o->rhdr[i].value;
-    return NULL;
+// Copy response header value safely under http_acquire/o->lock.
+// Returns 0 on success, -1 if not found, -2 if buffer too small (still writes *len_out).
+static int http_copy_resp_header(int id, const char* name, char* out, u64 cap, u64* len_out) {
+    HttpObj* o = http_acquire(id);
+    if (!o) return -1;
+    int r = -1;
+    pthread_mutex_lock(&o->lock);
+    for (int i = 0; i < o->nrhdr; i++) {
+        if (!strcasecmp(o->rhdr[i].name, name)) {
+            u64 len = strlen(o->rhdr[i].value);
+            if (len_out) *len_out = len;
+            if (!out) { r = 0; break; }
+            if (len + 1 > cap) { r = -2; break; }
+            memcpy(out, o->rhdr[i].value, len + 1);
+            r = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&o->lock);
+    http_release(o);
+    return r;
 }
 
 // ==========================================================================================
@@ -1740,19 +2279,18 @@ HLE(libSceNpWebApi)
 s32 sceNpWebApiGetHttpResponseHeaderValueLength(s64 id, const char* name, u64* len) {
     WReq* w = wreq_get(id);
     if (!w || !w->req) return WEBAPI_ERR_INVALID_ID;
-    const char* v = http_resp_header(w->req, name);
-    if (!v) return (s32)0x80552915; // header not found
-    *len = strlen(v);
+    u64 l = 0;
+    if (http_copy_resp_header(w->req, name, NULL, 0, &l) != 0) return (s32)0x80552915; // header not found
+    if (len) *len = l;
     return 0;
 }
 HLE(libSceNpWebApi)
 s32 sceNpWebApiGetHttpResponseHeaderValue(s64 id, const char* name, char* out, u64 size) {
     WReq* w = wreq_get(id);
     if (!w || !w->req) return WEBAPI_ERR_INVALID_ID;
-    const char* v = http_resp_header(w->req, name);
-    if (!v) return (s32)0x80552915;
-    if (strlen(v) + 1 > size) return (s32)0x80552908; // insufficient size
-    strcpy(out, v);
+    int r = http_copy_resp_header(w->req, name, out, size, NULL);
+    if (r == -1) return (s32)0x80552915;
+    if (r == -2) return (s32)0x80552908; // insufficient size
     return 0;
 }
 HLE(libSceNpWebApi)

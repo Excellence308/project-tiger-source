@@ -36,21 +36,210 @@ HLE(libSceLibcInternal, malloc)
 void* li_malloc(size_t n) { return malloc(n); }
 HLE(libSceLibcInternal, free)
 void li_free(void* p) { free(p); }
-// shortcut: on Windows the game's SysV va_list / varargs cannot be read by the C runtime, so these
-// copy the format string and nothing else (the game's own libc.prx has real printf for its own use).
-// When it matters, walk the format and fetch the arguments with __builtin_sysv_va_list.
-HLE(libSceLibcInternal, vsnprintf)
-int li_vsnprintf(char* b, size_t n, const char* f, va_list ap) {
 #ifdef _WIN32
-    return snprintf(b, n, "%s", f);
+// On Windows the guest passes SysV x86-64 LP64 variadic arguments (__builtin_sysv_va_list),
+// which the Win64 CRT's vsnprintf cannot consume directly. Walk the format string, pull each
+// argument via __builtin_va_arg on __builtin_sysv_va_list (mapping LP64 %l to LLP64 %ll), and
+// format each conversion specifier with the host snprintf.
+static void sysv_emit(char* dst, size_t cap, size_t* total, const char* s, size_t n) {
+    if (dst && cap > 1 && *total < cap - 1) {
+        size_t avail = (cap - 1) - *total;
+        size_t take = n < avail ? n : avail;
+        memcpy(dst + *total, s, take);
+    }
+    *total += n;
+}
+
+static int sysv_vsnprintf(char* dst, size_t cap, const char* fmt, __builtin_sysv_va_list ap) {
+    if (!fmt) {
+        if (dst && cap) dst[0] = 0;
+        return 0;
+    }
+    size_t total = 0;
+    const char* p = fmt;
+    while (*p) {
+        if (*p != '%') {
+            const char* start = p;
+            while (*p && *p != '%') p++;
+            sysv_emit(dst, cap, &total, start, (size_t)(p - start));
+            continue;
+        }
+        p++; // skip '%'
+        if (*p == '%') {
+            sysv_emit(dst, cap, &total, "%", 1);
+            p++;
+            continue;
+        }
+        char spec[64];
+        size_t sp = 0;
+        spec[sp++] = '%';
+        // flags
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') {
+            if (sp < sizeof spec - 16) spec[sp++] = *p;
+            p++;
+        }
+        // width
+        if (*p == '*') {
+            int w = __builtin_va_arg(ap, int);
+            if (w < 0) {
+                if (sp < sizeof spec - 16) spec[sp++] = '-';
+                w = -w;
+            }
+            sp += (size_t)snprintf(spec + sp, sizeof spec - sp - 12, "%d", w);
+            p++;
+        } else {
+            while (*p >= '0' && *p <= '9') {
+                if (sp < sizeof spec - 16) spec[sp++] = *p;
+                p++;
+            }
+        }
+        // precision
+        if (*p == '.') {
+            p++;
+            if (*p == '*') {
+                int pr = __builtin_va_arg(ap, int);
+                if (pr >= 0) sp += (size_t)snprintf(spec + sp, sizeof spec - sp - 12, ".%d", pr);
+                p++;
+            } else {
+                if (sp < sizeof spec - 16) spec[sp++] = '.';
+                while (*p >= '0' && *p <= '9') {
+                    if (sp < sizeof spec - 16) spec[sp++] = *p;
+                    p++;
+                }
+            }
+        }
+        // length modifier (note: PS4 SysV LP64 has 64-bit long, Windows LLP64 has 32-bit long)
+        enum { LEN_DEF, LEN_HH, LEN_H, LEN_LL, LEN_LD } len = LEN_DEF;
+        if (p[0] == 'h' && p[1] == 'h') { len = LEN_HH; p += 2; }
+        else if (p[0] == 'h') { len = LEN_H; p += 1; }
+        else if (p[0] == 'l' && p[1] == 'l') { len = LEN_LL; p += 2; }
+        else if (p[0] == 'l' || p[0] == 'z' || p[0] == 't' || p[0] == 'j') { len = LEN_LL; p += 1; }
+        else if (p[0] == 'L') { len = LEN_LD; p += 1; }
+        if (!*p) break;
+        char conv = *p++;
+
+        if (conv == 'n') {
+            if (len == LEN_LL) { long long* np = __builtin_va_arg(ap, long long*); if (np) *np = (long long)total; }
+            else if (len == LEN_H) { short* np = __builtin_va_arg(ap, short*); if (np) *np = (short)total; }
+            else if (len == LEN_HH) { signed char* np = __builtin_va_arg(ap, signed char*); if (np) *np = (signed char)total; }
+            else { int* np = __builtin_va_arg(ap, int*); if (np) *np = (int)total; }
+            continue;
+        }
+        // Emit normalized length modifier for Win64 snprintf
+        if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'o' || conv == 'x' || conv == 'X') {
+            if (len == LEN_LL) { spec[sp++] = 'l'; spec[sp++] = 'l'; }
+            else if (len == LEN_H) { spec[sp++] = 'h'; }
+            else if (len == LEN_HH) { spec[sp++] = 'h'; spec[sp++] = 'h'; }
+        } else if (len == LEN_LD) {
+            spec[sp++] = 'L';
+        }
+        spec[sp++] = conv;
+        spec[sp] = 0;
+
+        char stack_buf[512];
+        char* out_buf = stack_buf;
+        int need = 0;
+        switch (conv) {
+        case 'd': case 'i':
+            if (len == LEN_LL) {
+                long long v = __builtin_va_arg(ap, long long);
+                need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+                if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            } else {
+                int v = __builtin_va_arg(ap, int);
+                need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+                if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            }
+            break;
+        case 'u': case 'o': case 'x': case 'X':
+            if (len == LEN_LL) {
+                unsigned long long v = __builtin_va_arg(ap, unsigned long long);
+                need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+                if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            } else {
+                unsigned int v = __builtin_va_arg(ap, unsigned int);
+                need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+                if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            }
+            break;
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A':
+            if (len == LEN_LD) {
+                long double v = __builtin_va_arg(ap, long double);
+                need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+                if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            } else {
+                double v = __builtin_va_arg(ap, double);
+                need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+                if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            }
+            break;
+        case 'c': {
+            int v = __builtin_va_arg(ap, int);
+            need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+            if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            break;
+        }
+        case 's': {
+            const char* v = __builtin_va_arg(ap, const char*);
+            if (!v) v = "(null)";
+            need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+            if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            break;
+        }
+        case 'p': {
+            void* v = __builtin_va_arg(ap, void*);
+            need = snprintf(stack_buf, sizeof stack_buf, spec, v);
+            if (need >= (int)sizeof stack_buf) { out_buf = malloc((size_t)need + 1); if (out_buf) snprintf(out_buf, (size_t)need + 1, spec, v); }
+            break;
+        }
+        default:
+            stack_buf[0] = conv;
+            need = 1;
+            break;
+        }
+        if (need > 0 && out_buf) sysv_emit(dst, cap, &total, out_buf, (size_t)need);
+        if (out_buf && out_buf != stack_buf) free(out_buf);
+    }
+    if (dst && cap > 0) dst[total < cap - 1 ? total : cap - 1] = 0;
+    return (int)total;
+}
+
+typedef __builtin_sysv_va_list GuestVaList;
+#else
+typedef va_list GuestVaList;
+#endif
+
+HLE(libSceLibcInternal, vsnprintf)
+int li_vsnprintf(char* b, size_t n, const char* f, GuestVaList ap) {
+#ifdef _WIN32
+    return sysv_vsnprintf(b, n, f, ap);
 #else
     return vsnprintf(b, n, f, ap);
 #endif
 }
 HLE(libSceLibcInternal, vprintf)
-int li_vprintf(const char* f, va_list ap) {
+int li_vprintf(const char* f, GuestVaList ap) {
 #ifdef _WIN32
-    return fprintf(stderr, "%s", f);
+    char stack_buf[4096];
+    __builtin_sysv_va_list ap2;
+    __builtin_va_copy(ap2, ap);
+    int need = sysv_vsnprintf(stack_buf, sizeof stack_buf, f, ap);
+    if (need < (int)sizeof stack_buf) {
+        __builtin_va_end(ap2);
+        if (need > 0) fwrite(stack_buf, 1, (size_t)need, stderr);
+        return need;
+    }
+    char* dyn = malloc((size_t)need + 1);
+    if (!dyn) {
+        __builtin_va_end(ap2);
+        fwrite(stack_buf, 1, sizeof stack_buf - 1, stderr);
+        return need;
+    }
+    sysv_vsnprintf(dyn, (size_t)need + 1, f, ap2);
+    __builtin_va_end(ap2);
+    fwrite(dyn, 1, (size_t)need, stderr);
+    free(dyn);
+    return need;
 #else
     return vfprintf(stderr, f, ap);
 #endif
@@ -58,7 +247,11 @@ int li_vprintf(const char* f, va_list ap) {
 HLE(libSceLibcInternal, printf)
 int li_printf(const char* f, ...) {
 #ifdef _WIN32
-    return fprintf(stderr, "%s", f);
+    __builtin_sysv_va_list ap;
+    __builtin_va_start(ap, f);
+    int r = li_vprintf(f, ap);
+    __builtin_va_end(ap);
+    return r;
 #else
     va_list ap;
     va_start(ap, f);

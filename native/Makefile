@@ -87,7 +87,7 @@ check-xlate: xlate_vktest
 # Linux, Vulkan headers only. The tests include the production code and discard
 # unused sections so no device or game inputs are needed.
 PACING_TESTS := gcn_tile sampler np_id frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
-                texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue interp mouse_device
+                texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue kernel_hle net_contained interp mouse_device
 check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
 	@set -e; for t in $^; do ./$$t; done
 	D1_SYNC_SHADERS=1 ./build/shader_pair_test
@@ -133,6 +133,8 @@ check-display: build/video_gamma_test build/fsr_test build/display_format_test b
 	./build/fsr_test --10bit
 
 build/np_id_test: src/hle_net.c
+build/net_contained_test: src/hle_net.c
+build/kernel_hle_test: src/hle_kernel.c
 build/gcn_tile_test: CPPFLAGS += -DGCN_TILE_REFERENCE
 build/gcn_tile_test build/texture_ranges_test: EXTRA_SRC = src/gcn_tile.c
 build/gcn_tile_test build/texture_ranges_test: src/gcn_tile.c

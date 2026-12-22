@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -22,6 +23,12 @@
 #include <sys/mman.h>
 #ifndef _WIN32
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#endif
+#ifdef __linux__
+#include <linux/falloc.h>
+#include <linux/futex.h>
+#include <linux/memfd.h>
 #endif
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -292,13 +299,28 @@ u64 sceKernelReadTsc(void) { return __rdtsc(); }
 HLE(libkernel)
 u64 sceKernelGetTscFrequency(void) { TRACE(); return d1_tsc_freq(); }
 
+static _Atomic(D1UsleepHook) g_usleep_hook;
+static _Atomic int g_usleep_hook_set;
+
+void d1_kernel_set_usleep_hook(D1UsleepHook fn) {
+    atomic_store_explicit(&g_usleep_hook, fn, memory_order_release);
+    atomic_store_explicit(&g_usleep_hook_set, 1, memory_order_release);
+}
+
+#ifdef __linux__
+extern int d1_submit_sleep(u64 caller, u32 us) __attribute__((weak));
+#endif
+
 static void us_sleep(u32 us) { struct timespec ts = {us / 1000000, (long)(us % 1000000) * 1000}; nanosleep(&ts, NULL); }
 HLE(libkernel)
 s32 sceKernelUsleep(u32 us) {
     u64 start = d1_ws_now(), caller = (u64)__builtin_return_address(0);
+    D1UsleepHook hook = atomic_load_explicit(&g_usleep_hook, memory_order_acquire);
 #ifdef __linux__
-    if (!d1_submit_sleep(caller, us))
+    if (!hook && !atomic_load_explicit(&g_usleep_hook_set, memory_order_acquire))
+        hook = d1_submit_sleep;
 #endif
+    if (!hook || !hook(caller, us))
         us_sleep(us);
     d1_ws_add("sceKernelUsleep", caller, start);
     return 0;
@@ -330,16 +352,96 @@ struct GThread {
     void* ret;
     jmp_buf exit_jb;
     int prio;
+    int policy;
     u64 affinity;
+    int tid;
 };
 static __thread GThread* cur_thread;
 
 typedef struct { u64 stacksize; int detach; int prio; int policy; int inherit; u64 affinity; } GAttr;
 
+#ifndef _WIN32
+// Snapshot the host process's initial allowed CPU set so Orbis 7-core masks (bits 0..6) map
+// cleanly onto any host core count or cgroup/taskset restriction.
+static cpu_set_t g_host_cpuset;
+static int g_host_cpus[CPU_SETSIZE];
+static int g_num_host_cpus;
+static pthread_once_t g_host_cpu_once = PTHREAD_ONCE_INIT;
+
+static void host_cpus_init(void) {
+    CPU_ZERO(&g_host_cpuset);
+    if (sched_getaffinity(0, sizeof g_host_cpuset, &g_host_cpuset) == 0) {
+        for (int i = 0; i < CPU_SETSIZE; i++) {
+            if (CPU_ISSET(i, &g_host_cpuset))
+                g_host_cpus[g_num_host_cpus++] = i;
+        }
+    }
+    if (g_num_host_cpus == 0) {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        if (n < 1) n = 1;
+        if (n > CPU_SETSIZE) n = CPU_SETSIZE;
+        for (int i = 0; i < (int)n; i++) {
+            CPU_SET(i, &g_host_cpuset);
+            g_host_cpus[g_num_host_cpus++] = i;
+        }
+    }
+}
+
+static int orbis_prio_to_nice(int prio) {
+    if (prio < 256) prio = 256;
+    if (prio > 767) prio = 767;
+    return (prio - 256) * 19 / (767 - 256);
+}
+
+static void apply_thread_prio(GThread* t) {
+    if (!t) return;
+    int prio = __atomic_load_n(&t->prio, __ATOMIC_ACQUIRE);
+    int policy = __atomic_load_n(&t->policy, __ATOMIC_ACQUIRE);
+    int tid = __atomic_load_n(&t->tid, __ATOMIC_ACQUIRE);
+    if (tid <= 0) return;
+    // Try realtime scheduling only when explicitly requested and permitted; otherwise fall back
+    // to unprivileged nice values 0..19 (lower Orbis prio = higher priority).
+    if (policy == 3 /* SCHED_RR */) {
+        int lo = sched_get_priority_min(SCHED_RR), hi = sched_get_priority_max(SCHED_RR);
+        if (lo >= 0 && hi >= lo) {
+            int p = prio < 256 ? 256 : prio > 767 ? 767 : prio;
+            struct sched_param sp = {.sched_priority = hi - (p - 256) * (hi - lo) / (767 - 256)};
+            if (pthread_setschedparam(t->h, SCHED_RR, &sp) == 0) return;
+        }
+    }
+    (void)setpriority(PRIO_PROCESS, (id_t)tid, orbis_prio_to_nice(prio));
+}
+
+static void apply_thread_affinity(GThread* t) {
+    if (!t) return;
+    pthread_once(&g_host_cpu_once, host_cpus_init);
+    if (g_num_host_cpus <= 0) return;
+    u64 mask = __atomic_load_n(&t->affinity, __ATOMIC_ACQUIRE) & 0x7full;
+    cpu_set_t cs;
+    if (mask == 0 || mask == 0x7full) {
+        cs = g_host_cpuset;
+    } else {
+        CPU_ZERO(&cs);
+        for (int b = 0; b < 7; b++) {
+            if (mask & (1ull << b))
+                CPU_SET(g_host_cpus[b % g_num_host_cpus], &cs);
+        }
+        if (CPU_COUNT(&cs) == 0) cs = g_host_cpuset;
+    }
+    (void)pthread_setaffinity_np(t->h, sizeof cs, &cs);
+}
+#else
+static void apply_thread_prio(GThread* t) { (void)t; }
+static void apply_thread_affinity(GThread* t) { (void)t; }
+#endif
+
 GThread* d1_thread_adopt_main(const char* name) {
     GThread* t = calloc(1, sizeof *t);
     t->h = pthread_self();
     t->prio = 700;
+    t->policy = 1;
+    t->affinity = 0x7f;
+    t->tid = (int)gettid();
     snprintf(t->name, sizeof t->name, "%s", name);
     Tcb* tcb = d1_tcb_get();
     t->tcb = tcb;
@@ -347,6 +449,7 @@ GThread* d1_thread_adopt_main(const char* name) {
     cur_thread = t;
     pthread_setname_np(pthread_self(), "Game:Main");
 #ifndef _WIN32
+    pthread_once(&g_host_cpu_once, host_cpus_init);
     prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
 #endif
     clock_gettime(CLOCK_MONOTONIC, &proc_start);
@@ -356,6 +459,7 @@ GThread* d1_thread_adopt_main(const char* name) {
 static void* thread_trampoline(void* p) {
     GThread* t = p;
     cur_thread = t;
+    __atomic_store_n(&t->tid, (int)gettid(), __ATOMIC_RELEASE);
     d1_install_altstack();
     t->tcb = d1_tcb_create();
     t->tcb->thread = t;
@@ -366,6 +470,8 @@ static void* thread_trampoline(void* p) {
 #ifndef _WIN32
     prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
 #endif
+    apply_thread_affinity(t);
+    apply_thread_prio(t);
     if (!setjmp(t->exit_jb)) t->ret = (void*)d1_call_guest((void*)t->entry, (u64)t->arg, 0, 0);
     return t->ret;
 }
@@ -380,6 +486,8 @@ static int create_thread(GThread** out, GAttr** attrp, void* entry, void* arg, c
     t->entry = entry;
     t->arg = arg;
     t->prio = a ? a->prio : 700;
+    t->policy = a && a->policy ? a->policy : 1;
+    t->affinity = (a && a->affinity) ? a->affinity : 0x7f;
     snprintf(t->name, sizeof t->name, "%s", name ? name : "GuestThread");
     pthread_attr_t ha;
     pthread_attr_init(&ha);
@@ -447,25 +555,44 @@ s32 scePthreadRename(GThread* t, const char* name) {
     return 0;
 }
 HLE(libkernel)
-s32 scePthreadSetprio(GThread* t, int prio) { if (t) t->prio = prio; return 0; }
+s32 scePthreadSetprio(GThread* t, int prio) {
+    if (t) {
+        __atomic_store_n(&t->prio, prio, __ATOMIC_RELEASE);
+        apply_thread_prio(t);
+    }
+    return 0;
+}
 HLE(libkernel)
-s32 scePthreadGetprio(GThread* t, int* prio) { *prio = t ? t->prio : 700; return 0; }
+s32 scePthreadGetprio(GThread* t, int* prio) { *prio = t ? __atomic_load_n(&t->prio, __ATOMIC_ACQUIRE) : 700; return 0; }
 HLE(libkernel)
-s32 scePthreadSetaffinity(GThread* t, u64 mask) { if (t) t->affinity = mask; return 0; }
+s32 scePthreadSetaffinity(GThread* t, u64 mask) {
+    if (t) {
+        __atomic_store_n(&t->affinity, mask, __ATOMIC_RELEASE);
+        apply_thread_affinity(t);
+    }
+    return 0;
+}
 HLE(libkernel)
-s32 scePthreadGetaffinity(GThread* t, u64* mask) { *mask = t && t->affinity ? t->affinity : 0x7f; return 0; }
+s32 scePthreadGetaffinity(GThread* t, u64* mask) {
+    u64 m = t ? __atomic_load_n(&t->affinity, __ATOMIC_ACQUIRE) : 0;
+    *mask = m ? m : 0x7f;
+    return 0;
+}
 HLE(libkernel)
 s32 scePthreadSetschedparam(GThread* t, int policy, const int* param) {
-    (void)policy;
-    if (t && param) t->prio = *param;
+    if (t) {
+        __atomic_store_n(&t->policy, policy, __ATOMIC_RELEASE);
+        if (param) __atomic_store_n(&t->prio, *param, __ATOMIC_RELEASE);
+        apply_thread_prio(t);
+    }
     return 0;
 }
 HLE(libScePosix, pthread_setschedparam)
 int hle_pthread_setschedparam(GThread* t, int policy, const int* param) { scePthreadSetschedparam(t, policy, param); return 0; }
 HLE(libkernel)
 s32 scePthreadGetschedparam(GThread* t, int* policy, int* param) {
-    if (policy) *policy = 1;
-    if (param) *param = t ? t->prio : 700;
+    if (policy) *policy = t ? __atomic_load_n(&t->policy, __ATOMIC_ACQUIRE) : 1;
+    if (param) *param = t ? __atomic_load_n(&t->prio, __ATOMIC_ACQUIRE) : 700;
     return 0;
 }
 
@@ -473,6 +600,8 @@ s32 scePthreadGetschedparam(GThread* t, int* policy, int* param) {
 static GAttr* attr_new(void) {
     GAttr* a = calloc(1, sizeof *a);
     a->prio = 700;
+    a->policy = 1;
+    a->affinity = 0x7f;
     a->stacksize = 1u << 20;
     return a;
 }
@@ -659,41 +788,165 @@ s32 scePthreadCondattrDestroy(void** a) { free(*a); *a = NULL; return 0; }
 
 // ==========================================================================================
 // thread-specific data and once
+#ifdef _WIN32
+// On Windows, host pthread_key_create invokes destructors using the Win64 ABI while guest
+// destructors expect the SysV x86-64 ABI. Map each destructor-bearing key to a static Win64
+// thunk that calls the stored PS4_SYSV_ABI function pointer.
+#define MAX_WIN_TLS_KEYS 256
+typedef void (PS4_SYSV_ABI *GuestTlsDtor)(void*);
+static GuestTlsDtor g_win_tls_dtors[MAX_WIN_TLS_KEYS];
+static pthread_key_t g_win_tls_host_keys[MAX_WIN_TLS_KEYS];
+static unsigned char g_win_tls_used[MAX_WIN_TLS_KEYS];
+static pthread_mutex_t g_win_tls_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void win_tls_dtor_dispatch(int slot, void* val) {
+    GuestTlsDtor fn = __atomic_load_n(&g_win_tls_dtors[slot], __ATOMIC_ACQUIRE);
+    if (fn) fn(val);
+}
+
+#define WIN_TLS_THUNK_1(hi, lo) static void win_tls_thunk_##hi##lo(void* v) { win_tls_dtor_dispatch(0x##hi##lo, v); }
+#define WIN_TLS_THUNK_16(hi) \
+    WIN_TLS_THUNK_1(hi,0) WIN_TLS_THUNK_1(hi,1) WIN_TLS_THUNK_1(hi,2) WIN_TLS_THUNK_1(hi,3) \
+    WIN_TLS_THUNK_1(hi,4) WIN_TLS_THUNK_1(hi,5) WIN_TLS_THUNK_1(hi,6) WIN_TLS_THUNK_1(hi,7) \
+    WIN_TLS_THUNK_1(hi,8) WIN_TLS_THUNK_1(hi,9) WIN_TLS_THUNK_1(hi,a) WIN_TLS_THUNK_1(hi,b) \
+    WIN_TLS_THUNK_1(hi,c) WIN_TLS_THUNK_1(hi,d) WIN_TLS_THUNK_1(hi,e) WIN_TLS_THUNK_1(hi,f)
+WIN_TLS_THUNK_16(0) WIN_TLS_THUNK_16(1) WIN_TLS_THUNK_16(2) WIN_TLS_THUNK_16(3)
+WIN_TLS_THUNK_16(4) WIN_TLS_THUNK_16(5) WIN_TLS_THUNK_16(6) WIN_TLS_THUNK_16(7)
+WIN_TLS_THUNK_16(8) WIN_TLS_THUNK_16(9) WIN_TLS_THUNK_16(a) WIN_TLS_THUNK_16(b)
+WIN_TLS_THUNK_16(c) WIN_TLS_THUNK_16(d) WIN_TLS_THUNK_16(e) WIN_TLS_THUNK_16(f)
+#undef WIN_TLS_THUNK_16
+#undef WIN_TLS_THUNK_1
+
+#define WIN_TLS_PTR_16(hi) \
+    win_tls_thunk_##hi##0, win_tls_thunk_##hi##1, win_tls_thunk_##hi##2, win_tls_thunk_##hi##3, \
+    win_tls_thunk_##hi##4, win_tls_thunk_##hi##5, win_tls_thunk_##hi##6, win_tls_thunk_##hi##7, \
+    win_tls_thunk_##hi##8, win_tls_thunk_##hi##9, win_tls_thunk_##hi##a, win_tls_thunk_##hi##b, \
+    win_tls_thunk_##hi##c, win_tls_thunk_##hi##d, win_tls_thunk_##hi##e, win_tls_thunk_##hi##f
+static void (*const g_win_tls_thunks[MAX_WIN_TLS_KEYS])(void*) = {
+    WIN_TLS_PTR_16(0), WIN_TLS_PTR_16(1), WIN_TLS_PTR_16(2), WIN_TLS_PTR_16(3),
+    WIN_TLS_PTR_16(4), WIN_TLS_PTR_16(5), WIN_TLS_PTR_16(6), WIN_TLS_PTR_16(7),
+    WIN_TLS_PTR_16(8), WIN_TLS_PTR_16(9), WIN_TLS_PTR_16(a), WIN_TLS_PTR_16(b),
+    WIN_TLS_PTR_16(c), WIN_TLS_PTR_16(d), WIN_TLS_PTR_16(e), WIN_TLS_PTR_16(f),
+};
+#undef WIN_TLS_PTR_16
+#endif
+
 HLE(libkernel)
 s32 scePthreadKeyCreate(u32* key, void (PS4_SYSV_ABI *dtor)(void*)) {
     pthread_key_t k;
 #ifdef _WIN32
-    // shortcut: the host would call the game's destructor with the Win64 convention; they are not run
-    // on Windows. When it matters, wrap each destructor in a sysv_abi trampoline.
-    int r = pthread_key_create(&k, NULL);
+    int slot = -1;
+    void (*host_dtor)(void*) = NULL;
+    if (dtor) {
+        pthread_mutex_lock(&g_win_tls_lock);
+        for (int i = 0; i < MAX_WIN_TLS_KEYS; i++) {
+            if (!g_win_tls_used[i]) {
+                g_win_tls_used[i] = 1;
+                __atomic_store_n(&g_win_tls_dtors[i], dtor, __ATOMIC_RELEASE);
+                slot = i;
+                host_dtor = g_win_tls_thunks[i];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_win_tls_lock);
+        if (slot < 0) return KERR(BSD_EAGAIN);
+    }
+    int r = pthread_key_create(&k, host_dtor);
+    if (r) {
+        if (slot >= 0) {
+            pthread_mutex_lock(&g_win_tls_lock);
+            __atomic_store_n(&g_win_tls_dtors[slot], NULL, __ATOMIC_RELEASE);
+            g_win_tls_used[slot] = 0;
+            pthread_mutex_unlock(&g_win_tls_lock);
+        }
+        return kerr_errno(r);
+    }
+    if (slot >= 0) {
+        pthread_mutex_lock(&g_win_tls_lock);
+        g_win_tls_host_keys[slot] = k;
+        pthread_mutex_unlock(&g_win_tls_lock);
+    }
 #else
     int r = pthread_key_create(&k, dtor);
-#endif
     if (r) return kerr_errno(r);
+#endif
     *key = k;
     return 0;
 }
 HLE(libkernel)
-s32 scePthreadKeyDelete(u32 key) { pthread_key_delete(key); return 0; }
+s32 scePthreadKeyDelete(u32 key) {
+#ifdef _WIN32
+    pthread_mutex_lock(&g_win_tls_lock);
+    for (int i = 0; i < MAX_WIN_TLS_KEYS; i++) {
+        if (g_win_tls_used[i] && g_win_tls_host_keys[i] == (pthread_key_t)key) {
+            __atomic_store_n(&g_win_tls_dtors[i], NULL, __ATOMIC_RELEASE);
+            g_win_tls_used[i] = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_win_tls_lock);
+#endif
+    pthread_key_delete(key);
+    return 0;
+}
 HLE(libkernel)
 void* scePthreadGetspecific(u32 key) { return pthread_getspecific(key); }
 HLE(libkernel)
 s32 scePthreadSetspecific(u32 key, const void* v) { return pthread_setspecific(key, v) ? KERR(BSD_EINVAL) : 0; }
+
+#ifndef __linux__
+static pthread_mutex_t g_once_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_once_cond = PTHREAD_COND_INITIALIZER;
+#endif
+// States: 0 = uninitialized, 1 = complete, 2 = running (no waiters), 3 = running (has waiters)
 HLE(libkernel)
 s32 scePthreadOnce(int* once, void (PS4_SYSV_ABI *fn)(void)) {
+    if (__atomic_load_n(once, __ATOMIC_ACQUIRE) == 1) return 0;
     int expected = 0;
     if (__atomic_compare_exchange_n(once, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         fn();
-        __atomic_store_n(once, 1, __ATOMIC_RELEASE);
+        int prev = __atomic_exchange_n(once, 1, __ATOMIC_RELEASE);
+#ifdef __linux__
+        if (prev == 3)
+            syscall(SYS_futex, once, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+#else
+        (void)prev;
+        pthread_mutex_lock(&g_once_lock);
+        pthread_cond_broadcast(&g_once_cond);
+        pthread_mutex_unlock(&g_once_lock);
+#endif
         return 0;
     }
-    while (__atomic_load_n(once, __ATOMIC_ACQUIRE) != 1) sched_yield();
+#ifdef __linux__
+    for (;;) {
+        int st = __atomic_load_n(once, __ATOMIC_ACQUIRE);
+        if (st == 1) return 0;
+        if (st == 2) {
+            if (!__atomic_compare_exchange_n(once, &st, 3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                continue;
+            st = 3;
+        }
+        if (st == 3)
+            syscall(SYS_futex, once, FUTEX_WAIT_PRIVATE, 3, NULL, NULL, 0);
+    }
+#else
+    pthread_mutex_lock(&g_once_lock);
+    while (__atomic_load_n(once, __ATOMIC_ACQUIRE) != 1)
+        pthread_cond_wait(&g_once_cond, &g_once_lock);
+    pthread_mutex_unlock(&g_once_lock);
     return 0;
+#endif
 }
 
 // ==========================================================================================
 // semaphores
-typedef struct { pthread_mutex_t m; pthread_cond_t c; int count, max, multi_waiters; char name[32]; } GSema;
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    int count, max, multi_waiters;
+    int waiters, deleted;
+    char name[32];
+} GSema;
 static GSema* sema_new(int init, int max, const char* name) {
     GSema* s = calloc(1, sizeof *s);
     pthread_mutex_init(&s->m, NULL);
@@ -701,10 +954,25 @@ static GSema* sema_new(int init, int max, const char* name) {
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&s->c, &a);
+    pthread_condattr_destroy(&a);
     s->count = init;
     s->max = max;
     snprintf(s->name, sizeof s->name, "%s", name ? name : "");
     return s;
+}
+static void sema_destroy_free(GSema* s) {
+    pthread_cond_destroy(&s->c);
+    pthread_mutex_destroy(&s->m);
+    free(s);
+}
+static void sema_delete(GSema* s) {
+    if (!s) return;
+    pthread_mutex_lock(&s->m);
+    s->deleted = 1;
+    int do_free = (s->waiters == 0);
+    if (!do_free) pthread_cond_broadcast(&s->c);
+    pthread_mutex_unlock(&s->m);
+    if (do_free) sema_destroy_free(s);
 }
 
 // Diagnostics: timed waits that ran out, by the game code that waited (shown with the draw stats).
@@ -731,18 +999,30 @@ void d1_kernel_wait_stats(void) {
 // returns 0, or a BSD errno
 static int sema_wait(GSema* s, int need, const struct timespec* deadline_mono) {
     pthread_mutex_lock(&s->m);
+    if (s->deleted) {
+        pthread_mutex_unlock(&s->m);
+        return BSD_ECANCELED;
+    }
+    s->waiters++;
     int r = 0;
     if (need > 1) s->multi_waiters++;
-    while (s->count < need) {
+    while (!s->deleted && s->count < need) {
         if (deadline_mono) {
-            if (pthread_cond_timedwait(&s->c, &s->m, deadline_mono) == ETIMEDOUT && s->count < need) { r = BSD_ETIMEDOUT; break; }
+            if (pthread_cond_timedwait(&s->c, &s->m, deadline_mono) == ETIMEDOUT && !s->deleted && s->count < need) {
+                r = BSD_ETIMEDOUT;
+                break;
+            }
         } else {
             pthread_cond_wait(&s->c, &s->m);
         }
     }
     if (need > 1) s->multi_waiters--;
-    if (!r) s->count -= need;
+    if (s->deleted) r = BSD_ECANCELED;
+    else if (!r) s->count -= need;
+    s->waiters--;
+    int do_free = s->deleted && s->waiters == 0;
     pthread_mutex_unlock(&s->m);
+    if (do_free) sema_destroy_free(s);
     return r;
 }
 HLE(libkernel)
@@ -752,7 +1032,11 @@ s32 sceKernelCreateSema(GSema** out, const char* name, u32 attr, int init, int m
     return 0;
 }
 HLE(libkernel)
-s32 sceKernelDeleteSema(GSema* s) { (void)s; return 0; }
+s32 sceKernelDeleteSema(GSema* s) {
+    if (!s) return KERR(BSD_ESRCH);
+    sema_delete(s);
+    return 0;
+}
 HLE(libkernel)
 s32 sceKernelWaitSema(GSema* s, int need, u32* timeout) {
     if (!s) return KERR(BSD_ESRCH);
@@ -761,11 +1045,14 @@ s32 sceKernelWaitSema(GSema* s, int need, u32* timeout) {
     u32 t0 = timeout ? *timeout : 0;
     int r = WS("sceKernelWaitSema", sema_wait(s, need, timeout ? &dl : NULL));
     if (r == BSD_ETIMEDOUT) { note_timeout("sceKernelWaitSema", (u64)__builtin_return_address(0), t0); *timeout = 0; return KERR(BSD_ETIMEDOUT); }
+    if (r) return KERR(r);
     return 0;
 }
 HLE(libkernel)
 s32 sceKernelPollSema(GSema* s, int need) {
+    if (!s) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&s->m);
+    if (s->deleted) { pthread_mutex_unlock(&s->m); return KERR(BSD_ESRCH); }
     int ok = s->count >= need;
     if (ok) s->count -= need;
     pthread_mutex_unlock(&s->m);
@@ -775,6 +1062,7 @@ HLE(libkernel)
 s32 sceKernelSignalSema(GSema* s, int n) {
     if (!s) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&s->m);
+    if (s->deleted) { pthread_mutex_unlock(&s->m); return KERR(BSD_ESRCH); }
     s->count += n;
     if (n == 1 && s->multi_waiters == 0) pthread_cond_signal(&s->c);
     else pthread_cond_broadcast(&s->c);
@@ -785,11 +1073,21 @@ s32 sceKernelSignalSema(GSema* s, int n) {
 HLE(libScePosix, sem_init)
 int hle_sem_init(GSema** s, int pshared, u32 value) { (void)pshared; *s = sema_new(value, 0x7fffffff, "posix"); return 0; }
 HLE(libScePosix, sem_destroy)
-int hle_sem_destroy(GSema** s) { (void)s; return 0; }
+int hle_sem_destroy(GSema** s) {
+    if (!s || !*s) return posix_fail(EINVAL);
+    GSema* obj = *s;
+    *s = NULL;
+    sema_delete(obj);
+    return 0;
+}
 HLE(libScePosix, sem_post)
 int hle_sem_post(GSema** s) { sceKernelSignalSema(*s, 1); return 0; }
 HLE(libScePosix, sem_wait)
-int hle_sem_wait(GSema** s) { WS("sem_wait", sema_wait(*s, 1, NULL)); return 0; }
+int hle_sem_wait(GSema** s) {
+    int r = WS("sem_wait", sema_wait(*s, 1, NULL));
+    if (r) { guest_errno = r; return -1; }
+    return 0;
+}
 HLE(libScePosix, sem_trywait)
 int hle_sem_trywait(GSema** s) { return sceKernelPollSema(*s, 1) ? posix_fail(EAGAIN) : 0; }
 HLE(libScePosix, sem_timedwait)
@@ -806,7 +1104,18 @@ int hle_sem_timedwait(GSema** s, const struct timespec* abs_rt) {
 
 // ==========================================================================================
 // event flags
-typedef struct { pthread_mutex_t m; pthread_cond_t c; u64 bits; char name[32]; } GEventFlag;
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    u64 bits;
+    int waiters, deleted;
+    char name[32];
+} GEventFlag;
+static void ef_destroy_free(GEventFlag* e) {
+    pthread_cond_destroy(&e->c);
+    pthread_mutex_destroy(&e->m);
+    free(e);
+}
 HLE(libkernel)
 s32 sceKernelCreateEventFlag(GEventFlag** out, const char* name, u32 attr, u64 init, void* opt) {
     (void)attr; (void)opt;
@@ -816,13 +1125,23 @@ s32 sceKernelCreateEventFlag(GEventFlag** out, const char* name, u32 attr, u64 i
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&e->c, &a);
+    pthread_condattr_destroy(&a);
     e->bits = init;
     snprintf(e->name, sizeof e->name, "%s", name ? name : "");
     *out = e;
     return 0;
 }
 HLE(libkernel)
-s32 sceKernelDeleteEventFlag(GEventFlag* e) { (void)e; return 0; }
+s32 sceKernelDeleteEventFlag(GEventFlag* e) {
+    if (!e) return KERR(BSD_ESRCH);
+    pthread_mutex_lock(&e->m);
+    e->deleted = 1;
+    int do_free = (e->waiters == 0);
+    if (!do_free) pthread_cond_broadcast(&e->c);
+    pthread_mutex_unlock(&e->m);
+    if (do_free) ef_destroy_free(e);
+    return 0;
+}
 static int ef_match(u64 bits, u64 pat, u32 mode) { return (mode & 1) ? (bits & pat) == pat : (bits & pat) != 0; }
 static void ef_consume(GEventFlag* e, u64 pat, u32 mode, u64* result) {
     if (result) *result = e->bits;
@@ -835,27 +1154,39 @@ s32 sceKernelWaitEventFlag(GEventFlag* e, u64 pat, u32 mode, u64* result, u32* t
     struct timespec dl;
     if (timeout) abs_after_us(CLOCK_MONOTONIC, *timeout, &dl);
     pthread_mutex_lock(&e->m);
-    while (!ef_match(e->bits, pat, mode)) {
+    if (e->deleted) {
+        pthread_mutex_unlock(&e->m);
+        return KERR(BSD_ECANCELED);
+    }
+    e->waiters++;
+    s32 ret = 0;
+    while (!e->deleted && !ef_match(e->bits, pat, mode)) {
         if (timeout) {
-            if (WS("sceKernelWaitEventFlag", pthread_cond_timedwait(&e->c, &e->m, &dl)) == ETIMEDOUT && !ef_match(e->bits, pat, mode)) {
+            if (WS("sceKernelWaitEventFlag", pthread_cond_timedwait(&e->c, &e->m, &dl)) == ETIMEDOUT &&
+                !e->deleted && !ef_match(e->bits, pat, mode)) {
                 note_timeout("sceKernelWaitEventFlag", (u64)__builtin_return_address(0), *timeout);
                 if (result) *result = e->bits;
                 *timeout = 0;
-                pthread_mutex_unlock(&e->m);
-                return KERR(BSD_ETIMEDOUT);
+                ret = KERR(BSD_ETIMEDOUT);
+                break;
             }
         } else {
             WS("sceKernelWaitEventFlag", pthread_cond_wait(&e->c, &e->m));
         }
     }
-    ef_consume(e, pat, mode, result);
+    if (e->deleted) ret = KERR(BSD_ECANCELED);
+    else if (!ret) ef_consume(e, pat, mode, result);
+    e->waiters--;
+    int do_free = e->deleted && e->waiters == 0;
     pthread_mutex_unlock(&e->m);
-    return 0;
+    if (do_free) ef_destroy_free(e);
+    return ret;
 }
 HLE(libkernel)
 s32 sceKernelPollEventFlag(GEventFlag* e, u64 pat, u32 mode, u64* result) {
     if (!e) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&e->m);
+    if (e->deleted) { pthread_mutex_unlock(&e->m); return KERR(BSD_ESRCH); }
     int ok = ef_match(e->bits, pat, mode);
     if (ok) ef_consume(e, pat, mode, result);
     else if (result) *result = e->bits;
@@ -866,6 +1197,7 @@ HLE(libkernel)
 s32 sceKernelSetEventFlag(GEventFlag* e, u64 pat) {
     if (!e) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&e->m);
+    if (e->deleted) { pthread_mutex_unlock(&e->m); return KERR(BSD_ESRCH); }
     e->bits |= pat;
     pthread_cond_broadcast(&e->c);
     pthread_mutex_unlock(&e->m);
@@ -875,6 +1207,7 @@ HLE(libkernel)
 s32 sceKernelClearEventFlag(GEventFlag* e, u64 pat) {
     if (!e) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&e->m);
+    if (e->deleted) { pthread_mutex_unlock(&e->m); return KERR(BSD_ESRCH); }
     e->bits &= pat;
     pthread_mutex_unlock(&e->m);
     return 0;
@@ -908,6 +1241,7 @@ s32 sceKernelCreateEqueue(GEqueue** out, const char* name) {
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&q->c, &a);
+    pthread_condattr_destroy(&a);
     pthread_mutex_lock(&queues_lock);
     q->next = all_queues;
     all_queues = q;
@@ -1017,24 +1351,60 @@ u64 sceKernelGetEventData(const KEvent* ev) { return ev->data; }
 // memory
 #define DMEM_SIZE (5248ull << 20)
 #define MAX_MAPS 65536
-typedef struct { u64 start, end, offset; int prot, type, bk; char name[32]; } MapEnt;  // bk: driver-memory backing (vk.c), offset = from its start // type: 0 flexible, 1 direct, 2 reserved, 3 file/posix
+typedef struct { u64 start, end, offset, bk_off; int prot, type, bk; char name[32]; } MapEnt;  // bk: driver-memory backing (vk.c), bk_off = from its start // type: 0 flexible, 1 direct, 2 reserved, 3 file/posix
 static MapEnt maps[MAX_MAPS];
 static int nmaps;
 static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
-static u64 dmem_cursor;
+
+// Coalescing interval free-list for direct physical memory [0, DMEM_SIZE), backed on Linux by
+// a sparse memfd_create("d1_dmem", MFD_CLOEXEC) so multiple virtual mappings of the same
+// physical offset genuinely alias the same physical pages.
+#define MAX_DMEM_FREE 16384
+#define MAX_DALLOCS 16384
+typedef struct { u64 start, end; } DFree;
 typedef struct { u64 start, len; int type; } DAlloc;
-static DAlloc dallocs[16384];
+static DFree dmem_free[MAX_DMEM_FREE];
+static int ndmem_free;
+static int dmem_inited;
+static u64 dmem_allocated;
+static int dmem_fd = -2; // -2 not initialized, -1 unavailable, >=0 memfd
+static DAlloc dallocs[MAX_DALLOCS];
 static int ndallocs;
 static u64 va_cursor = 0x200000000ull;
 
-// The GPU's view of memory. Each direct-memory map is ordinary private memory of this process
-// (what AMD's driver can hand to the GPU in place); the renderer imports every map into Vulkan.
-// g_pages records which physical page backs each 16 KiB guest page (below D1_GPU_VA_LIMIT), so a
-// physical range mapped twice can be noticed: the two views would not share contents.
+static void dmem_init_locked(void) {
+    if (!dmem_inited) {
+        dmem_free[0] = (DFree){0, DMEM_SIZE};
+        ndmem_free = 1;
+        dmem_inited = 1;
+    }
+}
+
+static int dmem_backing_fd_locked(void) {
+#ifdef __linux__
+    if (dmem_fd == -2) {
+        int fd = (int)syscall(SYS_memfd_create, "d1_dmem", MFD_CLOEXEC);
+        if (fd >= 0 && ftruncate(fd, (off_t)DMEM_SIZE) != 0) {
+            close(fd);
+            fd = -1;
+        }
+        dmem_fd = fd;
+        if (dmem_fd < 0)
+            d1_log("[mem] memfd_create unavailable (%s): direct memory falls back to private mappings", strerror(errno));
+    }
+    return dmem_fd;
+#else
+    return -1;
+#endif
+}
+
+// The GPU's view of memory. Each direct-memory map is backed by the shared dmem memfd (or driver
+// dma-buf when active) and imported into Vulkan. g_pages records which physical page backs each
+// 16 KiB guest page (below D1_GPU_VA_LIMIT). Caller must hold mem_lock.
 static u32 g_pages[D1_GPU_PAGES];        // physical page + 1, or 0
 static u32 g_phys_owner[(5248ull << 20) >> D1_GPU_PAGE_SHIFT];  // guest page + 1 mapping it, or 0
 static u64 g_pages_gen;
-static void gpu_pages_set(u64 va, u64 len, u64 phys) {
+static void gpu_pages_set_locked(u64 va, u64 len, u64 phys, int shared) {
     if (va >= D1_GPU_VA_LIMIT) {
         static int warned;
         if (!warned++) d1_log("[mem] direct map at 0x%lx is above the GPU page table's reach", va);
@@ -1048,7 +1418,7 @@ static void gpu_pages_set(u64 va, u64 len, u64 phys) {
         if (phys == ~0ull) { g_pages[vp] = 0; continue; }
         u32 pp = (u32)((phys >> D1_GPU_PAGE_SHIFT) + i);
         if (pp >= sizeof g_phys_owner / sizeof *g_phys_owner) continue;
-        if (g_phys_owner[pp]) {
+        if (g_phys_owner[pp] && !shared) {
             static int warned;
             if (warned++ < 4)
                 d1_log("[mem] physical 0x%lx is mapped twice (0x%lx and 0x%lx): the two views won't share contents",
@@ -1059,6 +1429,15 @@ static void gpu_pages_set(u64 va, u64 len, u64 phys) {
     }
     __atomic_add_fetch(&g_pages_gen, 1, __ATOMIC_RELEASE);
 }
+static int gpu_phys_mapped_locked(u64 phys, u64 len) {
+    u64 n = (len + D1_GPU_PAGE - 1) / D1_GPU_PAGE;
+    u64 p0 = phys >> D1_GPU_PAGE_SHIFT;
+    u64 limit = sizeof g_phys_owner / sizeof *g_phys_owner;
+    for (u64 i = 0; i < n && p0 + i < limit; i++) {
+        if (g_phys_owner[p0 + i]) return 1;
+    }
+    return 0;
+}
 // The current direct-memory maps (for Vulkan import); returns how many, sets *gen.
 int d1_gpu_regions(u64* gen, u64 (*out)[4], int max) {
     pthread_mutex_lock(&mem_lock);
@@ -1067,14 +1446,14 @@ int d1_gpu_regions(u64* gen, u64 (*out)[4], int max) {
     for (int i = 0; i < nmaps && n < max; i++)
         if (maps[i].type == 1 && maps[i].end <= D1_GPU_VA_LIMIT) {
             out[n][0] = maps[i].start; out[n][1] = maps[i].end - maps[i].start;
-            out[n][2] = (u64)maps[i].bk; out[n][3] = maps[i].bk ? maps[i].offset : 0;
+            out[n][2] = (u64)maps[i].bk; out[n][3] = maps[i].bk ? maps[i].bk_off : 0;
             n++;
         }
     pthread_mutex_unlock(&mem_lock);
     return n;
 }
 const u32* d1_gpu_pages(u64* gen) { *gen = __atomic_load_n(&g_pages_gen, __ATOMIC_ACQUIRE); return g_pages; }
-u64 d1_dmem_extent(void) { return __atomic_load_n(&dmem_cursor, __ATOMIC_ACQUIRE); }
+u64 d1_dmem_extent(void) { return __atomic_load_n(&dmem_allocated, __ATOMIC_ACQUIRE); }
 u64 d1_dmem_size(void) { return DMEM_SIZE; }
 
 static int host_prot(int p) {
@@ -1165,13 +1544,14 @@ static void maps_remove_ex(u64 s, u64 e, int clear_bitmap) {
         if (m->start < s && m->end > e && nmaps < MAX_MAPS) { // split
             maps[nmaps] = *m;
             maps[nmaps].offset += e - m->start;
+            maps[nmaps].bk_off += e - m->start;
             maps[nmaps].start = e;
             nmaps++;
             m->end = s;
             continue;
         }
         if (m->start < s) m->end = s;
-        else { m->offset += e - m->start; m->start = e; }
+        else { m->offset += e - m->start; m->bk_off += e - m->start; m->start = e; }
     }
 }
 static void maps_remove(u64 s, u64 e) { maps_remove_ex(s, e, 1); }
@@ -1181,7 +1561,7 @@ static void maps_add(u64 s, u64 len, u64 off, int prot, int type, const char* na
     maps_remove_ex(s, s + len, type == 2);
     if (nmaps >= MAX_MAPS) return;
     MapEnt* m = &maps[nmaps++];
-    m->start = s; m->end = s + len; m->offset = off; m->prot = prot; m->type = type; m->bk = 0;
+    m->start = s; m->end = s + len; m->offset = off; m->bk_off = 0; m->prot = prot; m->type = type; m->bk = 0;
     if (type != 2) valid_bitmap_mark(s, s + len);
     __atomic_add_fetch(&g_maps_gen, 1, __ATOMIC_RELEASE);
     snprintf(m->name, sizeof m->name, "%s", name ? name : "");
@@ -1193,49 +1573,59 @@ static int map_common(void** addr, u64 len, int prot, int fixed, u64 align, int 
     len = (len + 0x3fff) & ~0x3fffull;
     if (align < 0x4000) align = 0x4000;
     if (type == 1 && len >= (2u << 20) && align < (2u << 20)) align = 2u << 20;  // room for huge pages
+    pthread_mutex_lock(&mem_lock);
+    int use_dmem_fd = 0;
+    if (type == 1 && fd < 0 && off <= DMEM_SIZE && len <= DMEM_SIZE - off) {
+        int dfd = dmem_backing_fd_locked();
+        if (dfd >= 0) { fd = dfd; use_dmem_fd = 1; }
+    }
     int flags = fd >= 0 ? MAP_SHARED : (MAP_PRIVATE | MAP_ANONYMOUS);
     if (type == 2) flags |= MAP_NORESERVE;
     int hp = type == 2 ? PROT_NONE : host_prot(prot);
     if (type == 1) hp |= PROT_READ | PROT_WRITE;
-    pthread_mutex_lock(&mem_lock);
     void* r = MAP_FAILED;
     u64 want = (u64)*addr;
     if (fixed) {
-        r = mmap((void*)want, len, hp, flags | MAP_FIXED, fd, off);
+        r = mmap((void*)want, len, hp, flags | MAP_FIXED, fd, (off_t)(fd >= 0 ? off : 0));
     } else {
         if (want) {
             u64 a = (want + align - 1) & ~(align - 1);
-            r = mmap((void*)a, len, hp, flags | MAP_FIXED_NOREPLACE, fd, off);
+            r = mmap((void*)a, len, hp, flags | MAP_FIXED_NOREPLACE, fd, (off_t)(fd >= 0 ? off : 0));
         }
         for (int tries = 0; r == MAP_FAILED && tries < 4096; tries++) {
             u64 a = (va_cursor + align - 1) & ~(align - 1);
-            r = mmap((void*)a, len, hp, flags | MAP_FIXED_NOREPLACE, fd, off);
+            r = mmap((void*)a, len, hp, flags | MAP_FIXED_NOREPLACE, fd, (off_t)(fd >= 0 ? off : 0));
             if (r == MAP_FAILED) va_cursor = a + 0x100000;
             else va_cursor = a + len;
         }
     }
     if (r == MAP_FAILED) { int e = errno; pthread_mutex_unlock(&mem_lock); return d1_errno_to_bsd(e); }
-    // GPU-visible memory in 2 MiB pages: the graphics driver re-checks every page of it on each
-    // GPU submission, and with huge pages that is 512 times fewer entries to walk.
-    int bk = type == 1 ? d1vk_dmem_back((u64)r, len, prot) : 0;
-#ifdef _WIN32
-    if (0) {   // no transparent huge pages to ask for on Windows
-#else
-    if (type == 1 && !bk && len >= (2u << 20) && !getenv("D1_NO_HUGEPAGES")) {
-#endif
-        static int told;
-        if (!told++) {
-            char thp[128] = "?";
-            FILE* f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
-            if (f) { if (!fgets(thp, sizeof thp, f)) thp[0] = 0; fclose(f); }
-            char* nl = strchr(thp, '\n'); if (nl) *nl = 0;
-            d1_log("[mem] GPU memory asks for huge pages (transparent hugepages: %s)%s", thp,
-                   strstr(thp, "[never]") ? " - they are switched off, so the graphics driver will spend more time per submission" : "");
+    // GPU-visible memory: when a physical range is already mapped (aliased), keep the shared
+    // memfd_create mapping intact so both virtual views share the same physical pages.
+    int aliased = (type == 1 && use_dmem_fd && gpu_phys_mapped_locked(off, len));
+    int bk = (type == 1 && !aliased) ? d1vk_dmem_back((u64)r, len, prot) : 0;
+#ifndef _WIN32
+    if (type == 1 && !bk && !getenv("D1_NO_HUGEPAGES")) {
+        if (len >= (2u << 20)) {
+            static int told;
+            if (!told++) {
+                char thp[128] = "?";
+                FILE* f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+                if (f) { if (!fgets(thp, sizeof thp, f)) thp[0] = 0; fclose(f); }
+                char* nl = strchr(thp, '\n'); if (nl) *nl = 0;
+                d1_log("[mem] GPU memory asks for huge pages (transparent hugepages: %s)%s", thp,
+                       strstr(thp, "[never]") ? " - they are switched off, so the graphics driver will spend more time per submission" : "");
+            }
         }
         madvise(r, len, MADV_HUGEPAGE);
     }
+#endif
     maps_add((u64)r, len, off, prot, type, name);
-    if (bk && nmaps && maps[nmaps - 1].start == (u64)r) maps[nmaps - 1].bk = bk;  // maps_add put it last
+    if (bk && nmaps && maps[nmaps - 1].start == (u64)r) {
+        maps[nmaps - 1].bk = bk;
+        maps[nmaps - 1].bk_off = 0;
+    }
+    if (type == 1) gpu_pages_set_locked((u64)r, len, off, use_dmem_fd && !bk);
     pthread_mutex_unlock(&mem_lock);
     *addr = r;
     return 0;
@@ -1288,43 +1678,142 @@ HLE(libkernel)
 u64 sceKernelGetDirectMemorySize(void) { TRACE(); return DMEM_SIZE; }
 HLE(libkernel)
 s32 sceKernelAllocateDirectMemory(s64 start, s64 end, u64 len, u64 align, int type, s64* out) {
+    if (!len || !out || start < 0 || end <= start) return KERR(BSD_EINVAL);
+    len = (len + 0x3fff) & ~0x3fffull;
     if (!align) align = 0x4000;
+    u64 search_start = (u64)start;
+    u64 search_end = (u64)end > DMEM_SIZE ? DMEM_SIZE : (u64)end;
+    if (search_start >= search_end || len > search_end - search_start) return KERR(BSD_EAGAIN);
+
     pthread_mutex_lock(&mem_lock);
-    u64 a = dmem_cursor > (u64)start ? dmem_cursor : (u64)start;
-    a = (a + align - 1) & ~(align - 1);
-    if (a + len > (u64)end || a + len > DMEM_SIZE) {
+    dmem_init_locked();
+    int found = -1;
+    u64 a = 0;
+    for (int i = 0; i < ndmem_free; i++) {
+        u64 lo = dmem_free[i].start > search_start ? dmem_free[i].start : search_start;
+        u64 hi = dmem_free[i].end < search_end ? dmem_free[i].end : search_end;
+        if (lo >= hi) continue;
+        u64 rem = lo % align;
+        u64 cand = rem ? lo + (align - rem) : lo;
+        if (cand < lo) continue; // overflow
+        if (cand <= hi && len <= hi - cand) {
+            a = cand;
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) {
         pthread_mutex_unlock(&mem_lock);
         d1_log("[hle] sceKernelAllocateDirectMemory: out of direct memory (len 0x%lx)", len);
         return KERR(BSD_EAGAIN);
     }
-    dmem_cursor = a + len;
-    if (ndallocs < 16384) dallocs[ndallocs++] = (DAlloc){a, len, type};
+    u64 fend = dmem_free[found].end;
+    u64 fstart = dmem_free[found].start;
+    u64 aend = a + len;
+    if (a == fstart && aend == fend) {
+        memmove(&dmem_free[found], &dmem_free[found + 1], (size_t)(ndmem_free - found - 1) * sizeof(DFree));
+        ndmem_free--;
+    } else if (a == fstart) {
+        dmem_free[found].start = aend;
+    } else if (aend == fend) {
+        dmem_free[found].end = a;
+    } else {
+        dmem_free[found].end = a;
+        if (ndmem_free < MAX_DMEM_FREE) {
+            memmove(&dmem_free[found + 2], &dmem_free[found + 1], (size_t)(ndmem_free - found - 1) * sizeof(DFree));
+            dmem_free[found + 1] = (DFree){aend, fend};
+            ndmem_free++;
+        }
+    }
+    if (ndallocs < MAX_DALLOCS) dallocs[ndallocs++] = (DAlloc){a, len, type};
+    u64 total = __atomic_add_fetch(&dmem_allocated, len, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&mem_lock);
-    *out = a;
-    static u64 total;
-    total += len;
+    *out = (s64)a;
     if (g_verbose >= 2) d1_log("[mem] direct alloc 0x%lx bytes at 0x%lx (total %lu MiB)", len, a, total >> 20);
     return 0;
 }
 HLE(libkernel)
-s32 sceKernelReleaseDirectMemory(s64 start, u64 len) { (void)start; (void)len; return 0; }
+s32 sceKernelReleaseDirectMemory(s64 start, u64 len) {
+    if (!len) return 0;
+    if (start < 0) return KERR(BSD_EINVAL);
+    u64 s = (u64)start;
+    u64 alen = (len + 0x3fff) & ~0x3fffull;
+    if (alen > DMEM_SIZE || s > DMEM_SIZE - alen) return KERR(BSD_EINVAL);
+    u64 e = s + alen;
+
+    pthread_mutex_lock(&mem_lock);
+    dmem_init_locked();
+    // Remove or split overlapping dallocs[] entries and count exact reclaimed bytes.
+    u64 reclaimed = 0;
+    for (int i = 0; i < ndallocs; i++) {
+        u64 ds = dallocs[i].start, de = ds + dallocs[i].len;
+        if (de <= s || ds >= e) continue;
+        u64 ov_s = ds > s ? ds : s;
+        u64 ov_e = de < e ? de : e;
+        reclaimed += ov_e - ov_s;
+        if (ds >= s && de <= e) {
+            dallocs[i--] = dallocs[--ndallocs];
+        } else if (ds < s && de > e) {
+            int t = dallocs[i].type;
+            dallocs[i].len = s - ds;
+            if (ndallocs < MAX_DALLOCS) dallocs[ndallocs++] = (DAlloc){e, de - e, t};
+        } else if (ds < s) {
+            dallocs[i].len = s - ds;
+        } else {
+            dallocs[i].start = e;
+            dallocs[i].len = de - e;
+        }
+    }
+    // Insert [s, e) into sorted dmem_free[] and coalesce with adjacent/overlapping intervals.
+    int idx = 0;
+    while (idx < ndmem_free && dmem_free[idx].end < s) idx++;
+    if (idx < ndmem_free && dmem_free[idx].start <= e) {
+        if (s < dmem_free[idx].start) dmem_free[idx].start = s;
+        u64 merged_end = e > dmem_free[idx].end ? e : dmem_free[idx].end;
+        int j = idx + 1;
+        while (j < ndmem_free && dmem_free[j].start <= merged_end) {
+            if (dmem_free[j].end > merged_end) merged_end = dmem_free[j].end;
+            j++;
+        }
+        dmem_free[idx].end = merged_end;
+        if (j > idx + 1) {
+            memmove(&dmem_free[idx + 1], &dmem_free[j], (size_t)(ndmem_free - j) * sizeof(DFree));
+            ndmem_free -= (j - (idx + 1));
+        }
+    } else if (ndmem_free < MAX_DMEM_FREE) {
+        memmove(&dmem_free[idx + 1], &dmem_free[idx], (size_t)(ndmem_free - idx) * sizeof(DFree));
+        dmem_free[idx] = (DFree){s, e};
+        ndmem_free++;
+    }
+    if (reclaimed) __atomic_sub_fetch(&dmem_allocated, reclaimed, __ATOMIC_RELEASE);
+#ifdef __linux__
+    if (dmem_fd >= 0)
+        (void)fallocate(dmem_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)s, (off_t)alen);
+#endif
+    pthread_mutex_unlock(&mem_lock);
+    return 0;
+}
 HLE(libkernel)
 s32 sceKernelGetDirectMemoryType(s64 addr, int* type, s64* rs, s64* re) {
-    for (int i = 0; i < ndallocs; i++)
+    pthread_mutex_lock(&mem_lock);
+    for (int i = 0; i < ndallocs; i++) {
         if ((u64)addr >= dallocs[i].start && (u64)addr < dallocs[i].start + dallocs[i].len) {
-            *type = dallocs[i].type; *rs = dallocs[i].start; *re = dallocs[i].start + dallocs[i].len;
+            if (type) *type = dallocs[i].type;
+            if (rs) *rs = (s64)dallocs[i].start;
+            if (re) *re = (s64)(dallocs[i].start + dallocs[i].len);
+            pthread_mutex_unlock(&mem_lock);
             return 0;
         }
+    }
+    pthread_mutex_unlock(&mem_lock);
     return KERR(BSD_ENOENT);
 }
 HLE(libkernel)
 s32 sceKernelMapDirectMemory(void** addr, u64 len, int prot, int flags, s64 phys, u64 align) {
-    int r = map_common(addr, len, prot, flags & 0x10, align, -1, 0, 1, "direct");
+    if (phys < 0) return KERR(BSD_EINVAL);
+    int r = map_common(addr, len, prot, flags & 0x10, align, -1, (u64)phys, 1, "direct");
     if (r) d1_log("[mem] MapDirectMemory(0x%lx bytes, flags 0x%x) failed: errno %d", len, flags, r);
-    else {
-        gpu_pages_set((u64)*addr, len, (u64)phys);
-        if (g_verbose >= 2) d1_log("[mem] direct map phys 0x%lx len 0x%lx -> 0x%lx%s", phys, len, (u64)*addr, flags & 0x10 ? " (fixed)" : "");
-    }
+    else if (g_verbose >= 2) d1_log("[mem] direct map phys 0x%lx len 0x%lx -> 0x%lx%s", phys, len, (u64)*addr, flags & 0x10 ? " (fixed)" : "");
     return r ? KERR(r) : 0;
 }
 HLE(libkernel)
@@ -1346,9 +1835,9 @@ s32 sceKernelMunmap(void* addr, u64 len) {
     len = (len + 0x3fff) & ~0x3fffull;
     pthread_mutex_lock(&mem_lock);
     maps_remove((u64)addr, (u64)addr + len);
+    gpu_pages_set_locked((u64)addr, len, ~0ull, 0);
     munmap(addr, len);
     pthread_mutex_unlock(&mem_lock);
-    gpu_pages_set((u64)addr, len, ~0ull);
     return 0;
 }
 HLE(libkernel, munmap)
@@ -1747,12 +2236,18 @@ static void* collapse_thread(void* a) {
     return NULL;
 }
 
-// How much of the GPU-visible (direct) memory sits in 2 MiB pages. The graphics driver re-walks
-// every page of it on each GPU submission, so this decides much of the cost of a submission.
+// How much of the GPU-visible (direct) memory sits in 2 MiB pages. Opt-in via
+// D1_HUGEPAGE_REPORT=1 so production runs do not parse /proc/self/smaps or spawn MADV_COLLAPSE.
 void d1_mem_hugepage_report(void) {
 #ifdef _WIN32
     return;   // transparent huge pages and /proc/self/smaps are Linux diagnostics
 #endif
+    static int report_on = -1;
+    if (report_on < 0) {
+        const char* e = getenv("D1_HUGEPAGE_REPORT");
+        report_on = e && *e == '1';
+    }
+    if (!report_on) return;
     FILE* f = fopen("/proc/self/smaps", "r");
     if (!f) return;
     char line[512];

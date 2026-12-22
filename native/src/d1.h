@@ -112,6 +112,8 @@ void d1_mouse_reset_timing(void);
 int d1_tele_tick(void);
 int d1_tele_status(char* out, int n);
 FlipTiming d1_input_take_flip(u64 dcb_array);
+typedef int (*D1UsleepHook)(u64 caller, u32 us);
+void d1_kernel_set_usleep_hook(D1UsleepHook fn);
 #ifdef __linux__
 typedef int (*D1SubmitSleepHook)(u64 caller, u32 us);
 void d1_submit_sleep_register(D1SubmitSleepHook fn);

@@ -18,11 +18,79 @@
 // ------------------------------------------------------------------------------------------
 // memory. Windows reserves in 64 KiB blocks and commits in 4 KiB pages; the game's fixed
 // addresses (libc at 0x80968000) are only page aligned, so a fixed map reserves the blocks
-// around it first. munmap decommits but keeps the reservation (zeroed again when mapped anew).
-// shortcut: files are mapped as private copies (no write-back), and NOREPLACE treats a kept
-// reservation as taken; when it matters keep a list of the ranges this layer reserved.
+// around it first. Track every reservation and live mapped range so munmap calls MEM_RELEASE
+// as soon as a reservation has no remaining mapped pages instead of leaking VA space.
 #define GRAN 0x10000ull
 #define PAGE 0x1000ull
+
+typedef struct { u64 base, end; } VaSpan;
+static VaSpan *va_res, *va_live;
+static int n_va_res, cap_va_res, n_va_live, cap_va_live;
+static SRWLOCK va_lock = SRWLOCK_INIT;
+
+static void va_push(VaSpan** arr, int* n, int* cap, u64 base, u64 end) {
+    if (*n >= *cap) {
+        int ncap = *cap ? *cap * 2 : 256;
+        VaSpan* p = realloc(*arr, (size_t)ncap * sizeof(VaSpan));
+        if (!p) return;
+        *arr = p;
+        *cap = ncap;
+    }
+    (*arr)[(*n)++] = (VaSpan){base, end};
+}
+
+static int va_overlaps(const VaSpan* arr, int n, u64 s, u64 e) {
+    for (int i = 0; i < n; i++)
+        if (arr[i].end > s && arr[i].base < e) return 1;
+    return 0;
+}
+
+static int va_res_covers(u64 s, u64 e) {
+    while (s < e) {
+        u64 best = s;
+        for (int i = 0; i < n_va_res; i++) {
+            if (va_res[i].base <= s && va_res[i].end > best)
+                best = va_res[i].end;
+        }
+        if (best == s) return 0;
+        s = best;
+    }
+    return 1;
+}
+
+static void va_live_remove(u64 s, u64 e) {
+    for (int i = 0; i < n_va_live; i++) {
+        VaSpan* m = &va_live[i];
+        if (m->end <= s || m->base >= e) continue;
+        if (m->base >= s && m->end <= e) {
+            va_live[i--] = va_live[--n_va_live];
+            continue;
+        }
+        if (m->base < s && m->end > e) {
+            u64 tail_end = m->end;
+            m->end = s;
+            va_push(&va_live, &n_va_live, &cap_va_live, e, tail_end);
+            continue;
+        }
+        if (m->base < s) m->end = s;
+        else m->base = e;
+    }
+}
+
+static void va_live_add(u64 s, u64 e) {
+    va_live_remove(s, e);
+    va_push(&va_live, &n_va_live, &cap_va_live, s, e);
+}
+
+static void va_release_unused(u64 s, u64 e) {
+    for (int i = 0; i < n_va_res; i++) {
+        if (va_res[i].end <= s || va_res[i].base >= e) continue;
+        if (!va_overlaps(va_live, n_va_live, va_res[i].base, va_res[i].end)) {
+            VirtualFree((void*)va_res[i].base, 0, MEM_RELEASE);
+            va_res[i--] = va_res[--n_va_res];
+        }
+    }
+}
 
 static DWORD win_prot(int prot) {
     if (prot & PROT_EXEC) return (prot & PROT_WRITE) ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
@@ -43,7 +111,12 @@ static void each_region(u64 a, u64 e, RegionFn fn, void* arg) {
         a = rend;
     }
 }
-static void r_isfree(u64 b, u64 s, DWORD st, void* arg) { if (st != MEM_FREE) *(int*)arg = 0; }
+static void r_isfree(u64 b, u64 s, DWORD st, void* arg) {
+    if (st == MEM_FREE) return;
+    // Allow mapping into unused pages of a reservation we kept for a sibling page in the same 64 KiB block.
+    if (st == MEM_RESERVE && va_res_covers(b, b + s) && !va_overlaps(va_live, n_va_live, b, b + s)) return;
+    *(int*)arg = 0;
+}
 // The geometry cache (vk.c) asks which pages were written, which Windows tracks only for memory
 // reserved for it. D1_GEO_CACHE=0: not asked for.
 static DWORD write_watch(void) {
@@ -52,11 +125,14 @@ static DWORD write_watch(void) {
     return on ? MEM_WRITE_WATCH : 0;
 }
 static void r_reserve(u64 b, u64 s, DWORD st, void* arg) {
+    (void)arg;
     if (st != MEM_FREE) return;
     u64 lo = b & ~(GRAN - 1), hi = (b + s + GRAN - 1) & ~(GRAN - 1);
-    VirtualAlloc((void*)lo, hi - lo, MEM_RESERVE | write_watch(), PAGE_NOACCESS);
+    if (VirtualAlloc((void*)lo, hi - lo, MEM_RESERVE | write_watch(), PAGE_NOACCESS))
+        va_push(&va_res, &n_va_res, &cap_va_res, lo, hi);
 }
 static void r_decommit(u64 b, u64 s, DWORD st, void* arg) {
+    (void)arg;
     if (st == MEM_COMMIT) VirtualFree((void*)b, s, MEM_DECOMMIT);
 }
 struct ProtArg { DWORD prot; int ok; };
@@ -77,20 +153,37 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, long long off) {
     u64 a = (u64)addr;
     u64 s = a & ~(PAGE - 1), e = (a + len + PAGE - 1) & ~(PAGE - 1);
     void* r;
+    AcquireSRWLockExclusive(&va_lock);
     if (!a) {
         r = VirtualAlloc(NULL, len, MEM_RESERVE | (prot ? MEM_COMMIT : 0), win_prot(prot));
-        if (!r) { errno = ENOMEM; return MAP_FAILED; }
+        if (!r) { ReleaseSRWLockExclusive(&va_lock); errno = ENOMEM; return MAP_FAILED; }
+        u64 rb = (u64)r;
+        u64 re = (rb + len + GRAN - 1) & ~(GRAN - 1);
+        MEMORY_BASIC_INFORMATION mi;
+        if (VirtualQuery(r, &mi, sizeof mi) && mi.RegionSize > 0) {
+            u64 qend = (u64)mi.BaseAddress + mi.RegionSize;
+            if (qend > re) re = qend;
+        }
+        va_push(&va_res, &n_va_res, &cap_va_res, rb, re);
+        va_live_add(rb, (rb + len + PAGE - 1) & ~(PAGE - 1));
     } else {
         if (flags & MAP_FIXED_NOREPLACE) {
-            int free_ = 1;
-            each_region(s, e, r_isfree, &free_);
-            if (!free_) { errno = EEXIST; return MAP_FAILED; }
+            int free_ = !va_overlaps(va_live, n_va_live, s, e);
+            if (free_) each_region(s, e, r_isfree, &free_);
+            if (!free_) { ReleaseSRWLockExclusive(&va_lock); errno = EEXIST; return MAP_FAILED; }
         }
         each_region(s, e, r_reserve, NULL);
         each_region(s, e, r_decommit, NULL);  // MAP_FIXED replaces: the new pages read as zero
-        if (prot && !VirtualAlloc((void*)s, e - s, MEM_COMMIT, win_prot(prot))) { errno = ENOMEM; return MAP_FAILED; }
+        if (prot && !VirtualAlloc((void*)s, e - s, MEM_COMMIT, win_prot(prot))) {
+            va_release_unused(s & ~(GRAN - 1), (e + GRAN - 1) & ~(GRAN - 1));
+            ReleaseSRWLockExclusive(&va_lock);
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+        va_live_add(s, e);
         r = (void*)a;
     }
+    ReleaseSRWLockExclusive(&va_lock);
     if (fd >= 0 && !(flags & MAP_ANONYMOUS)) {
         // file mapping: a private copy of the file range
         DWORD old;
@@ -101,8 +194,13 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, long long off) {
     return r;
 }
 int munmap(void* addr, size_t len) {
+    if (!len) return 0;
     u64 s = (u64)addr & ~(PAGE - 1), e = ((u64)addr + len + PAGE - 1) & ~(PAGE - 1);
+    AcquireSRWLockExclusive(&va_lock);
     each_region(s, e, r_decommit, NULL);
+    va_live_remove(s, e);
+    va_release_unused(s, e);
+    ReleaseSRWLockExclusive(&va_lock);
     return 0;
 }
 int mprotect(void* addr, size_t len, int prot) {
@@ -214,6 +312,20 @@ char* dlerror(void) { return dl_err; }
 // ------------------------------------------------------------------------------------------
 // clocks and sleeping
 static u64 qpc_freq;
+static void qpc_to_ts(struct timespec* ts) {
+    u64 freq = __atomic_load_n(&qpc_freq, __ATOMIC_ACQUIRE);
+    if (!freq) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        freq = (u64)f.QuadPart;
+        __atomic_store_n(&qpc_freq, freq, __ATOMIC_RELEASE);
+    }
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    unsigned __int128 ns = ((unsigned __int128)(u64)c.QuadPart * 1000000000ull) / freq;
+    ts->tv_sec = (time_t)(ns / 1000000000ull);
+    ts->tv_nsec = (long)(ns % 1000000000ull);
+}
 static void filetime_to_ts(struct timespec* ts) {
     FILETIME ft;
     GetSystemTimePreciseAsFileTime(&ft);
@@ -228,14 +340,10 @@ static void ft_to_ts(FILETIME ft, struct timespec* ts) {
 }
 int d1w_clock_gettime(int clk, struct timespec* ts) {
     switch (clk) {
-    case CLOCK_MONOTONIC_RAW: {
-        LARGE_INTEGER c, f;
-        if (!qpc_freq) { QueryPerformanceFrequency(&f); qpc_freq = (u64)f.QuadPart; }
-        QueryPerformanceCounter(&c);
-        ts->tv_sec = (time_t)((u64)c.QuadPart / qpc_freq);
-        ts->tv_nsec = (long)((u64)c.QuadPart % qpc_freq * 1000000000ull / qpc_freq);
+    case CLOCK_MONOTONIC:
+    case CLOCK_MONOTONIC_RAW:
+        qpc_to_ts(ts);
         return 0;
-    }
     case CLOCK_PROCESS_CPUTIME_ID: case CLOCK_THREAD_CPUTIME_ID: {
         FILETIME cr, ex, k, u;
         if (clk == CLOCK_PROCESS_CPUTIME_ID) GetProcessTimes(GetCurrentProcess(), &cr, &ex, &k, &u);
@@ -245,7 +353,7 @@ int d1w_clock_gettime(int clk, struct timespec* ts) {
         ft_to_ts(sum, ts);
         return 0;
     }
-    default: filetime_to_ts(ts); return 0;   // CLOCK_REALTIME and CLOCK_MONOTONIC (see d1_win.h)
+    default: filetime_to_ts(ts); return 0;   // CLOCK_REALTIME
     }
 }
 // Locks (d1_win.h): an SRW lock and the owning thread. Releasing an SRW lock that is not held breaks it for good, so
@@ -285,8 +393,14 @@ int d1w_cond_wait(d1w_cond_t* c, d1w_mutex_t* m, const struct timespec* deadline
     DWORD ms = INFINITE, me = GetCurrentThreadId();
     if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) != me) return EPERM;
     if (deadline) {
-        struct timespec now;
-        filetime_to_ts(&now);
+        struct timespec now_rt, now_mono, now;
+        filetime_to_ts(&now_rt);
+        qpc_to_ts(&now_mono);
+        s64 d_rt = (s64)deadline->tv_sec - (s64)now_rt.tv_sec;
+        s64 d_mono = (s64)deadline->tv_sec - (s64)now_mono.tv_sec;
+        if (d_rt < 0) d_rt = -d_rt;
+        if (d_mono < 0) d_mono = -d_mono;
+        now = (deadline->tv_sec >= 1000000000ll && d_rt < d_mono) ? now_rt : now_mono;
         if (deadline->tv_sec - now.tv_sec > 2000000) deadline = NULL;  // over 23 days: wait without end
         s64 ns = !deadline ? 0 : ((s64)deadline->tv_sec - now.tv_sec) * 1000000000ll + deadline->tv_nsec - now.tv_nsec;
         if (deadline && ns <= 0) return ETIMEDOUT;
