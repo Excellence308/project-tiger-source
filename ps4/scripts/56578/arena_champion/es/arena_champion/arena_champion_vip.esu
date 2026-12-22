@@ -23,6 +23,7 @@ def run(vip):
     o_capture_radius_c.create()
     sleep(1.0)
     vip.set_objective(_ai_objective_c)
+    vip.set_task("0x66853275")  # ours: the one of its four tasks the reference notes show (the name behind the hash is not known)
 
 def finish():
     _player_objective_vip.set_complete()

@@ -8,19 +8,24 @@
 # and escorts, the servitors' new task, the shanks) and ends the objective a little after the boss
 # is counted as taken (under 5% health, also requiring squad defeat unless capture is enabled).
 # The skiff triggers and the third spawn trigger of the bundle (pt_skiff01 to pt_skiff03,
-# pt_spawn03) are declared; what they gate is not observed.
+# pt_spawn03) are declared; what they gate is not observed. The chasm's platforms are begun again
+# as in the phase before, and stopped once the objective is done: the mission then only ends, so
+# nobody has to cross any more.
 
 mission_traitor_objective pf_kill_boss
 encounter_handle bundle_8a595800
+encounter_handle bundle_4c527387
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_4c527387.begin_blocks()
     sleep(3)
     bundle_8a595800.begin_boss()
     pf_kill_boss.announce()
     sleep_until(bundle_8a595800.is_boss_captured())
     sleep(2)
     pf_kill_boss.finish()
+    bundle_4c527387.stop_blocks()

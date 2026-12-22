@@ -11,6 +11,7 @@
 // squads are the shared rule of strike-gen/carry.mjs, unchanged.
 import { Enc, HDR, OUT, World, armedHelpers, comment, objectiveClass, write } from "../strike-gen/lib.mjs";
 import { bundleKit, className, hasMembers, slotMode, waitClass, waitedSquads } from "../strike-gen/carry.mjs";
+import { fnv1 } from "../strike-gen/h.mjs";
 
 export const WORLD = "arena_champion"; // the content export, and the name of its main bundle (the FNV-1 of it is 0x31c6d538)
 export const REGION = "prison"; // the region of slice set 8 (the FNV-1 of the name is the region hash), where the activity starts
@@ -42,6 +43,28 @@ const TWIST_INSTANCE = {
   vip: Object.fromEntries(FACTIONS.map((f) => [f, `twist_vip_${f}`])),
 };
 const TWIST_SEQ = { destroy: "seq_destroy_twist", defend: "seq_defend_twist", vip: "seq_vip_twist" };
+
+// The orders a faction's squads get. The client moves a squad only by a task of its objective: one without stands where it was placed,
+// and here that is a room off the field, so a round had enemies nobody met. The tasks are the rows' own: every faction's main_objective
+// has a follow_player_task and a boss_task, one faction's has snipers too. Which squad takes which is ours, read from the squads' names;
+// the reference notes have most kinds on follow_player_task, some of them only after half a minute. A cloud is a transport: none.
+export function squadTask(name, tasks) {
+  const known = (task) => (tasks ?? []).some((t) => t.name >>> 0 === fnv1(task) >>> 0);
+  if (/cloud/.test(name)) return undefined;
+  const own = /^sq_(boss|skolas)/.test(name) ? "boss_task" : /sniper/.test(name) ? "snipers" : undefined;
+  return [own, "follow_player_task"].find((task) => task && known(task));
+}
+function withOrders(helpers, objective, refs) {
+  const arm = `def arm_squad(sq):\n    sq.set_objective(${objective?.name})\n`;
+  if (!Array.isArray(objective?.tasks) || !helpers.includes(arm)) return helpers;
+  const usual = squadTask("", objective.tasks);
+  const others = refs.map((ref) => [ref, squadTask(ref, objective.tasks)]).filter(([, task]) => task !== usual);
+  const body = others.flatMap(([ref, task]) => [`if sq == ${ref}:`, ...(task ? [`    sq.set_task("${task}")`] : []), "    return"]);
+  if (usual) body.push(`sq.set_task("${usual}")`);
+  if (body.length === 0) return helpers;
+  const orders = `# The task of a squad (ours, by its name): without one it stays in the room it is placed in.\ndef order_squad(sq):\n${body.map((l) => `    ${l}`).join("\n")}`;
+  return helpers.replace(arm, `${arm}    order_squad(sq)\n`).replace(/^(def arm_squad\(sq\):\n(?: {4}.*\n)+)/m, `$1\n${orders}\n`);
+}
 const base = (ref) => ref.replace(/\[\d+\]$/, "");
 const list = (refs) => `[${refs.join(", ")}]`;
 const fmt = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10));
@@ -185,7 +208,8 @@ def finish():
     const mine = rounds.filter((r) => r.faction === fac);
     if (!mine.length) continue;
     const e = new Enc(world, BUNDLE[fac]);
-    const sq = (ref) => { e.decl("squad", base(ref)); return ref; };
+    const used = new Set();
+    const sq = (ref) => { e.decl("squad", base(ref)); used.add(ref); return ref; };
     const dead = (refs) => `squads_dead(${list(refs.map(sq))}, [])`;
     const place = (refs) => `place_group(${list(refs.map(sq))})`;
     const defs = [];
@@ -249,7 +273,7 @@ def finish():
     if (kit) classes.set(className(dest), waitClass(dest));
     const ob = e.objective();
     const noTasks = !!ob && !Array.isArray(ob.tasks);
-    const helpers = armedHelpers(ob, noTasks, kit);
+    const helpers = withOrders(armedHelpers(ob, noTasks, kit), ob, [...used]);
     const what = mine.map((r) => `round ${r.n} (${r.boss ? "boss" : r.twist ? `${r.twist} twist` : "no twist"})`).join(", ");
     const header = `${HDR.trim()}\n#\n# es\\${dest}\\${dest}\\${handle(fac)}.es\n#\n${comment(`The ${fac} encounter of ${spec.title} (level ${spec.level}), in the bundle ${hex(BUNDLE[fac])} (slice set 8; no name found for it): the rounds that use it are ${what}. The squads each wave places, the twist and the boss are the live captures' for this level (order and row identity; the offsets are ours, see the phase). Each squad's wait is the shared rule of carry.mjs (${dest}_squadwait.esu): a squad counts as fallen once the client reported it alive and its count held at 0 for 3 s; one the client never reports is carried on after 60 s, except a boss and the last fight of the level, which are never carried on. Not written: the hop-ons (ho_teleport_${fac}, ho_${fac}area), the performances (the machine cues of the bosses), the mines, the field doors and blocks, the warden's gift, the AI objectives and nav points of the vip twist, the squad groups and the firing areas. Ours: the exit teleports (teleport_2..5) are made when a round is cleared, as the capture shows them touched then; the door is opened a few seconds before the cue.`)}\n`;
     bundleText.set(fac, `${header}\n@activity_bundle(${hex(BUNDLE[fac])})\n${e.emitDecls([...instances, ...(kit ? [kit.decls] : [])])}\n\n${helpers}\n\n${body}\n`);

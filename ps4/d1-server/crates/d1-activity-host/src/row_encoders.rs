@@ -372,15 +372,19 @@ pub fn set_countdown_command(image: &mut [u8], seconds: f64, start: u32, stopped
     put_timer_payload(image, 0x40, ObjectTimer { active: true, running: true, max, offset: gone, start: start + gone, rate });
 }
 
-/// Add an object timer (`0x808027E9`) to an image's command list, after the commands already in it (the
-/// device, an interactable placement). False when the list is full or the image too short.
+/// Put an object timer (`0x808027E9`) in an image's command list: in the place of the one it holds, else after
+/// the commands already in it (the device, an interactable placement). False when the list is full or the image
+/// too short.
 pub fn push_timer_command(image: &mut [u8], t: ObjectTimer) -> bool {
-    let n = u32_at(image, COMMAND_COUNT).unwrap_or(0) as usize;
-    let at = COMMAND_FIRST + n * COMMAND_STRIDE;
-    if n >= COMMAND_CAPACITY || image.len() < at + 0x10 + 36 {
+    let n = (u32_at(image, COMMAND_COUNT).unwrap_or(0) as usize).min(COMMAND_CAPACITY);
+    // A row is built on the one the client holds, and that one may carry the object's timer already.
+    let held = (0..n).find(|i| u32_at(image, COMMAND_FIRST + i * COMMAND_STRIDE) == Some(TAG_COUNTDOWN_COMMAND));
+    let slot = held.unwrap_or(n);
+    let at = COMMAND_FIRST + slot * COMMAND_STRIDE;
+    if slot >= COMMAND_CAPACITY || image.len() < at + 0x10 + 36 {
         return false;
     }
-    put_u32(image, COMMAND_COUNT, n as u32 + 1);
+    put_u32(image, COMMAND_COUNT, n.max(slot + 1) as u32);
     let end = (at + COMMAND_STRIDE).min(image.len());
     image[at..end].fill(0);
     put_u32(image, at, TAG_COUNTDOWN_COMMAND);
@@ -1671,7 +1675,12 @@ mod object_timer_tests {
         let ints: Vec<u32> = (0..5).filter_map(|k| u32_at(&image, 0x88 + 4 * k)).collect();
         assert_eq!(ints, [0, 200, 50, 150, 150], "min, max, offset, base, start");
         assert_eq!(&image[0x9C..0xA0], &(-1.0f32).to_le_bytes());
-        assert!(push_timer_command(&mut image, t));
+        // The next one takes its place: a row is built on the one the client holds.
+        assert!(push_timer_command(&mut image, ObjectTimer { offset: 80, start: 200, ..t }));
+        assert_eq!((u32_at(&image, COMMAND_COUNT), u32_at(&image, 0x90)), (Some(2), Some(80)));
+        put_u32(&mut image, COMMAND_COUNT, 3);
+        put_u32(&mut image, 0x70, u32::MAX);
+        put_u32(&mut image, 0xB0, u32::MAX);
         assert!(!push_timer_command(&mut image, t), "three commands is the list");
     }
 }

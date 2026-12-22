@@ -16,7 +16,7 @@
 //!   it is closed.
 
 use crate::frame::{Frame, MAX_DATA, MAX_PEER_DATA, ST_FAILED, ST_NOT_ALLOWED, ST_OK, ST_TOO_MANY, T_DATA};
-use crate::peer::PeerLink;
+use crate::peer::{Dir, PeerCounts, PeerLink};
 use crate::ports::Allowlist;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -129,6 +129,8 @@ pub struct OutQueue {
     notify: Arc<Notify>,
     overflow: Arc<AtomicBool>,
     hard_cap: usize,
+    /// This session's PEER frame counts.
+    pub counts: Arc<PeerCounts>,
 }
 
 pub struct OutRx {
@@ -152,6 +154,7 @@ pub fn out_queue_with_cap(hard_cap: usize) -> (OutQueue, OutRx) {
             notify: notify.clone(),
             overflow: Arc::new(AtomicBool::new(false)),
             hard_cap,
+            counts: Arc::default(),
         },
         OutRx { rx, queued, notify },
     )
@@ -192,6 +195,11 @@ impl OutQueue {
 
     pub fn queued(&self) -> usize {
         self.queued.load(Ordering::Relaxed)
+    }
+
+    /// Whether a frame queued now would never be sent.
+    pub fn gone(&self) -> bool {
+        self.overflowed() || self.tx.is_closed()
     }
 
     pub fn overflowed(&self) -> bool {
@@ -346,7 +354,7 @@ impl Mux {
         items: Option<u16>,
         peer: Option<PeerLink>,
     ) -> Arc<Mux> {
-        Arc::new(Mux {
+        let mux = Arc::new(Mux {
             side,
             out,
             ports,
@@ -367,7 +375,13 @@ impl Mux {
                 items: HashSet::new(),
                 item_opens: VecDeque::new(),
             }),
-        })
+        });
+        match &mux.peer {
+            Some(PeerLink::Server { n, .. }) => mux.out.counts.name(mux.short_id(), *n),
+            Some(PeerLink::Client(ps)) => mux.out.counts.name(mux.short_id(), ps.me),
+            None => {}
+        }
+        mux
     }
 
     pub fn open_streams(&self) -> usize {
@@ -381,6 +395,7 @@ impl Mux {
 
     /// Abort every stream task and flow and refuse new ones. Local sockets close as tasks drop.
     pub fn shutdown(&self) {
+        self.out.counts.end();
         let mut st = self.state.lock().unwrap();
         st.closed = true;
         st.streams.clear();
@@ -667,8 +682,19 @@ impl Mux {
 
     /// Client: a datagram from this PC's game for player `dst`, sent from its port `sport` to `port`.
     pub fn client_peer(&self, dst: u8, sport: u16, port: u16, data: &[u8]) {
-        if data.len() > MAX_PEER_DATA || self.out.queued() > HIGH_WATER {
-            return; // UDP is lossy: shed rather than wait
+        // UDP is lossy: shed rather than wait
+        let kept = if data.len() > MAX_PEER_DATA {
+            Err("too big")
+        } else if self.out.queued() > HIGH_WATER {
+            Err("over high water")
+        } else if self.out.gone() {
+            Err("session closing")
+        } else {
+            Ok(())
+        };
+        self.out.counts.count(Dir::Sent, kept);
+        if kept.is_err() {
+            return;
         }
         self.out.send(&Frame::Peer { peer: dst, sport, port, data: data.to_vec() });
     }
@@ -848,7 +874,7 @@ impl Mux {
             }
             (_, Frame::Peer { peer, sport, port, data }) => match (&self.side, &self.peer) {
                 (Side::Server(_), Some(PeerLink::Server { hub, n, token })) => hub.route(*n, *token, peer, sport, port, data),
-                (Side::Client, Some(PeerLink::Client(ps))) => ps.deliver(peer, sport, port, &data),
+                (Side::Client, Some(PeerLink::Client(ps))) => self.out.counts.count(Dir::Received, ps.deliver(peer, sport, port, &data)),
                 _ => {}
             },
             (Side::Client, Frame::OpenTcp { .. }) => {

@@ -13,8 +13,8 @@
 //!   (`sequences/*.json`, `CaptureSequence`) open their encounters on the client's own reports, so
 //!   the host feeds them: udt 21's slice set ([`host_events::from_slice_set`]) and incident 3403's
 //!   trigger ([`host_events::from_trigger_report`]).
-//! * **Both**: the client's incidents 2079 (`player_died`) and 566 / 2014 (`player_spawned`), and
-//!   the clock.
+//! * **Both**: the client's incidents 2079 (`player_died`) and 566 / 2014 / 3615 (`player_spawned`,
+//!   `player_resurrected`), and the clock.
 //!
 //! What it does with the effects:
 //!
@@ -22,7 +22,8 @@
 //!   `D1_STORE=1` and `D1_STORE_CONTROL`: `checkpoint` and `lockout` lines), which the run calls
 //!   itself as encounters complete.
 //! * **Wipes restart**: after [`Effect::Wipe`] the next `player_spawned` is the end of the wipe
-//!   screen ([`Event::WipeFinished`]), and the run reopens the checkpoint's encounter. ⚠ 56578 has
+//!   screen ([`Event::WipeFinished`]), and the run reopens the checkpoint's encounter. The scripts'
+//!   next phase ends it too: a player somebody brings back does not spawn. ⚠ 56578 has
 //!   no hard-wipe handshake the host can see yet (the script bridge's note); the respawn is the
 //!   client's own report that it reset, and is labelled as the stand-in signal.
 //! * **The outcome reaches the grant**: when the run ends, every member is granted once through
@@ -49,7 +50,8 @@ use crate::rewards::{ActivityOutcome, ActivityRewards, CharacterRef};
 /// translates them).
 pub const INCIDENT_TRIGGER: u32 = 3403;
 pub const INCIDENT_PLAYER_DIED: u32 = 2079;
-pub const INCIDENTS_PLAYER_SPAWNED: [u32; 2] = [566, 2014];
+/// `player_spawned`, `player_spawned_initial` and `player_resurrected`: the player is alive again.
+pub const INCIDENTS_PLAYER_SPAWNED: [u32; 3] = [566, 2014, 3615];
 
 /// What every driver in the process shares: the library, the checkpoint store and the rewards.
 pub struct Framework {

@@ -1083,6 +1083,10 @@ impl ActivityRun {
                 }
             }
             Event::ActivityCompleted => {
+                // The scripts' own word: a wipe whose end was never reported is over here too.
+                if matches!(self.state, RunState::Wiping { .. }) {
+                    fx.extend(self.handle(Event::WipeFinished));
+                }
                 if let RunState::Running { encounter, cleared } = self.state {
                     if !cleared {
                         self.complete(encounter, &mut fx);
@@ -1111,6 +1115,10 @@ impl ActivityRun {
                 }
             }
             ev @ (Event::ScriptPhase(_) | Event::SliceEntered(_) | Event::Trigger { .. }) => {
+                // The scripts went on, so a wipe whose end was never reported is over.
+                if matches!((&self.state, &ev), (RunState::Wiping { .. }, Event::ScriptPhase(_))) {
+                    fx.extend(self.handle(Event::WipeFinished));
+                }
                 if let RunState::Running { encounter, cleared } = self.state {
                     if let Some(j) = self.opened_by(encounter, &ev) {
                         self.advance_to(encounter, cleared, j, &mut fx);
@@ -1495,6 +1503,41 @@ mod tests {
         assert!(store.is_empty());
         let fx = run.handle(Event::ActivityCompleted);
         assert!(matches!(fx.last(), Some(Effect::ActivityCompleted { .. })));
+    }
+
+    #[test]
+    fn the_next_script_phase_ends_a_wipe_nobody_reported_the_end_of() {
+        let mut def = (*raid()).clone();
+        def.script = Some(ScriptRef {
+            activity: "test".into(),
+            bundle: "test".into(),
+            phases: vec!["p0".into(), "p1".into(), "p2".into()],
+            start_only_stub: false,
+        });
+        def.encounters = vec![
+            enc("p0", Trigger::ScriptPhase("p0".into()), true, false),
+            enc("p1", Trigger::ScriptPhase("p1".into()), true, true),
+            enc("p2", Trigger::ScriptPhase("p2".into()), true, true),
+        ];
+        let store = Arc::new(MemoryCheckpointStore::new());
+        let (mut run, _) = ActivityRun::start(Arc::new(def), 42, &[1], Modifiers::default(), store, NOW);
+        run.handle(Event::ScriptPhase("p1".into()));
+        assert_eq!(run.handle(Event::PlayerDied(1)), vec![Effect::Wipe { index: 1, id: "p1".into() }]);
+        // The player was brought back and the scripts finished the encounter.
+        let fx = run.handle(Event::ScriptPhase("p2".into()));
+        assert!(fx.contains(&Effect::Respawned { index: 1 }), "{fx:?}");
+        assert!(fx.contains(&Effect::EncounterCompleted { index: 1, id: "p1".into() }), "{fx:?}");
+        assert_eq!(run.current().map(|e| e.id.as_str()), Some("p2"));
+        // The same phase again is the same encounter, once.
+        run.handle(Event::PlayerDied(1));
+        let fx = run.handle(Event::ScriptPhase("p2".into()));
+        assert_eq!(begun(&fx), ["p2"]);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::EncounterCompleted { .. })), "{fx:?}");
+        // And the scripts' word that the activity is done, after a death in its last encounter.
+        run.handle(Event::PlayerDied(1));
+        let fx = run.handle(Event::ActivityCompleted);
+        assert!(fx.contains(&Effect::EncounterCompleted { index: 2, id: "p2".into() }), "{fx:?}");
+        assert!(matches!(fx.last(), Some(Effect::ActivityCompleted { .. })), "{fx:?}");
     }
 
     #[test]

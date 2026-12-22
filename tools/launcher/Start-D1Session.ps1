@@ -520,7 +520,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
             "server:D1_PROFILE_FILE=$C/profile-tutorial-t.bin",
             "server:D1_INVENTORY=$C/inventory-tutorial",
             "server:D1_ROSTER_DIR=$C/rosters-f0-tutorial",
-            'server:D1_UNLOCK_FLAGS=98,419,433,440,830,832,833,834,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,3536,3544,3558,3568,3587,3594,3595,3912,5015,5021,5436,5987,5998,6018,6029,2566'
+            'server:D1_UNLOCK_FLAGS=98,419,433,440,830,832,833,834,1761,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,3536,3544,3558,3568,3587,3594,3595,3912,5015,5021,5436,5987,5998,6018,6029,2566'
         )
         if (-not $DryRun) {
             New-Item -ItemType Directory -Force $stage | Out-Null
@@ -643,7 +643,7 @@ $mission = Join-Path $Fix 'mission'
 # screens, with the steps held while a slice loads (#625). Mission 1 is played by hand.
 $steps = Join-Path $mission $(if ($missionTower) { 'lab-agr-quick-only-steps.txt' } else { 'agr-steps-hand-played.txt' })
 # Never serve 308/3391 (social-space ban) or 305/3389 (patrol ban); see docs/UNLOCK-FLAGS.md.
-$unlock = '98,419,440,834,2668,5021,5998,6029,433,2539,2549,3558,3587,3520,3527,3531,3533,3534,3535,3536,3544,3568,3594,3595,2669,2670'
+$unlock = '98,419,440,834,2668,5021,5998,6029,433,2539,2549,3558,3587,3520,3527,3531,3533,3534,3535,3536,3544,3568,3594,3595,2669,2670,1761'
 # Prebuilt servers (D1_SERVER_BIN, tester mode) hold d1-oracle too; else the lab workspace's build.
 $serverBin = Get-D1ServerBin
 $exeSuffix = if (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows) { '.exe' } else { '' }

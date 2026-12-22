@@ -7,13 +7,16 @@
 # shows them: pf_ascend_tower (a goto, active in slice 96 and then 192) and pf_cross_chasm (a
 # goto, active in slice 192). The chasm table of the tower's bundle is started at the first
 # objective: it places the servitors and gives each of the three skiff volumes a Vex cloud and a
-# pack. The phase's lower-tower location and its monitor are declared; the monitor's use is not
+# pack. The chasm's platforms (the blocks bundle) start with it and keep running after the
+# crossing objective (one player ends it; the others still have to cross); neither objective waits
+# on them. The phase's lower-tower location and its monitor are declared; the monitor's use is not
 # observed.
 
 mission_traitor_goto_nav pf_ascend_tower
 mission_traitor_goto_nav pf_cross_chasm
 location lower_tower
 encounter_handle bundle_8a595800
+encounter_handle bundle_4c527387
 player_monitor pm_lower_tower
 
 script init(): pass
@@ -22,6 +25,7 @@ script complete(): pass
 
 script main():
     bundle_8a595800.begin_chasm()
+    bundle_4c527387.begin_blocks()
     pf_ascend_tower.announce()
     sleep_until(pf_ascend_tower.reached())
     pf_ascend_tower.finish()

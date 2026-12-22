@@ -20,7 +20,9 @@ import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
+import { squadTask } from "../tools/arena-gen/build.mjs";
 import { LEVELS as SPECS } from "../tools/arena-gen/levels.mjs";
+import { fnv1 } from "../tools/strike-gen/h.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORLD = "arena_champion";
@@ -145,7 +147,7 @@ async function replay(level, { wipeAt } = {}) {
 
   const messages = [];
   const tokens = []; // { at, token }
-  const placed = []; // { at, name }
+  const placed = []; // { at, name, objective, task }
   const standIn = []; // { at, bundle, type_index, done? }: the stand-in player's disarms (see take)
   const take = (out) => {
     messages.push(...out);
@@ -160,7 +162,7 @@ async function replay(level, { wipeAt } = {}) {
           // A twist's progress update sends its active objective again: one token per objective step.
           const token = `obj:${name.replace(/^phase_prison_(main|treasure_room)\./, "").replace(/\._player_objective(_vip)?$/, "")}`;
           if (tokens.at(-1)?.token !== token) tokens.push({ at, token });
-        } else if (c.kind === "squad" && c.state.placedAt !== undefined) placed.push({ at, name });
+        } else if (c.kind === "squad" && c.state.placedAt !== undefined) placed.push({ at, name, objective: c.state.objective, task: c.state.task });
         else if (c.kind === "object" && c.state.present === true && (/\.o_twist_disarm_[a-z]$/.test(name) || /destroy[a-z_]*\._objects\[\d+\]$/.test(name))) {
           // The stand-in player: a twist's mine or object it is shown is disarmed or destroyed 10 s later, which the client
           // reports as the object no longer alive.
@@ -287,6 +289,32 @@ for (const level of LEVELS) {
     });
   });
 }
+
+describe("the orders of Prison of Elders' squads", () => {
+  it("are the objective's own tasks, by the squads' names", () => {
+    const tasks = (...names) => names.map((name) => ({ name: fnv1(name) }));
+    const cabal = tasks("boss_task", "snipers", "follow_player_task");
+    assert.equal(squadTask("legionary_squads[0]", cabal), "follow_player_task");
+    assert.equal(squadTask("sq_boss", cabal), "boss_task");
+    assert.equal(squadTask("sq_skolas", cabal), "boss_task");
+    assert.equal(squadTask("centurion_sniper_squads[0]", cabal), "snipers");
+    assert.equal(squadTask("vandal_sniper_squads[0]", tasks("boss_task", "follow_player_task")), "follow_player_task", "a faction with no task for them");
+    assert.equal(squadTask("vip_vex_cloud", cabal), undefined, "a cloud carries the others in");
+    assert.equal(squadTask("legionary_squads[0]", tasks("boss_task")), undefined);
+    assert.equal(squadTask("sq_boss", undefined), undefined, "an export with no task data");
+  });
+
+  it("go out with every squad a round places, a cloud apart", { skip: skipReplay }, async () => {
+    for (const level of LEVELS) {
+      const { placed } = await replay(level);
+      assert.ok(placed.length > 0);
+      for (const { name, objective, task } of placed) {
+        const has = objective !== undefined && Number.isInteger(task) && task >= 0;
+        assert.equal(has, !/cloud/.test(name), `${level.dest}: ${name} task ${task}`);
+      }
+    }
+  });
+});
 
 describe("a hard wipe in Prison of Elders", { skip: skipReplay }, () => {
   it("restarts the round it hit, with the same faction and twist, and the level still completes in order", async () => {

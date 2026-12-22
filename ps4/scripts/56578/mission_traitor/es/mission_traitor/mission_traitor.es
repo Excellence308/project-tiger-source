@@ -23,10 +23,11 @@
 #   mission_traitor_mission5.esp  phase_tower_kill           kill the boss
 #   mission_traitor_mission6.esp  phase_tower_outro          the end (inferred last)
 #
-# The encounters are the mission's own bundles; neither has a name found, so each is a file named
-# for its group id. Which phase and objective a squad belongs to is ours; that one run of the live
+# The encounters are the mission's own bundles; none has a name found, so each is a file named for
+# its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). The bundle served on the
-# entry to slice 192 that holds only blocks and a volume (0x4c527387) is not written.
+# entry to slice 192 that holds the chasm's platforms (0x4c527387) is written too; its two volume
+# rows are not.
 
 @activity_bundle("mission_traitor")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: warp_ruins is
