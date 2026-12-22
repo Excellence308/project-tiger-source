@@ -62,6 +62,12 @@ pub fn mission1_ship_grant_enabled() -> bool {
     std::env::var("D1_MISSION1_SHIP_GRANT").is_ok_and(|v| v == "1")
 }
 
+/// `D1_RAID_LOOT_DRAWS=N`: how many pieces of gear one Guardian gets of a raid encounter's loot list. 0 (the default)
+/// is the whole list. The number retail drew is not known: N is ours.
+pub(crate) fn raid_loot_draws() -> usize {
+    std::env::var("D1_RAID_LOOT_DRAWS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
 /// Arcadia Class Jumpship (hash 2390487995 / 0x8e7bf3bb, bucket 284967655), the first-mission ship.
 pub(crate) const ARCADIA_CLASS_JUMPSHIP: u32 = 2390487995;
 /// The post-game watch fixture's Arcadia instance (`0xd1000000000003f1`): when present, the ship is
@@ -111,6 +117,7 @@ pub(crate) fn arcadia_already_held<'a>(
 pub const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_REWARDS", "0", "1 = stream M's reward and growth services answer grant_activity_rewards (placeholders labelled; see notes/ps4-56578-rewards-and-growth-2026-11-05.md)"),
     ("D1_REWARDS_SEED", "<time>", "fixed seed for every reward roll (decimal or 0x hex), so a grant can be replayed"),
+    ("D1_RAID_LOOT_DRAWS", "0", "N = a raid encounter's loot list (an items= grant with source=encounter:) gives a Guardian N pieces of the gear its class can use and one of the other pieces (ship, Sparrow, shader, emblem), by a lot of its own for the week, and every stack; 0 = the whole list. Every other list is given whole"),
     ("D1_MISSION1_SHIP_GRANT", "0", "1 = award Arcadia Class Jumpship (2390487995) once per character on A Guardian Rises (0x6e0dae89) completion; skips if already owned or if an existing store item cannot be decoded. Off by default: the grant point is unsourced (notes/guardian-rises-acceptance.md lists it as open), and the This PC post-game watch (d1-agr-postgame-watch.ps1, mission1 route) pushes its own Arcadia, so enable only one of the two"),
 ];
 
