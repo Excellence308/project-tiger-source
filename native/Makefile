@@ -15,7 +15,24 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/shadnet.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
+SRCS += src/d1interp.c
+
 all: d1native gcndis gcnxlate
+
+d1native: src/d1preview.h
+
+.PHONY: check-interp
+check-interp: build/interp_test build/preview_test
+	./build/interp_test
+	./build/preview_test
+
+build/interp_test: tools/interp_test.c src/d1interp.c src/d1.h src/d1preview.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -lm
+
+build/preview_test: tools/preview_test.c src/d1preview.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $< -lm
 
 gcndis: tools/gcndis.c src/gcn.c src/gcn.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcndis.c src/gcn.c

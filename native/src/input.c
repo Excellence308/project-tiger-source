@@ -51,6 +51,7 @@ void d1_input_get(PadState* out) {
 static bool (*pSDL_Init)(u32);
 static void* (*pSDL_CreateWindow)(const char*, int, int, u64);
 static bool (*pSDL_PollEvent)(void*);
+static bool (*pSDL_WaitEventTimeout)(void*, s32);
 static const bool* (*pSDL_GetKeyboardState)(int*);
 static u32* (*pSDL_GetGamepads)(int*);
 static void* (*pSDL_OpenGamepad)(u32);
@@ -125,6 +126,7 @@ static int load_sdl(void) {
     pSDL_GetWindowSizeInPixels = dlsym(sdl, "SDL_GetWindowSizeInPixels");
     pSDL_GetWindowSize = dlsym(sdl, "SDL_GetWindowSize");
     pSDL_OpenURL = dlsym(sdl, "SDL_OpenURL");
+    pSDL_WaitEventTimeout = dlsym(sdl, "SDL_WaitEventTimeout");
     {
         const char* iu = getenv("D1_ITEMS_URL");
         if (local_url_port(iu)) d1_log("[ui] item manager: Our servers' relay on 127.0.0.1:%d (F10 > Tester)", local_url_port(iu));
@@ -520,14 +522,31 @@ shown:
            "WASD move, mouse look, Space jump, Shift sprint, Ctrl crouch, R reload / E interact, C melee, Q grenade, "
            "F super, 1/2/wheel switch weapon, 3 heavy, Tab Ghost, I or Esc character screen, F11 fullscreen, F12 capture");
     u8 ev[128];
+    u64 last_pad_ms = 0, last_title_ms = 0, last_info_ms = 0;
     while (*game_running) {
-        while (pSDL_PollEvent(ev)) {
-            u32 type = *(u32*)ev;
-            if (type == 0x100 || type == 0x210) { // quit / window close
-                d1_log("[input] window closed");
-                d1_exit_summary(0);
+        int had_non_motion = 0;
+        if (pSDL_WaitEventTimeout) {
+            if (pSDL_WaitEventTimeout(ev, 1)) {
+                do {
+                    u32 type = *(u32*)ev;
+                    if (type == 0x100 || type == 0x210) { // quit / window close
+                        d1_log("[input] window closed");
+                        d1_exit_summary(0);
+                    }
+                    if (type != 0x400) had_non_motion = 1;
+                    handle_event(ev);
+                } while (pSDL_PollEvent(ev));
             }
-            handle_event(ev);
+        } else {
+            while (pSDL_PollEvent(ev)) {
+                u32 type = *(u32*)ev;
+                if (type == 0x100 || type == 0x210) { // quit / window close
+                    d1_log("[input] window closed");
+                    d1_exit_summary(0);
+                }
+                if (type != 0x400) had_non_motion = 1;
+                handle_event(ev);
+            }
         }
         if (d1_ui_exit_requested()) { d1_log("[input] exit from the F10 panel"); d1_exit_summary(0); }
         if (d1_ui_take_fullscreen_request()) set_fullscreen(!fullscreen);
@@ -537,41 +556,45 @@ shown:
         }
         d1_ui_note_fullscreen(fullscreen);
         update_relative();
-        PadState s = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
-        poll_keyboard(&s);
-        u32 kb = s.buttons;
-        poll_pad(&s);
-        static int seen_kb, seen_pad;
-        if (kb && !seen_kb++) d1_log("[input] first keyboard input reached the game (buttons %06x)", kb);
-        if ((s.buttons & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", s.buttons);
-        {   // button presses and releases, with how long each was held (up to 400 lines)
-            static u32 prev; static u64 down_at[32]; static int nlog;
-            u32 ch = s.buttons ^ prev;
-            if (ch && nlog < 400) {
-                struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-                u64 ms = (u64)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-                for (int b = 0; b < 32; b++) {
-                    if (!((ch >> b) & 1)) continue;
-                    if (s.buttons >> b & 1) { down_at[b] = ms; d1_log("[input] button %06x down", 1u << b); if ((1u << b) == 0x4000) d1_hle_trace_mark("X press"); }
-                    else d1_log("[input] button %06x up after %lu ms", 1u << b, (unsigned long)(ms - down_at[b]));
-                    nlog++;
+        u64 now = ms_now();
+        if (had_non_motion || now - last_pad_ms >= 2) {
+            last_pad_ms = now;
+            PadState s = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
+            poll_keyboard(&s);
+            u32 kb = s.buttons;
+            poll_pad(&s);
+            static int seen_kb, seen_pad;
+            if (kb && !seen_kb++) d1_log("[input] first keyboard input reached the game (buttons %06x)", kb);
+            if ((s.buttons & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", s.buttons);
+            {   // button presses and releases, with how long each was held (up to 400 lines)
+                static u32 prev; static u64 down_at[32]; static int nlog;
+                u32 ch = s.buttons ^ prev;
+                if (ch && nlog < 400) {
+                    for (int b = 0; b < 32; b++) {
+                        if (!((ch >> b) & 1)) continue;
+                        if (s.buttons >> b & 1) { down_at[b] = now; d1_log("[input] button %06x down", 1u << b); if ((1u << b) == 0x4000) d1_hle_trace_mark("X press"); }
+                        else d1_log("[input] button %06x up after %lu ms", 1u << b, (unsigned long)(now - down_at[b]));
+                        nlog++;
+                    }
                 }
+                prev = s.buttons;
             }
-            prev = s.buttons;
+            pthread_mutex_lock(&in_lock);
+            cur = s;
+            pthread_mutex_unlock(&in_lock);
+            if (renderer && now - last_info_ms >= 32) {
+                last_info_ms = now;
+                draw_info(&s);
+                static int frames;
+                if (++frames == 1 || frames == 120)
+                    d1_log("[input] info screen frame %d presented", frames);
+            }
         }
-        pthread_mutex_lock(&in_lock);
-        cur = s;
-        pthread_mutex_unlock(&in_lock);
-        static int tick;
-        ++tick;
-        if (tick % 250 == 0) pSDL_SetWindowTitle(window, d1_status_line());
-        if (renderer && tick % 8 == 0) {
-            draw_info(&s);
-            static int frames;
-            if (++frames == 1 || frames == 120)
-                d1_log("[input] info screen frame %d presented", frames);
+        if (now - last_title_ms >= 1000) {
+            last_title_ms = now;
+            pSDL_SetWindowTitle(window, d1_status_line());
         }
-        usleep(4000);
+        if (!pSDL_WaitEventTimeout) usleep(1000);
     }
     return 1;
 }

@@ -306,17 +306,23 @@ int d1_rate_current(void);
 void d1_rate_stats(float* ticks, float* speed);
 int d1_fov_available(void);
 
-static const int k_rates[] = {30, 60, 72, 120, 144};
-static const char* const k_rate_names[] = {"30", "60", "72", "120", "144"};
+static const int k_rates[] = {30, 60, 72, 120, 144, 240, 0};
+static const char* const k_rate_names[] = {"30", "60", "72", "120", "144", "240", "Max"};
 
 static void tab_video(void) {
     heading("Frame rate");
     int cur = d1_rate_current(), idx = -1;
-    for (int i = 0; i < 5; i++) if (k_rates[i] == cur) idx = i;
+    for (int i = 0; i < 7; i++) if (k_rates[i] == cur) idx = i;
     int pick = idx;
-    if (options(NULL, k_rate_names, 5, &pick) && pick >= 0) { g_set.fps = k_rates[pick]; d1_rate_set(g_set.fps); }
-    if (idx < 0 && cur) { char b[64]; snprintf(b, sizeof b, "Now %d (lowered by the guard)", cur); label(b, COL_DIM); }
-    checkbox("Lower the frame rate when the game can't keep real time", &g_set.fps_guard);
+    if (options(NULL, k_rate_names, 7, &pick) && pick >= 0) { g_set.fps = k_rates[pick]; d1_rate_set(g_set.fps); }
+    if (d1_interp_enabled()) {
+        char b[96];
+        snprintf(b, sizeof b, "Simulation fixed at %d Hz; display rate decoupled with interpolation.", d1_rate_sim());
+        label(b, COL_DIM);
+    } else {
+        if (idx < 0 && cur) { char b[64]; snprintf(b, sizeof b, "Now %d (lowered by the guard)", cur); label(b, COL_DIM); }
+        checkbox("Lower the frame rate when the game can't keep real time", &g_set.fps_guard);
+    }
     label("72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.", COL_DIM);
     heading("Picture");
     checkbox("FSR 1 upscaling (when the window is larger than 1080p)", &g_set.fsr);
@@ -540,7 +546,9 @@ static int draw_stats(int w) {
         snprintf(l[nl++], 64, "%.1f ms (%.1f - %.1f)", avg, mn, mx_);
         snprintf(l[nl++], 64, "1%% low %.0f FPS", slow > 0 ? 1000.0f / slow : 0);
         snprintf(l[nl++], 64, "Game %.0f ticks/s (%.2fx)", ticks, speed);
-        snprintf(l[nl++], 64, "Rate %d", d1_rate_current());
+        int cap = d1_rate_current();
+        if (cap > 0) snprintf(l[nl++], 64, "Cap %d FPS (sim %d Hz)", cap, d1_rate_sim());
+        else snprintf(l[nl++], 64, "Cap Max (sim %d Hz)", d1_rate_sim());
     }
     int h = nl * g_line + U(12);
     fill(0, 0, w, h, COL_BG);

@@ -127,7 +127,7 @@ void d1_settings_load(void) {
     if ((e = envs("D1_MOUSE_ADS_SENS", NULL))) g_set.ads_mult = (float)atof(e);
     if ((e = envs("D1_MOUSE_INVERT_Y", NULL))) g_set.invert_y = *e != '0';
     if ((e = envs("D1_MOUSE", NULL))) g_set.mouse = *e != '0';
-    if (!have_fps) g_set.fps = 0;  // 0: what the patch file sets
+    if (!have_fps) g_set.fps = -1;  // -1: default to patch rate; 0: uncapped
     if (g_set.volume < 0) g_set.volume = 0;
     if (g_set.volume > 100) g_set.volume = 100;
     if (g_set.stats < 0 || g_set.stats > 2) g_set.stats = 0;
@@ -144,7 +144,7 @@ void d1_settings_save(void) {
     FILE* f = fopen(tmp, "w");
     if (!f) return;
     fprintf(f, "# d1native settings (the F10 panel writes this file)\n");
-    if (g_set.fps) fprintf(f, "fps = %d\n", g_set.fps);
+    if (g_set.fps >= 0) fprintf(f, "fps = %d\n", g_set.fps);
     fprintf(f, "fps_guard = %d\nfsr = %d\nfsr_sharpness = %.2f\nfov = %.0f\n", g_set.fps_guard, g_set.fsr, g_set.fsr_sharp, g_set.fov);
     fprintf(f, "mouse = %d\nlook_sensitivity = %.3f\nads_multiplier = %.3f\ncursor_speed = %.3f\ninvert_y = %d\n", g_set.mouse,
             g_set.look_sens, g_set.ads_mult, g_set.cursor_sens, g_set.invert_y);

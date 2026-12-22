@@ -84,10 +84,15 @@ int d1_null_guard(u64 va, const u8* span, u32 site_len, int reg, const u8* norma
                   const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
 void d1_guards_install(void);       // d1guard.c
 void d1_guards_poll(void);
-void d1_rate_boot(void);
+void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
+int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
+int d1_interp_boot(void);           // d1interp.c: decoupled fixed-sim + interpolated render
+int d1_interp_enabled(void);
+void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset_only); // d1mouse.c: Phase 4 late-latch
+void d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw, float* in_flight_pitch, int* active_out);
 void d1_mem_hugepage_report(void);  // hle_kernel.c
 int d1_vk_device_early(void);       // vk.c
-int d1vk_dmem_back(u64 va, u64 len, int prot);           // d1rate.c: frame rate, run before the game starts
+int d1vk_dmem_back(u64 va, u64 len, int prot);
 
 int d1_flip_immediate(void);       // d1rate.c: present flips as they arrive
 

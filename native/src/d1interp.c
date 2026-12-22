@@ -1,0 +1,1369 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// d1native: decoupled fixed-rate simulation + render-extract interpolation (build 56578).
+//
+// Keeps the game simulation (Havok, physics, animations, AI, combat rules, world clock) on a
+// fixed, invariant tick rate while rendering at any display frame rate (30..240 or uncapped)
+// without game speed changes or judder.
+//
+// Design: lab/history/2026-10-07-handoff-60fps-mouse/2-frame-rate-independence/
+//         FRAME-RATE-INDEPENDENCE-20261006.md (Phases 0, 1 and 2, re-derived for build 56578).
+//
+// Phase 0 (per-frame unit fixes when fixed-clock override 0x18DCAA4 == 0):
+//   camera director  0x8EFAB0 (sole F11 caller 0x4CCA7C): gated to simulation ticks with
+//                    dt = h * ticks_advanced (and wall-time fallback while paused/loading).
+//   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
+//                    until 0x8EFAB0 actually runs so zero-tick frames preserve first-person mode,
+//                    FOV, and the local-player visibility filter block.
+//   cloth            0x7F2585 / 0x7F258F -> 0x7F2597: replaces constant 1/30 s with the frame's
+//                    own time share from the published frame record (+0x08).
+//   F10 fades/ages   0x7CE920, 0x7D8C30, 0x873F50: passes fixed tick h instead of frame elapsed.
+//   UI ms clock      0x94CE62 / 0x94CE6C -> 0x94CE7D: carries sub-millisecond fractional remainder.
+//
+// Phase 1 (alpha plumbing, camera and shader-time interpolation):
+//   alpha            the engine's own kept fractional tick G2+8 (*0x26BC888 + 8); forced to 1.0
+//                    on non-final catch-up frames (!rec[0x2B]) or while stalled.
+//   camera           snapshots *0x273C3E0 (+0x46c pos, +0x494 fwd, +0x4a0 up, +0x4ac fov,
+//                    +0x530..0x538 dof, +0x554 FP fov) on director tick runs, checks F0 serial
+//                    (*0x26C70D8) for extract order, snaps on cuts/teleports/resyncs, and serves
+//                    blended pose and FOV only to the extract-path view build (0x7EBE7C /
+//                    0x7ECE89 -> 0x52CE46 / 0x52CE65 / 0x52CE71).
+//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds alpha * h to wrapped material times.
+//
+// Phase 2 (world and first-person object transform interpolation at render prepare):
+//   skinned/gear     0x897FD9 (call 0x897170 for rec) inside 0x897D80 prepare, AFTER 0x495A50
+//                    (async animation/cloth solve) and static bone copy have completed: 8192-slot
+//                    history keyed by accessor slot (+0x68), shared pose owner (0x89632A) and node
+//                    count (+0x18), blending root + all bones using the packet's stashed (tick, alpha).
+//   FP twin/weapon   0x898016 (call 0x897170 for rec->twin), AFTER 0x896D40 has populated twin->nodes:
+//                    per-slot 8192-entry history (g_fp_twin[slot]) matching the exact camera (tick, alpha).
+//   rigid objects    0x1056B28 / 0x106E34D -> 0x2DDE84 inside 0x2DDE50: blends world quat
+//                    ([rbp-0x40]) and pos/scale ([rbp-0x30]) keyed by full 32-bit sobject handle
+//                    before the engine composes the 4x4 instance matrix.
+//
+// D1_INTERP=0 disables Phases 0-2 (for A/B comparison); enabled by default.
+#define _GNU_SOURCE
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "d1.h"
+#include "d1preview.h"
+
+#define EB 0x400000ull
+
+// Build 56578 guest globals and struct offsets (verified directly against build 56578 eboot.bin)
+enum {
+    VA_GAME_TIME_PTR    = 0x26BC880,  // -> G: +0 active, +4 rate, +8 h, +0xc tick_count
+    VA_CONTROL_PTR      = 0x26BC888,  // -> G2: +0 flags (bit 1: paused), +8 kept fractional tick
+    VA_FRAME_RECORD     = 0x26C6FD8,  // two 0x38-byte slots, published index at +0x70
+    VA_FRAME_SERIAL_PTR = 0x26C70D8,  // -> byte incremented by F0 every outer frame (0x74BB24)
+    VA_CAMERA_PTR       = 0x273C3E0,  // -> camera globals
+    VA_MAIN_VIEW        = 0x26F1360,  // world render view (built at 0x814A51, copied to FP_VIEW 0x26EFD50 at 0x814AD0)
+    VA_FP_VIEW          = 0x26F1770,  // secondary render view (lea r14 at 0x814ADD)
+    VA_VIEW_BUILD_FN    = 0x26F1FA0,  // -> view builder callback (0x52CE20)
+    VA_PREVIEW_SCENE    = 0x27B9100,  // aligned scene base at 0xACD27D..0xACD293
+    VA_PREVIEW_SCALE    = 0x167CB5C,  // RIP-relative scalar load at 0xACBB04
+    VA_PREVIEW_READY    = 0x27BA050,  // scene lifetime check in 0xACD270
+    VA_LAYER_FLAGS      = 0x2709894,  // layer 2 occupies bit 3 (0x7EB7C0 -> 0x835400)
+    VA_LAYER_STATE      = 0x2709878,  // -> double buffer, published index at +0x21
+    VA_LAYER_PUBLISH    = 0x834080,
+    VA_CLOCK_OVERRIDE   = 0x18DCAA4,  // 0 = wall-time accumulator, 1 = one tick per frame
+
+    CAM_POS = 0x46C, CAM_FWD = 0x494, CAM_UP = 0x4A0, CAM_FOV = 0x4AC,
+    CAM_DOF = 0x530, CAM_VIS_OFF = 0x550, CAM_FP_FOV = 0x554, CAM_VIS_LEN = 0x218,
+    REC_SHARE = 0x08, REC_ACCEPTED = 0x0C, REC_DUE = 0x14, REC_FRESH = 0x29, REC_TICK = 0x2A, REC_LAST = 0x2B,
+    PKT_ACCEPTED = 0x192E8,
+    TIME_WRAP_A = 0x0C, TIME_WRAP_B = 0x10, TIME_WRAP_C = 0x14, TIME_WRAP_D = 0x18,
+    MAX_SLOTS = 8192,
+    MAX_NODES = 512,
+};
+
+// Saved register frame passed to interp_handler(r, x, id).
+typedef struct {
+    u64 rflags, r15, r14, r13, r12, r11, r10, r9, r8, rdi, rsi, rbp, rbx, rdx, rcx, rax;
+} InterpRegs;
+
+enum HandlerId {
+    H_DIRECTOR, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_VIEW_BEFORE, H_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
+    H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
+    H_TIME_BEFORE, H_TIME_AFTER, H_DIRCALL_BEFORE, H_DIRCALL_AFTER,
+    H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
+    H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
+    H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
+    H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER
+};
+
+enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP };
+enum MidPre { PRE_NONE, PRE_COPY, PRE_POST_COPY, PRE_MOV_R14_FP_VIEW };
+
+typedef struct {
+    const char* name;
+    u64 va;
+    enum SiteKind kind;
+    u32 id;
+    u32 len;
+    u8 pinned[8];
+    enum MidPre pre;
+    u64 resume;
+} InterpSite;
+
+static const InterpSite k_sites[] = {
+    {"camera director",   0x8EFAB0, K_ENTRY_SKIP, H_DIRECTOR,         6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
+    {"director call",     0x4CCA7C, K_WRAP,       H_DIRCALL_BEFORE,   5, {0xE8, 0x2F, 0x30, 0x42, 0x00},       PRE_NONE, 0},
+    {"cam vis clear",     0x74D3D4, K_MID,        H_CAM_VIS_CLEAR,    5, {0xE8, 0x97, 0x21, 0x1A, 0x00},       PRE_NONE, 0x74D3D9},
+    {"fade/age 0",        0x7CE920, K_ENTRY,      H_FADE0,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56}, PRE_NONE, 0},
+    {"fade/age 1",        0x7D8C30, K_ENTRY,      H_FADE1,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56}, PRE_NONE, 0},
+    {"fade/age 2",        0x873F50, K_ENTRY,      H_FADE2,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
+    {"UI clock game",     0x94CE62, K_MID,        H_UI_GAME,          5, {0xC5, 0xFA, 0x10, 0x45, 0xD0},       PRE_COPY, 0x94CE7D},
+    {"UI clock wall",     0x94CE6C, K_MID,        H_UI_WALL,          5, {0xC5, 0xFA, 0x10, 0x45, 0xCC},       PRE_COPY, 0x94CE7D},
+    {"cloth dt 0",        0x7F2585, K_MID,        H_CLOTH,            8, {0xC5, 0xFA, 0x10, 0x05, 0x03, 0xE2, 0xE6, 0x00}, PRE_NONE, 0x7F2597},
+    {"cloth dt 1",        0x7F258F, K_MID,        H_CLOTH,            8, {0xC5, 0xFA, 0x10, 0x05, 0xF9, 0xE1, 0xE6, 0x00}, PRE_NONE, 0x7F2597},
+    {"view build 0",      0x7EBE7C, K_WRAP,       H_VIEW_BEFORE,      5, {0xE8, 0x3F, 0x94, 0x02, 0x00},       PRE_NONE, 0},
+    {"view build 1",      0x7ECE89, K_WRAP,       H_VIEW_BEFORE,      5, {0xE8, 0x32, 0x84, 0x02, 0x00},       PRE_NONE, 0},
+    {"FP view switch",    0x814ADD, K_MID,        H_VIEW_FP,          7, {0x4C, 0x8D, 0x35, 0x8C, 0xCC, 0xED, 0x01}, PRE_MOV_R14_FP_VIEW, 0x814AE4},
+    {"cam getter call",   0x52CE65, K_WRAP,       H_GETTER_BEFORE,    5, {0xE8, 0xA6, 0x7C, 0x3C, 0x00},       PRE_NONE, 0},
+    {"cam fov call",      0x52CE46, K_WRAP,       H_FOV_BEFORE,       5, {0xE8, 0x05, 0x79, 0x3C, 0x00},       PRE_NONE, 0},
+    {"cam vis/fov call",  0x52CE71, K_WRAP,       H_VIS_BEFORE,       5, {0xE8, 0x1A, 0x79, 0x3C, 0x00},       PRE_NONE, 0},
+    {"shader time 0",     0x7EBEAA, K_WRAP,       H_TIME_BEFORE,      5, {0xE8, 0xB1, 0x35, 0x04, 0x00},       PRE_NONE, 0},
+    {"shader time 1",     0x7ECEB7, K_WRAP,       H_TIME_BEFORE,      5, {0xE8, 0xA4, 0x25, 0x04, 0x00},       PRE_NONE, 0},
+    {"prepare skin",      0x897FD9, K_WRAP,       H_PREP_SKIN_BEFORE, 5, {0xE8, 0x92, 0xF1, 0xFF, 0xFF},       PRE_NONE, 0},
+    {"prepare FP twin",   0x898016, K_WRAP,       H_PREP_TWIN_BEFORE, 5, {0xE8, 0x55, 0xF1, 0xFF, 0xFF},       PRE_NONE, 0},
+    {"rigid call 0",     0x1056B28, K_WRAP,       H_RIGID_BEFORE,     5, {0xE8, 0x23, 0x73, 0x28, 0xFF},       PRE_NONE, 0},
+    {"rigid call 1",     0x106E34D, K_WRAP,       H_RIGID_BEFORE,     5, {0xE8, 0xFE, 0xFA, 0x26, 0xFF},       PRE_NONE, 0},
+    {"rigid blend",       0x2DDE84, K_MID,        H_RIGID_BLEND,      5, {0xC5, 0xF8, 0x28, 0x55, 0xC0},       PRE_POST_COPY, 0x2DDE89},
+};
+
+static const InterpSite k_pose_owner = {
+    "skin pose owner", 0x89632A, K_MID, H_POSE_OWNER, 7,
+    {0x48, 0x89, 0x8D, 0x40, 0xFF, 0xFF, 0xFF}, PRE_POST_COPY, 0x896331
+};
+
+// 0x814AA0 -> 0x834190 dispatches the UI scene override after the world
+// camera has been built. Wrap only the successful view copy in 0xACD270.
+static const InterpSite k_preview_copy = {
+    "UI preview", 0xACD2A3, K_WRAP, H_PREVIEW_BEFORE, 5, {0xE8, 0x18, 0xD5, 0x7D, 0x00}, PRE_NONE, 0
+};
+static const InterpSite k_layer_select = {
+    "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
+};
+static __thread int tl_preview_copy;
+static float g_preview_scale;
+static int g_interp_on;
+static int g_late_latch_on;
+static int g_serial_ok;
+static int g_dir_exit_ok;
+static int g_phase2_fp_ok;
+
+// Counters (relaxed atomics, logged every 10 s)
+static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_late;
+static u64 c_order[3], c_order_held;
+static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
+static u64 c_rigid_blends, c_rigid_snaps;
+static u64 g_report_last_ns;
+
+static u64 now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+static void cnt_add(u64* p, u64 n) { __atomic_fetch_add(p, n, __ATOMIC_RELAXED); }
+static u64 cnt_take(u64* p) { return __atomic_exchange_n(p, 0, __ATOMIC_RELAXED); }
+
+static u64 gptr_fast(u64 va, u64 span) {
+    u64 p = 0;
+    memcpy(&p, (const void*)(EB + va), 8);
+    return p && d1_mem_valid(p, span) ? p : 0;
+}
+
+static float tick_h(u32* ticks_out) {
+    u64 g = gptr_fast(VA_GAME_TIME_PTR, 0x10);
+    float h = 1.0f / 30.0f;
+    if (ticks_out) *ticks_out = 0;
+    if (!g) return h;
+    float v = 0;
+    memcpy(&v, (const void*)(g + 8), 4);
+    if (v > 0.001f && v < 0.1f) h = v;
+    if (ticks_out) memcpy(ticks_out, (const void*)(g + 0x0C), 4);
+    return h;
+}
+
+static int guest_paused(void) {
+    u64 g = gptr_fast(VA_GAME_TIME_PTR, 0x04);
+    u64 g2 = gptr_fast(VA_CONTROL_PTR, 0x0C);
+    if (!g || !g2) return 0;
+    return *(const volatile u8*)g != 0 && (*(const volatile u8*)g2 & 2) != 0;
+}
+
+static float kept_fraction(void) {
+    u64 g2 = gptr_fast(VA_CONTROL_PTR, 0x0C);
+    if (!g2) return 0.0f;
+    float f = 0.0f;
+    memcpy(&f, (const void*)(g2 + 8), 4);
+    if (!(f >= 0.0f)) f = 0.0f;
+    if (f > 1.0f) f = 1.0f;
+    return f;
+}
+
+static const u8* frame_record(void) {
+    s32 idx = 0;
+    memcpy(&idx, (const void*)(EB + VA_FRAME_RECORD + 0x70), 4);
+    return (const u8*)(EB + VA_FRAME_RECORD + (u64)(idx & 1) * 0x38);
+}
+
+static int frame_serial(u32* out) {
+    if (!g_serial_ok) return 0;
+    u64 p = gptr_fast(VA_FRAME_SERIAL_PTR, 1);
+    if (!p) return 0;
+    *out = *(const volatile u8*)p;
+    return 1;
+}
+
+static void set_xmm0(float* x, float v) {
+    memset(x, 0, 16);
+    x[0] = v;
+}
+
+static void maybe_report(u64 now) {
+    u64 last = __atomic_load_n(&g_report_last_ns, __ATOMIC_RELAXED);
+    if (!last) { __atomic_store_n(&g_report_last_ns, now, __ATOMIC_RELAXED); return; }
+    if (now - last < 10000000000ull) return;
+    if (!__atomic_compare_exchange_n(&g_report_last_ns, &last, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+    u64 fr = cnt_take(&c_frames);
+    if (!fr) return;
+    u64 d0 = cnt_take(&c_due[0]), d1 = cnt_take(&c_due[1]), d2 = cnt_take(&c_due[2]), d3 = cnt_take(&c_due[3]);
+    u64 cb = cnt_take(&c_cam_blends), cs = cnt_take(&c_cam_snaps), cv = cnt_take(&c_cam_served), cl = cnt_take(&c_cam_late);
+    u64 o0 = cnt_take(&c_order[0]), o1 = cnt_take(&c_order[1]), o2 = cnt_take(&c_order[2]), oh = cnt_take(&c_order_held);
+    u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
+    u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
+    u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | pose misses %lu",
+           (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
+           (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
+           (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
+           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs, (unsigned long)cnt_take(&c_pose_misses));
+}
+
+// ------------------------------------------------------------------------------------------
+// Math helpers (quaternion nlerp + vector lerp)
+typedef struct {
+    float q[4];   // unit quaternion (x, y, z, w)
+    float ps[4];  // position (x, y, z) + uniform scale (w)
+} Xform;
+
+static int xform_finite(const Xform* xf) {
+    for (int i = 0; i < 4; i++)
+        if (!isfinite(xf->q[i]) || !isfinite(xf->ps[i])) return 0;
+    return 1;
+}
+
+static void nlerp_quat(const float a[4], const float b[4], float t, float out[4]) {
+    float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    float s = dot < 0.0f ? -1.0f : 1.0f;
+    float x = a[0] + (b[0] * s - a[0]) * t;
+    float y = a[1] + (b[1] * s - a[1]) * t;
+    float z = a[2] + (b[2] * s - a[2]) * t;
+    float w = a[3] + (b[3] * s - a[3]) * t;
+    float l2 = x * x + y * y + z * z + w * w;
+    if (l2 > 1e-12f) {
+        float inv = 1.0f / sqrtf(l2);
+        out[0] = x * inv; out[1] = y * inv; out[2] = z * inv; out[3] = w * inv;
+    } else {
+        memcpy(out, b, 16);
+    }
+}
+
+static void blend_xform(const Xform* a, const Xform* b, float t, Xform* out) {
+    nlerp_quat(a->q, b->q, t, out->q);
+    for (int i = 0; i < 4; i++) out->ps[i] = a->ps[i] + (b->ps[i] - a->ps[i]) * t;
+}
+
+static int pos_jumped(const float a[3], const float b[3], u32 span, float limit_per_tick) {
+    float s = (float)(span ? span : 1);
+    float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    float lim = limit_per_tick * s;
+    return dx * dx + dy * dy + dz * dz > lim * lim;
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 0: Camera director tick gating + F0/F11 publication
+static u64 g_dir_last_wall_ns, g_tick_advance_ns;
+static u32 g_dir_last_tick;
+static int g_dir_seen;
+static u32 g_dir_snap_count, g_dir_stalled;
+static int g_cam_vis_clear_pending;
+static u64 g_dir_pub;
+enum { PUB_MASK = 0xFFFFFFu };
+static struct { int pending, snap; u32 span, tick; } g_dir_run;
+
+static u32 pub_total(u64 p) { return (u32)p & PUB_MASK; }
+static u32 pub_tick(u64 p) { return (u32)(p >> 24) & PUB_MASK; }
+static int pub_serial(u64 p, u32* serial) { *serial = (u32)(p >> 48) & 0xFFu; return (int)(p >> 56) & 1; }
+static int pub_any(u64 p) { return (int)(p >> 57) & 1; }
+static s32 diff24(u32 a, u32 b) {
+    u32 d = (a - b) & PUB_MASK;
+    return (d & 0x800000u) ? (s32)d - 0x1000000 : (s32)d;
+}
+
+static void publish_dir_run(void) {
+    if (!g_dir_run.pending) return;
+    g_dir_run.pending = 0;
+    u32 serial = 0;
+    int have_serial = frame_serial(&serial);
+    if (g_dir_run.snap) __atomic_add_fetch(&g_dir_snap_count, 1, __ATOMIC_RELAXED);
+    u64 old = __atomic_load_n(&g_dir_pub, __ATOMIC_RELAXED);
+    u64 p = (u64)((pub_total(old) + g_dir_run.span) & PUB_MASK) |
+            ((u64)(g_dir_run.tick & PUB_MASK) << 24) |
+            ((u64)(serial & 0xFFu) << 48) |
+            ((u64)(have_serial != 0) << 56) |
+            ((u64)1 << 57);
+    __atomic_store_n(&g_dir_pub, p, __ATOMIC_RELEASE);
+}
+
+static void queue_dir_run(u32 span, int snap, u32 tick) {
+    if (g_dir_run.pending) { span += g_dir_run.span; snap |= g_dir_run.snap; }
+    g_dir_run.pending = 1;
+    g_dir_run.span = span;
+    g_dir_run.snap = snap;
+    g_dir_run.tick = tick;
+    if (!g_dir_exit_ok) publish_dir_run();
+}
+
+static u64 clamp_wall_gap(u64 gap) {
+    if (gap < 500000ull) return 500000ull;
+    if (gap > 100000000ull) return 100000000ull;
+    return gap;
+}
+
+// Deferred per-frame clear of cam+0x550..0x768 (stock 0x8EF570 called at 0x74D3D4).
+// Running 0x8EF570 on zero-tick frames where 0x8EFAB0 is skipped leaves cam+0x554 == 0,
+// which forces 0x8F4790 into third-person mode ([MAIN_VIEW+0x100] = 1), drops rec->twin,
+// and un-hides the local player's third-person torso/cloak in front of the FP camera.
+static void flush_cam_vis_clear(void) {
+    if (!__atomic_exchange_n(&g_cam_vis_clear_pending, 0, __ATOMIC_ACQ_REL)) return;
+    u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
+    if (cam) memset((void*)(cam + CAM_VIS_OFF), 0, CAM_VIS_LEN);
+}
+
+static int on_director(float* x) {
+    u32 ticks = 0;
+    float h = tick_h(&ticks);
+    u64 now = now_ns();
+    maybe_report(now);
+    if (!gptr_fast(VA_GAME_TIME_PTR, 0x10)) { flush_cam_vis_clear(); return 0; }
+    if (!g_dir_seen) {
+        g_dir_seen = 1;
+        g_dir_last_tick = ticks;
+        g_dir_last_wall_ns = g_tick_advance_ns = now;
+        queue_dir_run(1, 1, ticks);
+        flush_cam_vis_clear();
+        return 0;
+    }
+    s32 delta = (s32)(ticks - g_dir_last_tick);
+    if (delta == 0) {
+        u64 stall_after = (u64)(3.0 * (double)h * 1e9);
+        if (!guest_paused() && now - g_tick_advance_ns < stall_after) return 1;  // skip on zero-tick frame; keep cam+0x550..0x768 intact
+        u64 gap = clamp_wall_gap(now - g_dir_last_wall_ns);
+        g_dir_last_wall_ns = now;
+        __atomic_store_n(&g_dir_stalled, 1, __ATOMIC_RELEASE);
+        set_xmm0(x, (float)((double)gap * 1e-9));
+        flush_cam_vis_clear();
+        return 0;
+    }
+    g_tick_advance_ns = now;
+    __atomic_store_n(&g_dir_stalled, 0, __ATOMIC_RELEASE);
+    u32 span = (u32)delta;
+    int snap = 0;
+    if (delta < 0 || delta > 2) { span = 1; snap = 1; }
+    g_dir_last_tick = ticks;
+    g_dir_last_wall_ns = now;
+    set_xmm0(x, h * (float)span);
+    queue_dir_run(span, snap, ticks);
+    flush_cam_vis_clear();
+    return 0;
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 0: UI millisecond clock + Cloth frame-share stash
+static float g_ui_frac[2];
+static void on_ui_clock(InterpRegs* r, float* x, int path) {
+    float v = x[0] * 1000.0f + g_ui_frac[path];
+    s32 ms = 0;
+    if (fabsf(v) < 1e9f) {
+        ms = (s32)v;
+        g_ui_frac[path] = v - (float)ms;
+    } else {
+        g_ui_frac[path] = 0.0f;
+    }
+    r->rax = (u64)(u32)ms;
+}
+
+// The FP root is an offset from the eye expressed in world axes. Its bones
+// are already local. Keep both orientations with the extract that produced them.
+typedef struct { float inv_live[4], view[4]; } FpFrame;
+
+// Per-packet frame timing stash: binds each render packet (r->rdi in on_view_before) to its
+// exact cloth share, simulation tick count, and interpolation alpha so pipelined prepare jobs
+// always blend on the exact same (tick, alpha) as the camera that built the packet.
+typedef struct {
+    u64 packet;
+    u32 accepted_bits, share_bits;
+    u32 tick_now;
+    u32 alpha_bits;
+    u32 fp_bits[sizeof(FpFrame) / sizeof(u32)];
+} PktStash;
+enum { PKT_HISTORY = 16 };
+static PktStash g_pkt_stash[PKT_HISTORY];
+// Separate from timing so the cloth and camera paths stay cache-local. Tag each
+// owner with its packet serial rather than clearing MAX_SLOTS entries per frame.
+static u64 g_pose_owners[PKT_HISTORY][MAX_SLOTS];
+static u32 g_pkt_next;
+
+static void pkt_stash_put(u64 packet, const u8* rec, u32 tick_now, float alpha, const FpFrame* fp) {
+    u32 i = __atomic_fetch_add(&g_pkt_next, 1, __ATOMIC_RELAXED) % PKT_HISTORY;
+    PktStash* s = &g_pkt_stash[i];
+    u32 acc_bits = 0, share_bits = 0, alpha_bits = 0;
+    memcpy(&acc_bits, rec + REC_ACCEPTED, 4);
+    memcpy(&share_bits, rec + REC_SHARE, 4);
+    memcpy(&alpha_bits, &alpha, 4);
+    __atomic_store_n(&s->packet, 0ull, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->accepted_bits, acc_bits, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->share_bits, share_bits, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->tick_now, tick_now, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->alpha_bits, alpha_bits, __ATOMIC_RELAXED);
+    for (unsigned j = 0; j < sizeof(*fp) / sizeof(u32); ++j) {
+        u32 bits;
+        memcpy(&bits, (const u8*)fp + j * sizeof bits, sizeof bits);
+        __atomic_store_n(&s->fp_bits[j], bits, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&s->packet, packet, __ATOMIC_RELEASE);
+}
+
+static int packet_serial(u64 packet, u32* serial) {
+    if (!packet) return 0;
+    u32 next = __atomic_load_n(&g_pkt_next, __ATOMIC_RELAXED);
+    for (u32 k = 0; k < PKT_HISTORY; k++) {
+        u32 seq = next - k;
+        const PktStash* s = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+        if (__atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) == packet) {
+            *serial = seq;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Build 56578: 0x896214 elects one mesh per packet/pose. At 0x89632A
+// r14 is still the packet and ecx is the full component +0x68 handle.
+// 0x893CB4 -> 0x2D7970 derives the accessor slot from its low 13 bits.
+// The mesh elected later at prepare can differ even within one simulation tick.
+static void on_pose_owner(const InterpRegs* r) {
+    u32 owner = (u32)r->rcx, seq;
+    if (owner == UINT32_MAX || !packet_serial(r->r14, &seq)) return;
+    u32 slot = owner & (MAX_SLOTS - 1u);
+    u64* entry = &g_pose_owners[(seq - 1) % PKT_HISTORY][slot];
+    __atomic_store_n(entry, ((u64)seq << 32) | owner, __ATOMIC_RELEASE);
+}
+
+typedef struct { u32 owner, tick; float alpha; } PoseSample;
+
+static int pose_sample(u64 packet, u32 slot, PoseSample* out, FpFrame* fp) {
+    u32 seq;
+    if (slot >= MAX_SLOTS || !packet_serial(packet, &seq)) return 0;
+    u32 i = (seq - 1) % PKT_HISTORY;
+    const PktStash* s = &g_pkt_stash[i];
+    u64 tag = __atomic_load_n(&g_pose_owners[i][slot], __ATOMIC_ACQUIRE);
+    if (!tag || (u32)(tag >> 32) != seq) return 0;
+    out->owner = (u32)tag;
+    out->tick = __atomic_load_n(&s->tick_now, __ATOMIC_RELAXED);
+    u32 ab = __atomic_load_n(&s->alpha_bits, __ATOMIC_RELAXED);
+    memcpy(&out->alpha, &ab, 4);
+    if (fp) {
+        for (unsigned j = 0; j < sizeof(*fp) / sizeof(u32); ++j) {
+            u32 bits = __atomic_load_n(&s->fp_bits[j], __ATOMIC_RELAXED);
+            memcpy((u8*)fp + j * sizeof bits, &bits, sizeof bits);
+        }
+    }
+    return __atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) == packet;
+}
+
+static void on_cloth(InterpRegs* r, float* x) {
+    u64 packet = r->rdx;
+    if (!packet || !d1_mem_valid(packet + PKT_ACCEPTED, 4)) return;
+    float accepted = 0.0f;
+    memcpy(&accepted, (const void*)(packet + PKT_ACCEPTED), 4);
+    u32 bits = 0;
+    memcpy(&bits, &accepted, 4);
+    float dt = accepted;
+    u32 next = __atomic_load_n(&g_pkt_next, __ATOMIC_RELAXED);
+    for (u32 k = 1; k <= PKT_HISTORY; k++) {
+        const PktStash* s = &g_pkt_stash[(next - k) % PKT_HISTORY];
+        if (__atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) != packet) continue;
+        if (__atomic_load_n(&s->accepted_bits, __ATOMIC_RELAXED) != bits) continue;
+        u32 sb = __atomic_load_n(&s->share_bits, __ATOMIC_RELAXED);
+        memcpy(&dt, &sb, 4);
+        break;
+    }
+    if (!(dt >= 0.0f)) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    set_xmm0(x, dt);
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 1: Camera + Shader time interpolation
+typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov, dof[3]; } CamPose;
+static CamPose g_cam_prev, g_cam_cur;
+static u32 g_cam_ticks, g_cam_snaps_seen, g_cam_span = 1, g_cam_tick;
+static int g_cam_have, g_cam_quarantine;
+static float g_span_yaw, g_span_pitch;  // Stage 3: mouse angles absorbed into (g_cam_cur - g_cam_prev)
+static int g_build_lock;
+static __thread CamPose tl_blend, tl_blend_late, tl_live;
+static __thread int tl_serve, tl_have_late;
+static __thread u64 tl_out[3];
+static __thread u64 tl_vis_out;
+
+static float dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void cross3(const float a[3], const float b[3], float out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+static void norm3(float v[3]) {
+    float l = sqrtf(dot3(v, v));
+    if (l > 1e-12f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+}
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// Phase 4 late-latched rotation in right-handed Z-up world space: yaw around +Z, then pitch around
+// horizontal local right (preserving any camera roll and respecting Destiny's +-1.4922565 pitch clamp).
+static void rodrigues3(const float v[3], const float axis[3], float c, float s, float out[3]) {
+    float k[3];
+    cross3(axis, v, k);
+    float d = dot3(axis, v) * (1.0f - c);
+    for (int i = 0; i < 3; i++) out[i] = v[i] * c + k[i] * s + axis[i] * d;
+}
+
+static void rotate_cam_late(CamPose* p, float dyaw, float dpitch) {
+    if (fabsf(dyaw) > 1e-6f) {
+        float c = cosf(dyaw), s = sinf(dyaw);
+        float fx = p->fwd[0] * c - p->fwd[1] * s, fy = p->fwd[0] * s + p->fwd[1] * c;
+        float ux = p->up[0]  * c - p->up[1]  * s, uy = p->up[0]  * s + p->up[1]  * c;
+        p->fwd[0] = fx; p->fwd[1] = fy;
+        p->up[0]  = ux; p->up[1]  = uy;
+    }
+    if (fabsf(dpitch) > 1e-6f) {
+        const float k_max_pitch = 1.4922565f;
+        float cur_p = asinf(clampf(p->fwd[2], -1.0f, 1.0f));
+        float new_p = clampf(cur_p + dpitch, -k_max_pitch, k_max_pitch);
+        float dp = new_p - cur_p;
+        if (fabsf(dp) > 1e-6f) {
+            static const float z_up[3] = {0.0f, 0.0f, 1.0f};
+            float axis[3];
+            cross3(p->fwd, z_up, axis);
+            if (dot3(axis, axis) < 1e-6f) cross3(p->fwd, p->up, axis);
+            norm3(axis);
+            float c = cosf(dp), s = sinf(dp);
+            float nf[3], nu[3];
+            rodrigues3(p->fwd, axis, c, s, nf);
+            rodrigues3(p->up,  axis, c, s, nu);
+            memcpy(p->fwd, nf, 12);
+            memcpy(p->up,  nu, 12);
+        }
+    }
+    norm3(p->fwd);
+    float k = dot3(p->up, p->fwd);
+    for (int i = 0; i < 3; i++) p->up[i] -= p->fwd[i] * k;
+    norm3(p->up);
+}
+
+// Convert the camera's forward, left, up basis to an xyzw quaternion.
+// Pick the largest component so even a 180 degree turn is well conditioned.
+static int camera_quat(const CamPose* cam, float q[4]) {
+    float m[3][3];
+    memcpy(m[0], cam->fwd, sizeof m[0]);
+    cross3(cam->up, m[0], m[1]);
+    if (dot3(m[0], m[0]) < 1e-6f || dot3(m[1], m[1]) < 1e-6f) return 0;
+    norm3(m[0]);
+    norm3(m[1]);
+    cross3(m[0], m[1], m[2]);
+    float tr = m[0][0] + m[1][1] + m[2][2];
+    if (tr > 0.0f) {
+        q[3] = 0.5f * sqrtf(1.0f + tr);
+        float k = 0.25f / q[3];
+        q[0] = (m[1][2] - m[2][1]) * k;
+        q[1] = (m[2][0] - m[0][2]) * k;
+        q[2] = (m[0][1] - m[1][0]) * k;
+    } else {
+        int i = m[1][1] > m[0][0] ? 1 : 0;
+        if (m[2][2] > m[i][i]) i = 2;
+        int j = (i + 1) % 3, k = (i + 2) % 3;
+        q[i] = 0.5f * sqrtf(1.0f + m[i][i] - m[j][j] - m[k][k]);
+        float scale = 0.25f / q[i];
+        q[j] = (m[i][j] + m[j][i]) * scale;
+        q[k] = (m[i][k] + m[k][i]) * scale;
+        q[3] = (m[j][k] - m[k][j]) * scale;
+    }
+    return 1;
+}
+
+static void fp_frame(FpFrame* frame, const CamPose* live, const CamPose* view) {
+    if (!camera_quat(live, frame->inv_live) || !camera_quat(view, frame->view)) {
+        memset(frame, 0, sizeof *frame);
+        return;
+    }
+    for (int i = 0; i < 3; ++i) frame->inv_live[i] = -frame->inv_live[i];
+}
+
+static void rotate_root(const float q[4], Xform* root) {
+    float v[3], w[3];
+    cross3(q, root->ps, v);
+    cross3(q, v, w);
+    for (int i = 0; i < 3; ++i) root->ps[i] += 2.0f * (q[3] * v[i] + w[i]);
+    cross3(q, root->q, v);
+    float scalar = q[3] * root->q[3] - dot3(q, root->q);
+    for (int i = 0; i < 3; ++i) root->q[i] = q[3] * root->q[i] + q[i] * root->q[3] + v[i];
+    root->q[3] = scalar;
+}
+
+static void read_cam(u64 cam, CamPose* p) {
+    memcpy(p->pos, (const void*)(cam + CAM_POS), 12);
+    memcpy(p->fwd, (const void*)(cam + CAM_FWD), 12);
+    memcpy(p->up,  (const void*)(cam + CAM_UP),  12);
+    memcpy(&p->fov, (const void*)(cam + CAM_FOV), 4);
+    memcpy(&p->fp_fov, (const void*)(cam + CAM_FP_FOV), 4);
+    memcpy(p->dof, (const void*)(cam + CAM_DOF), 12);
+}
+
+static int cam_finite(const CamPose* p) {
+    const float* v = (const float*)p;
+    for (unsigned i = 0; i < sizeof *p / sizeof(float); i++)
+        if (!isfinite(v[i])) return 0;
+    return 1;
+}
+
+static int cam_jumped(const CamPose* a, const CamPose* b, u32 span) {
+    float s = (float)(span ? span : 1);
+    float d[3] = {b->pos[0] - a->pos[0], b->pos[1] - a->pos[1], b->pos[2] - a->pos[2]};
+    float step2 = dot3(d, d);
+    if (step2 > (2.5f * s) * (2.5f * s)) return 1;
+    if (span < 2 && step2 > (1.0f * s) * (1.0f * s)) {
+        float fa[3] = {a->fwd[0], a->fwd[1], a->fwd[2]};
+        float fb[3] = {b->fwd[0], b->fwd[1], b->fwd[2]};
+        norm3(fa); norm3(fb);
+        if (dot3(fa, fb) < 0.0f) return 1;
+    }
+    // Allow rapid ADS zoom when the camera did not jump in world position;
+    // keep the stricter 20 deg cut threshold if position also shifted.
+    float fov_deg = step2 < 0.25f ? 60.0f : 20.0f;
+    float fov_lim = (fabsf(a->fov) < 4.0f ? fov_deg * 0.017453292f : fov_deg) * s;
+    if (fabsf(b->fov - a->fov) > fov_lim) return 1;
+    return 0;
+}
+
+static void blend_cam(const CamPose* a, const CamPose* b, float t, CamPose* out) {
+    for (int i = 0; i < 3; i++) {
+        out->pos[i] = a->pos[i] + (b->pos[i] - a->pos[i]) * t;
+        out->fwd[i] = a->fwd[i] + (b->fwd[i] - a->fwd[i]) * t;
+        out->up[i]  = a->up[i]  + (b->up[i]  - a->up[i])  * t;
+        out->dof[i] = a->dof[i] + (b->dof[i] - a->dof[i]) * t;
+    }
+    out->fov = a->fov + (b->fov - a->fov) * t;
+    out->fp_fov = (a->fp_fov > 0.0f && b->fp_fov > 0.0f) ? (a->fp_fov + (b->fp_fov - a->fp_fov) * t) : b->fp_fov;
+    if (dot3(out->fwd, out->fwd) < 1e-6f) memcpy(out->fwd, b->fwd, 12);
+    if (dot3(out->up, out->up) < 1e-6f) memcpy(out->up, b->up, 12);
+    norm3(out->fwd);
+    float k = dot3(out->up, out->fwd);
+    for (int i = 0; i < 3; i++) out->up[i] -= out->fwd[i] * k;
+    norm3(out->up);
+}
+
+enum { ORDER_NONE, ORDER_ON_TIME, ORDER_LATE, ORDER_NO_TICK };
+static int extract_order(u64 p, const u8* rec, u32 ticks_now) {
+    u32 at_run = 0, now = 0;
+    if (!rec[REC_TICK] || !rec[REC_LAST] || !pub_any(p) || !pub_serial(p, &at_run) || !frame_serial(&now))
+        return ORDER_NONE;
+    if ((now & 0xFFu) == at_run) return ORDER_ON_TIME;
+    return diff24(ticks_now & PUB_MASK, pub_tick(p)) != 0 ? ORDER_LATE : ORDER_NO_TICK;
+}
+
+// Advance the older endpoint by the full mouse rotation already consumed
+// by simulation. Only recoil, bob and other residual motion need blending.
+// Blending directions first and adding (1-t)*yaw afterwards is nonlinear and
+// can even pass through a zero vector on a half turn.
+static void blend_mouse_cam(const CamPose* prev, const CamPose* cur, float t,
+                            float yaw, float pitch, CamPose* out) {
+    CamPose aligned = *prev;
+    if (yaw != 0.0f || pitch != 0.0f) rotate_cam_late(&aligned, yaw, pitch);
+    blend_cam(&aligned, cur, t, out);
+}
+
+static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, FpFrame* fp) {
+    CamPose now;
+    read_cam(cam, &now);
+    if (!cam_finite(&now)) return;
+    u64 p = __atomic_load_n(&g_dir_pub, __ATOMIC_ACQUIRE);
+    u32 snaps = __atomic_load_n(&g_dir_snap_count, __ATOMIC_RELAXED);
+    int order = extract_order(p, rec, ticks_now);
+    if (order != ORDER_NONE) cnt_add(&c_order[order - 1], 1);
+    if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) {
+        g_cam_have = 0;
+        g_span_yaw = g_span_pitch = 0.0f;
+        d1_mouse_latch_tick(NULL, NULL, 1);
+        return;
+    }
+    u32 total = pub_total(p);
+    if (!g_cam_have) {
+        g_cam_prev = g_cam_cur = now;
+        g_cam_have = g_cam_quarantine = 1;
+        g_cam_ticks = total; g_cam_tick = pub_tick(p); g_cam_snaps_seen = snaps; g_cam_span = 1;
+        g_span_yaw = g_span_pitch = 0.0f;
+        d1_mouse_latch_tick(NULL, NULL, 1);
+        cnt_add(&c_cam_snaps, 1);
+    } else if (total != g_cam_ticks) {
+        u32 span = (total - g_cam_ticks) & PUB_MASK;
+        if (!span) span = 1;
+        if (snaps != g_cam_snaps_seen || cam_jumped(&g_cam_cur, &now, span)) {
+            g_cam_prev = g_cam_cur = now;
+            g_cam_quarantine = 1;
+            g_span_yaw = g_span_pitch = 0.0f;
+            d1_mouse_latch_tick(NULL, NULL, 1);
+            cnt_add(&c_cam_snaps, 1);
+        } else if (g_cam_quarantine) {
+            g_cam_prev = g_cam_cur = now;
+            g_cam_quarantine = 0;
+            g_span_yaw = g_span_pitch = 0.0f;
+            d1_mouse_latch_tick(NULL, NULL, 1);
+        } else {
+            g_cam_prev = g_cam_cur;
+            g_cam_cur = now;
+            d1_mouse_latch_tick(&g_span_yaw, &g_span_pitch, 0);
+            // If pitch was clamped at the ceiling/floor (+-85.5 deg), cap g_span_pitch to the
+            // pitch change the camera actually made so pushing into the stop never overshoots.
+            float cur_p = asinf(clampf(g_cam_cur.fwd[2], -1.0f, 1.0f));
+            if (fabsf(cur_p) > 1.47f) {
+                float act_dp = cur_p - asinf(clampf(g_cam_prev.fwd[2], -1.0f, 1.0f));
+                if ((g_span_pitch > 0.0f && cur_p > 0.0f && g_span_pitch > act_dp) ||
+                    (g_span_pitch < 0.0f && cur_p < 0.0f && g_span_pitch < act_dp))
+                    g_span_pitch = act_dp;
+            }
+        }
+        g_cam_ticks = total; g_cam_tick = pub_tick(p); g_cam_snaps_seen = snaps; g_cam_span = span;
+    }
+    float lead = 0.0f;
+    if (order == ORDER_LATE) {
+        s32 d = diff24(ticks_now & PUB_MASK, g_cam_tick);
+        if (d > 0) { lead = (float)(d > 2 ? 2 : d); cnt_add(&c_order_held, 1); }
+    }
+    float t = ((float)g_cam_span - 1.0f + alpha + lead) / (float)g_cam_span;
+    if (!(t >= 0.0f)) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+
+    int have_blend = (t < 1.0f) && (memcmp(&g_cam_prev, &g_cam_cur, sizeof g_cam_prev) != 0);
+
+    // Mouse counts already consumed by the director belong in both views.
+    // Pending and in-flight counts are applied once to the world view below.
+    float late_y = 0.0f, late_p = 0.0f;
+    u32 vis_mode = *(const u32*)(cam + CAM_VIS_OFF);
+    int is_fp = (vis_mode == 0 || vis_mode == 2) && now.fp_fov > 0.0f;
+    int mouse_active = 0;
+    if (g_late_latch_on && is_fp && !g_cam_quarantine) {
+        float py, pp, ify, ifp;
+        d1_mouse_pending_angles(&py, &pp, &ify, &ifp, &mouse_active);
+        if (mouse_active) {
+            late_y = ify + py;
+            late_p = ifp + pp;
+        }
+    }
+    int have_late = fabsf(late_y) > 1e-6f || fabsf(late_p) > 1e-6f;
+    if (have_blend) {
+        blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, mouse_active ? g_span_yaw : 0.0f,
+                        mouse_active ? g_span_pitch : 0.0f, &tl_blend);
+        cnt_add(&c_cam_blends, 1);
+    } else {
+        tl_blend = now;
+    }
+    if (is_fp) fp_frame(fp, &now, &tl_blend);
+    if (!have_blend && !have_late) return;
+    tl_live = now;
+    // Serve base interpolated camera (without late-latch) during the first view build so
+    // FP_VIEW (0x26EFD50, copied from MAIN_VIEW at 0x814AD0) stays in exact lockstep with the
+    // interpolated first-person weapon/arms (rec->twin). At H_VIEW_FP (0x814ADD), after FP_VIEW
+    // has been finalized, we rebuild MAIN_VIEW with tl_blend_late so the world turns with zero
+    // latency while the gun model stays rock-solid on screen.
+    tl_serve = have_blend ? 1 : 0;
+    if (have_late) {
+        tl_blend_late = tl_blend;
+        rotate_cam_late(&tl_blend_late, late_y, late_p);
+        tl_have_late = 1;
+        cnt_add(&c_cam_late, 1);
+    }
+}
+
+static void on_view_fp(void) {
+    if (tl_have_late) {
+        tl_have_late = 0;
+        tl_blend = tl_blend_late;
+        tl_serve = 1;
+        u64 fn = 0;
+        memcpy(&fn, (const void*)(EB + VA_VIEW_BUILD_FN), 8);
+        if (fn && d1_module_by_addr(fn)) {
+            PS4_SYSV_ABI void (*build_view)(u64) = (PS4_SYSV_ABI void (*)(u64))(uintptr_t)fn;
+            build_view(EB + VA_MAIN_VIEW);
+        }
+        return;
+    }
+    if (!g_phase2_fp_ok) tl_serve = 0;
+}
+
+static void on_view_before(InterpRegs* r) {
+    const u8* rec = frame_record();
+    s32 due = 0;
+    memcpy(&due, rec + REC_DUE, 4);
+    cnt_add(&c_frames, 1);
+    cnt_add(&c_due[due < 0 ? 0 : due > 3 ? 3 : due], 1);
+    maybe_report(now_ns());
+    u32 ticks_now = 0;
+    tick_h(&ticks_now);
+    float pkt_alpha = (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE) || !rec[REC_LAST]) ? 1.0f : kept_fraction();
+    FpFrame fp = {0};
+    tl_serve = 0;
+    tl_have_late = 0;
+    u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
+    if (cam && !__atomic_exchange_n(&g_build_lock, 1, __ATOMIC_ACQUIRE)) {
+        camera_update(cam, rec, ticks_now, pkt_alpha, &fp);
+        __atomic_store_n(&g_build_lock, 0, __ATOMIC_RELEASE);
+    }
+    pkt_stash_put(r->rdi, rec, ticks_now, pkt_alpha, &fp);
+}
+
+static void on_getter_after(void) {
+    if (!tl_serve || !tl_out[0] || !tl_out[1] || !tl_out[2]) return;
+    float* pos = (float*)tl_out[0];
+    float* fwd = (float*)tl_out[1];
+    float* up  = (float*)tl_out[2];
+    if (memcmp(pos, tl_live.pos, 12) || memcmp(fwd, tl_live.fwd, 12) || memcmp(up, tl_live.up, 12)) return;
+    memcpy(pos, tl_blend.pos, 12);
+    memcpy(fwd, tl_blend.fwd, 12);
+    memcpy(up,  tl_blend.up,  12);
+    cnt_add(&c_cam_served, 1);
+}
+
+static void on_fov_after(float* x) {
+    if (!tl_serve) return;
+    if (memcmp(&x[0], &tl_live.fov, 4) == 0) x[0] = tl_blend.fov;
+}
+
+static void on_vis_after(void) {
+    u64 vis = tl_vis_out;
+    tl_vis_out = 0;
+    if (!tl_serve || !vis || !d1_mem_valid(vis, 0x18)) return;
+    u8* v = (u8*)vis;
+    if (memcmp(v + 0x04, &tl_live.fov, 4) == 0)
+        memcpy(v + 0x04, &tl_blend.fov, 4);
+    if (tl_live.fp_fov > 0.0f && tl_blend.fp_fov > 0.0f && memcmp(v + 0x08, &tl_live.fp_fov, 4) == 0)
+        memcpy(v + 0x08, &tl_blend.fp_fov, 4);
+    else if (memcmp(v + 0x08, &tl_live.fov, 4) == 0)
+        memcpy(v + 0x08, &tl_blend.fov, 4);
+    if (memcmp(v + 0x0C, &tl_live.dof[1], 4) == 0) memcpy(v + 0x0C, &tl_blend.dof[1], 4);
+    if (memcmp(v + 0x10, &tl_live.dof[2], 4) == 0) memcpy(v + 0x10, &tl_blend.dof[2], 4);
+    if (memcmp(v + 0x14, &tl_live.dof[0], 4) == 0) memcpy(v + 0x14, &tl_blend.dof[0], 4);
+}
+
+static __thread u64 tl_time_block;
+static void on_time_after(void) {
+    if (!tl_time_block || !d1_mem_valid(tl_time_block + TIME_WRAP_A, 16)) { tl_time_block = 0; return; }
+    if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) { tl_time_block = 0; return; }
+    const u8* rec = frame_record();
+    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
+    float add = alpha * tick_h(NULL);
+    u8* t = (u8*)tl_time_block;
+    float a, b, c, d;
+    memcpy(&a, t + TIME_WRAP_A, 4); memcpy(&b, t + TIME_WRAP_B, 4);
+    memcpy(&c, t + TIME_WRAP_C, 4); memcpy(&d, t + TIME_WRAP_D, 4);
+    int d_eq_a = memcmp(&a, &d, 4) == 0;
+    a += add; b += add; c += add;
+    memcpy(t + TIME_WRAP_A, &a, 4); memcpy(t + TIME_WRAP_B, &b, 4); memcpy(t + TIME_WRAP_C, &c, 4);
+    if (d_eq_a) memcpy(t + TIME_WRAP_D, &a, 4);
+    tl_time_block = 0;
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 2: Skinned objects, first-person weapon, and rigid object transform interpolation
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u8 have_root;
+    u32 handle;
+    u32 last_tick;
+    u32 prev_tick;
+    u32 count;
+    u32 cap;
+    Xform prev_root, cur_root;
+    Xform* prev_nodes;
+    Xform* cur_nodes;
+} SkinSlot;
+
+static SkinSlot g_skin[MAX_SLOTS];
+static SkinSlot g_fp_twin[MAX_SLOTS];
+
+static void spin_lock(u8* lk) {
+    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
+        __builtin_ia32_pause();
+    }
+}
+static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
+
+static float rigid_alpha(u32* ticks_out) {
+    tick_h(ticks_out);
+    if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) return 1.0f;
+    const u8* rec = frame_record();
+    return rec[REC_LAST] ? kept_fraction() : 1.0f;
+}
+
+static void skin_slot_step(SkinSlot* s, u32 handle, Xform* root, Xform* nodes, u32 count,
+                           u32 tick_now, float alpha, float jump_limit, u64* blend_cnt, u64* snap_cnt) {
+    if (!nodes || !count || count > MAX_NODES) return;
+    if (root && !xform_finite(root)) return;
+    spin_lock(&s->lock);
+    // Check order before identity: a delayed draw of a retired weapon must
+    // never evict the new occupant of the same slot.
+    s32 dtick = (s32)(tick_now - s->last_tick);
+    if (s->valid && dtick < 0 && dtick >= -2) {
+        spin_unlock(&s->lock);
+        return;
+    }
+    if (count > s->cap) {
+        u32 ncap = count < 64 ? 64 : count;
+        Xform* np = realloc(s->prev_nodes, (size_t)ncap * sizeof(Xform));
+        Xform* nc = realloc(s->cur_nodes,  (size_t)ncap * sizeof(Xform));
+        if (!np || !nc) {
+            if (np) s->prev_nodes = np;
+            if (nc) s->cur_nodes = nc;
+            s->valid = 0;
+            spin_unlock(&s->lock);
+            return;
+        }
+        s->prev_nodes = np;
+        s->cur_nodes = nc;
+        s->cap = ncap;
+    }
+    int has_root = root != NULL;
+    size_t nbytes = (size_t)count * sizeof(Xform);
+    if (!s->valid || s->handle != handle || s->count != count || s->have_root != has_root) {
+        s->valid = 1;
+        // Both endpoints now belong to this owner. The next tick already
+        // provides a valid pair, including for a short-lived hand attachment.
+        s->quarantine = 0;
+        s->have_root = (u8)has_root;
+        s->handle = handle;
+        s->count = count;
+        s->prev_tick = s->last_tick = tick_now;
+        if (has_root) s->prev_root = s->cur_root = *root;
+        memcpy(s->prev_nodes, nodes, nbytes);
+        memcpy(s->cur_nodes, nodes, nbytes);
+        if (snap_cnt) cnt_add(snap_cnt, 1);
+        spin_unlock(&s->lock);
+        return;
+    }
+    if (tick_now != s->last_tick) {
+        int jumped = (dtick < -2 || dtick > 2) ||
+                     (has_root && pos_jumped(s->cur_root.ps, root->ps, (u32)dtick, jump_limit));
+        if (jumped) {
+            s->quarantine = 1;
+            s->prev_tick = s->last_tick = tick_now;
+            if (has_root) s->prev_root = s->cur_root = *root;
+            memcpy(s->prev_nodes, nodes, nbytes);
+            memcpy(s->cur_nodes, nodes, nbytes);
+            if (snap_cnt) cnt_add(snap_cnt, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            if (has_root) s->prev_root = s->cur_root = *root;
+            memcpy(s->prev_nodes, nodes, nbytes);
+            memcpy(s->cur_nodes, nodes, nbytes);
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = tick_now;
+            if (has_root) { s->prev_root = s->cur_root; s->cur_root = *root; }
+            memcpy(s->prev_nodes, s->cur_nodes, nbytes);
+            memcpy(s->cur_nodes, nodes, nbytes);
+        }
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    if (span > 0 && span <= 2 && !s->quarantine && alpha < 1.0f) {
+        float t = ((float)span - 1.0f + alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            if (has_root) blend_xform(&s->prev_root, &s->cur_root, t, root);
+            for (u32 i = 0; i < count; i++) {
+                if (xform_finite(&s->prev_nodes[i]) && xform_finite(&s->cur_nodes[i]))
+                    blend_xform(&s->prev_nodes[i], &s->cur_nodes[i], t, &nodes[i]);
+            }
+            if (blend_cnt) cnt_add(blend_cnt, 1);
+        }
+    }
+    spin_unlock(&s->lock);
+}
+
+// 0x897FD9 and 0x898016 run after animation/cloth solve and FP twin fill,
+// respectively. Both draw the same shared pose on the same packet clock.
+static void on_prepare_skin(const InterpRegs* r, int twin) {
+    if (twin) cnt_add(&c_fp_calls, 1);
+    u64 acc = r->rdi, rec = r->rdx;
+    if (!acc || !d1_mem_valid(acc, 0x6C) || !rec || !d1_mem_valid(rec, 0x50)) return;
+    u32 slot = *(const u32*)(acc + 0x68);
+    u64 pkt = *(const u64*)(r->rbp - 0x70);
+    PoseSample sample;
+    FpFrame fp;
+    if (!pose_sample(pkt, slot, &sample, twin ? &fp : NULL)) {
+        // Without the packet's owner and time, leave the native pose untouched.
+        cnt_add(&c_pose_misses, 1);
+        return;
+    }
+    u32 count = *(const u32*)(rec + 0x18);
+    u64 nodes = *(const u64*)(rec + 0x20);
+    if (!count || count > MAX_NODES || !nodes || !d1_mem_valid(nodes, count * sizeof(Xform))) return;
+    Xform* root = (Xform*)(rec + 0x30);
+    Xform local;
+    if (twin) {
+        // Never mix camera-relative history with untransformed poses. The
+        // zero frame marks a missing, paused or non-first-person camera.
+        if (dot3(fp.view, fp.view) + fp.view[3] * fp.view[3] == 0.0f || !xform_finite(root)) return;
+        local = *root;
+        rotate_root(fp.inv_live, &local);
+        // 0x896D40 derives nodes 1..n-1 from the already blended parent
+        // when +0x79 is set. Otherwise all nodes come from the raw FP packet.
+        u64 parent = *(const u64*)(r->rbp - 0x50);
+        if (parent && d1_mem_valid(parent + 0x79, 1) && *(const u8*)(parent + 0x79)) count = 1;
+    }
+    skin_slot_step(twin ? &g_fp_twin[slot] : &g_skin[slot], sample.owner,
+                   twin ? &local : root, (Xform*)nodes, count, sample.tick, sample.alpha, 4.0f,
+                   twin ? &c_fp_blends : &c_skin_blends, twin ? &c_fp_snaps : &c_skin_snaps);
+    if (twin) {
+        rotate_root(fp.view, &local);
+        *root = local;
+    }
+}
+
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u8 pad;
+    u32 handle;
+    u32 last_tick;
+    u32 prev_tick;
+    Xform prev;
+    Xform cur;
+} RigidSlot;
+
+static RigidSlot g_rigid[MAX_SLOTS];
+static __thread u32 tl_rigid_handle;
+static __thread int tl_rigid_active;
+
+static void rigid_slot_step(RigidSlot* s, u32 handle, Xform* xf, u32 tick_now, float alpha) {
+    if (!xform_finite(xf)) return;
+    spin_lock(&s->lock);
+    if (!s->valid || s->handle != handle) {
+        s->valid = 1;
+        s->quarantine = 1;
+        s->handle = handle;
+        s->prev_tick = s->last_tick = tick_now;
+        s->prev = s->cur = *xf;
+        cnt_add(&c_rigid_snaps, 1);
+        spin_unlock(&s->lock);
+        return;
+    }
+    if (tick_now != s->last_tick) {
+        s32 dtick = (s32)(tick_now - s->last_tick);
+        if (dtick < 0 && dtick >= -2) {
+            spin_unlock(&s->lock);
+            return;
+        }
+        if (dtick < -2 || dtick > 2 || pos_jumped(s->cur.ps, xf->ps, (u32)dtick, 7.5f)) {
+            s->quarantine = 1;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            cnt_add(&c_rigid_snaps, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = tick_now;
+            s->prev = s->cur;
+            s->cur = *xf;
+        }
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    if (span > 0 && span <= 2 && !s->quarantine && alpha < 1.0f) {
+        float t = ((float)span - 1.0f + alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            blend_xform(&s->prev, &s->cur, t, xf);
+            cnt_add(&c_rigid_blends, 1);
+        }
+    }
+    spin_unlock(&s->lock);
+}
+
+static void on_rigid_blend(InterpRegs* r) {
+    if (!tl_rigid_active) return;
+    u32 handle = tl_rigid_handle;
+    u32 idx = handle & (MAX_SLOTS - 1u);
+    Xform* xf = (Xform*)(r->rbp - 0x40);  // [rbp-0x40] = quat[4], [rbp-0x30] = pos_scale[4]
+    u32 tick_now = 0;
+    float alpha = rigid_alpha(&tick_now);
+    rigid_slot_step(&g_rigid[idx], handle, xf, tick_now, alpha);
+}
+
+// ------------------------------------------------------------------------------------------
+// X5 selects the backdrop buffer for packet+0x1fc19 at 0x7ecbdc. Publish
+// the UI's latest complete layout just before that selection. The original
+// writer packs the vertices and flips buffers, so the prior packet retains
+// its own positions, tints and texture IDs until the next handoff.
+static void publish_preview_layers(void) {
+    if (!(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
+        !*(const u8*)(EB + VA_PREVIEW_READY) || !*(const u64*)(EB + VA_LAYER_STATE)) return;
+    D1PreviewLayers layers;
+    if (!d1_preview_layers((const u8*)(EB + VA_PREVIEW_SCENE), &layers)) return;
+    typedef PS4_SYSV_ABI void (*Publish)(u32, const void*, const void*, const void*);
+    Publish publish = (Publish)(uintptr_t)(EB + VA_LAYER_PUBLISH);
+    publish(layers.count, layers.positions, layers.tints, layers.textures);
+}
+
+// Unified trampoline dispatcher (SysV ABI on both Linux and Windows)
+static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
+    switch (id) {
+    case H_DIRECTOR:         return on_director(x);
+    case H_CAM_VIS_CLEAR:    __atomic_store_n(&g_cam_vis_clear_pending, 1, __ATOMIC_RELEASE); return 0;
+    case H_DIRCALL_BEFORE:   return 0;
+    case H_DIRCALL_AFTER:    publish_dir_run(); return 0;
+    case H_FADE0:
+    case H_FADE1:
+    case H_FADE2:            set_xmm0(x, tick_h(NULL)); return 0;
+    case H_UI_GAME:          on_ui_clock(r, x, 0); return 0;
+    case H_UI_WALL:          on_ui_clock(r, x, 1); return 0;
+    case H_CLOTH:            on_cloth(r, x); return 0;
+    case H_VIEW_BEFORE:      on_view_before(r); return 0;
+    case H_VIEW_AFTER:       tl_serve = 0; tl_have_late = 0; return 0;
+    case H_VIEW_FP:          on_view_fp(); return 0;
+    case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
+    case H_LAYER_AFTER:      return 0;
+    case H_PREVIEW_BEFORE:
+        tl_preview_copy = r->rdi == EB + VA_MAIN_VIEW && r->rsi == EB + VA_PREVIEW_SCENE + 0x590 && r->rdx == 0x404;
+        return 0;
+    case H_PREVIEW_AFTER:
+        if (tl_preview_copy)
+            d1_preview_parallax((float*)(EB + VA_MAIN_VIEW), (const u8*)(EB + VA_PREVIEW_SCENE), g_preview_scale);
+        tl_preview_copy = 0;
+        return 0;
+    case H_GETTER_BEFORE:    tl_out[0] = r->rdi; tl_out[1] = r->rsi; tl_out[2] = r->rdx; return 0;
+    case H_GETTER_AFTER:     on_getter_after(); return 0;
+    case H_FOV_BEFORE:       return 0;
+    case H_FOV_AFTER:        on_fov_after(x); return 0;
+    case H_VIS_BEFORE:       tl_vis_out = r->rdi; return 0;
+    case H_VIS_AFTER:        on_vis_after(); return 0;
+    case H_TIME_BEFORE:      tl_time_block = r->rdi; return 0;
+    case H_TIME_AFTER:       on_time_after(); return 0;
+    case H_POSE_OWNER:       on_pose_owner(r); return 0;
+    case H_PREP_SKIN_BEFORE: on_prepare_skin(r, 0); return 0;
+    case H_PREP_SKIN_AFTER:  return 0;
+    case H_PREP_TWIN_BEFORE: on_prepare_skin(r, 1); return 0;
+    case H_PREP_TWIN_AFTER:  return 0;
+    case H_RIGID_BEFORE:     tl_rigid_handle = (u32)r->rsi; tl_rigid_active = 1; return 0;
+    case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;
+    case H_RIGID_BLEND:      on_rigid_blend(r); return 0;
+    default:                 return 0;
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// Compact SysV-safe trampoline emitter (red-zone safe, dynamic 16-byte stack align, XMM0-15)
+static u8* put32(u8* w, s64 v) { s32 x = (s32)v; memcpy(w, &x, 4); return w + 4; }
+static u8* emit_xmm(u8* w, int i, u32 disp, int load) {
+    *w++ = 0xF3;
+    if (i >= 8) *w++ = 0x44;
+    *w++ = 0x0F;
+    *w++ = load ? 0x6F : 0x7F;
+    *w++ = (u8)(0x84 | ((i & 7) << 3));
+    *w++ = 0x24;
+    return put32(w, disp);
+}
+static u8* emit_enter(u8* w, u32 id) {
+    static const u8 pro[] = {
+        0x48, 0x8D, 0x64, 0x24, 0x80,                                           // lea rsp, [rsp-128]
+        0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57,                               // push rax..rdi
+        0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,                         // push r8..r11
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,                         // push r12..r15
+        0x9C,                                                                   // pushfq
+        0x48, 0x89, 0xE3,                                                       // mov rbx, rsp
+        0x48, 0x83, 0xE4, 0xF0,                                                 // and rsp, -16
+        0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00                                // sub rsp, 256
+    };
+    memcpy(w, pro, sizeof pro); w += sizeof pro;
+    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 0);
+    // Call PS4_SYSV_ABI interp_handler(rdi = rbx, rsi = rsp, edx = id)
+    *w++ = 0x48; *w++ = 0x89; *w++ = 0xDF;                                      // mov rdi, rbx
+    *w++ = 0x48; *w++ = 0x89; *w++ = 0xE6;                                      // mov rsi, rsp
+    *w++ = 0xBA; w = put32(w, id);                                              // mov edx, id
+    u64 fn = (u64)(uintptr_t)interp_handler;
+    *w++ = 0x48; *w++ = 0xB8; memcpy(w, &fn, 8); w += 8;                        // mov rax, fn
+    *w++ = 0xFF; *w++ = 0xD0;                                                   // call rax
+    return w;
+}
+static u8* emit_leave(u8* w) {
+    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 1);
+    static const u8 epi[] = {
+        0x48, 0x89, 0xDC,                                                       // mov rsp, rbx
+        0x9D,                                                                   // popfq
+        0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C,                         // pop r15..r12
+        0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58,                         // pop r11..r8
+        0x5F, 0x5E, 0x5D, 0x5B, 0x5A, 0x59, 0x58,                               // pop rdi..rax
+        0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00                          // lea rsp, [rsp+128]
+    };
+    memcpy(w, epi, sizeof epi); w += sizeof epi;
+    return w;
+}
+static int emit_rel32(u8* w, const u8* at, u8 op, u64 target) {
+    s64 rel = (s64)target - (s64)((u64)(uintptr_t)at + 5);
+    if (rel < -0x7fffffffll || rel > 0x7fffffffll) return 0;
+    w[0] = op;
+    put32(w + 1, rel);
+    return 1;
+}
+
+static int install_site(const InterpSite* s) {
+    u64 site_va = EB + s->va;
+    if (!d1_module_by_addr(site_va) || memcmp((const void*)site_va, s->pinned, s->len) != 0) {
+        d1_log("[interp] %s not hooked: unexpected bytes at eboot+0x%lx", s->name, (unsigned long)s->va);
+        return 0;
+    }
+    u32 alloc_sz = s->kind == K_WRAP ? 960 : (s->kind == K_ENTRY_SKIP ? 832 : 512);
+    u8* t = d1_near_alloc(site_va, alloc_sz);
+    if (!t) {
+        d1_log("[interp] %s not hooked: near alloc failed", s->name);
+        return 0;
+    }
+    u8* w = t;
+    int ok = 1;
+    if (s->kind == K_ENTRY || s->kind == K_ENTRY_SKIP) {
+        w = emit_enter(w, s->id);
+        u8* jnz_disp = NULL;
+        if (s->kind == K_ENTRY_SKIP) {
+            *w++ = 0x85; *w++ = 0xC0;               // test eax, eax
+            *w++ = 0x0F; *w++ = 0x85;               // jnz .skip
+            jnz_disp = w; w += 4;
+        }
+        w = emit_leave(w);
+        memcpy(w, s->pinned, s->len); w += s->len;
+        ok = emit_rel32(w, w, 0xE9, site_va + s->len); w += 5;
+        if (jnz_disp) {
+            put32(jnz_disp, (s64)(w - (jnz_disp + 4)));
+            w = emit_leave(w);
+            *w++ = 0xC3;                            // ret
+        }
+    } else if (s->kind == K_MID) {
+        if (s->pre == PRE_COPY) { memcpy(w, s->pinned, s->len); w += s->len; }
+        else if (s->pre == PRE_MOV_R14_FP_VIEW) {
+            u64 v = EB + VA_FP_VIEW;
+            *w++ = 0x49; *w++ = 0xBE; memcpy(w, &v, 8); w += 8;  // mov r14, imm64
+        }
+        w = emit_enter(w, s->id);
+        w = emit_leave(w);
+        if (s->pre == PRE_POST_COPY) { memcpy(w, s->pinned, s->len); w += s->len; }
+        ok = emit_rel32(w, w, 0xE9, EB + s->resume); w += 5;
+    } else {
+        s32 rel = 0;
+        memcpy(&rel, s->pinned + 1, 4);
+        u64 target = site_va + 5 + (s64)rel;
+        w = emit_enter(w, s->id);
+        w = emit_leave(w);
+        ok = emit_rel32(w, w, 0xE8, target); w += 5;
+        w = emit_enter(w, s->id + 1);
+        w = emit_leave(w);
+        ok = ok && emit_rel32(w, w, 0xE9, site_va + 5); w += 5;
+    }
+    if (!ok || (u32)(w - t) > alloc_sz) {
+        d1_log("[interp] %s trampoline overflow/reach error (%u/%u)", s->name, (unsigned)(w - t), alloc_sz);
+        return 0;
+    }
+    u8 jmp[8];
+    memset(jmp, 0x90, sizeof jmp);
+    if (!emit_rel32(jmp, (const u8*)site_va, 0xE9, (u64)(uintptr_t)t)) return 0;
+    memcpy((void*)site_va, jmp, s->len);
+    return 1;
+}
+
+static int install_preview_layers(void) {
+    // Move only the nonempty F10 publish to X5. Keep the stock enable,
+    // clear and teardown paths. Publishing twice would recycle an in-flight
+    // buffer on every tick. Validate both sites before disabling the old call.
+    u8* tick = (u8*)(EB + 0xACD1DF);
+    static const u8 call[] = {0xE8, 0x9C, 0x6E, 0xD6, 0xFF}; // call 0x834080
+    if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
+        !install_site(&k_layer_select)) return 0;
+    memset(tick, 0x90, sizeof call);
+    return 1;
+}
+
+int d1_interp_enabled(void) { return g_interp_on; }
+
+int d1_interp_boot(void) {
+    const char* e = getenv("D1_INTERP");
+    if (e && *e == '0') {
+        d1_log("[interp] D1_INTERP=0: render-extract interpolation disabled");
+        return 0;
+    }
+    // Verify F0 frame serial increment (mov rax, [rip+0x1f7b5ad]; inc byte [rax])
+    static const u8 s_f0[9] = {0x48, 0x8B, 0x05, 0xAD, 0xB5, 0xF7, 0x01, 0xFE, 0x00};
+    g_serial_ok = d1_module_by_addr(EB + 0x74BB24) && !memcmp((const void*)(EB + 0x74BB24), s_f0, 9);
+
+    // Check core Phase 0+1 sites before patching anything
+    for (unsigned i = 0; i < 18; i++) {
+        u64 va = EB + k_sites[i].va;
+        if (!d1_module_by_addr(va) || memcmp((const void*)va, k_sites[i].pinned, k_sites[i].len) != 0) {
+            d1_log("[interp] disabled: unexpected bytes at %s (eboot+0x%lx)", k_sites[i].name, (unsigned long)k_sites[i].va);
+            return 0;
+        }
+    }
+    int installed = 0;
+    for (unsigned i = 0; i < 18; i++) {
+        if (install_site(&k_sites[i])) {
+            installed++;
+            if (k_sites[i].id == H_DIRCALL_BEFORE) g_dir_exit_ok = 1;
+        }
+    }
+    int skin_ok = install_site(&k_pose_owner);
+    if (skin_ok) {
+        for (unsigned i = 18; i < 20; i++)
+            if (install_site(&k_sites[i])) skin_ok++;
+    }
+    g_phase2_fp_ok = (skin_ok == 3);
+
+    int rigid_ok = 0;
+    u64 r0 = EB + k_sites[20].va, r1 = EB + k_sites[21].va, rb = EB + k_sites[22].va;
+    if (d1_module_by_addr(r0) && !memcmp((const void*)r0, k_sites[20].pinned, 5) &&
+        d1_module_by_addr(r1) && !memcmp((const void*)r1, k_sites[21].pinned, 5) &&
+        d1_module_by_addr(rb) && !memcmp((const void*)rb, k_sites[22].pinned, 5)) {
+        for (unsigned i = 20; i < 23; i++)
+            if (install_site(&k_sites[i])) rigid_ok++;
+    }
+    g_interp_on = (installed == 18);
+    static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
+    int preview_ok = 0;
+    if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&
+        !memcmp((const void*)(EB + 0xACBB04), scale_load, sizeof scale_load)) {
+        memcpy(&g_preview_scale, (const void*)(EB + VA_PREVIEW_SCALE), sizeof g_preview_scale);
+        preview_ok = install_site(&k_preview_copy);
+    }
+    d1_log("[interp] UI preview parallax: %s", preview_ok ? "per render frame" : "stock");
+    int layers_ok = g_interp_on && install_preview_layers();
+    d1_log("[interp] UI backdrop layers: %s", layers_ok ? "per render frame" : "stock");
+    const char* ll = getenv("D1_LATE_LATCH");
+    g_late_latch_on = g_interp_on && !(ll && *ll == '0');
+    d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/18, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
+           installed, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
+    return g_interp_on;
+}

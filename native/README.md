@@ -21,8 +21,8 @@ It does the following:
 Where it is now: the game boots to orbit and plays (patrols and story missions on Project
 Tiger's servers, Our servers or This PC) through its own Vulkan renderer: the game's GCN
 shaders are translated to SPIR-V, textures are untiled and uploaded, and the picture can be
-upscaled with FSR 1. Sound plays through SDL3. The game runs at 30 or 60 Hz (with fixes for
-recoil, jumping and the ground probes at 60), keyboard and mouse work alongside a controller, and
+upscaled with FSR 1. Sound plays through SDL3. Simulation runs at 30 Hz by default and rendering can
+run faster. Keyboard and mouse work alongside a controller, and
 F10 opens a settings panel. Known problems: native 1440p (use FSR instead), some squares in
 the picture, and the minimap / some HUD textures.
 
@@ -63,8 +63,8 @@ supported, so a PC where another program (often the system's HTTP service) holds
 
 ## Quick start with Project Tiger (Linux)
 
-1. Set up Project Tiger's Linux side as usual (`linux/d1-linux.sh`, its `linux.env`, the 60 Hz
-   lab-orbit patch if you want 60 fps).
+1. Set up Project Tiger's Linux side with `linux/d1-linux.sh` and its `linux.env`.
+   Set `D1_FPS=60` for a 60 fps display cap with the default 30 Hz simulation.
 2. `make` in this folder (or let `d1native-emu.sh` build it on the first start).
 3. Point the script at d1native instead of shadPS4, in `~/.config/d1reimagined/linux.env`:
 
@@ -177,7 +177,7 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 | emotes | arrow keys | d-pad |
 
 **F10** opens the settings panel (keys and mouse go to the panel while it is open):
-- **Video**: frame rate (30 / 60 / 72 / 120 / 144, applied at once), the frame-rate guard, FSR 1 and
+- **Video**: display cap (30 / 60 / 72 / 120 / 144 / 240 / Max), FSR 1 and
   its sharpening, fullscreen, a custom field of view (50-120 degrees; scope zoom is kept).
 - **Mouse**: look sensitivity, the multiplier while aiming, menu cursor speed, invert vertical look,
   and mouse play on or off.
@@ -206,10 +206,21 @@ Environment variables (`D1_FPS`, `D1_FSR`, `D1_FSR_SHARPNESS`, `D1_FPS_GUARD`, `
 `D1_MOUSE_ADS_SENS`, `D1_MOUSE_INVERT_Y`, `D1_MOUSE=0`) still win over the file when set. Text uses
 the system's sans-serif font (fontconfig).
 
-The mouse reaches the game where its own code reads it (Project Tiger's findings): the menu cursor
-update (eboot+0x985d00) moves the cursor by the mouse, and the look update (eboot+0x91c7dc) adds the
-mouse to player 0's look rates, scaled by the frame's time. The mouse gets no aim assist (as on
-Destiny 2's PC mouse); a controller keeps the console's. F11 toggles fullscreen, F12 captures a frame.
+The menu cursor reads raw motion each frame. In play the mouse uses the game's keyboard
+and mouse mode for player 0. It accumulates motion between updates and accounts for zoom.
+A controller keeps the game's stick response. F11 toggles fullscreen and F12 captures a frame.
+
+### Simulation and rendering on build 56578
+
+The simulation uses the game's elapsed-time accumulator. At the default 30 Hz, changing
+the display cap leaves the game's recoil, jump, ground and weapon timing rules alone.
+The renderer blends the camera, first-person and world poses, and material time between
+ticks. A change of pose owner or a camera cut resets the corresponding history.
+The character preview uses the current cursor position when the render packet is selected.
+
+Use the F10 stats overlay to compare frames per second with ticks per second. Check the
+`[interp]` startup messages for the hooks that were installed. Run `make check-interp` in
+`native/` to exercise the pose and preview paths with synthetic records.
 
 Closing the window stops the game and prints the summary.
 
@@ -419,10 +430,17 @@ to capture frame N. Captures go to `~/.local/share/d1native/captures/<time>-f<fr
 - Ground probes: by default every character ground probe casts at once instead of spawning a background job (a job that finished late wrote into a recycled record: crashes at eboot+0xc5a2a9, +0x4d2ebf, +0x20f30c). `D1_GROUND_CAST_INLINE=0` keeps the jobs; a guard on the late store (eboot+0x20f34f) stays on with `D1_CRASH_GUARDS`.
 - GPU memory from the graphics driver: the Vulkan device is made before the game's first direct-memory map, and every direct map is allocated by the driver (CPU-cached system memory, exported as a dma-buf and mapped at the game's address). The game's own memory imported into Vulkan (the old way) made the amdgpu kernel driver re-walk all ~3.4 GB of it on every GPU submission. The log says `[vk] the game's GPU memory comes from the graphics driver` and `[vk] guest GPU memory: N maps (X MiB, Y MiB of it driver memory)`. `D1_DMEM=host` goes back to the old way; so does a driver that can't export dma-bufs, or a failed check of the first map (each logged).
 - GPU memory in 2 MiB pages (only with `D1_DMEM=host`): the graphics driver re-checks every page of the game's GPU memory on each submission, so every minute the log reports how much of it sits in 2 MiB pages (`[mem] GPU memory: ...`). Below 80%, d1native gathers it into 2 MiB pages in the background (MADV_COLLAPSE, Linux 6.1+; at most every 5 minutes). `D1_NO_COLLAPSE=1` leaves it alone.
-- `D1_FPS=N` (30..240): the game's frame rate, set at boot. Without it the patch file decides (60 with the lab-orbit 60 Hz patch, 30 without). Above 60 the 60 Hz patch's 60 fps cap on the present deadline is undone. The log shows `[rate] frame rate N` at start and, every 10 s, `[rate] last 10 s: ... frames/s, the engine at N ticks/s took X a second, game time Y x real`: game time below 1.00x means the engine can't simulate that many ticks a second there and the game runs in slow motion.
+- `D1_FPS=N` sets a display cap of 30 to 240 fps. Zero means uncapped (Max).
+  With no setting, the display cap follows the rate in the patch file.
+- `D1_SIM_FPS=60` opts into 60 simulation ticks per second. The default is 30.
+- `D1_LATE_LATCH=0` disables applying pending mouse motion to the rendered view between ticks.
+- `D1_INTERP=0` selects the previous coupled clock for comparison. In that mode the frame
+  rate also sets the simulation rate and zero falls back to the patch rate.
 - `D1_TEST_PUSH=1` (lab): 40 s after the game registers its web API push callbacks, hands it a friend push and then a presence push from a made-up friend, to exercise those callbacks when nobody else is online.
-- `D1_FPS_GUARD=1` / `0`: when game time falls below real time, lower the rate to what the engine achieves, and try higher again after 10 s at real time. On by default above 60, off at 60 and below.
-- Rules the game counts in 30 Hz ticks are scaled to the rate (on by default; `D1_RATE_RULES=0` leaves them alone): the jump's hold boost and its 10-tick press buffer (at 60 a normal press jumped 15-19% higher than on PS4), the ground window after leaving a ledge, and weapon shot intervals at rates that aren't multiples of 30. `D1_RECOIL_FIX=0` keeps the recoil the 60 Hz patch gives (about double the PS4's).
+- `D1_FPS_GUARD=1` lets the coupled clock lower the rate when the game falls behind.
+  The guard stays off with interpolation.
+- Outside the default 30 Hz interpolated mode, `D1_RATE_RULES=0` disables the jump, ground
+  window and weapon timing adjustments. `D1_RECOIL_FIX=0` leaves the recoil code alone.
 - `D1_FLIP_IMMEDIATE=0`: present on a fixed 60 Hz timer as before. By default each frame is presented as it arrives, so the game's own pacing reaches the screen (the timer was 60.00 Hz against the game's 59.94, which dropped a frame every ~17 s, and capped every rate at 60).
 - `D1_FSR=0`: turn off FSR 1 upscaling. By default, when the window (fullscreen on a 1440p monitor, say) is larger than the game's 1080p picture, the picture is upscaled with AMD FidelityFX Super Resolution 1 (EASU edge-aware upscale, then RCAS sharpening) instead of a plain smooth stretch. `D1_FSR_SHARPNESS` sets the sharpening in stops: 0 is sharpest, 0.25 the default, 1-2 softer. The log shows `[vk] swapchain WxH` and `[vk] FSR output WxH` when it is in use.
 - `D1_FULLSCREEN=1` (any value but 0/false/no/off/windowed, so the launcher's `borderless` works; `D1N_FULLSCREEN` is the same setting under its own name): start in fullscreen (borderless, at the desktop's resolution). **F11** in the
