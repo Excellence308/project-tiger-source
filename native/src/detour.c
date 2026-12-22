@@ -98,24 +98,33 @@ int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm)
 }
 
 // ------------------------------------------------------------------------------------------
-// Null guards: at eboot+va, `site_len` bytes (checked against `span`) become a jump to
-//   test reg,reg; jz skip; <normal> ; jmp eboot+normal_va
+// Pointer guards: at eboot+va, `site_len` bytes (checked against `span`) become a jump to
+//   test reg,reg; jz skip; [<compare>; jne skip]; <normal> ; jmp eboot+normal_va
 //   skip: lock inc [counter]; <skip_code>; jmp eboot+skip_va
-// reg: 0 = rdi, 1 = rcx. `normal` must be position-independent (no RIP-relative operands).
-int d1_null_guard(u64 va, const u8* span, u32 site_len, int reg, const u8* normal, u32 nlen, u64 normal_va,
-                  const u8* skip_code, u32 slen, u64 skip_va, u64* counter) {
+// `compare`, `normal` and `skip_code` must be position-independent (no RIP-relative operands).
+int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
+                     const u8* compare, u32 clen, const u8* normal, u32 nlen, u64 normal_va,
+                     const u8* skip_code, u32 slen, u64 skip_va, u64* counter) {
+    static const u8 test_reg[] = {[D1_GUARD_RDI] = 0xFF, [D1_GUARD_RCX] = 0xC9, [D1_GUARD_RAX] = 0xC0};
+    if ((unsigned)reg >= sizeof test_reg || (clen && !compare)) return 0;
+    u64 distance = nlen + 5ull + (clen ? clen + 2ull : 0);
+    if (distance > 127) return 0;  // signed rel8
     u64 site = 0x400000 + va;
     if (site_len < 5 || site_len > 32 || !d1_module_by_addr(site) || memcmp((void*)site, span, site_len)) return 0;
-    u8* t = d1_near_alloc(site, 64 + nlen + slen);
+    u8* t = d1_near_alloc(site, 64 + nlen + slen + clen);
     if (!t) return 0;
     u8* p = t;
-    *p++ = 0x48; *p++ = 0x85; *p++ = reg ? 0xC9 : 0xFF;      // test reg, reg
-    *p++ = 0x74; *p++ = (u8)(nlen + 5);                      // jz skip
+    *p++ = 0x48; *p++ = 0x85; *p++ = test_reg[reg];          // test reg, reg
+    *p++ = 0x74; *p++ = (u8)distance;                       // jz skip
+    if (clen) {
+        memcpy(p, compare, clen); p += clen;
+        *p++ = 0x75; *p++ = (u8)(nlen + 5);                  // jne skip
+    }
     memcpy(p, normal, nlen); p += nlen;
     *p++ = 0xE9; put32(p, (s64)(0x400000 + normal_va) - (s64)(u64)(p + 4)); p += 4;
     *p++ = 0xF0; *p++ = 0x48; *p++ = 0xFF; *p++ = 0x05;      // lock inc qword [rip+counter]
     put32(p, (s64)(u64)counter - (s64)(u64)(p + 4)); p += 4;
-    memcpy(p, skip_code, slen); p += slen;
+    if (slen) { memcpy(p, skip_code, slen); p += slen; }
     *p++ = 0xE9; put32(p, (s64)(0x400000 + skip_va) - (s64)(u64)(p + 4)); p += 4;
     u8 j[32];
     memset(j, 0x90, site_len);

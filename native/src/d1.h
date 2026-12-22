@@ -80,8 +80,10 @@ Module* d1_module_by_addr(u64 addr);
 u8* d1_near_alloc(u64 near, u32 n);
 void d1_code_poke(u64 addr, const void* bytes, u32 n);
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
-int d1_null_guard(u64 va, const u8* span, u32 site_len, int reg, const u8* normal, u32 nlen, u64 normal_va,
-                  const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
+enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX };
+int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
+                     const u8* compare, u32 clen, const u8* normal, u32 nlen, u64 normal_va,
+                     const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
 void d1_guards_install(void);       // d1guard.c
 void d1_guards_poll(void);
 void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
