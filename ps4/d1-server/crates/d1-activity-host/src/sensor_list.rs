@@ -312,6 +312,53 @@ mod tests {
     }
 
     #[test]
+    fn mission_board_replaces_the_sample_score_but_keeps_the_reward() {
+        use crate::scoreboard_rows as sr;
+        let text = include_str!("../../../../fixtures/56578/postgame/agr-postgame-scoreboard-arcadia-ratio30.draft.txt");
+        let mut p = params_for_list(&base(), 0x4786_C0E0, -1, text).unwrap();
+        let board = |p: &SensorPhaseUpdate| p.clients.iter().filter_map(|c| c.a_value.as_ref())
+            .find(|v| v.0 == sr::TAG).unwrap().1.clone();
+        let template = board(&p);
+        let score = sr::MissionScore { kills: 13, deaths: 1, orbs_created: 4 };
+        let result = sr::MissionResult { player: [9; 8], score, ticks: 4321, host: 678 };
+        result.apply(&mut p).unwrap();
+        let b = board(&p);
+        let row = sr::PLAYER_ROWS;
+        let stat = |index: usize| {
+            let off = row + sr::ROW_STATS + index * 4;
+            f32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+        };
+        assert_eq!(&b[row..row + 8], &result.player);
+        assert_eq!((stat(0), stat(20), stat(22)), (13.0, 1.0, 1.0));
+        assert_eq!(stat(21), 4.0);
+        assert_eq!((stat(4), stat(18)), (0.0, 0.0));
+        let rewards = row + sr::ROW_REWARD_COUNT..row + sr::PLAYER_STRIDE;
+        assert_eq!(b[rewards.clone()], template[rewards]);
+        assert_eq!(&b[sr::CLOCK_TICKS..sr::CLOCK_TICKS + 4], &result.ticks.to_le_bytes());
+        assert_eq!(&b[sr::CLOCK_HOST..sr::CLOCK_HOST + 8], &result.host.to_le_bytes());
+    }
+
+    #[test]
+    fn both_personal_results_and_phase_encode_with_stamp_positions() {
+        use crate::codec::SchemaCodec;
+        use crate::scoreboard_rows::{MissionResult, MissionScore};
+        if !crate::eboot_or_skip("postgame sensor frames") {
+            return;
+        }
+        let board = include_str!("../../../../fixtures/56578/postgame/agr-postgame-scoreboard-arcadia-ratio30.draft.txt");
+        let phase = include_str!("../../../../fixtures/56578/mission/agr-postgame-phase7.draft.txt");
+        let mut p = params_for_list(&base(), 0x4786_C0E0, -1, board).unwrap();
+        let score = MissionScore { kills: 8, deaths: 1, orbs_created: 2 };
+        MissionResult { player: [7; 8], score, ticks: 900, host: 123 }.apply(&mut p).unwrap();
+        let phase = params_for_list(&base(), 0x4786_C0E0, -1, phase).unwrap();
+        assert_eq!((p.phase, phase.phase), (3, 7));
+        for frame in [p, phase] {
+            let wire = SchemaCodec::build_sensor_aside(&frame).unwrap();
+            assert!(SchemaCodec::sensor_stamp_bit(&wire).unwrap() < wire.len() * 8);
+        }
+    }
+
+    #[test]
     fn malformed_phase_is_rejected_instead_of_ignored_or_wrapped() {
         for value in ["", "15", "-2", "256", "no", "7 8"] {
             let error = params_for_list(&base(), 99, -1, &format!("@phase {value}")).unwrap_err();

@@ -106,6 +106,8 @@ pub struct Member {
     joined: u64,
     /// It has reported the area it is in ([`GroupLink::arrived`]).
     in_world: bool,
+    /// Kill reports from this group's physics host, consumed by this connection.
+    step_kills: u32,
 }
 
 impl Member {
@@ -352,7 +354,7 @@ impl InstanceGroups {
                 g.next_join
             }
         };
-        g.members.insert(slot, Member { conn, slot, identity: id.try_into().unwrap(), properties: props.to_vec(), joined, in_world: false });
+        g.members.insert(slot, Member { conn, slot, identity: id.try_into().unwrap(), properties: props.to_vec(), joined, in_world: false, step_kills: 0 });
         let migration = if g.physics_host.is_none() { Some(g.elect_earliest()) } else { None };
         g.generation += 1;
         Ok(Joined { slot, physics_host: g.physics_host, generation: g.generation, migration })
@@ -536,6 +538,9 @@ impl GroupLink {
         let mut groups = self.lock();
         let Some(g) = groups.groups.get_mut(&host) else { return };
         if let Some(m) = g.members.get_mut(&slot).filter(|m| m.identity[..8] == id[..8] && m.identity != *id) {
+            if m.identity[0x18..0x20] != id[0x18..0x20] {
+                m.step_kills = 0;
+            }
             m.identity.copy_from_slice(id);
             m.properties[0xA0..0xA8].copy_from_slice(&id[0x20..0x28]);
             g.generation += 1;
@@ -576,6 +581,27 @@ impl GroupLink {
         if let Some(g) = self.host.and_then(|h| groups.get(h)) {
             g.compose_regions(image, ambassadors);
         }
+    }
+
+    /// Only the elected physics host reports another member's kills. Resolve
+    /// under the membership lock so a migration or slot reuse cannot redirect XP.
+    pub(crate) fn report_step_kills(&self, player: [u8; 8], kills: u32) {
+        let mut groups = self.lock();
+        let Some(g) = self.host.and_then(|h| groups.groups.get_mut(&h)) else { return };
+        if self.slot.is_none() || g.physics_host != self.slot { return; }
+        if let Some(m) = g.members.values_mut().find(|m| m.conn != self.conn
+            && crate::scoreboard_rows::native_identity(&m.identity) == Some(player))
+        {
+            m.step_kills = m.step_kills.saturating_add(kills);
+        }
+    }
+
+    pub(crate) fn take_step_kills(&self, player: [u8; 8]) -> u32 {
+        let mut groups = self.lock();
+        let Some(g) = self.host.and_then(|h| groups.groups.get_mut(&h)) else { return 0 };
+        self.slot.and_then(|s| g.members.get_mut(&s))
+            .filter(|m| m.conn == self.conn && crate::scoreboard_rows::native_identity(&m.identity) == Some(player))
+            .map_or(0, |m| std::mem::take(&mut m.step_kills))
     }
 
     pub fn is_physics_host(&self) -> bool {

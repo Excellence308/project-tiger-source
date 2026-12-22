@@ -6321,6 +6321,9 @@ pub enum Command {
     /// D1 `talent SOID NODE`: choose a talent node (a weapon's sight, scope or perk; a subclass's
     /// ability) on a held item, exactly as the game's 802 does ([`apply_talent_node`]).
     Talent(u64, u8),
+    /// `as CHARACTER COMMAND...`: the command runs on that character's store, as `completed` does
+    /// (`target_store`); a character no player of this responder has is refused, never the host's store.
+    As(crate::rewards::remote::GrantTarget, Box<Command>),
 }
 
 pub fn parse_command(line: &str) -> anyhow::Result<Command> {
@@ -6329,6 +6332,12 @@ pub fn parse_command(line: &str) -> anyhow::Result<Command> {
         f.get(i).ok_or_else(|| anyhow::anyhow!("{line:?}: missing argument {i}"))?.parse().map_err(|e| anyhow::anyhow!("{line:?}: {e}"))
     };
     Ok(match f.first().copied() {
+        Some("as") => {
+            anyhow::ensure!(f.len() >= 3, "{line:?}: as takes CHARACTER COMMAND");
+            anyhow::ensure!(f[2] != "as", "{line:?}: as does not nest");
+            let target = crate::rewards::remote::parse_target(f[1]).map_err(|e| anyhow::anyhow!("{line:?}: CHARACTER: {e}"))?;
+            Command::As(target, Box::new(parse_command(&f[2..].join(" "))?))
+        }
         Some("start-over") => {
             anyhow::ensure!(f.len() == 1, "{line:?}: start-over takes no argument");
             Command::StartOver
@@ -6468,6 +6477,7 @@ fn played_store(cmd: &Command) -> Option<&'static Mutex<Store>> {
         Command::HandOff(h) => target_store(&h.target).ok().map(|(m, _)| m),
         Command::Kill(t, _) => target_store(t).ok().map(|(m, _)| m),
         Command::Completed(t, ..) | Command::Started(t, ..) | Command::Ended(t, ..) => target_store(t).ok().map(|(m, _)| m),
+        Command::As(..) => None, // the command inside marks its own store
         _ => current_store(),
     }
 }
@@ -6497,6 +6507,10 @@ fn completed_activity(cmd: &Command) -> Option<u16> {
 fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
     let m = current_store().ok_or_else(|| anyhow::anyhow!("the store is off"))?;
     match &cmd {
+        Command::As(target, inner) => {
+            let (_, who) = target_store_with(target, true)?;
+            return crate::players::run_as(who, || run_command((**inner).clone()));
+        }
         Command::StartOver => {
             anyhow::ensure!(create_if_new(), "start-over refused: D1_CREATE_IF_NEW is off, nothing changed");
             let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
@@ -6911,10 +6925,15 @@ fn change_subclass_xp(obj: &[u8], change: impl Fn(u32) -> u32) -> anyhow::Result
 ///   nobody is paid by mistake); with it off, the responder's own player, as before (one player
 ///   per process: the open world keys characters by the identity's first eight bytes).
 pub fn target_store(t: &crate::rewards::remote::GrantTarget) -> anyhow::Result<(&'static Mutex<Store>, Option<Identity>)> {
+    target_store_with(t, crate::mp::enabled())
+}
+
+/// [`target_store`], with `strict` (anyone no player of this responder has is refused) chosen by the caller.
+fn target_store_with(t: &crate::rewards::remote::GrantTarget, strict: bool) -> anyhow::Result<(&'static Mutex<Store>, Option<Identity>)> {
     let primary = global().ok_or_else(|| anyhow::anyhow!("the store is off"))?;
     let own = primary.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.identity();
     let dir = Config::from_env().map(|c| c.dir);
-    target_store_in(t, primary, own, dir.as_deref(), crate::mp::enabled(), &|id| match &dir {
+    target_store_in(t, primary, own, dir.as_deref(), strict, &|id| match &dir {
         Some(d) => open_other(d, id),
         None => None,
     })
@@ -9562,6 +9581,36 @@ mod tests {
         let (m, who) = target_store_in(&target, &primary, own, Some(&dir), true, &|_| None).unwrap();
         assert!(std::ptr::eq(m, &primary) && who.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `as CHARACTER COMMAND`: the command runs on that character's store. It parses for the post-game
+    /// verbs, does not nest, and a character that is nobody's here is refused, never the host's store.
+    #[test]
+    fn an_as_line_targets_one_characters_store() {
+        use crate::rewards::remote::GrantTarget;
+        const WHO: u64 = 0xD101_0000_0AAA_A101;
+        let want = |c| Command::As(GrantTarget::Key(WHO), Box::new(c));
+        assert_eq!(parse_command("as 0xd10100000aaaa101 xp 900").unwrap(), want(Command::Xp(900)));
+        assert_eq!(parse_command("as 0xd10100000aaaa101 complete 164").unwrap(), want(Command::Complete(164)));
+        assert_eq!(parse_command("as 0xd10100000aaaa101 activity 164").unwrap(), want(Command::Activity(164)));
+        assert_eq!(parse_command("as 0xd10100000aaaa101 give 2390487995").unwrap(), want(Command::Give(2_390_487_995, 1)));
+        assert!(parse_command("as 0xd10100000aaaa101").is_err(), "no command");
+        assert!(parse_command("as 0xd10100000aaaa101 as 0x1 xp 1").is_err(), "no nesting");
+        assert!(parse_command("as zz xp 1").is_err(), "a bad target");
+        // The host's store (here the test store) is not edited by a line for somebody this responder does not have.
+        let d = tempdir("as-unknown");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let refused = run_command(parse_command("as 0xd10100000aaaa101 checkpoint 164 step").unwrap());
+        TEST_STORE.with(|t| t.set(None));
+        assert!(refused.is_err());
+        assert!(!m.lock().unwrap().chr().played, "the host's store was not touched");
+        // `as` asks for the strict match even with D1_MP off, where a plain target falls back to the host.
+        let own = Identity::from_env();
+        let primary = Mutex::new(Store::in_memory(own, &Sources::default()));
+        let t = GrantTarget::Key(WHO);
+        assert!(target_store_in(&t, &primary, own, None, false, &|_| None).is_ok(), "the lenient fallback");
+        assert!(target_store_in(&t, &primary, own, None, true, &|_| None).is_err(), "the strict refusal `as` uses");
     }
 
     /// Stream O2, wire 8: the hand-off line records the next activity, names the completion to

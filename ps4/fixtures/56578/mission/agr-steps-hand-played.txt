@@ -43,6 +43,8 @@
 164 ^0x992bb471/0x1d/40|120 0x4786c0e0 agr-dock13-obj23-m60-arm41.txt
 164 ^0x992bb471/0x1d/41|120 0x4786c0e0 agr-dock13-assign-1112.draft.txt
 164 !0x062dd95d:5,6,7,8,9,10,11,12|600 0x4786c0e0 agr-outro104-clear26-request105.draft.txt 105
-164 +40 0x4786c0e0 agr-outro105-register.draft.txt
+# Register once the client reports arrival at the requested outro slice.
+# Keep the old cushion as a fallback for clients that omit the arrival report.
+164 %105|40 0x4786c0e0 agr-outro105-register.draft.txt
 164 +3 0x4786c0e0 agr-outro105-play.draft.txt
 164 @891,1726|150 0x4786c0e0 agr-outro105-stop.draft.txt

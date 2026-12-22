@@ -65,7 +65,7 @@ const FULL_RESEND_EVERY: Duration = Duration::from_secs(10);
 /// World ticks a second: `1000 / D1_AH_WORLD_PERIOD_MS` (the period main.rs serves in udt 2
 /// `world_globals_state`). Unset, 30: the client's rate in one native run (13 Dec 06:20: 700 ticks
 /// shown as 23.3 s), not read from its code.
-fn world_ticks_per_second() -> f64 {
+pub(crate) fn world_ticks_per_second() -> f64 {
     let period = std::env::var("D1_AH_WORLD_PERIOD_MS").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|p| *p > 0.0);
     period.map_or(30.0, |p| 1000.0 / p)
 }

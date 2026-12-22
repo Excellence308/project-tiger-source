@@ -12,6 +12,9 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 
 typedef struct {
     uint32_t bank_h;
@@ -113,70 +116,146 @@ static inline uint64_t gcn_tile14_addr_in_slice(uint32_t x, uint32_t y, uint32_t
            ((total_off >> 8) << (11u + mt->bank_bits));
 }
 
-// Untile one slice of a mode-14 (2D_THIN1) surface into tightly packed linear rows (w x h elements).
-// src points to the start of `slice` (i.e. level_base + slice * slice_bytes); `slice` is still
-// needed because 2D_THIN1 rotates the memory bank across array/cube/volume slices.
-static inline void gcn_untile_2d_thin(uint8_t* dst, const uint8_t* src, uint32_t w, uint32_t h,
-                                      uint32_t pe, uint32_t bpe, uint32_t slice, const uint8_t morton[64]) {
-    GcnMacroTile mt;
-    if (!gcn_tile14_params(bpe, &mt)) return;
-    uint32_t mt_per_row = pe >> mt.macro_w_shift;
-    uint32_t shift = 11u + mt.bank_bits;
-    uint32_t mt_chunks = mt.mt_bytes >> 8;  // 1 (bpe<=4), 2 (bpe=8), 4 (bpe=16)
+// Only stream complete cache lines. Starting even 16 bytes into a line
+// leaves partially filled write-combining buffers for eight separate rows.
+static inline int gcn_thin_streamable(const uint8_t* dst, uint32_t w, uint32_t h, uint32_t bpe) {
+#ifdef __SSE2__
+    return (bpe == 4 || bpe == 8 || bpe == 16) && !((uintptr_t)dst & 63) &&
+           !((w | h) & 7) && !(w * bpe & 63) && (uint64_t)w * h * bpe >= (64u << 10);
+#else
+    (void)dst; (void)w; (void)h; (void)bpe;
+    return 0;
+#endif
+}
 
-    for (uint32_t y = 0; y < h; y++) {
-        uint32_t ty = y >> 3;
-        uint32_t mty = y >> mt.macro_h_shift;
-        uint64_t mty_row = (uint64_t)mty * mt_per_row;
-        uint32_t tile_off = (ty & (mt.bank_h - 1u)) * (64u * bpe);
-        const uint8_t* mrow = morton + (y & 7u) * 8u;
-        uint8_t* d = dst + (uint64_t)y * w * bpe;
-
-        for (uint32_t x = 0; x < w; x += 8u) {
-            uint32_t n = w - x;
-            if (n > 8u) n = 8u;
-            uint32_t tx = x >> 3;
-            uint32_t mtx = x >> mt.macro_w_shift;
-            uint64_t mt_chunk_off = (mty_row + mtx) * mt_chunks;
-            uint32_t pipe = gcn_tile14_pipe(tx, ty);
-            uint32_t bank = gcn_tile14_bank(tx, ty, slice, &mt);
-            uint64_t tile_base = (mt_chunk_off << shift) | ((uint64_t)bank << 11) |
-                                 ((uint64_t)pipe << 8) | tile_off;
-
-            switch (bpe) {
-            case 1:
-                for (uint32_t k = 0; k < n; k++) d[k] = src[tile_base + mrow[k]];
-                d += n;
-                break;
-            case 2:
-                for (uint32_t k = 0; k < n; k++) {
-                    memcpy(d, src + tile_base + ((uint64_t)mrow[k] << 1), 2);
-                    d += 2;
-                }
-                break;
-            case 4:
-                for (uint32_t k = 0; k < n; k++) {
-                    memcpy(d, src + tile_base + ((uint64_t)mrow[k] << 2), 4);
-                    d += 4;
-                }
-                break;
-            case 8: {
-                // For bpe=8, bit 5 of Morton index (= y2) is constant across a scanline of a micro-tile.
-                uint64_t row_base = tile_base + ((uint64_t)(mrow[0] >> 5) << shift);
-                for (uint32_t k = 0; k < n; k++) {
-                    memcpy(d, src + row_base + ((uint64_t)(mrow[k] & 31u) << 3), 8);
-                    d += 8;
-                }
-                break;
-            }
-            case 16:
-                for (uint32_t k = 0; k < n; k++) {
-                    uint32_t eo = (uint32_t)mrow[k] << 4;
-                    memcpy(d, src + tile_base + (eo & 255u) + ((uint64_t)(eo >> 8) << shift), 16);
-                    d += 16;
-                }
-                break;
+// The two adjacent pairs forming one row of a 4x4 Morton quadrant are
+// four elements apart, even at 16 bytes/element (one quadrant per 256 B).
+static inline void gcn_untile_four(uint8_t* dst, const uint8_t* src, uint32_t bpe, int stream) {
+#ifdef __SSE2__
+    if (stream) {
+        __m128i* out = (__m128i*)dst;
+        if (bpe == 4) {
+            __m128i lo = _mm_loadl_epi64((const __m128i*)src);
+            __m128i hi = _mm_loadl_epi64((const __m128i*)(src + 16));
+            _mm_stream_si128(out, _mm_unpacklo_epi64(lo, hi));
+        } else {
+            for (uint32_t i = 0; i < 2 * bpe; i += 16) {
+                _mm_stream_si128(out + i / 16, _mm_loadu_si128((const __m128i*)(src + i)));
+                _mm_stream_si128(out + (2 * bpe + i) / 16, _mm_loadu_si128((const __m128i*)(src + 4 * bpe + i)));
             }
         }
+        return;
+    }
+#else
+    (void)stream;
+#endif
+    for (uint32_t pair = 0; pair < 2; pair++)
+        memcpy(dst + pair * 2 * bpe, src + pair * 4 * bpe, 2 * bpe);
+}
+
+static inline void gcn_untile_8x8(uint8_t* dst, const uint8_t* src, uint32_t stride,
+                                  uint32_t bpe, uint32_t right, uint32_t bottom, int stream) {
+    // Fold the Morton offsets into constant displacements for each row.
+#if defined(__GNUC__)
+#pragma GCC unroll 8
+#endif
+    for (uint32_t y = 0; y < 8; y++) {
+        const uint8_t* p = src + (y >= 4 ? bottom : 0) + ((y & 1) * 2 + (y & 2) * 4) * bpe;
+        uint8_t* d = dst + y * stride;
+        gcn_untile_four(d, p, bpe, stream);
+        gcn_untile_four(d + 4 * bpe, p + right, bpe, stream);
     }
 }
+
+// Both thin modes use the same micro-tile. Mode 14 inserts pipe and
+// bank bits above bit 7, so a quadrant starting at byte 256 or later is
+// displaced by a whole interleave group. Mode 13 has no interleave.
+static inline void gcn_untile_thin_rows(uint8_t* dst, const uint8_t* src, uint32_t w, uint32_t first,
+                                        uint32_t end, uint32_t pe, uint32_t bpe, uint32_t slice,
+                                        const uint8_t morton[64], const GcnMacroTile* mt) {
+    uint32_t shift = mt ? 11u + mt->bank_bits : 8u;
+    uint32_t right = bpe == 16 ? 1u << shift : 16 * bpe;
+    uint32_t bottom = bpe >= 8 ? (bpe / 8) << shift : 32 * bpe;
+    uint32_t stride = w * bpe;
+    int stream = !(first & 7) && gcn_thin_streamable(dst, w, end - first, bpe);
+    for (uint32_t y = first; y < end;) {
+        uint32_t rows = 8 - (y & 7);
+        if (rows > end - y) rows = end - y;
+        uint64_t group = 0;
+        for (uint32_t x = 0; x < w; x += 8) {
+            const uint8_t* p;
+            if (mt) {
+                // Every macro width is a multiple of 64 elements. Eight
+                // consecutive micro-tiles in that span share the bank (tx >> 3)
+                // and interleave offset. Only the three pipe bits vary, by XOR.
+                if (!(x & 63)) group = gcn_tile14_addr_in_slice(x, y & ~7u, slice, pe, bpe, mt, morton);
+                p = src + (group ^ (gcn_tile14_pipe(x >> 3, 0) << 8));
+            } else {
+                p = src + ((uint64_t)(y & ~7u) * pe + x * 8) * bpe;
+            }
+            uint8_t* d = dst + (uint64_t)y * stride + x * bpe;
+            if (stream) {
+                switch (bpe) {
+                case 4: gcn_untile_8x8(d, p, stride, 4, right, bottom, 1); continue;
+                case 8: gcn_untile_8x8(d, p, stride, 8, right, bottom, 1); continue;
+                case 16: gcn_untile_8x8(d, p, stride, 16, right, bottom, 1); continue;
+                }
+            }
+            if (rows == 8 && w - x >= 8) {
+                switch (bpe) {
+                case 1: gcn_untile_8x8(d, p, stride, 1, right, bottom, 0); continue;
+                case 2: gcn_untile_8x8(d, p, stride, 2, right, bottom, 0); continue;
+                case 4: gcn_untile_8x8(d, p, stride, 4, right, bottom, 0); continue;
+                case 8: gcn_untile_8x8(d, p, stride, 8, right, bottom, 0); continue;
+                case 16: gcn_untile_8x8(d, p, stride, 16, right, bottom, 0); continue;
+                }
+            }
+            // Clipped tile or partial strip. Never write a neighbour's rows.
+            uint32_t cols = w - x < 8 ? w - x : 8;
+            for (uint32_t j = 0; j < rows; j++) {
+                const uint8_t* m = morton + ((y + j) & 7) * 8;
+                for (uint32_t k = 0; k < cols; k++) {
+                    uint32_t off = m[k] * bpe;
+                    memcpy(d + j * stride + k * bpe, p + (off & 255u) + ((off >> 8) << shift), bpe);
+                }
+            }
+        }
+        y += rows;
+    }
+#ifdef __SSE2__
+    // Publish non-temporal stores before a helper reports completion or
+    // the renderer hands the mapped buffer to Vulkan.
+    if (stream) _mm_sfence();
+#endif
+}
+
+// src points to the start of the slice. Keep absolute row numbers and
+// slice index for the pipe selection and array/cube/volume bank rotation.
+static inline void gcn_untile_2d_thin_rows(uint8_t* dst, const uint8_t* src, uint32_t w, uint32_t first,
+                                           uint32_t end, uint32_t pe, uint32_t bpe, uint32_t slice,
+                                           const uint8_t morton[64]) {
+    GcnMacroTile mt;
+    if (gcn_tile14_params(bpe, &mt))
+        gcn_untile_thin_rows(dst, src, w, first, end, pe, bpe, slice, morton, &mt);
+}
+
+static inline void gcn_untile_2d_thin(uint8_t* dst, const uint8_t* src, uint32_t w, uint32_t h,
+                                      uint32_t pe, uint32_t bpe, uint32_t slice, const uint8_t morton[64]) {
+    gcn_untile_2d_thin_rows(dst, src, w, 0, h, pe, bpe, slice, morton);
+}
+
+// Depth and display layouts, including split tiles.
+typedef struct {
+    uint32_t pitch, height;  // padded, in elements
+    uint64_t bytes;          // one slice
+    int micro;          // micro tiled (1D modes, and small levels of macro tiled surfaces)
+} GcnLevel;
+
+int gcn_tile_level(uint32_t tile, uint32_t bpe, uint32_t ew, uint32_t eh, uint32_t level, GcnLevel* out);
+#ifdef GCN_TILE_REFERENCE
+uint64_t gcn_tile_addr_macro(uint32_t tile, uint32_t bpe, uint32_t x, uint32_t y, uint32_t slice, uint32_t pitch, uint32_t height, uint32_t bank_swizzle);
+uint64_t gcn_tile_addr_micro(uint32_t tile, uint32_t bpe, uint32_t x, uint32_t y, uint32_t pitch);
+#endif
+// scratch: 4 * w words
+void gcn_untile(uint8_t* dst, const uint8_t* src, uint64_t src_len, uint32_t w, uint32_t h, const GcnLevel* lv, uint32_t tile, uint32_t bpe, uint32_t slice,
+                uint32_t bank_swizzle, uint32_t* scratch);

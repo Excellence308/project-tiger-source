@@ -96,6 +96,8 @@ int main(int argc, char** argv) {
         in.code = code;
         in.code_dwords = nd;
         in.ps_input_ena = 0x302;  // persp center, pos x/y
+        if (in.stage == GCN_STAGE_PS && getenv("GCNX_COLF"))
+            in.ps_col_format = (uint32_t)strtoul(getenv("GCNX_COLF"), NULL, 0);
         in.flatten = getenv("GCNX_FLAT") != NULL;
         if (in.stage == GCN_STAGE_VS) {
             unsigned long long a = strtoull(names[i] + 3, NULL, 16);

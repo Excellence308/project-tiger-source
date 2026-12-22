@@ -11,7 +11,7 @@ typedef struct ShaderEnt {
     u64 addr, fetch;
     u64 key;            // ~0: the first translation; else the texture-type signature of a variant
     u64 sig;            // texture types (and int/float) this translation was made for
-    u64 link;           // PS: hash of its input setup
+    u64 link;           // PS: hash of its input and export setup
     u64 checked_epoch;  // last code-validity epoch this entry passed code_same()
     int stage, status;
     int dead;
@@ -34,6 +34,7 @@ typedef struct ShaderEnt {
     uint16_t n_mul_legacy;
     uint16_t n_exec_sel;
     uint16_t n_mimg;
+    uint8_t cascade;
     uint8_t emits_kill;
     uint8_t is_structured;
     uint8_t has_loops;
@@ -98,6 +99,11 @@ static inline int d1_mem_valid_inline(u64 addr, u64 len) {
 }
 
 static inline int d1_desc_value_fast(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
+    if (__builtin_expect(r->user < 0, 0)) {
+        if (r->user != -1 || dwords != 4) return -1;
+        memcpy(out, r->sampler, sizeof r->sampler);
+        return 0;
+    }
     const u32* user = ((const DescCtx*)ctx)->user;
     int nl = r->nlevels;
     if (__builtin_expect(nl == 1, 1)) {
@@ -156,7 +162,7 @@ int d1_render_has_pending(void);
 void d1_render_bump_code_epoch(void);
 void d1_render_bump_code_epoch_range(u64 addr, u64 len);
 void d1_render_poll_summary(void);
-int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl);
+int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, const u32* ctx);
 
 // Batch-scoped locking for d1 GPU thread (strict lock order: D.m -> render.c:g_lock -> vk.lock)
 void d1_draw_batch_begin(void);
@@ -173,7 +179,7 @@ void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs
                      const DescCache* dcache);
 void d1_draw_flush(void);
 int d1_draw_has_pending(void);
-void d1_draw_frame(void);
+u64 d1_draw_frame(FrameWork* work);
 int d1_draw_ce_dump(u64 addr, const void* src, u64 len);
 void d1_draw_note_stream(u64 addr, u64 bytes);
 int d1_draw_cp_write(u64 addr, const void* src, u64 len, int label);

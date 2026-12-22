@@ -3,9 +3,23 @@
 #pragma once
 #define VK_NO_PROTOTYPES
 #include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
 #include <vulkan/vulkan.h>
 
 #include "d1.h"
+
+// Only full profiling can enable executable statistics on the Vulkan device.
+// Select the same mode before device creation and when setting up draw queries.
+enum { GPU_PROF_OFF, GPU_PROF_ALL, GPU_PROF_SHADOW, GPU_PROF_TIMING, GPU_PROF_SAMPLE };
+static inline int d1vk_profile_mode(void) {
+    const char* e = getenv("D1_GPU_PROF");
+    if (e && !strcmp(e, "sample")) return GPU_PROF_SAMPLE;
+    if (e && !strcmp(e, "timing")) return GPU_PROF_TIMING;
+    if (e && atoi(e)) return GPU_PROF_ALL;
+    const char* s = getenv("D1_SHADOW_PROF");
+    return s && atoi(s) ? GPU_PROF_SHADOW : GPU_PROF_OFF;
+}
 
 #define FUNCS(X)                                                                                  \
     X(vkCreateInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties)            \
@@ -30,7 +44,7 @@
     X(vkCmdDrawIndexed) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor)             \
     X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) \
     X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) \
-    X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule)              \
+    X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule) X(vkDestroyShaderModule)              \
     X(vkCreateImageView) X(vkCreateSampler) X(vkDestroyImage) X(vkDestroyImageView)             \
     X(vkResetCommandPool) X(vkGetPhysicalDeviceFormatProperties) X(vkDestroyPipeline)            \
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdCopyImageToBuffer) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue)
@@ -65,6 +79,7 @@ int d1_draw_display_image(u64 addr, VkImage* img, VkImageView* view, u32* w, u32
 // updating its tracked ImgState and returning the layout to use.
 VkImageLayout d1_draw_transition_display(VkCommandBuffer cb, u64 addr, int for_compute);
 void d1_draw_lock(void);
+void d1_render_present_lock(void);  // returns with the draw lock held, release with d1_draw_unlock()
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev);
 void d1vk_set_extra_map2(u64 va, u64 len, u64 dev);
 int d1vk_extra_ok(void);
@@ -72,5 +87,6 @@ int d1vk_extra2_ok(void);
 int d1vk_bias_clamp(void);
 int d1vk_depth_clamp(void);
 int d1vk_sep_ds_layout(void);
+int d1vk_direct_ds_copy(void);  // maintenance8 depth/stencil <-> colour copies
 void d1_draw_unlock(void);
-void d1_draw_stats(void);
+void d1_draw_stats(int exiting);

@@ -4,7 +4,7 @@
 
 The Project Tiger launcher for Linux (linux/d1-launcher.py of release 0.1.27), changed to start d1native (the native
 loader in the folder above this one) in place of the shadPS4 emulator. It keeps everything else of the original: Setup,
-Play on Our servers or This PC, Missions & strikes, the item manager, the Guardian name, Diagnostics and the release
+Play on Our servers or This PC, the item manager, the Guardian name, Diagnostics and the release
 updates. The servers, the relay, the patches and the start script come from a Project Tiger release (or source checkout)
 on this PC: the launcher runs that release's own linux/d1-linux.sh, with the emulator set to d1native (see native_script).
 Settings for the game itself go to d1native's settings.ini (the same file as the in-game F10 panel).
@@ -250,7 +250,7 @@ SHADPS4_KNOBS = ("D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR
 # Play together on Linux: the release's d1-linux.sh may not know the `together` session yet (0.1.29 has it on Windows only).
 # These three changes give it one, the way Start-D1ContainedBoot.ps1 does: the relay's "peer address" line names this tester's
 # address among the players and their name there; without it (an older relay or server) the start stops with the Windows text.
-TOGETHER_NO = "Our servers can't do Play together yet. Turn it off in Settings to play on your own."
+TOGETHER_NO = "Our servers can't do Play together yet. Try again later."
 _T_CASE = 'case "$session" in orbit|mission1|tower) ;; *) die "hosted plays orbit, mission1 or tower" ;; esac'
 _T_BAD = '            case "$bad" in\n'
 _T_READY = '    [[ -n "$line" ]] || die "Hosted servers: d1-relay was not ready after ${t}s"\n'
@@ -301,6 +301,11 @@ def native_script(env=None):
         f"D1_SRC={q(env.get('D1_SRC') or str(tiger))}",
         f"D1_EMU={q(env.get('D1_EMU') or str(D1N_HOME))}",
         'D1_EMU_BIN="$D1N_HOME/d1native-emu.sh"',
+        # The release script otherwise forces XWayland for shadPS4 on NVIDIA.
+        # Set its legacy SDL variable only in the native copy and respect both spellings.
+        'if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${SDL_VIDEODRIVER:-}" ]]; then',
+        '    export SDL_VIDEODRIVER="${SDL_VIDEO_DRIVER:-wayland,x11}"',
+        'fi',
     ]
     if env.get("D1_SERVER_BIN"):
         block.append(f"D1_SERVER_BIN={q(env['D1_SERVER_BIN'])}")
@@ -338,6 +343,8 @@ def native_built():
     for pat in ("src/*.c", "src/*.h", "src/*.S", "Makefile", "gen_hle.py"):
         for f in D1N_HOME.glob(pat):
             try:
+                if f.stat().st_mtime > time.time():
+                    os.utime(f)   # a zip has no time zone: west of its maker the files are from the future, newer than any build
                 newest = max(newest, f.stat().st_mtime)
             except OSError:
                 pass
@@ -371,7 +378,7 @@ def write_ini(updates):
         if k not in done and v != "":
             out.append(f"{k} = {v}")
     D1N_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = D1N_SETTINGS.with_name("settings.ini.tmp")
+    tmp = D1N_SETTINGS.with_name("settings.ini.launcher.tmp")
     tmp.write_text("\n".join(out) + "\n")
     os.replace(tmp, D1N_SETTINGS)
 
@@ -895,7 +902,7 @@ FRIENDLY = [
      "Open Diagnostics > Copy bug report and send it to the project."),
     (r"set D1_(GAME|SRC|EMU)", "A folder is not set.", "Choose your game folder on the Setup page."),
     (r"d1native-emu: the build failed", "d1native could not be built.", "Run Setup > Build d1native and read the log (Show details)."),
-    (r"Our servers can't do Play together yet", "Our servers can't do Play together yet.", "Turn it off in Settings > Servers to play on your own."),
+    (r"Our servers can't do Play together yet", "Our servers can't do Play together yet.", "Try again later."),
     (r"cannot open .*libvulkan|no Vulkan|vkCreateInstance failed", "d1native could not start Vulkan.",
      "Check that your graphics driver's Vulkan support is installed (vulkan-loader and Mesa's Vulkan drivers)."),
 ]
@@ -3136,6 +3143,8 @@ class Launcher(QMainWindow):
 
     # ---------------------------------------------------------------- tabs
     def go(self, page):
+        if page == 2:
+            self.load_native_settings()  # F10 may have changed them since launch
         self.tabs.setCurrentIndex(page)
 
     def on_enter(self):
@@ -3246,9 +3255,6 @@ class Launcher(QMainWindow):
         self.items_btn = QPushButton("Items")
         self.items_btn.clicked.connect(self.on_items)
         row.addWidget(self.items_btn)
-        self.act_btn = QPushButton("Missions && strikes")
-        self.act_btn.clicked.connect(self.open_activities)
-        row.addWidget(self.act_btn)
         b = QPushButton("Known issues")
         b.setObjectName("ghost")
         b.setToolTip("d1native's README: what works and what doesn't yet")
@@ -3473,10 +3479,10 @@ class Launcher(QMainWindow):
             form.setVerticalSpacing(14)
             form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             self.nf = {}                      # d1native's settings.ini: key -> control
-            self.nf["fps"] = PillChoice([(str(n), str(n)) for n in (30, 60, 72, 120, 144)])
+            self.nf["fps"] = PillChoice([(str(n), str(n)) for n in (30, 60, 72, 120, 144, 240)] + [("Max", "0")])
             label_row(form, "Frame rate", self.nf["fps"], "72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.")
-            self.nwin = PillChoice([("Default", ""), ("Windowed", "0"), ("Fullscreen", "1")])
-            label_row(form, "Window", self.nwin, "F11 switches in the game. Default: D1N_FULLSCREEN in linux.env, else windowed.")
+            self.nf["fullscreen"] = PillChoice([("Default", ""), ("Windowed", "0"), ("Fullscreen", "1")])
+            label_row(form, "Window", self.nf["fullscreen"], "F11 switches for this session. F10 saves the window mode.")
             self.nf["stats"] = PillChoice([("Off", "0"), ("Frame rate", "1"), ("Full", "2")])
             label_row(form, "Stats overlay", self.nf["stats"])
             self.nf["fsr_sharpness"] = QLineEdit()
@@ -3550,14 +3556,9 @@ class Launcher(QMainWindow):
             self.session.addItem("Automatic (recommended)", "auto")
             self.session.addItem("Orbit", "orbit")
             self.session.addItem("Mission 1 (A Guardian Rises)", "mission1")
-            self.session.addItem("Tower (project's servers: Mission 1, then the Tower)", "tower")
             self.session.setMaximumWidth(420)
             self.session.currentIndexChanged.connect(lambda _i: self.update_card())
-            label_row(form, "Start at", self.session)
-            self.f["D1_LAUNCHER_PLAY_TOGETHER"] = Switch()
-            self.together_row = self.f["D1_LAUNCHER_PLAY_TOGETHER"]
-            label_row(form, "Play together (beta)", self.together_row,
-                      "Play (orbit) joins the shared set on our servers. Invitations: hold Y to join, N to ignore.")
+            label_row(form, "Start at", self.session, "This PC only. Our servers always start in Orbit, with everyone else.")
             kh = QWidget()
             kl = QHBoxLayout(kh)
             kl.setContentsMargins(0, 0, 0, 0)
@@ -3589,7 +3590,7 @@ class Launcher(QMainWindow):
             b.clicked.connect(self.on_start_over)
             sl.addWidget(b)
             sl.addStretch()
-            label_row(form, "First story", sh, "The next Play starts A Guardian Rises again.")
+            label_row(form, "First story", sh, "The next Play on This PC starts A Guardian Rises again.")
             lh = QWidget()
             ll = QHBoxLayout(lh)
             ll.setContentsMargins(0, 0, 0, 0)
@@ -3845,10 +3846,18 @@ class Launcher(QMainWindow):
                 w.setCurrentText(val)
             elif isinstance(w, QCheckBox):
                 w.setChecked(val != "0" if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS") else val == "1")
+        self.load_native_settings()
+        self.tiger_edit.setText(str(tiger_dir() or read_native().get("D1N_TIGER", "")))
+        self.validate_paths()
+        self.update_key_state()
+
+    def load_native_settings(self):
         ini = read_ini()
         defaults = {"fps": "60", "stats": "0", "fps_guard": "1", "fsr": "1", "mouse": "1", "invert_y": "0"}
         for k, w in self.nf.items():
             val = ini.get(k, defaults.get(k, ""))
+            if k == "fullscreen" and not val:
+                val = read_native().get("D1N_FULLSCREEN", "")
             if isinstance(w, PillChoice):
                 w.set_value(val)
             elif isinstance(w, QCheckBox):
@@ -3862,10 +3871,18 @@ class Launcher(QMainWindow):
                     except ValueError:
                         pass
                 w.setText(val)
-        self.nwin.set_value(read_native().get("D1N_FULLSCREEN", ""))
-        self.tiger_edit.setText(str(tiger_dir() or read_native().get("D1N_TIGER", "")))
-        self.validate_paths()
-        self.update_key_state()
+        self.loaded_native = self.native_values()
+
+    def native_values(self):
+        values = {}
+        for k, w in self.nf.items():
+            if isinstance(w, PillChoice):
+                values[k] = w.value()
+            elif isinstance(w, QCheckBox):
+                values[k] = "1" if w.isChecked() else "0"
+            else:
+                values[k] = w.text().strip()
+        return values
 
     def autodetect_tiger(self, quiet=False):
         found = find_tiger()
@@ -3913,18 +3930,14 @@ class Launcher(QMainWindow):
                     upd[k] = "" if w.isChecked() else "0"
                 else:
                     upd[k] = "1" if w.isChecked() else ""
-        nupd = {}
-        for k, w in self.nf.items():
-            if isinstance(w, PillChoice):
-                nupd[k] = w.value()
-            elif isinstance(w, QCheckBox):
-                nupd[k] = "1" if w.isChecked() else "0"
-            else:
-                nupd[k] = w.text().strip()
+        # Preserve changes made in F10 while this page was open.
+        nupd = {k: v for k, v in self.native_values().items() if v != self.loaded_native[k]}
         limits = {"fsr_sharpness": (0, 2, "FSR sharpening"), "fov": (50, 120, "The field of view"), "volume": (0, 100, "The volume"),
                   "look_sensitivity": (0.1, 5, "The look sensitivity"), "ads_multiplier": (0.1, 2, "The aiming multiplier"),
                   "cursor_speed": (0.2, 4, "The menu cursor speed")}
         for k, (lo, hi, name) in limits.items():
+            if k not in nupd:
+                continue
             v = nupd[k]
             if not v:
                 nupd[k] = "0" if k == "fov" else ""
@@ -3943,11 +3956,15 @@ class Launcher(QMainWindow):
                                 "and bin/linux) or a project-tiger-source checkout.")
             return
         try:
-            write_ini(nupd)
+            if nupd:
+                write_ini(nupd)
         except OSError as e:
             QMessageBox.warning(self, "Settings", f"d1native's settings could not be saved ({e.strerror}).")
             return
-        write_native({"D1N_FULLSCREEN": self.nwin.value(), "D1N_TIGER": str(Path(tiger).resolve()) if tiger else ""})
+        native = {"D1N_TIGER": str(Path(tiger).resolve()) if tiger else ""}
+        if "fullscreen" in nupd:
+            native["D1N_FULLSCREEN"] = ""  # retire the old launcher-only choice
+        write_native(native)
         refresh_rel()
         write_env(upd)
         self.load_what_works()
@@ -4026,14 +4043,6 @@ class Launcher(QMainWindow):
     def on_mode(self):
         local = self.rb_local.isChecked()
         self.refresh_items_button()
-        self.act_btn.setEnabled(not local)
-        self.act_btn.setToolTip("Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid." if local else
-                                "Pick a story mission, a strike or a raid and play it on our servers. Experimental.")
-        t = self.session.findData("tower")
-        self.session.model().item(t).setEnabled(not local)
-        self.together_row.setEnabled(not local)
-        if local and self.session.currentIndex() == t:
-            self.session.setCurrentIndex(0)
         self.refresh_all()
 
     # ---------------------------------------------------------------- the checklist
@@ -4239,7 +4248,7 @@ class Launcher(QMainWindow):
     # ---------------------------------------------------------------- the first story, the Play card, the What works panel
     def update_card(self):
         if self.session.currentData() == "auto":
-            self.card_label.setText(CARD_AFTER if first_done() else CARD_FIRST)
+            self.card_label.setText(CARD_AFTER if self.rb_hosted.isChecked() or first_done() else CARD_FIRST)
             self.card_label.setVisible(True)
         else:
             self.card_label.setVisible(False)
@@ -4499,14 +4508,14 @@ class Launcher(QMainWindow):
 
     def on_start_over(self):
         if QMessageBox.question(self, "Start over as a new Guardian?",
-                                "Play will start A Guardian Rises again on this PC. Your Guardian and progress on our servers are kept.") \
+                                "Play on This PC will start A Guardian Rises again. Your Guardian and progress on our servers are kept.") \
                 != QMessageBox.StandardButton.Yes:
             return
         clear_first_marker()
         if self.watch is not None:
             self.watch["start_over"] = True       # a first-story session that is running must not write the marker again
         self.say("first story: marker cleared (Start over as a new Guardian)")
-        self.set_banner("The next Play starts A Guardian Rises again.", "ok")
+        self.set_banner("The next Play on This PC starts A Guardian Rises again.", "ok")
         self.update_card()
 
     def on_start_over_local(self):
@@ -4708,7 +4717,8 @@ class Launcher(QMainWindow):
 
     def start_play(self, hosted, session):
         self.full_retries = 0
-        activity = self.activity if hosted and session == "mission1" else 0
+        if hosted:
+            session = "together"      # Our servers are multiplayer only: every start there is the shared set
         self.hosted_items_port = free_local_port() if hosted else 0       # the item manager on our servers (the relay client's --items-port)
         self.hosted_run = ""
         items = self.plan(hosted)
@@ -4718,19 +4728,13 @@ class Launcher(QMainWindow):
                                     "You may be asked for your password.") != QMessageBox.StandardButton.Yes:
                 return
         # a Mission 1 start before the first story is done is watched for the Tower (the marker is written when the log shows it)
-        # (an activity from Missions & strikes does not touch the marker: the Windows launcher's rule)
         self.watch = {"matcher": TowerMatcher(), "path": None, "pos": 0, "start_over": False, "written": False} \
-            if session == "mission1" and not first_done() and not activity else None
-        if hosted and session == "orbit" and read_env().get("D1_LAUNCHER_PLAY_TOGETHER") == "1":
+            if session == "mission1" and not first_done() else None
+        if hosted:
             self.ensure_script()
             if NATIVE_TOGETHER["problem"]:
-                QMessageBox.warning(self, "Play together", f"Play together can't start: {NATIVE_TOGETHER['problem']}. "
-                                    "Turn it off in Settings > Servers to play on your own.")
+                QMessageBox.warning(self, "Our servers", f"Our servers can't be joined: {NATIVE_TOGETHER['problem']}.")
                 return
-            session = "together"
-        if hosted and activity:
-            items.append((f"Play: project's servers, {session} activity {activity}", self.script_cmd("hosted", session, str(activity))))
-        elif hosted:
             items.append((f"Play: project's servers, {session}", self.script_cmd("hosted", session)))
         else:
             items.append((f"Play: local servers, {session}", self.script_cmd("run", session)))

@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include "frame_stats.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -80,14 +81,34 @@ Module* d1_module_by_addr(u64 addr);
 u8* d1_near_alloc(u64 near, u32 n);
 void d1_code_poke(u64 addr, const void* bytes, u32 n);
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
-int d1_null_guard(u64 va, const u8* span, u32 site_len, int reg, const u8* normal, u32 nlen, u64 normal_va,
-                  const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
+enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX };
+int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
+                     const u8* compare, u32 clen, const u8* normal, u32 nlen, u64 normal_va,
+                     const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
 void d1_guards_install(void);       // d1guard.c
 void d1_guards_poll(void);
-void d1_rate_boot(void);
+void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
+int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
+int d1_render_cap(void);            // host render limit, zero when uncapped or coupled
+int d1_interp_boot(void);           // d1interp.c: decoupled fixed-sim + interpolated render
+int d1_interp_enabled(void);
+void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset_only); // d1mouse.c: Phase 4 late-latch
+typedef struct { u64 yaw_ns, pitch_ns, generation; } MouseTiming;
+int d1_mouse_look_active(void);
+MouseTiming d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
+                                    float* in_flight_pitch, int* active_out);
+int d1_mouse_refresh_angles(MouseTiming* motion, float* yaw, float* pitch);
+void d1_mouse_reset_timing(void);
+FlipTiming d1_input_take_flip(u64 dcb_array);
+#ifdef __linux__
+int d1_submit_sleep(u64 caller, u32 us);
+void d1_submit_irq(u64 gnm_ns, u64 dispatch_ns);
+void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value);
+void d1_submit_drained(u64 gnm_ns, u64 first_ns, unsigned irqs);
+#endif
 void d1_mem_hugepage_report(void);  // hle_kernel.c
 int d1_vk_device_early(void);       // vk.c
-int d1vk_dmem_back(u64 va, u64 len, int prot);           // d1rate.c: frame rate, run before the game starts
+int d1vk_dmem_back(u64 va, u64 len, int prot);
 
 int d1_flip_immediate(void);       // d1rate.c: present flips as they arrive
 
@@ -151,6 +172,7 @@ typedef struct { u32 buttons; u8 lx, ly, rx, ry, l2, r2; } PadState;
 void d1_input_get(PadState* out);
 int d1_input_loop(volatile int* game_running);
 int d1_input_window_pixels(u32* w, u32* h);
+u64 d1_input_scanout_period(void);
 void d1_status_note_file(const char* path);
 const char* d1_status_line(void);
 int d1_thread_count(void);
@@ -244,7 +266,7 @@ int* d1_guest_errno(void);
 int d1_vk_enabled(void);
 int d1_vk_init(void* window);
 int d1_vk_ready(void);
-int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch);
+int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work);
 int d1_vk_guest_dev(u64 addr, u64 len, u64* out_dev);
 const char* const* d1_window_vk_extensions(u32* n);
 int d1_window_vk_surface(void* instance, void* surface_out);
@@ -262,9 +284,10 @@ int d1_render_dma_overlap(u64 a, u64 len);
 void d1_render_flush_why(int why);  // 1 interrupt, 2 end of submission, 3 DMA copy
 void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect);
 void d1_render_tex_census(const u32* sh);
-void d1_render_frame(void);
-void d1_render_summary(void);
+u64 d1_render_frame(FrameWork* work);
+void d1_render_summary(int exiting);
 int d1_video_display_index(u64 addr);
+float d1_video_gamma(void);
 
 // frame capture (gpu_capture.c)
 enum { CAP_DCB, CAP_CCB, CAP_COMPUTE };

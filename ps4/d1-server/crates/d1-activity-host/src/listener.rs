@@ -809,9 +809,9 @@ fn next_frame_len(buf: &[u8], max_payload: usize) -> Result<Option<usize>, usize
 }
 
 /// One span per AH connection: every line it logs carries `s=<n> p=<player>`. The host never learns a player name (only keys), so `p` stays `?`.
-fn conn_span() -> tracing::Span {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    tracing::info_span!("conn", s = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), p = %"?")
+/// `n` is the number the instance also gets as its connection id, so `clients@<n>` and the log's `s=<n>` name one connection.
+fn conn_span(n: u64) -> tracing::Span {
+    tracing::info_span!("conn", s = n, p = %"?")
 }
 
 async fn drive(
@@ -938,9 +938,9 @@ pub async fn serve(
     }
     // Stream O3 (integration review, finding 9): one script bridge per shared instance.
     let scripts = shared.is_some().then(crate::shared_scripts::SharedScripts::new);
-    let factory = Arc::new(move || {
+    let factory = Arc::new(move |n: u64| {
         let mut instance = factory();
-        let n = connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        instance.set_conn_id(n);
         if distinct_ids && n > 0 {
             let id = instance.ah_id().wrapping_add(n);
             tracing::info!("⭐ connection {n} presents activity host {id:#018x} (D1_AH_DISTINCT_HOST_IDS)");
@@ -980,11 +980,12 @@ pub async fn serve(
                 let (sock, peer) = listener.accept().await?;
                 let codec = codec.clone();
                 let factory = factory.clone();
+                let n = connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::spawn(tracing::Instrument::instrument(async move {
-                    if let Err(e) = drive(sock, peer.to_string(), factory(), codec).await {
+                    if let Err(e) = drive(sock, peer.to_string(), factory(n), codec).await {
                         tracing::warn!("AH connection from {peer} ended: {e}");
                     }
-                }, conn_span()));
+                }, conn_span(n)));
             }
         }
         AhBind::Handoff(mut rx) => {
@@ -993,11 +994,12 @@ pub async fn serve(
                 let peer = sock.peer_addr().map(|a| a.to_string()).unwrap_or_default();
                 let codec = codec.clone();
                 let factory = factory.clone();
+                let n = connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::spawn(tracing::Instrument::instrument(async move {
-                    if let Err(e) = drive(sock, peer.clone(), factory(), codec).await {
+                    if let Err(e) = drive(sock, peer.clone(), factory(n), codec).await {
                         tracing::warn!("handed-off AH connection {peer} ended: {e}");
                     }
-                }, conn_span()));
+                }, conn_span(n)));
             }
             Ok(())
         }
@@ -1023,13 +1025,13 @@ mod tests {
         }
         let sub = tracing_subscriber::fmt().with_target(false).without_time().with_ansi(false).with_writer(|| Sink).finish();
         tracing::subscriber::with_default(sub, || {
-            let span = conn_span();
+            let span = conn_span(7);
             let _g = span.enter();
             span.record("p", tracing::field::display("Sethry_123"));
             tracing::warn!("closed: signed off");
         });
         let line = String::from_utf8(OUT.lock().unwrap().clone()).unwrap();
-        assert!(line.contains("s=") && line.contains("p=Sethry_123") && line.contains("closed: signed off"), "{line}");
+        assert!(line.contains("s=7 ") && line.contains("p=Sethry_123") && line.contains("closed: signed off"), "{line}");
     }
 
     fn conn(codec: Arc<dyn AhWireCodec>) -> AhConnection {

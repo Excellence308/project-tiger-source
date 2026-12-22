@@ -17,7 +17,6 @@
 
 #include "d1.h"
 #include "settings.h"
-#include "frame_stats.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -36,11 +35,27 @@ static int g_fs_request, g_fullscreen;
 static int g_exit_armed, g_exit_request;
 static int g_tab;
 static float g_scroll;
+static u32 g_active;              // the widget a drag belongs to
+static int g_dirty;
+
+// Called with g_um held. Only an active slider drag defers a write.
+static void save_changes(void) {
+    if (g_dirty) d1_settings_save();
+    g_dirty = 0;
+}
+static void close_panel(void) {
+    g_open = 0;
+    g_active = 0;
+    memset(g_down, 0, sizeof g_down);
+    memset(g_pressed, 0, sizeof g_pressed);
+    save_changes();
+}
 
 int d1_ui_open(void) { return __atomic_load_n(&g_open, __ATOMIC_RELAXED); }
 void d1_ui_toggle(void) {
     pthread_mutex_lock(&g_um);
-    g_open = !g_open;
+    if (g_open) close_panel();
+    else g_open = 1;
     g_wait_bind = -1;
     g_exit_armed = 0;
     pthread_mutex_unlock(&g_um);
@@ -55,6 +70,10 @@ void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle
     pthread_mutex_lock(&g_um);
     if (down && !g_down[b]) g_pressed[b] = 1;
     g_down[b] = down;
+    if (!b && !down && g_active) {
+        g_active = 0;
+        save_changes();
+    }
     pthread_mutex_unlock(&g_um);
 }
 void d1_ui_wheel(float dy) {
@@ -72,11 +91,12 @@ void d1_ui_key(u16 sc) {
                 for (int k = 0; k < 2; k++)
                     if (g_set.keys[i][k] == sc) g_set.keys[i][k] = 0;
             g_set.keys[a][slot] = sc;
-            d1_settings_save();
+            g_dirty = 1;
+            save_changes();
         }
         g_wait_bind = -1;
     } else if (sc == 41) {
-        g_open = 0;
+        close_panel();
     }
     pthread_mutex_unlock(&g_um);
 }
@@ -85,23 +105,88 @@ int d1_ui_take_fullscreen_request(void) { return __atomic_exchange_n(&g_fs_reque
 void d1_ui_note_fullscreen(int on) { g_fullscreen = on; }
 
 // ---- frame statistics ----
-#define NFT 240
-static float g_ft[NFT];
+static float g_ft[HUD_FRAME_COUNT];
 static int g_ftn, g_fth;
 static u64 g_last_present;
+
+static void log_input_stages(const char* label, const uint64_t ns[LAT_COUNT], unsigned n) {
+    double k = 1e-6 / n, total = 0;
+    for (unsigned i = 0; i < LAT_COUNT; i++) total += ns[i] * k;
+    d1_log("[input-stages] %s (%u), view to present return %.2f ms, view to GNM %.2f, "
+           "GNM submit %.2f, work queue %.2f, flip work %.2f, video queue %.2f, "
+           "fence/resize %.2f, acquire/UI %.2f, draw lock %.2f, queue lock %.2f, "
+           "copy/submit %.2f, present %.2f, pacing %.2f",
+           label, n, total, ns[LAT_VIEW_TO_GNM] * k, ns[LAT_GNM_SUBMIT] * k,
+           ns[LAT_WORK_QUEUE] * k, ns[LAT_FLIP_WORK] * k, ns[LAT_VIDEO_QUEUE] * k,
+           ns[LAT_FENCE] * k, ns[LAT_ACQUIRE] * k, ns[LAT_DRAW_LOCK] * k,
+           ns[LAT_QUEUE_LOCK] * k, ns[LAT_COPY] * k, ns[LAT_PRESENT] * k, ns[LAT_PACE] * k);
+}
+
+static void log_guest_stages(const char* label, const uint64_t ns[GUEST_COUNT], unsigned n) {
+    double k = 1e-6 / n, total = 0;
+    for (unsigned i = 0; i < GUEST_COUNT; ++i) total += ns[i] * k;
+    d1_log("[input-guest] %s (%u), view to GNM %.2f ms, view to X5 tail %.2f, "
+           "to X6 %.2f, to X7 %.2f, to Y0 %.2f, Y0..5 %.2f/%.2f/%.2f/%.2f/%.2f/%.2f, "
+           "Y6 to flip %.2f, build record %.2f, guest queue %.2f, counter gate %.2f, to GNM %.2f",
+           label, n, total, ns[GUEST_X5_END] * k, ns[GUEST_X6] * k, ns[GUEST_X7] * k,
+           ns[GUEST_Y0] * k, ns[GUEST_Y1] * k, ns[GUEST_Y2] * k, ns[GUEST_Y3] * k,
+           ns[GUEST_Y4] * k, ns[GUEST_Y5] * k, ns[GUEST_Y6] * k, ns[GUEST_FLIP] * k,
+           ns[GUEST_RECORD] * k, ns[GUEST_DEQUEUE] * k, ns[GUEST_READY] * k, ns[GUEST_GNM] * k);
+}
+
+static void log_frame_pattern(const FrameWindow* w) {
+    FrameLag draws = frame_lag(&w->draw_count);
+    FrameLag upload = frame_lag(&w->upload), pace = frame_lag(&w->pace), ret = frame_lag(&w->returned);
+    char cpu[80];
+    if (w->cpu.n == w->n) {
+        FrameLag r = frame_lag(&w->cpu);
+        snprintf(cpu, sizeof cpu, "%.2f/%.2f (SD %.3f ms)", r.one, r.two, frame_jitter_ms(&w->cpu));
+    } else {
+        snprintf(cpu, sizeof cpu, "unavailable (%u/%u)", w->cpu.n, w->n);
+    }
+    d1_log("[frame-pattern] lag 1/2 autocorrelation (%u flips), command CPU %s, "
+           "draws %.2f/%.2f, upload bytes %.2f/%.2f, pacing wait %.2f/%.2f, return interval %.2f/%.2f",
+           w->n, cpu, draws.one, draws.two,
+           upload.one, upload.two, pace.one, pace.two, ret.one, ret.two);
+    const FrameTicks* t = &w->ticks;
+    const FrameTickWork *a = &t->work[0], *b = &t->work[1];
+    if (!a->n || !b->n) {
+        d1_log("[frame-ticks] extract same/+1 %u/%u of %u pairs, no comparison", a->n, b->n, w->n - 1);
+        return;
+    }
+    double x = 1.0 / a->n, y = 1.0 / b->n;
+    if (w->cpu.n == w->n)
+        snprintf(cpu, sizeof cpu, "%.3f/%.3f ms", a->cpu_ns * x / 1e6, b->cpu_ns * y / 1e6);
+    d1_log("[frame-ticks] extract same/+1 %u/%u of %u pairs, switched %u/%u, mean command CPU %s, "
+           "draws %.1f/%.1f, upload %.1f/%.1f KiB, pacing wait %.3f/%.3f ms, return %.3f/%.3f ms, >20 ms %u/%u",
+           a->n, b->n, w->n - 1, t->switches, t->adjacent, cpu,
+           a->draws * x, b->draws * y, a->upload_bytes * x / 1024, b->upload_bytes * y / 1024,
+           a->pace_ns * x / 1e6, b->pace_ns * y / 1e6, a->return_ns * x / 1e6, b->return_ns * y / 1e6,
+           a->over20, b->over20);
+}
+
 // Only the present thread writes or reads these windows. Keep long stalls in the
 // log even when the short rolling HUD excludes them.
-void d1_ui_frame_presented(u64 ns) {
+void d1_ui_frame_presented(u64 ns, const PresentSample* sample) {
     static FrameWindow window;
+    static u64 last_begin;
+    static FrameTimes last;
+    static InputWindow input;
+    FrameTimes intervals = frame_intervals(&last, sample, ns);
+    input_window_add(&input, sample, ns);
     if (g_last_present && ns > g_last_present) {
         u64 dt = ns - g_last_present;
         float ms = (float)(dt / 1e6);
         if (ms < 1000) {
             g_ft[g_fth] = ms;
-            g_fth = (g_fth + 1) % NFT;
-            if (g_ftn < NFT) g_ftn++;
+            g_fth = (g_fth + 1) % HUD_FRAME_COUNT;
+            if (g_ftn < HUD_FRAME_COUNT) g_ftn++;
         }
-        if (frame_window_add(&window, dt)) {
+        if (last_begin && sample->begin_ns > last_begin)
+            frame_jitter_add(&window.arrival, sample->begin_ns - last_begin);
+        frame_path_add(&window, intervals, dt);
+        if (!window.n || dt > window.slow[0]) window.worst_intervals = intervals;
+        if (frame_window_add(&window, dt, sample)) {
             unsigned k = window.n >= 100 ? window.n / 100 : 1;
             unsigned j = window.n >= 1000 ? window.n / 1000 : 1;
             d1_log("[pacing] %u present intervals in %.2f s: %.1f fps, 1%% low %.1f (%u), "
@@ -109,9 +194,132 @@ void d1_ui_frame_presented(u64 ns) {
                    window.n, window.elapsed / 1e9, 1e9 * window.n / window.elapsed,
                    frame_low(&window, k), k, frame_low(&window, j), j,
                    window.slow[0] / 1e6, window.over16, window.over33);
+            d1_log("[pacing-detail] >18 ms %u, >20 ms %u, >25 ms %u, interval SD ms "
+                   "present entry %.3f (%u), return %.3f (%u)",
+                   window.over18, window.over20, window.over25,
+                   frame_jitter_ms(&window.arrival), window.arrival.n,
+                   frame_jitter_ms(&window.returned), window.returned.n);
+            if (window.n >= 3) log_frame_pattern(&window);
+            if (window.gnm.n) {
+                d1_log("[pacing-path] interval SD ms GNM %.3f, video enqueue %.3f (%u/%u pairs)",
+                       frame_jitter_ms(&window.gnm), frame_jitter_ms(&window.video), window.gnm.n, window.n);
+                unsigned m = window.gnm.n >= 100 ? window.gnm.n / 100 : 1;
+                d1_log("[pacing-path] 1%% low fps GNM %.1f, video enqueue %.1f, before pacing %.1f, "
+                       "return %.1f (slowest %u of %u pairs per stage)",
+                       frame_tail_low(window.gnm_tail, m), frame_tail_low(window.video_tail, m),
+                       frame_tail_low(window.ready_tail, m), frame_tail_low(window.return_tail, m), m, window.gnm.n);
+            }
+            FrameTimes gap = window.worst_intervals;
+            if (gap.gnm)
+                d1_log("[pacing-path] worst flip intervals ms GNM %.2f, video enqueue %.2f, present entry %.2f, return %.2f",
+                       gap.gnm / 1e6, gap.video / 1e6, gap.begin / 1e6, window.slow[0] / 1e6);
+            if (window.over20)
+                d1_log("[pacing-detail] >20 ms mean command CPU %.2f ms, uploaded %.1f KiB, "
+                       "VB/IB invalidations %.1f, pipeline wait %.2f ms",
+                       window.late_cpu_ns / 1e6 / window.over20,
+                       window.late_upload_bytes / 1024.0 / window.over20,
+                       (double)window.late_invalidations / window.over20,
+                       window.late_pipeline_ns / 1e6 / window.over20);
+            if (input.n) {
+                InputPercentiles a = input_percentiles(input.to_view, input.n);
+                InputPercentiles b = input_percentiles(input.from_view, input.n);
+                InputPercentiles total = input_percentiles(input.total, input.n);
+                d1_log("[input-latency] %u fresh late-latched mouse samples, software median/p95 ms, "
+                       "SDL handler to view %.2f/%.2f, view to present return %.2f/%.2f, "
+                       "total %.2f/%.2f (excludes device and display latency)",
+                       input.n, a.median_ms, a.p95_ms, b.median_ms, b.p95_ms, total.median_ms, total.p95_ms);
+                if (input.stages.n) {
+                    log_input_stages("mean", input.stages.sum, input.stages.n);
+                    log_input_stages("slowest", input.stages.worst, 1);
+                    GuestStages* g = &input.guest;
+                    if (g->n) {
+                        log_guest_stages("mean", g->sum, g->n);
+                        log_guest_stages("slowest", g->worst, 1);
+                        d1_log("[input-guest] %u/%u complete, newer view builds before GNM "
+                               "(0/1/2+) %u/%u/%u, slowest %u, portion of X5 tail to X6 before "
+                               "prior Y6 tail (mean/slowest path) %.2f/%.2f ms",
+                               g->n, input.stages.n, g->overlap[0], g->overlap[1], g->overlap[2],
+                               g->worst_views, g->prior_ns * 1e-6 / g->n, g->worst_prior_ns * 1e-6);
+                        d1_log("[input-gate] prior Y6 flip gate observed %u/%u, mean overlap with "
+                               "X5 tail to X6 %.2f ms, current gate tracked %u/%u, "
+                               "mean sleep calls %.2f ms of %.2f ms, %u calls, "
+                               "label ready before wait / on wake %u/%u",
+                               g->prior_gates, g->n, g->prior_gates ? g->prior_gate_ns * 1e-6 / g->prior_gates : 0,
+                               g->gates, g->n, g->gates ? g->gate_sleep_ns * 1e-6 / g->gates : 0,
+                               g->gates ? g->gate_ns * 1e-6 / g->gates : 0, g->gate_sleeps, g->prechecks, g->wakes);
+                        d1_log("[input-gate] prior flip EOP decoded before gate %u/%u (mean lead %.2f ms), "
+                               "during %u, unmatched %u",
+                               g->early_eops, g->n, g->early_eops ? g->lead_ns * 1e-6 / g->early_eops : 0,
+                               g->eops, g->n - g->early_eops - g->eops);
+                        if (g->flushed)
+                            d1_log("[input-gate] prior flip flushed before gate %u/%u, mean ms from GNM "
+                                   "to first command buffer %.2f, to EOP decode %.2f, to flush return %.2f, "
+                                   "to gate %.2f",
+                                   g->flushed, g->n, g->backlog_ns * 1e-6 / g->flushed,
+                                   g->recording_ns * 1e-6 / g->flushed, g->flush_ns * 1e-6 / g->flushed,
+                                   g->before_gate_ns * 1e-6 / g->flushed);
+                        if (g->irqs)
+                            d1_log("[input-gate] prior flip single timeline IRQ delivered during gate %u/%u "
+                                   "of early flushes, mean gate to dispatch %.2f ms, event delivery %.2f us, "
+                                   "delivery to ready %.2f us",
+                                   g->irqs, g->flushed, g->to_irq_ns * 1e-6 / g->irqs,
+                                   g->dispatch_ns * 1e-3 / g->irqs, g->after_irq_ns * 1e-3 / g->irqs);
+                        if (g->eops)
+                            d1_log("[input-gate] %u/%u matching EOP packets decoded during gate, "
+                                   "mean dequeue to decode %.2f ms, decode to ready %.2f ms",
+                                   g->eops, g->n, g->to_eop_ns * 1e-6 / g->eops,
+                                   g->after_eop_ns * 1e-6 / g->eops);
+                        *g = (GuestStages){0};
+                    } else {
+                        d1_log("[input-guest] 0/%u complete", input.stages.n);
+                    }
+                    input.stages = (InputStages){0};
+                }
+                input.n = 0;  // retain the last motion across reporting boundaries
+            } else {
+                d1_log("[input-latency] 0 fresh late-latched mouse samples");
+            }
+            FrameCosts c = frame_costs(&window, k);
+            d1_log("[slow-frames] slowest 1%% (%u flips): %u waited for pipelines (%.2f ms), "
+                   "translation %.2f ms, uploads %.2f ms total",
+                   k, c.waited, c.pipeline_wait_ns / 1e6, c.translate_us / 1e3, c.upload_ns / 1e6);
+            d1_log("[frame-work] mean per flip (all / slowest 1%%): %.0f / %.0f draws, "
+                   "%.1f / %.1f KiB uploaded, %.2f / %.2f ms command thread CPU",
+                   (double)window.draws / window.n, (double)c.draws / k,
+                   window.upload_bytes / 1024.0 / window.n, c.upload_bytes / 1024.0 / k,
+                   window.thread_cpu_ns / 1e6 / window.n, c.thread_cpu_ns / 1e6 / k);
+            const PresentSample* s = &window.worst;
+            const FrameWork* w = &s->work;
+            if (window.runqueue_valid)
+                d1_log("[frame-work] command thread run queue ms, mean %.3f (%u/%u), slowest 1%% %.3f (%u/%u), "
+                       "worst flip %.3f (%u/1)",
+                       window.runqueue_ns / 1e6 / window.runqueue_valid, window.runqueue_valid, window.n,
+                       c.runqueue_valid ? c.runqueue_ns / 1e6 / c.runqueue_valid : 0, c.runqueue_valid, k,
+                       w->runqueue_ns / 1e6, w->runqueue_valid);
+            if (c.split_valid)
+                d1_log("[frame-work] slowest 1%% (%u/%u) mean runnable ms, prior flip sample to first command %.3f, "
+                       "then to recording end %.3f", c.split_valid, k, c.pre_command_runqueue_ns / 1e6 / c.split_valid,
+                       c.recording_runqueue_ns / 1e6 / c.split_valid);
+            if (frame_has_sched_split(w)) {
+                d1_log("[frame-work] worst flip ms, GNM to first command %.3f, first command to video enqueue %.3f, "
+                       "runnable from prior flip sample to first command %.3f, then to recording end %.3f",
+                       (w->first_command_ns - w->flip.gnm_ns) / 1e6, (w->video_ns - w->first_command_ns) / 1e6,
+                       (w->runqueue_ns - w->recording_runqueue_ns) / 1e6, w->recording_runqueue_ns / 1e6);
+            }
+            u64 in_present = s->fence + s->acquire + s->lock + s->submit + s->present + s->pace_ns;
+            d1_log("[slow-flip] before present %.2f ms, fence/resize %.2f, acquire/UI %.2f, "
+                   "draw lock %.2f, queue lock %.2f, copy/submit %.2f, present %.2f | %lu draws, command buffers %.2f ms, "
+                   "translation %.2f ms, pipeline wait %.2f ms, upload %.2f ms (%lu KiB, %lu KiB overflow, "
+                   "%lu deferred), %lu VB/IB invalidations, %lu promotions, command thread CPU %.2f ms, pacing %.2f ms",
+                   (window.slow[0] > in_present ? window.slow[0] - in_present : 0) / 1e6, s->fence / 1e6, s->acquire / 1e6,
+                   s->draw_lock_ns / 1e6, (s->lock - s->draw_lock_ns) / 1e6,
+                   s->submit / 1e6, s->present / 1e6, w->draws, w->command_ns / 1e6, w->translate_us / 1e3,
+                   w->pipeline_wait_ns / 1e6, w->upload_ns / 1e6, w->upload_bytes >> 10, w->spill_bytes >> 10,
+                   w->deferred, w->invalidations, w->promotions, w->thread_cpu_ns / 1e6, s->pace_ns / 1e6);
             window = (FrameWindow){0};
         }
     }
+    last_begin = sample->begin_ns;
     g_last_present = ns;
 }
 
@@ -226,8 +434,6 @@ static float S;                   // scale
 static int PX, PY;                // the panel's position in the window
 static int mx, my, down0, press0, press1;  // the mouse in panel coordinates, this frame
 static int cx, cy, cw;            // layout cursor and width
-static u32 g_active;              // the widget a drag belongs to
-static int g_dirty;
 static u32 hash(const char* s) { u32 h = 2166136261u; while (*s) h = (h ^ (u8)*s++) * 16777619u; return h; }
 static int over(int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 #define U(v) ((int)((v) * S + 0.5f))
@@ -318,23 +524,29 @@ int d1_rate_current(void);
 void d1_rate_stats(float* ticks, float* speed);
 int d1_fov_available(void);
 
-static const int k_rates[] = {30, 60, 72, 120, 144};
-static const char* const k_rate_names[] = {"30", "60", "72", "120", "144"};
+static const int k_rates[] = {30, 60, 72, 120, 144, 240, 0};
+static const char* const k_rate_names[] = {"30", "60", "72", "120", "144", "240", "Max"};
 
 static void tab_video(void) {
     heading("Frame rate");
     int cur = d1_rate_current(), idx = -1;
-    for (int i = 0; i < 5; i++) if (k_rates[i] == cur) idx = i;
+    for (int i = 0; i < 7; i++) if (k_rates[i] == cur) idx = i;
     int pick = idx;
-    if (options(NULL, k_rate_names, 5, &pick) && pick >= 0) { g_set.fps = k_rates[pick]; d1_rate_set(g_set.fps); }
-    if (idx < 0 && cur) { char b[64]; snprintf(b, sizeof b, "Now %d (lowered by the guard)", cur); label(b, COL_DIM); }
-    checkbox("Lower the frame rate when the game can't keep real time", &g_set.fps_guard);
+    if (options(NULL, k_rate_names, 7, &pick) && pick >= 0) { g_set.fps = k_rates[pick]; d1_rate_set(g_set.fps); }
+    if (d1_interp_enabled()) {
+        char b[96];
+        snprintf(b, sizeof b, "Simulation fixed at %d Hz; display rate decoupled with interpolation.", d1_rate_sim());
+        label(b, COL_DIM);
+    } else {
+        if (idx < 0 && cur) { char b[64]; snprintf(b, sizeof b, "Now %d (lowered by the guard)", cur); label(b, COL_DIM); }
+        checkbox("Lower the frame rate when the game can't keep real time", &g_set.fps_guard);
+    }
     label("72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.", COL_DIM);
     heading("Picture");
     checkbox("FSR 1 upscaling (when the window is larger than 1080p)", &g_set.fsr);
     if (g_set.fsr) slider("Sharpening (0 = sharpest)", &g_set.fsr_sharp, 0.0f, 2.0f, "%.2f");
     int fs = g_fullscreen;
-    if (checkbox("Fullscreen (F11)", &fs)) g_fs_request = 1;
+    if (checkbox("Fullscreen (F11)", &fs)) { g_set.fullscreen = fs; g_fs_request = 1; }
     heading("Field of view");
     if (!d1_fov_available()) { label("Not available in this build of the game", COL_DIM); return; }
     int custom = g_set.fov > 0;
@@ -403,10 +615,9 @@ static void tab_overlay(void) {
 // ---- Tester: position, teleport, item manager ----
 int d1_player_pos(float pos[3]);
 void d1_teleport(float metres, char* status, int n);
-static float g_tele_dist = 8;
 static char g_tele_status[160], g_items_status[256];
 static char g_url_request[256];
-float d1_ui_teleport_distance(void) { return g_tele_dist; }
+float d1_ui_teleport_distance(void) { return g_set.teleport_distance; }
 void d1_ui_teleport_status(const char* s) { snprintf(g_tele_status, sizeof g_tele_status, "%s", s); }
 void d1_ui_items_status(const char* s) { snprintf(g_items_status, sizeof g_items_status, "%s", s); }
 // the address the main thread should open in the browser (empty: none)
@@ -428,8 +639,8 @@ static void tab_tester(void) {
     else snprintf(b, sizeof b, "Not available right now (loading, or not in a world)");
     label(b, COL_TXT);
     heading("Teleport (testing)");
-    slider("Distance forward", &g_tele_dist, 1, 30, "%.0f m");
-    if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_tele_dist, g_tele_status, sizeof g_tele_status);
+    slider("Distance forward", &g_set.teleport_distance, 1, 30, "%.0f m");
+    if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_set.teleport_distance, g_tele_status, sizeof g_tele_status);
     text(cx + U(256), cy + U(4), "Hotkey: F1", COL_DIM);
     cy += g_line + U(14);
     if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
@@ -525,7 +736,7 @@ static void fireteam_section(void) {
         snprintf(b, sizeof b, "%s invited you", inv[i].from[0] ? inv[i].from : "A Guardian");
         text(cx, cy + U(4), b, COL_TXT);
         int bx = cx + cw - U(220);
-        if (button_at(bx, cy, U(100), g_line + U(6), "Join", 0)) { d1_invite_accept(inv[i].invitation); g_open = 0; }
+        if (button_at(bx, cy, U(100), g_line + U(6), "Join", 0)) { d1_invite_accept(inv[i].invitation); close_panel(); }
         if (button_at(bx + U(110), cy, U(100), g_line + U(6), "Ignore", 0)) d1_invite_decline(inv[i].invitation);
         cy += g_line + U(12);
     }
@@ -533,32 +744,32 @@ static void fireteam_section(void) {
 
 // the stats box; returns its height
 static int draw_stats(int w) {
-    float sum = 0, mn = 1e9f, mx_ = 0, sorted[NFT];
     int n = g_ftn;
-    for (int i = 0; i < n; i++) { sum += g_ft[i]; sorted[i] = g_ft[i]; if (g_ft[i] < mn) mn = g_ft[i]; if (g_ft[i] > mx_) mx_ = g_ft[i]; }
-    float avg = n ? sum / n : 0, fps = avg > 0 ? 1000.0f / avg : 0;
+    HudTimes t = frame_hud_times(g_ft, n);
+    float fps = t.mean > 0 ? 1000.0f / t.mean : 0;
     char l[6][64];
     int nl = 0;
     snprintf(l[nl++], 64, "%.0f FPS", fps);
     if (g_set.stats == 2 && n) {
-        // 1% low: the average of the slowest 1% of frames
-        for (int i = 1; i < n; i++) { float v = sorted[i]; int j = i - 1; while (j >= 0 && sorted[j] < v) { sorted[j + 1] = sorted[j]; j--; } sorted[j + 1] = v; }
-        int k = n / 100 > 0 ? n / 100 : 1;
-        float slow = 0;
-        for (int i = 0; i < k; i++) slow += sorted[i];
-        slow /= k;
         float ticks = 0, speed = 0;
         d1_rate_stats(&ticks, &speed);
-        snprintf(l[nl++], 64, "%.1f ms (%.1f - %.1f)", avg, mn, mx_);
-        snprintf(l[nl++], 64, "1%% low %.0f FPS", slow > 0 ? 1000.0f / slow : 0);
+        snprintf(l[nl++], 64, "%.1f ms (%.1f - %.1f)", t.mean, t.min, t.max);
+        snprintf(l[nl++], 64, "1%% low %.0f FPS", t.slow > 0 ? 1000.0f / t.slow : 0);
         snprintf(l[nl++], 64, "Game %.0f ticks/s (%.2fx)", ticks, speed);
-        snprintf(l[nl++], 64, "Rate %d", d1_rate_current());
+        int cap = d1_rate_current();
+        if (cap > 0) snprintf(l[nl++], 64, "Cap %d FPS (sim %d Hz)", cap, d1_rate_sim());
+        else snprintf(l[nl++], 64, "Cap Max (sim %d Hz)", d1_rate_sim());
     }
     int h = nl * g_line + U(12);
     fill(0, 0, w, h, COL_BG);
     fill(0, 0, U(3), h, COL_ACC);
     for (int i = 0; i < nl; i++) text(U(12), U(6) + i * g_line, l[i], i == 0 ? COL_TXT : COL_DIM);
     return h;
+}
+
+int d1_ui_has_notice(void) {
+    D1Invite inv;
+    return notice_current(&inv);
 }
 
 #include "ui.h"
@@ -639,17 +850,12 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
         if (g_exit_armed) g_exit_request = 1;  // the main thread exits
         g_exit_armed = 1;
     }
-    if (button_at(pw - U(18) - U(150), by, U(150), bh, "Close (F10)", 0)) g_open = 0;
+    if (button_at(pw - U(18) - U(150), by, U(150), bh, "Close (F10)", 0)) close_panel();
     text(U(200), by + (bh - g_px) / 2 - U(2), "Changes apply and save at once.", COL_DIM);
     frame_rect(0, 0, pw, ph, 1, COL_LINE);
     PX = saved_px; PY = saved_py;
+    if (!g_active) save_changes();
     pthread_mutex_unlock(&g_um);
     out[nr++] = (UiRect){PX, PY, pw, ph, off};
-    // save changes (at most twice a second)
-    static u64 last_save;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    u64 ms = (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-    if (g_dirty && ms - last_save > 500) { d1_settings_save(); last_save = ms; g_dirty = 0; }
     return nr;
 }

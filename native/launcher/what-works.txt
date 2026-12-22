@@ -6,10 +6,9 @@
 - Keyboard and mouse together with a controller
 - F10 settings panel; F1 test teleport; the item manager
 ## Experimental
-- Play together (beta): invitations and fireteams on our servers, not yet tried on d1native
-- Strikes and raids from Missions & strikes (not tried on d1native yet)
+- Invitations and fireteams on our servers (not yet tried on d1native)
+- Strikes and raids (not tried on d1native yet)
 - This PC servers (less tested than our servers)
 ## Not yet
 - Native 1440p rendering (use FSR)
-- The minimap and some HUD textures; small squares in some scenes
 - Matchmaking with strangers

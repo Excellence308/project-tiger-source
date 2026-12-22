@@ -8,6 +8,9 @@
 # We take the client patch and the game folder from that and start d1native on the update folder,
 # with the base game as D1_BASE. Its output lands in the run folder's emulator.log.
 here="$(cd "$(dirname "$0")" && pwd)"
+# d1-linux.sh exports the shadPS4 profile after the native launcher clears
+# linux.env. Keep its clock patch, but let settings.ini choose the display cap.
+unset D1_FPS
 patch=""; game=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -49,4 +52,14 @@ if [[ ! -x "$here/d1native" ]]; then
     make -C "$here" ${names:+NAMES="$names"} || { echo "d1native-emu: the build failed (see above)"; exit 1; }
 fi
 echo "d1native-emu: game $upd (base $base), patch ${D1_PATCHES:-none}, guest IP ${D1_GUEST_IP:-10.77.0.2}"
+# Only wrap the client. An outer gamemoderun may already have added the
+# library by name or path to the space- or colon-separated preload list.
+gamemode_preload='(^|[/:[:space:]])libgamemodeauto\.so(\.[0-9]+)*($|[:[:space:]])'
+if [[ ${D1_GAMEMODE:-1} != 0 && ! ${LD_PRELOAD:-} =~ $gamemode_preload ]]; then
+    if runner="$(type -P gamemoderun)" && [[ -x "$runner" ]]; then
+        echo "d1native-emu: requesting GameMode via gamemoderun"
+        exec "$runner" "$here/d1native" "$upd"
+    fi
+    echo "d1native-emu: gamemoderun unavailable, continuing without GameMode"
+fi
 exec "$here/d1native" "$upd"

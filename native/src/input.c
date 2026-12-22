@@ -19,6 +19,7 @@
 #include "d1.h"
 #include "settings.h"
 #include "ui.h"
+#include "d1pacer.h"
 
 // PS4 pad button bits
 #define B_L3 0x2
@@ -51,6 +52,7 @@ void d1_input_get(PadState* out) {
 static bool (*pSDL_Init)(u32);
 static void* (*pSDL_CreateWindow)(const char*, int, int, u64);
 static bool (*pSDL_PollEvent)(void*);
+static bool (*pSDL_WaitEventTimeout)(void*, s32);
 static const bool* (*pSDL_GetKeyboardState)(int*);
 static u32* (*pSDL_GetGamepads)(int*);
 static void* (*pSDL_OpenGamepad)(u32);
@@ -90,6 +92,47 @@ static bool (*pSDL_GetWindowSize)(void*, int*, int*);
 static int local_url_port(const char* e);
 static bool (*pSDL_OpenURL)(const char*);
 static int fullscreen;
+#ifdef __linux__
+// SDL3 is loaded dynamically. Read the public SDL_DisplayMode prefix on
+// the SDL thread and publish only the period to the VideoOut thread.
+typedef struct {
+    u32 display_id, format;
+    int w, h;
+    float density, refresh_rate;
+} DisplayModePrefix;
+static u64 (*pSDL_GetWindowFlags)(void*);
+static u32 (*pSDL_GetDisplayForWindow)(void*);
+static const void* (*pSDL_GetCurrentDisplayMode)(u32);
+static u64 scanout_period;
+u64 d1_input_scanout_period(void) { return __atomic_load_n(&scanout_period, __ATOMIC_RELAXED); }
+
+static void update_scanout_period(int starting_fullscreen) {
+    if (!pSDL_GetWindowFlags || !pSDL_GetDisplayForWindow || !pSDL_GetCurrentDisplayMode) return;
+    // Query actual window state: a compositor shortcut can change it
+    // independently of our F11 request. SDL3 flags are part of its ABI.
+    const u64 flags = pSDL_GetWindowFlags(window);
+    // On Wayland the first buffer commit can precede the fullscreen
+    // configure. Use the request for that one commit, then follow SDL.
+    int full = starting_fullscreen || (flags & 0x1), focused = !!(flags & 0x200);
+    if (!full) {
+        if (d1_input_scanout_period()) {
+            __atomic_store_n(&scanout_period, 0, __ATOMIC_RELAXED);
+            d1_log("[input] Wayland scanout pacing off (windowed)");
+        }
+        return;
+    }
+    u32 id = pSDL_GetDisplayForWindow(window);
+    const void* mode = id ? pSDL_GetCurrentDisplayMode(id) : NULL;
+    DisplayModePrefix m;
+    if (!mode) return;
+    memcpy(&m, mode, sizeof m);
+    u64 ns = scanout_period_ns(m.refresh_rate, full, focused);
+    if (ns == d1_input_scanout_period()) return;
+    __atomic_store_n(&scanout_period, ns, __ATOMIC_RELAXED);
+    d1_log("[input] Wayland scanout pacing: %s fullscreen, %.3f Hz output, %lu ns fallback for >2 images",
+           focused ? "focused" : "unfocused", m.refresh_rate, ns);
+}
+#endif
 // The window's size in pixels (the swapchain follows it; Wayland leaves it to the application)
 int d1_input_window_pixels(u32* w, u32* h) {
     int iw = 0, ih = 0;
@@ -125,6 +168,7 @@ static int load_sdl(void) {
     pSDL_GetWindowSizeInPixels = dlsym(sdl, "SDL_GetWindowSizeInPixels");
     pSDL_GetWindowSize = dlsym(sdl, "SDL_GetWindowSize");
     pSDL_OpenURL = dlsym(sdl, "SDL_OpenURL");
+    pSDL_WaitEventTimeout = dlsym(sdl, "SDL_WaitEventTimeout");
     {
         const char* iu = getenv("D1_ITEMS_URL");
         if (local_url_port(iu)) d1_log("[ui] item manager: Our servers' relay on 127.0.0.1:%d (F10 > Tester)", local_url_port(iu));
@@ -357,6 +401,11 @@ static void items_open(void) {
 static void handle_event(const u8* ev) {
     u32 type = *(const u32*)ev;
     float f0, f1, f2, f3;
+#ifdef __linux__
+    // Window resize, display, focus and fullscreen events. SDL has already
+    // updated its window flags when delivering these on the event thread.
+    if (type >= 0x202 && type <= 0x218) update_scanout_period(0);
+#endif
     switch (type) {
     case 0x300: {  // key down
         u32 sc = *(const u32*)(ev + 24);
@@ -380,6 +429,7 @@ static void handle_event(const u8* ev) {
     case 0x400:  // mouse motion
         memcpy(&f0, ev + 28, 4); memcpy(&f1, ev + 32, 4); memcpy(&f2, ev + 36, 4); memcpy(&f3, ev + 40, 4);
         if (d1_ui_open()) { float k = point_scale(); d1_ui_mouse_move(f0 * k, f1 * k); }
+        // d1_mouse_add stamps accepted relative motion here, on the event thread.
         else if (g_rel == 1) d1_mouse_add(f2, f3);
         break;
     case 0x401: case 0x402: {  // mouse button
@@ -411,9 +461,12 @@ static void handle_event(const u8* ev) {
 static void update_relative(void) {
     int want = g_set.mouse && g_focus && !d1_ui_open();
     if (want == g_rel || !window) return;
+    if (!pSDL_SetWindowRelativeMouseMode(window, want)) return;
     g_rel = want;
-    pSDL_SetWindowRelativeMouseMode(window, want);
-    if (!want) g_mb = 0;
+    if (!want) {
+        g_mb = 0;
+        d1_mouse_reset_timing();
+    }
 }
 
 static void text(float x, float y, const char* str) {
@@ -466,6 +519,14 @@ int d1_window_vk_surface(void* instance, void* surface_out) {
     return 0;
 }
 
+// SDL's driver list only falls back during video init. Once a Vulkan window or
+// surface has been attempted, switching backends needs a fresh process.
+static void suggest_x11(const char* driver) {
+    const char* display = getenv("DISPLAY");
+    if (driver && !strcmp(driver, "wayland") && display && *display)
+        d1_log("[input] To try XWayland, restart with SDL_VIDEO_DRIVER=x11");
+}
+
 // Runs on the main thread until the game exits or the window is closed.
 // Returns 0 if no window could be made (the caller then just waits for the game).
 int d1_input_loop(volatile int* game_running) {
@@ -474,10 +535,15 @@ int d1_input_loop(volatile int* game_running) {
         d1_log("[input] SDL3 not found (install SDL3: sudo dnf install SDL3); running without input");
         return 0;
     }
+    // Give the compositor a stable identity independent of the window title.
+    // Let SDL honor the user's SDL_VIDEO_DRIVER list (or legacy SDL_VIDEODRIVER).
+    pSDL_SetHint("SDL_APP_ID", "d1native");
     if (!pSDL_Init(0x20 | 0x2000 | 0x4000)) {
         d1_log("[input] SDL_Init failed: %s; running without input", pSDL_GetError());
         return 0;
     }
+    const char* driver = pSDL_GetCurrentVideoDriver();
+    d1_log("[input] SDL video driver: %s", driver ? driver : "unknown");
     int use_vk = d1_vk_enabled() && pSDL_Vulkan_CreateSurface;
     // 0x20 resizable, 0x10000000 Vulkan, 0x1 fullscreen (asked for at creation: Wayland ignores a
     // switch before the window is first shown)
@@ -487,21 +553,46 @@ int d1_input_loop(volatile int* game_running) {
     // anything but 0/false/no/off/windowed means fullscreen (the Project Tiger launcher sets "borderless")
     int want_fs = fse && *fse && strcmp(fse, "0") && strcasecmp(fse, "false") && strcasecmp(fse, "no") && strcasecmp(fse, "off") &&
                   strcasecmp(fse, "windowed");
-    d1_log("[input] fullscreen setting: %s", fse ? fse : "(not set)");
+    if (g_set.fullscreen >= 0) want_fs = g_set.fullscreen;
+    d1_log("[input] fullscreen setting: %d (%s)", want_fs, g_set.fullscreen >= 0 ? "settings.ini" : "launcher default");
     window = pSDL_CreateWindow(use_vk ? "Destiny (d1native)" : "Destiny (d1native) - no renderer", 1280, 720,
                                0x20 | 0x2000ull /* high pixel density: the real pixels with display scaling */ | (use_vk ? 0x10000000ull : 0) | (want_fs ? 0x1ull : 0));
     if (window && want_fs) { fullscreen = 1; d1_log("[input] starting in fullscreen (F11 for a window)"); }
     if (!window) {
         d1_log("[input] could not create a window: %s", pSDL_GetError());
+        suggest_x11(driver);
         return 0;
     }
-    d1_log("[input] SDL video driver: %s", pSDL_GetCurrentVideoDriver());
+    int sync_fullscreen = 0;
+#ifdef __linux__
+    if (use_vk && driver && !strcmp(driver, "wayland")) {
+        // Wayland fullscreen requests are asynchronous. Let SDL process
+        // the initial configure before creating the Vulkan swapchain.
+        bool (*sync_window)(void*) = dlsym(sdl, "SDL_SyncWindow");
+        if (want_fs && sync_window) {
+            sync_fullscreen = sync_window(window);
+            if (!sync_fullscreen) d1_log("[input] fullscreen sync: %s", pSDL_GetError());
+        }
+        const char* pace = getenv("D1_SCANOUT_PACE");
+        if (pace && !strcmp(pace, "1")) {
+            pSDL_GetWindowFlags = dlsym(sdl, "SDL_GetWindowFlags");
+            pSDL_GetDisplayForWindow = dlsym(sdl, "SDL_GetDisplayForWindow");
+            pSDL_GetCurrentDisplayMode = dlsym(sdl, "SDL_GetCurrentDisplayMode");
+            update_scanout_period(want_fs);
+        }
+        // Request relative mode before mapping. SDL applies it only while
+        // focused, avoiding a visible cursor on the first fullscreen frame.
+        if (want_fs && g_set.mouse && !d1_ui_open() && pSDL_SetWindowRelativeMouseMode(window, true))
+            g_rel = 1;
+    }
+#endif
     // With Vulkan, our renderer owns the window. Otherwise (D1_GPU=null) draw an info screen:
     // Wayland only shows a window once something has been drawn into it.
     // D1_RENDER_DRIVER=software / opengl / vulkan picks the SDL renderer for the info screen.
     if (use_vk) {
         if (d1_vk_init(window) == 0) goto shown;
         d1_log("[input] Vulkan failed (see the [vk] lines above); showing the info screen instead");
+        suggest_x11(driver);
     }
     if (getenv("D1_RENDER_DRIVER")) pSDL_SetHint("SDL_RENDER_DRIVER", getenv("D1_RENDER_DRIVER"));
     renderer = pSDL_CreateRenderer(window, NULL);
@@ -513,21 +604,42 @@ int d1_input_loop(volatile int* game_running) {
     if (renderer) d1_log("[input] SDL renderer: %s", pSDL_GetRendererName(renderer));
     else d1_log("[input] no SDL renderer (%s); the window will not show", pSDL_GetError());
 shown:
-    pSDL_ShowWindow(window);
-    pSDL_RaiseWindow(window);
+    // SDL_CreateWindow already shows this window. Avoid a second activation
+    // request while the compositor is mapping the first fullscreen image.
+    if (!sync_fullscreen) {
+        pSDL_ShowWindow(window);
+        pSDL_RaiseWindow(window);
+    }
 
     d1_log("[input] window open. F10: settings (keys, mouse, frame rate, FSR, field of view, volume). "
            "WASD move, mouse look, Space jump, Shift sprint, Ctrl crouch, R reload / E interact, C melee, Q grenade, "
            "F super, 1/2/wheel switch weapon, 3 heavy, Tab Ghost, I or Esc character screen, F11 fullscreen, F12 capture");
     u8 ev[128];
+    u64 last_pad_ms = 0, last_title_ms = 0, last_info_ms = 0;
     while (*game_running) {
-        while (pSDL_PollEvent(ev)) {
-            u32 type = *(u32*)ev;
-            if (type == 0x100 || type == 0x210) { // quit / window close
-                d1_log("[input] window closed");
-                d1_exit_summary(0);
+        int had_non_motion = 0;
+        if (pSDL_WaitEventTimeout) {
+            if (pSDL_WaitEventTimeout(ev, 1)) {
+                do {
+                    u32 type = *(u32*)ev;
+                    if (type == 0x100 || type == 0x210) { // quit / window close
+                        d1_log("[input] window closed");
+                        d1_exit_summary(0);
+                    }
+                    if (type != 0x400) had_non_motion = 1;
+                    handle_event(ev);
+                } while (pSDL_PollEvent(ev));
             }
-            handle_event(ev);
+        } else {
+            while (pSDL_PollEvent(ev)) {
+                u32 type = *(u32*)ev;
+                if (type == 0x100 || type == 0x210) { // quit / window close
+                    d1_log("[input] window closed");
+                    d1_exit_summary(0);
+                }
+                if (type != 0x400) had_non_motion = 1;
+                handle_event(ev);
+            }
         }
         if (d1_ui_exit_requested()) { d1_log("[input] exit from the F10 panel"); d1_exit_summary(0); }
         if (d1_ui_take_fullscreen_request()) set_fullscreen(!fullscreen);
@@ -537,41 +649,48 @@ shown:
         }
         d1_ui_note_fullscreen(fullscreen);
         update_relative();
-        PadState s = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
-        poll_keyboard(&s);
-        u32 kb = s.buttons;
-        poll_pad(&s);
-        static int seen_kb, seen_pad;
-        if (kb && !seen_kb++) d1_log("[input] first keyboard input reached the game (buttons %06x)", kb);
-        if ((s.buttons & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", s.buttons);
-        {   // button presses and releases, with how long each was held (up to 400 lines)
-            static u32 prev; static u64 down_at[32]; static int nlog;
-            u32 ch = s.buttons ^ prev;
-            if (ch && nlog < 400) {
-                struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-                u64 ms = (u64)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-                for (int b = 0; b < 32; b++) {
-                    if (!((ch >> b) & 1)) continue;
-                    if (s.buttons >> b & 1) { down_at[b] = ms; d1_log("[input] button %06x down", 1u << b); if ((1u << b) == 0x4000) d1_hle_trace_mark("X press"); }
-                    else d1_log("[input] button %06x up after %lu ms", 1u << b, (unsigned long)(ms - down_at[b]));
-                    nlog++;
+        u64 now = ms_now();
+        if (had_non_motion || now - last_pad_ms >= 2) {
+            last_pad_ms = now;
+            PadState s = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
+            poll_keyboard(&s);
+            u32 kb = s.buttons;
+            poll_pad(&s);
+            static int seen_kb, seen_pad;
+            if (kb && !seen_kb++) d1_log("[input] first keyboard input reached the game (buttons %06x)", kb);
+            if ((s.buttons & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", s.buttons);
+            {   // button presses and releases, with how long each was held (up to 400 lines)
+                static u32 prev; static u64 down_at[32]; static int nlog;
+                u32 ch = s.buttons ^ prev;
+                if (ch && nlog < 400) {
+                    for (int b = 0; b < 32; b++) {
+                        if (!((ch >> b) & 1)) continue;
+                        if (s.buttons >> b & 1) { down_at[b] = now; d1_log("[input] button %06x down", 1u << b); if ((1u << b) == 0x4000) d1_hle_trace_mark("X press"); }
+                        else d1_log("[input] button %06x up after %lu ms", 1u << b, (unsigned long)(now - down_at[b]));
+                        nlog++;
+                    }
                 }
+                prev = s.buttons;
             }
-            prev = s.buttons;
+            pthread_mutex_lock(&in_lock);
+            cur = s;
+            pthread_mutex_unlock(&in_lock);
+            if (renderer && now - last_info_ms >= 32) {
+                last_info_ms = now;
+                draw_info(&s);
+                static int frames;
+                if (++frames == 1 || frames == 120)
+                    d1_log("[input] info screen frame %d presented", frames);
+            }
         }
-        pthread_mutex_lock(&in_lock);
-        cur = s;
-        pthread_mutex_unlock(&in_lock);
-        static int tick;
-        ++tick;
-        if (tick % 250 == 0) pSDL_SetWindowTitle(window, d1_status_line());
-        if (renderer && tick % 8 == 0) {
-            draw_info(&s);
-            static int frames;
-            if (++frames == 1 || frames == 120)
-                d1_log("[input] info screen frame %d presented", frames);
+        if (now - last_title_ms >= 1000) {
+            last_title_ms = now;
+#ifdef __linux__
+            update_scanout_period(0);  // Follow output moves and refresh changes.
+#endif
+            pSDL_SetWindowTitle(window, d1_status_line());
         }
-        usleep(4000);
+        if (!pSDL_WaitEventTimeout) usleep(1000);
     }
     return 1;
 }

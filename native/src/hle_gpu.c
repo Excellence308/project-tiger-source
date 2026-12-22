@@ -10,6 +10,10 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #ifndef _WIN32
 #include <sys/prctl.h>
 #endif
@@ -28,9 +32,26 @@ static u64 gpu_clock(void) {
     return t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 
-static void irq_now(u64 id) {
+// Only graphics command buffers belonging to SubmitAndFlip carry a tag.
+// It follows the existing IRQ queue without changing waits or delivery.
+static __thread struct {
+    u64 gnm_ns, first_ns;
+    unsigned irqs;
+#ifdef __linux__
+    int first_delay_valid;
+    u64 first_delay;
+#endif
+} tl_submit;
+
+static void irq_now(u64 id, u64 gnm_ns) {
     atomic_fetch_add(&g_eops, 1);
+#ifdef __linux__
+    u64 dispatch_ns = gnm_ns ? gpu_clock() : 0;
+#endif
     d1_eq_trigger(id, FILTER_GRAPHICS, id, 0);
+#ifdef __linux__
+    if (id == 0x40) d1_submit_irq(gnm_ns, dispatch_ns);
+#endif
 }
 
 // Interrupts are raised in order by one thread, each once the GPU has finished the work before it
@@ -39,7 +60,7 @@ static void irq_now(u64 id) {
 u64 d1_render_flush_async(void);
 void d1_render_wait_done(u64 v);
 #define IRQQ 256
-static struct { u64 tv, id; } g_iq[IRQQ];
+static struct { u64 tv, id, gnm_ns; } g_iq[IRQQ];
 static u32 g_iqh, g_iqt;
 static pthread_mutex_t g_iqm = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_iqc = PTHREAD_COND_INITIALIZER, g_iqspace = PTHREAD_COND_INITIALIZER;
@@ -53,10 +74,10 @@ static void* irq_thread(void* a) {
     for (;;) {
         pthread_mutex_lock(&g_iqm);
         while (g_iqh == g_iqt) pthread_cond_wait(&g_iqc, &g_iqm);
-        u64 tv = g_iq[g_iqh % IRQQ].tv, id = g_iq[g_iqh % IRQQ].id;
+        typeof(g_iq[0]) event = g_iq[g_iqh % IRQQ];
         pthread_mutex_unlock(&g_iqm);
-        if (tv) d1_render_wait_done(tv);
-        irq_now(id);
+        if (event.tv) d1_render_wait_done(event.tv);
+        irq_now(event.id, event.gnm_ns);
         pthread_mutex_lock(&g_iqm);
         g_iqh++;
         pthread_cond_broadcast(&g_iqspace);
@@ -65,14 +86,19 @@ static void* irq_thread(void* a) {
     return NULL;
 }
 static void irq_after(u64 tv, u64 id) {
+    u64 gnm_ns = 0;
+    if (id == 0x40 && tl_submit.gnm_ns) {
+        tl_submit.irqs++;
+        if (tv > 1) gnm_ns = tl_submit.gnm_ns;
+    }
     pthread_mutex_lock(&g_iqm);
-    if (!tv && g_iqh == g_iqt) { pthread_mutex_unlock(&g_iqm); irq_now(id); return; }
+    if (!tv && g_iqh == g_iqt) { pthread_mutex_unlock(&g_iqm); irq_now(id, gnm_ns); return; }
     if (!g_iq_started) {
         pthread_t t;
         if (pthread_create(&t, NULL, irq_thread, NULL)) {
             pthread_mutex_unlock(&g_iqm);
             if (tv) d1_render_wait_done(tv);
-            irq_now(id);
+            irq_now(id, gnm_ns);
             return;
         }
         pthread_detach(t);
@@ -81,6 +107,7 @@ static void irq_after(u64 tv, u64 id) {
     while (g_iqt - g_iqh >= IRQQ) pthread_cond_wait(&g_iqspace, &g_iqm);
     g_iq[g_iqt % IRQQ].tv = tv;
     g_iq[g_iqt % IRQQ].id = id;
+    g_iq[g_iqt % IRQQ].gnm_ns = gnm_ns;
     g_iqt++;
     pthread_cond_signal(&g_iqc);
     pthread_mutex_unlock(&g_iqm);
@@ -88,7 +115,7 @@ static void irq_after(u64 tv, u64 id) {
 static void irq(u64 id) { irq_after(0, id); }
 
 static u32 g_frame_subs;
-static atomic_ulong g_cp_ns;
+static _Atomic u64 g_cp_ns;
 static atomic_ulong g_subs_hist[16];
 static void write_mem(u64 addr, u64 value, int bytes) {
     if (!d1_mem_valid(addr, bytes)) {
@@ -218,8 +245,9 @@ static inline void copy_dwords_fast(void* restrict dst, const void* restrict src
         return;
     }
     if (__builtin_expect(bytes <= 64, 1)) {
-        u32 off = 0;
-        for (; off + 16 < bytes; off += 16) memcpy(d + off, s + off, 16);
+        memcpy(d, s, 16);
+        memcpy(d + 16, s + 16, 16);
+        memcpy(d + bytes - 32, s + bytes - 32, 16);
         memcpy(d + bytes - 16, s + bytes - 16, 16);
         return;
     }
@@ -227,14 +255,17 @@ static inline void copy_dwords_fast(void* restrict dst, const void* restrict src
 }
 
 static inline void set_regs_off(u32* restrict file, u32 nfile, u32 off, const u32* restrict vals, u32 count) {
-    if (__builtin_expect(off + count <= nfile, 1)) {
-        copy_dwords_fast(file + off, vals, count);
-    } else if (off < nfile) {
-        copy_dwords_fast(file + off, vals, nfile - off);
+    if (__builtin_expect(off + count > nfile, 0)) {
+        if (off >= nfile) return;
+        count = nfile - off;
     }
+    copy_dwords_fast(file + off, vals, count);
+}
+static inline int overlaps_ps_inputs(u32 off, u32 count) {
+    return off < 0x1B1 && off + count > 0x191;
 }
 static inline void set_ctx_regs(u32* restrict ctx, u32 off, const u32* restrict vals, u32 count) {
-    if (__builtin_expect(off < 0x1B1 && off + count > 0x191, 0)) {
+    if (__builtin_expect(overlaps_ps_inputs(off, count), 0)) {
         u32 n = off + count <= 0x400 ? count : 0x400 - off;
         if (memcmp(ctx + off, vals, (size_t)n * 4u) != 0) {
             copy_dwords_fast(ctx + off, vals, n);
@@ -260,6 +291,7 @@ static inline void dump_const_ram(const u32* b, u64* last_dump_pg) {
             copy_dwords_fast((void*)(uintptr_t)addr, g_ce_ram + off, n);
     }
 }
+static inline void wait_display_writes(const u32* ctx);
 static inline void exec_draw(u32 op, const u32* b, u64* last_ib_pg) {
     DrawInfo di;
     di.op = op;
@@ -276,8 +308,10 @@ static inline void exec_draw(u32 op, const u32* b, u64* last_ib_pg) {
         di.count = b[2];
     }
     if (__builtin_expect(di.count != 0, 1)) {
-        if (__builtin_expect(!di.index_addr || gpu_mem_valid_cached(di.index_addr, (u64)di.count * di.index_size, last_ib_pg), 1))
+        if (__builtin_expect(!di.index_addr || gpu_mem_valid_cached(di.index_addr, (u64)di.count * di.index_size, last_ib_pg), 1)) {
+            wait_display_writes(g_ctx);
             d1_render_draw(g_ctx, g_sh, g_uc, &di);
+        }
     }
     if (__builtin_expect(g_tex_census_on, 0)) d1_render_tex_census(g_sh);
 }
@@ -286,9 +320,16 @@ static inline void exec_draw(u32 op, const u32* b, u64* last_ib_pg) {
 // directly in stream_run_*()). Sets *ib / *ib_n on nested indirect buffers.
 __attribute__((noinline, cold))
 static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32** ib, u64* ib_n) {
+    // DMA, compute and end-of-pipe packets can submit work or wait for the
+    // device without encountering another draw. Hand off at a packet boundary
+    // while no operation has live references into the renderer's batch.
+    if (__builtin_expect(d1_draw_has_waiters(), 0)) d1_render_batch_yield();
     switch (op) {
     case OP_EOP: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
+#ifdef __linux__
+        if (irq_id == 0x40 && (b[2] >> 29) == 1) d1_submit_eop(tl_submit.gnm_ns, addr, b[3]);
+#endif
         signal_fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id);
         break;
     }
@@ -399,6 +440,13 @@ static int stream_exec_other(Stream* s, const u32* next, u32 op, u32 count, cons
     return 0;
 }
 
+// Type 3 headers encode the packet length minus two in bits 16..29.
+// Subtract the fixed type bits so the scale and bias can fold into address
+// generation for the next header. Stay in integers until the bounds check.
+static inline uintptr_t type3_end(const u32* p, u32 h) {
+    return (uintptr_t)p + ((uintptr_t)(h >> 16) - 0xC000u + 2u) * sizeof(*p);
+}
+
 // Fast Constant Engine (CCB) loop when frame capture is inactive.
 // Kept small with zero address-taken locals so CE yields have minimal call/return overhead.
 __attribute__((noinline))
@@ -418,11 +466,11 @@ static int stream_run_ce_fast(Stream* restrict s, Sync* restrict y) {
                 continue;
             }
             u32 count = (h >> 16) & 0x3fff;
-            u32 pbytes = (count + 2u) * 4u;
-            if (__builtin_expect((uintptr_t)end - (uintptr_t)p < pbytes, 0)) { p = end; break; }
+            uintptr_t next_addr = type3_end(p, h);
+            if (__builtin_expect(next_addr > (uintptr_t)end, 0)) { p = end; break; }
             const u32* b = p + 1;
             u32 op = (h >> 8) & 0xff;
-            const u32* next = (const u32*)((const u8*)p + pbytes);
+            const u32* next = (const u32*)next_addr;
             if (__builtin_expect(op == OP_WRITE_CONST_RAM, 1)) {
                 u32 off = b[0] & 0xffff;
                 u32 bytes = count * 4u;
@@ -478,20 +526,31 @@ static int stream_run_de_fast(Stream* restrict s, Sync* restrict y, Stream* rest
                 continue;
             }
             u32 count = (h >> 16) & 0x3fff;
-            u32 pbytes = (count + 2u) * 4u;
-            if (__builtin_expect((uintptr_t)end - (uintptr_t)p < pbytes, 0)) { p = end; break; }
+            uintptr_t next_addr = type3_end(p, h);
+            if (__builtin_expect(next_addr > (uintptr_t)end, 0)) { p = end; break; }
             const u32* b = p + 1;
             u32 op = (h >> 8) & 0xff;
-            const u32* next = (const u32*)((const u8*)p + pbytes);
+            const u32* next = (const u32*)next_addr;
             switch (op) {
             case OP_NOP:
                 break;
             case 0x76:  // SET_SH_REG
-                set_regs_off(sh, 0x400, b[0] & 0xffff, b + 1, count);
+            case 0x69: { // SET_CONTEXT_REG
+                u32 off = b[0] & 0xffff;
+                // pk_sh/pk_ctx often emit one or two registers. Both opcodes share
+                // a dispatch target and the same first/last store, even for one
+                // register. Keep clipping and PS linkage on the general path.
+                if (count - 1u < 2 && off + count <= 0x400 && !overlaps_ps_inputs(off, count)) {
+                    u32* file = op == 0x76 ? sh : ctx;
+                    file[off] = b[1];
+                    file[off + count - 1] = b[count];
+                } else if (op == 0x76) {
+                    set_regs_off(sh, 0x400, off, b + 1, count);
+                } else {
+                    set_ctx_regs(ctx, off, b + 1, count);
+                }
                 break;
-            case 0x69:  // SET_CONTEXT_REG
-                set_ctx_regs(ctx, b[0] & 0xffff, b + 1, count);
-                break;
+            }
             case 0x79:  // SET_UCONFIG_REG
                 set_regs_off(uc, 0x1000, b[0] & 0xffff, b + 1, count);
                 break;
@@ -723,20 +782,98 @@ typedef struct {
     u32 reserved1;
 } FlipStatus;
 
+typedef struct { int idx; s64 arg; FrameWork work; u64 submitted; u32 w, h, pitch; } VideoFlip;
+#define VIDEO_QUEUE_SIZE 32
+_Static_assert(VIDEO_QUEUE_SIZE <= 32, "pending read mask width");
+// shadPS4 videoout_error.h and gnm_error.h, respectively.
+#define VIDEO_OUT_ERROR_RESOURCE_BUSY ((s32)0x80290009)
+#define GNM_FLIP_REQUEST_FAILED ((s32)0x80D11082)
 static struct {
     pthread_mutex_t m;
-    pthread_cond_t cv;
+    pthread_cond_t cv, space, released;
+    // The command thread can record other targets while presentation waits
+    // for a window image. Pin each queued source through its last read.
+    atomic_uint reads;
+    _Atomic u64 source[VIDEO_QUEUE_SIZE];
+    unsigned writers;
+    atomic_ulong reuse_waits;
     u64 labels[NUM_LABELS];
+    unsigned queued[NUM_LABELS];
     FlipStatus st;
     int prev;
     // pending flips, completed at vblank
-    struct { int idx; s64 arg; } q[32];
-    int qh, qt;
-    int open;
+    VideoFlip q[VIDEO_QUEUE_SIZE];
+    int qh, qt, space_waiters;
+    atomic_int open; // published once, after successful consumer creation
     // registered display buffers
     u64 buf[NUM_LABELS];
     u32 w, h, pitch, fmt, tmode;
-} vo = {.m = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .prev = -1};
+} vo = {.m = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
+        .space = PTHREAD_COND_INITIALIZER, .released = PTHREAD_COND_INITIALIZER, .prev = -1};
+
+static inline int display_pending(u32 reads, u64 addr) {
+    for (; reads; reads &= reads - 1)
+        if (atomic_load_explicit(&vo.source[__builtin_ctz(reads)], memory_order_relaxed) == addr)
+            return 1;
+    return 0;
+}
+
+static void wait_display_source(u64 addr) {
+    // The presenter needs the draw lock. Drop the batch before waiting and
+    // recheck under vo.m in case the flip completed during the handoff.
+    int paused = d1_render_batch_pause();
+    pthread_mutex_lock(&vo.m);
+    if (display_pending(vo.reads, addr)) {
+        atomic_fetch_add_explicit(&vo.reuse_waits, 1, memory_order_relaxed);
+        vo.writers++;
+        do pthread_cond_wait(&vo.released, &vo.m); while (display_pending(vo.reads, addr));
+        vo.writers--;
+    }
+    pthread_mutex_unlock(&vo.m);
+    if (paused) d1_render_batch_resume();
+}
+
+static inline void wait_display_writes(const u32* ctx) {
+    u32 reads = atomic_load_explicit(&vo.reads, memory_order_acquire);
+    if (!reads || !(ctx[0x202] & 0x70)) return;
+    for (u32 mask = ctx[0x08E], i = 0; mask; mask >>= 4, i++) {
+        if (!(mask & 15)) continue;
+        const u32* cb = ctx + 0x318 + i * 0xf;
+        u64 addr = (u64)cb[0] << 8;
+        if (addr && (cb[4] & 0x7c) && display_pending(reads, addr))
+            wait_display_source(addr);
+    }
+}
+
+// Caller holds vo.m and has a nonempty queue.
+static VideoFlip dequeue_flip(void) {
+    VideoFlip flip = vo.q[vo.qh];
+    atomic_fetch_and_explicit(&vo.reads, ~(1u << vo.qh), memory_order_release);
+    if (vo.writers) pthread_cond_broadcast(&vo.released);
+    vo.qh = (vo.qh + 1) % VIDEO_QUEUE_SIZE;
+    if (vo.space_waiters) pthread_cond_signal(&vo.space);
+    vo.st.count++;
+    vo.st.process_time = 0;
+    vo.st.tsc = __rdtsc();
+    vo.st.flip_arg = flip.arg;
+    vo.st.current_buffer = flip.idx;
+    vo.st.gc_queue_num--;
+    vo.st.flip_pending_num--;
+    if (flip.idx >= 0 && flip.idx < NUM_LABELS) vo.queued[flip.idx]--;
+    if (vo.prev >= 0 && vo.prev < NUM_LABELS && vo.prev != flip.idx && !vo.queued[vo.prev])
+        vo.labels[vo.prev] = 0;
+    vo.prev = flip.idx;
+    return flip;
+}
+
+// Single consumer. Keep this entry (including its label and pending count)
+// live while presenting and waiting. Producers can append without moving qh.
+static void finish_flip(u64 submitted) {
+    if (submitted) d1_render_wait_done(submitted);
+    pthread_mutex_lock(&vo.m);
+    dequeue_flip();
+    pthread_mutex_unlock(&vo.m);
+}
 
 // D1_VK_TEST=1: the CPU paints the display buffer before it is shown. Checks guest memory ->
 // Vulkan -> window without any GPU emulation (the null GPU never writes display buffers).
@@ -767,13 +904,7 @@ static void* vblank_thread(void* a) {
     for (;;) {
         if (immediate) {
             pthread_mutex_lock(&vo.m);
-            while (vo.qh == vo.qt) {
-                struct timespec to;
-                clock_gettime(CLOCK_REALTIME, &to);
-                to.tv_nsec += 100000000;
-                if (to.tv_nsec >= 1000000000) { to.tv_nsec -= 1000000000; to.tv_sec++; }
-                pthread_cond_timedwait(&vo.cv, &vo.m, &to);
-            }
+            while (vo.qh == vo.qt) pthread_cond_wait(&vo.cv, &vo.m);
         } else {
             next.tv_nsec += 16666667;
             if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
@@ -781,27 +912,22 @@ static void* vblank_thread(void* a) {
             pthread_mutex_lock(&vo.m);
             if (vo.qh == vo.qt) { pthread_mutex_unlock(&vo.m); continue; }
         }
-        int idx = vo.q[vo.qh].idx;
-        s64 arg = vo.q[vo.qh].arg;
-        vo.qh = (vo.qh + 1) % 32;
-        vo.st.count++;
-        vo.st.process_time = 0;
-        vo.st.tsc = __rdtsc();
-        vo.st.flip_arg = arg;
-        vo.st.current_buffer = idx;
-        if (vo.st.gc_queue_num > 0) vo.st.gc_queue_num--;
-        if (vo.st.flip_pending_num > 0) vo.st.flip_pending_num--;
-        if (vo.prev >= 0 && vo.prev < NUM_LABELS && vo.prev != idx) vo.labels[vo.prev] = 0;
-        vo.prev = idx;
-        u64 shown = idx >= 0 && idx < NUM_LABELS ? vo.buf[idx] : 0;
-        u32 w = vo.w, h = vo.h, pitch = vo.pitch;
+        VideoFlip flip = vo.q[vo.qh];
+        // The head stays pending until finish_flip. Bypass pacing for this
+        // flip if a newer one is already waiting behind it.
+        flip.work.video_backlog = vo.st.flip_pending_num > 1;
+        u64 shown = vo.source[vo.qh];
+        u32 w = flip.w, h = flip.h, pitch = flip.pitch;
         pthread_mutex_unlock(&vo.m);
         if (d1_vk_ready()) {
-            if (shown && getenv("D1_VK_TEST")) test_pattern(shown, w, h, pitch);
-            d1_vk_present(shown, w, h, pitch);
+            static int vk_test = -1;
+            if (vk_test < 0) vk_test = getenv("D1_VK_TEST") != NULL;
+            if (shown && vk_test) test_pattern(shown, w, h, pitch);
+            d1_vk_present(shown, w, h, pitch, &flip.work);
         }
+        finish_flip(flip.submitted);
         atomic_fetch_add(&g_flips, 1);
-        d1_eq_trigger(6 /*flip*/, FILTER_VIDEO_OUT, 6 | ((u64)arg << 16), 1);
+        d1_eq_trigger(6 /*flip*/, FILTER_VIDEO_OUT, 6 | ((u64)flip.arg << 16), 1);
     }
     return NULL;
 }
@@ -814,31 +940,128 @@ int d1_video_display_index(u64 addr) {
     return -1;
 }
 
-static void queue_flip(int idx, s64 arg) {
-    d1_render_frame();
+#ifdef __linux__
+// Only the dedicated command thread has a meaningful per-flip CPU total.
+// Sample once per flip, outside the queue lock.
+static _Thread_local u64 last_gpu_cpu;
+static u64 gpu_thread_cpu(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) return 0;
+    return (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+
+// Linux schedstat reports cumulative CPU ns, runnable delay ns and timeslices.
+// Keep CLOCK_THREAD_CPUTIME_ID for CPU time: schedstat's runtime can lag until
+// a tick or reschedule. A kernel with accounting disabled reports "0 0 0".
+static _Thread_local int gpu_sched_fd = -1;
+static _Thread_local u64 last_gpu_delay;
+static _Thread_local int gpu_delay_valid;
+static _Thread_local int gpu_sched_split;
+static int gpu_runqueue(u64* delay) {
+    char buf[80];
+    ssize_t n = pread(gpu_sched_fd, buf, sizeof buf - 1, 0);
+    if (n <= 0 || buf[n - 1] != '\n') return 0;
+    buf[n] = 0;
+    char* p = buf;
+    errno = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (*p < '0' || *p > '9') return 0;
+        u64 v = strtoull(p, &p, 10);
+        if (errno || *p++ != (i == 2 ? '\n' : ' ')) return 0;
+        if (i == 1) *delay = v;
+        if (i == 2 && !v) return 0;
+    }
+    return p == buf + n;
+}
+
+static void gpu_sample_runqueue(FrameWork* work) {
+    if (gpu_sched_fd < 0) return;
+    u64 delay;
+    if (!gpu_runqueue(&delay)) {
+        gpu_delay_valid = 0; // don't charge two flips to the next good read
+        return;
+    }
+    if (gpu_delay_valid && delay >= last_gpu_delay) {
+        work->runqueue_ns = delay - last_gpu_delay;
+        work->runqueue_valid = 1;
+        // The remainder starts at the previous flip sample, not at GNM.
+        // It can include earlier work as well as wake-to-run delay.
+        if (tl_submit.first_delay_valid && tl_submit.gnm_ns == work->flip.gnm_ns &&
+            tl_submit.first_delay >= last_gpu_delay && tl_submit.first_delay <= delay) {
+            work->first_command_ns = tl_submit.first_ns;
+            work->recording_runqueue_ns = delay - tl_submit.first_delay;
+        }
+    }
+    last_gpu_delay = delay;
+    gpu_delay_valid = 1;
+}
+#endif
+
+static void queue_flip(int idx, s64 arg, FlipTiming flip, u64 worker_ns) {
+    FrameWork work = {.flip = flip, .worker_ns = worker_ns};
+    u64 submitted = d1_render_frame(&work);
+#ifdef __linux__
+    if (last_gpu_cpu) {
+        u64 cpu = gpu_thread_cpu();
+        if (cpu > last_gpu_cpu) work.thread_cpu_ns = cpu - last_gpu_cpu;
+        last_gpu_cpu = cpu;
+        gpu_sample_runqueue(&work);
+    }
+#endif
+    tl_submit = (typeof(tl_submit)){0};
     pthread_mutex_lock(&vo.m);
-    if (idx >= 0 && idx < NUM_LABELS) vo.labels[idx] = 1; // buffer is in use until replaced
+    // Backpressure only at the existing ring capacity, with no renderer locks
+    // held. Publishing labels/counters for a discarded entry strands the guest.
+    while ((vo.qt + 1) % VIDEO_QUEUE_SIZE == vo.qh) {
+        vo.space_waiters++;
+        pthread_cond_wait(&vo.space, &vo.m);
+        vo.space_waiters--;
+    }
+    static u64 last_cp;
+    u64 cp = atomic_load_explicit(&g_cp_ns, memory_order_relaxed);
+    work.command_ns = cp - last_cp;
+    last_cp = cp;
+    if (idx >= 0 && idx < NUM_LABELS) {
+        vo.queued[idx]++;
+        vo.labels[idx] = 1; // current or still queued, even when indices repeat
+    }
     vo.st.flip_pending_num++;
     vo.st.gc_queue_num++;
     vo.st.submit_tsc = __rdtsc();
-    int nt = (vo.qt + 1) % 32;
-    if (nt != vo.qh) { vo.q[vo.qt].idx = idx; vo.q[vo.qt].arg = arg; vo.qt = nt; }
+    if (flip.gnm_ns) work.video_ns = gpu_clock();
+    vo.q[vo.qt] = (VideoFlip){idx, arg, work, submitted, vo.w, vo.h, vo.pitch};
+    u64 addr = idx >= 0 && idx < NUM_LABELS ? vo.buf[idx] : 0;
+    atomic_store_explicit(&vo.source[vo.qt], addr, memory_order_relaxed);
+    if (addr) atomic_fetch_or_explicit(&vo.reads, 1u << vo.qt, memory_order_release);
+    vo.qt = (vo.qt + 1) % VIDEO_QUEUE_SIZE;
     pthread_cond_signal(&vo.cv);
     pthread_mutex_unlock(&vo.m);
 }
 
+static int video_start(void* (*entry)(void*)) {
+    pthread_mutex_lock(&vo.m);
+    if (!vo.open) {
+        pthread_t t;
+        int err = pthread_create(&t, NULL, entry, NULL);
+        if (err) {
+            pthread_mutex_unlock(&vo.m);
+            return err;
+        }
+        pthread_detach(t);
+        vo.st.flip_arg = -1;
+        vo.st.current_buffer = -1;
+        vo.open = 1;
+    }
+    pthread_mutex_unlock(&vo.m);
+    return 0;
+}
+
 HLE(libSceVideoOut)
 s32 sceVideoOutOpen(s32 user, s32 bus, s32 index, const void* param) {
-    pthread_mutex_lock(&vo.m);
-    int first = !vo.open;
-    vo.open = 1;
-    vo.st.flip_arg = -1;
-    vo.st.current_buffer = -1;
-    pthread_mutex_unlock(&vo.m);
-    if (first) {
-        pthread_t t;
-        pthread_create(&t, NULL, vblank_thread, NULL);
-        pthread_detach(t);
+    int err = video_start(vblank_thread);
+    if (err) {
+        d1_log("[video] cannot start vblank thread (%d)", err);
+        return VIDEO_OUT_ERROR_RESOURCE_BUSY;
     }
     d1_log("[video] sceVideoOutOpen(bus %d) -> handle 1 (flips %s)", bus, d1_flip_immediate() ? "presented as they arrive" : "at 60 Hz");
     return 1;
@@ -850,7 +1073,10 @@ s32 sceVideoOutSetFlipRate(s32 h, s32 rate) { TRACE(); return 0; }
 HLE(libSceVideoOut)
 s32 sceVideoOutRegisterBuffers(s32 h, s32 start, void* const* addrs, s32 n, const void* attr) {
     pthread_mutex_lock(&vo.m);
-    for (int i = 0; i < n && start + i < NUM_LABELS; i++) vo.labels[start + i] = 0;
+    for (int i = 0; i < n && start + i < NUM_LABELS; i++) {
+        int idx = start + i;
+        vo.labels[idx] = vo.queued[idx] || vo.prev == idx;
+    }
     pthread_mutex_unlock(&vo.m);
     d1_log("[video] %d display buffers registered", n);
     for (int i = 0; i < n; i++) d1_log("[video]   buffer %d at 0x%010lx", start + i, (u64)addrs[i]);
@@ -890,10 +1116,35 @@ s32 sceVideoOutIsFlipPending(s32 h) {
     pthread_mutex_unlock(&vo.m);
     return n;
 }
-HLE(libSceVideoOut, sceVideoOutAdjustColor_)
-s32 vo_adjust_color(void* a, const void* b) { return 0; }
+// VideoOut stages a uniform RGB gamma in caller memory. Only AdjustColor changes
+// scanout. Build 56578 passes the extended (16 byte) form to both calls.
+static _Atomic float video_gamma = 1.0f;
+
+float d1_video_gamma(void) {
+    return atomic_load_explicit(&video_gamma, memory_order_relaxed);
+}
+
+static int valid_gamma(float g) { return g >= 0.1f && g <= 2.0f; }
+
 HLE(libSceVideoOut, sceVideoOutColorSettingsSetGamma_)
-s32 vo_set_gamma(void* a, float g, u32 s) { return 0; }
+s32 vo_set_gamma(void* settings, float g, u32 size) {
+    if (!settings || (size != 12 && size != 16) || !valid_gamma(g)) return (s32)0x80290001;
+    float rgb[4] = {g, g, g, 0};
+    memcpy(settings, rgb, size);
+    return 0;
+}
+
+HLE(libSceVideoOut, sceVideoOutAdjustColor_)
+s32 vo_adjust_color(s32 handle, const void* settings, u32 size) {
+    if (handle != 1) return (s32)0x8029000b;
+    if (!settings || (size != 12 && size != 16)) return (s32)0x80290001;
+    float rgb[3];
+    memcpy(rgb, settings, sizeof rgb);
+    if (!valid_gamma(rgb[0]) || rgb[1] != rgb[0] || rgb[2] != rgb[0]) return (s32)0x80290001;
+    if (atomic_exchange_explicit(&video_gamma, rgb[0], memory_order_relaxed) != rgb[0])
+        d1_log("[video] display gamma %.4f", rgb[0]);
+    return 0;
+}
 
 // ==========================================================================================
 // GNM: submission
@@ -922,43 +1173,66 @@ typedef struct {
     int idx; s64 arg;         // flips
     u32* marker; u32 mn;      // flips: the command buffer whose tail holds the flip marker
     int q; u32 next;          // W_RING
+    int first;                // W_GFX: first pair of a timed SubmitAndFlip
+    FlipTiming flip;          // W_FLIP: immutable across both host queues
 } Work;
 #define WQ 4096
 static Work g_wq[WQ];
 static u32 g_wh, g_wt;  // head (next to run), tail (next free)
 static int g_wspace_waiters;
 static pthread_mutex_t g_wm = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_wc = PTHREAD_COND_INITIALIZER, g_wspace = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_wc, g_wspace = PTHREAD_COND_INITIALIZER;
 static int g_wstarted, g_wsync;
 static void ring_run(int q, u32 next);
 
+static void gpu_begin_submit(u64 gnm_ns, u64 first_ns) {
+    tl_submit = (typeof(tl_submit)){.gnm_ns = gnm_ns, .first_ns = first_ns};
+#ifdef __linux__
+    // One optional intermediate read per tagged SubmitAndFlip. A failed
+    // read must not disturb the independent flip-to-flip baseline.
+    if (gpu_sched_split && gpu_delay_valid && gnm_ns && first_ns >= gnm_ns)
+        tl_submit.first_delay_valid = gpu_runqueue(&tl_submit.first_delay);
+#endif
+}
+
 static void work_run(const Work* w) {
+    // Interleaved submissions invalidate the span. Never start a new one
+    // halfway through someone's command buffers.
+    if (tl_submit.gnm_ns && w->flip.gnm_ns != tl_submit.gnm_ns)
+        tl_submit = (typeof(tl_submit)){0};
     switch (w->kind) {
     case W_GFX: {
         struct timespec a, b;
         clock_gettime(CLOCK_MONOTONIC, &a);
+        if (w->first) gpu_begin_submit(w->flip.gnm_ns, (u64)a.tv_sec * 1000000000 + a.tv_nsec);
         process_pair(w->dcb, w->dn, w->ccb, w->cn);
         clock_gettime(CLOCK_MONOTONIC, &b);
         atomic_fetch_add(&g_cp_ns, (u64)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)));
         g_frame_subs++;
         break;
     }
-    case W_FLIP:
+    case W_FLIP: {
+        u64 start = w->flip.input.view_ns ? gpu_clock() : 0;
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
         if (w->marker) do_flip_marker(w->marker, w->mn);
         // Ensure all draws for this frame are submitted before presenting the display buffer.
         if (d1_render_has_pending()) d1_render_flush_why(2);
+#ifdef __linux__
+        if (tl_submit.gnm_ns && tl_submit.gnm_ns == w->flip.gnm_ns)
+            d1_submit_drained(tl_submit.gnm_ns, tl_submit.first_ns, tl_submit.irqs);
+#endif
         d1_capture_frame_boundary(w->idx);
-        queue_flip(w->idx, w->arg);
+        queue_flip(w->idx, w->arg, w->flip, start);
         break;
+    }
     case W_RFLIP:
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
         if (w->dcb) { process((u32*)w->dcb, w->dn, 0, 0x40); do_flip_marker((u32*)w->dcb, 0x40); }
         if (d1_render_has_pending()) d1_render_flush_why(2);
         d1_capture_frame_boundary(w->idx);
-        queue_flip(w->idx, w->arg);
+        queue_flip(w->idx, w->arg, w->flip, 0);
         break;
     case W_RING: ring_run(w->q, w->next); break;
     }
@@ -967,10 +1241,13 @@ static void work_run(const Work* w) {
 static struct timespec g_cp_t0;
 void d1_gpu_frame_stats(void) {
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    static u64 last_cp;
+    u64 cp = atomic_load_explicit(&g_cp_ns, memory_order_relaxed);
     if (g_cp_t0.tv_sec) {
         double span = (now.tv_sec - g_cp_t0.tv_sec) + (now.tv_nsec - g_cp_t0.tv_nsec) / 1e9;
-        if (span > 0) d1_log("[gpu] running the game's command buffers: %.0f%% of the time (draw recording included)", atomic_exchange(&g_cp_ns, 0) / 1e9 / span * 100);
+        if (span > 0) d1_log("[gpu] running the game's command buffers: %.0f%% of the time (draw recording included)", (cp - last_cp) / 1e9 / span * 100);
     }
+    last_cp = cp;
     g_cp_t0 = now;
     char b[256]; int o = 0;
     for (int i = 0; i < 16; i++) {
@@ -978,91 +1255,130 @@ void d1_gpu_frame_stats(void) {
         if (n && o < 200) o += snprintf(b + o, sizeof b - o, " %d:%lu", i, n);
     }
     if (o) d1_log("[gpu] frames by command buffers submitted (count:frames):%s", b);
+    unsigned long waits = atomic_exchange(&vo.reuse_waits, 0);
+    if (waits) d1_log("[video] blocked %lu display writes awaiting queued flips", waits);
 }
+
+static void work_queue_init(void) {
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_wc, &ca);
+    pthread_condattr_destroy(&ca);
+}
+
+// Single consumer. Retire the previous command and select the next in one
+// critical section. The head stays occupied through work_run, so producers
+// cannot reuse the slot while the worker reads it without the mutex.
+static const Work* work_next(const Work* previous) {
+    pthread_mutex_lock(&g_wm);
+    if (previous) {
+        g_wh++;
+        if (g_wspace_waiters) pthread_cond_signal(&g_wspace);
+    }
+    while (g_wh == g_wt) {
+        if (d1_render_has_pending()) {
+            // Multi-CB frames arrive as a burst of submissions: wait briefly (1.5 ms) for
+            // the next submission so they coalesce into one Vulkan batch, while sparse
+            // submits (loading screens, label polls) still flush promptly.
+            struct timespec dl;
+            clock_gettime(CLOCK_MONOTONIC, &dl);
+            dl.tv_nsec += 1500000;
+            if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+            int r = pthread_cond_timedwait(&g_wc, &g_wm, &dl);
+            if (r == ETIMEDOUT && g_wh == g_wt) {
+                pthread_mutex_unlock(&g_wm);
+                d1_render_flush_why(2);
+                pthread_mutex_lock(&g_wm);
+            }
+        } else {
+            pthread_cond_wait(&g_wc, &g_wm);
+        }
+    }
+    const Work* w = &g_wq[g_wh % WQ];
+    pthread_mutex_unlock(&g_wm);
+    return w;
+}
+
 static void* gpu_thread(void* arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "d1 GPU");
+#ifdef __linux__
+    // One descriptor for the lifetime of the dedicated command thread.
+    gpu_sched_fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
+    last_gpu_cpu = gpu_thread_cpu();
+    if (gpu_sched_fd >= 0) gpu_delay_valid = gpu_runqueue(&last_gpu_delay);
+    const char* split = getenv("D1_GPU_SCHED_SPLIT");
+    gpu_sched_split = split && !strcmp(split, "1");
+    if (gpu_sched_split)
+        d1_log("[gpu] command scheduling split: %s", gpu_sched_fd < 0 ? "schedstat unavailable" :
+               gpu_delay_valid ? "sampling tagged submissions" : "waiting for valid schedstat counters");
+#endif
 #ifndef _WIN32
     prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
 #endif
+    const Work* w = NULL;
     for (;;) {
-        pthread_mutex_lock(&g_wm);
-        while (g_wh == g_wt) {
-            if (d1_render_has_pending()) {
-                // Multi-CB frames arrive as a burst of submissions: wait briefly (1.5 ms) for
-                // the next submission so they coalesce into one Vulkan batch, while sparse
-                // submits (loading screens, label polls) still flush promptly.
-                struct timespec dl;
-                clock_gettime(CLOCK_MONOTONIC, &dl);
-                dl.tv_nsec += 1500000;
-                if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
-                int r = pthread_cond_timedwait(&g_wc, &g_wm, &dl);
-                if (r == ETIMEDOUT && g_wh == g_wt) {
-                    pthread_mutex_unlock(&g_wm);
-                    d1_render_flush_why(2);
-                    pthread_mutex_lock(&g_wm);
-                }
-            } else {
-                pthread_cond_wait(&g_wc, &g_wm);
-            }
-        }
-        Work w = g_wq[g_wh % WQ];
-        pthread_mutex_unlock(&g_wm);
-        work_run(&w);
-        pthread_mutex_lock(&g_wm);
-        g_wh++;
-        if (g_wspace_waiters > 0) pthread_cond_broadcast(&g_wspace);
-        pthread_mutex_unlock(&g_wm);
+        w = work_next(w);
+        work_run(w);
     }
     return NULL;
 }
 
-static void work_push(const Work* w) {
-    if (g_wsync) { work_run(w); if (w->kind != W_RING) d1_render_flush_why(2); return; }
-    pthread_mutex_lock(&g_wm);
-    if (!g_wstarted && getenv("D1_GPU_SYNC")) {  // the old way: execute on the submitting thread
-        g_wstarted = g_wsync = 1;
-        d1_log("[gpu] D1_GPU_SYNC: command buffers run on the game's submitting thread");
-        pthread_mutex_unlock(&g_wm);
-        work_push(w);
-        return;
-    }
-    if (!g_wstarted) {
-        g_wstarted = 1;
-        pthread_condattr_t ca;
-        pthread_condattr_init(&ca);
-        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-        pthread_cond_init(&g_wc, &ca);
-        pthread_condattr_destroy(&ca);
-        d1_log("[gpu] GPU thread started: submissions are queued and executed in order");
-        pthread_t t;
-        if (pthread_create(&t, NULL, gpu_thread, NULL)) {
-            g_wsync = 1;
-            pthread_mutex_unlock(&g_wm);
-            d1_log("[gpu] could not start the GPU thread; executing on the caller's thread");
-            work_push(w);
-            return;
-        }
-        pthread_detach(t);
-    }
-    u64 ws0 = d1_ws_now();
+static void work_enqueue_locked(Work* w, u64 caller) {
     if (g_wt - g_wh >= WQ) {
+        u64 ws0 = d1_ws_now();
         g_wspace_waiters++;
         while (g_wt - g_wh >= WQ) pthread_cond_wait(&g_wspace, &g_wm);
         g_wspace_waiters--;
+        d1_ws_add("gpu work queue full", caller, ws0);
     }
-    d1_ws_add("gpu work queue full", (u64)__builtin_return_address(0), ws0);
+    if (w->flip.input.view_ns) w->flip.queued_ns = gpu_clock();
+    // Only an empty queue can have a sleeping consumer, including the
+    // timed wait for more commands in a Vulkan batch.
+    int empty = g_wh == g_wt;
     g_wq[g_wt % WQ] = *w;
     g_wt++;
-    pthread_cond_signal(&g_wc);
+    if (empty) pthread_cond_signal(&g_wc);
+}
+
+static void work_push(Work* w) {
+    pthread_mutex_lock(&g_wm);
+    if (!g_wstarted) {
+        g_wstarted = 1;
+        if (getenv("D1_GPU_SYNC")) {
+            g_wsync = 1;
+            d1_log("[gpu] D1_GPU_SYNC: command buffers run on the game's submitting thread");
+        } else {
+            work_queue_init();
+            pthread_t t;
+            if (pthread_create(&t, NULL, gpu_thread, NULL)) {
+                g_wsync = 1;
+                d1_log("[gpu] could not start the GPU thread; executing on the caller's thread");
+            } else {
+                pthread_detach(t);
+                d1_log("[gpu] GPU thread started: submissions are queued and executed in order");
+            }
+        }
+    }
+    if (g_wsync) {
+        pthread_mutex_unlock(&g_wm);
+        if (w->flip.input.view_ns) w->flip.queued_ns = gpu_clock();
+        work_run(w);
+        if (w->kind != W_RING) d1_render_flush_why(2);
+        return;
+    }
+    work_enqueue_locked(w, (u64)__builtin_return_address(0));
     pthread_mutex_unlock(&g_wm);
 }
 
-static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz) {
+static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz, u64 gnm_ns) {
     atomic_fetch_add(&g_submits, 1);
     for (u32 i = 0; i < count; i++) {
         const u32* c = ccb && csz && csz[i] ? ccb[i] : NULL;
         Work w = {W_GFX, dcb && dsz ? dcb[i] : NULL, dcb && dsz ? dsz[i] / 4 : 0, c, c ? csz[i] / 4 : 0};
+        w.flip.gnm_ns = gnm_ns;
+        w.first = gnm_ns && !i;
         work_push(&w);
     }
     return 0;
@@ -1070,13 +1386,21 @@ static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* cs
 
 HLE(libSceGnmDriver)
 s32 sceGnmSubmitCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz) {
-    return submit(count, dcb, dsz, ccb, csz);
+    return submit(count, dcb, dsz, ccb, csz, 0);
+}
+// Reject before queuing any commands. Without a consumer a full VideoOut
+// queue could otherwise park the command thread forever.
+static s32 video_submit_status(void) {
+    return vo.open ? 0 : GNM_FLIP_REQUEST_FAILED;
 }
 HLE(libSceGnmDriver)
 s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz,
                                       u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
-    submit(count, dcb, dsz, ccb, csz);
+    s32 status = video_submit_status();
+    if (status) return status;
     Work w = {W_FLIP};
+    w.flip = d1_input_take_flip((u64)dcb);
+    submit(count, dcb, dsz, ccb, csz, w.flip.gnm_ns);
     w.idx = (int)buf_idx; w.arg = flip_arg;
     if (count && dcb && dsz) { w.marker = dcb[count - 1]; w.mn = dsz[count - 1] / 4; }
     work_push(&w);
@@ -1084,6 +1408,8 @@ s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32*
 }
 HLE(libSceGnmDriver)
 s32 sceGnmRequestFlipAndSubmitDone(u32* cmd, u32 bytes, u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
+    s32 status = video_submit_status();
+    if (status) return status;
     Work w = {W_RFLIP, cmd, cmd ? bytes / 4 : 0};
     w.idx = (int)buf_idx; w.arg = flip_arg;
     work_push(&w);

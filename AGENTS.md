@@ -29,6 +29,22 @@ rules. These are the ones agents break.
   of writing parallel ones.
 - **Keep licence headers.** New PS4 source files carry the SPDX header their neighbours use.
 
+## Native Client Engineering Philosophy (`native/`)
+
+- **Build a proper, clean, optimized native Linux port of Destiny 1.** Treat `native/` (`d1native`)
+  as a real native port, not a patchy collection of mods, hacks, plugins, or symptom-level
+  workarounds.
+- **Fix root causes at the engine's architectural seams.** When the compiled PS4 binary has console
+  assumptions (frame rate, timing, input, rendering), rewire the engine at the right underlying
+  boundary rather than papering over downstream symptoms.
+- **True decoupled simulation + interpolated rendering.** Keep the game simulation (Havok, physics,
+  animations, AI, combat rules, world clock) identical to native PS4 console (fixed 30 Hz tick
+  rate by default), and decouple presentation/render FPS via clean render-extract interpolation
+  (camera, first-person weapon, skinned/rigid world transforms, shader time) instead of scaling the
+  simulation clock to display FPS.
+- **Clean, optimized engineering.** Prefer well-structured C, spec-compliant Vulkan state/sync/memory
+  management, minimal hot-path overhead, and verified live behavior over brittle one-off patches.
+
 Before pushing, run the tests for what you changed (see [CONTRIBUTING.md](CONTRIBUTING.md)) and the
 conventions check:
 

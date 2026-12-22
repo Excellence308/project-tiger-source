@@ -4,6 +4,7 @@
 #include "d1.h"
 typedef struct { int x, y, w, h; u64 off; } UiRect;
 int d1_ui_open(void);
+int d1_ui_has_notice(void);
 void d1_ui_toggle(void);
 void d1_ui_mouse_move(float x, float y);  // window pixels
 void d1_ui_mouse_button(int b, int down); // 0 left, 1 right, 2 middle
@@ -12,7 +13,7 @@ void d1_ui_key(u16 scancode);             // a key press while the panel is open
 int d1_ui_take_fullscreen_request(void);
 int d1_ui_exit_requested(void);
 void d1_ui_note_fullscreen(int on);
-void d1_ui_frame_presented(u64 ns);
+void d1_ui_frame_presented(u64 ns, const PresentSample* sample);
 int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, int max);
 // d1mouse.c
 void d1_mouse_install(void);

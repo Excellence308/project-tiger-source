@@ -2,3 +2,7 @@ build/
 *.exe
 *.o
 *.dll
+/d1native
+/gcndis
+/gcnxlate
+/xlate_vktest

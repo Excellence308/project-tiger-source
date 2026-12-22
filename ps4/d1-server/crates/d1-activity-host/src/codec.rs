@@ -417,7 +417,7 @@ impl SchemaCodec {
     pub fn build_sensor_aside(
         params: &d1_oracle::sensor::SensorPhaseUpdate,
     ) -> Result<Vec<u8>, AhError> {
-        let frame = sensor_cache::cached(params, || {
+        let build = || {
             if let Some(r) = crate::native::try_sensor_frame(params) {
                 return r.map_err(|detail| AhError::SchemaCodec {
                     user_defined_type: crate::protocol::UDT_SENSOR_AUTH_UPDATE,
@@ -433,7 +433,12 @@ impl SchemaCodec {
                     user_defined_type: crate::protocol::UDT_SENSOR_AUTH_UPDATE,
                     detail,
                 })
-        })?;
+        };
+        // Results carry a player key and a per-run clock. A disk cache entry
+        // for every finish would retain private rows and will never be reused.
+        let personal = params.clients.iter().filter_map(|c| c.a_value.as_ref())
+            .any(|(tag, _)| *tag == crate::scoreboard_rows::TAG);
+        let frame = if personal { build()? } else { sensor_cache::cached(params, build)? };
         Self::measure_stamp_bit(control_oracle(), &frame);
         Ok(frame)
     }

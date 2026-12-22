@@ -17,6 +17,13 @@
 static uint32_t prog[2][128];
 static int plen[2];
 static int cur;
+static int numeric;  // XLATE_NUMERIC selects one of these exact per-pixel checks
+static const float expected[][4] = {
+    {0}, {1, 1, -1, -1}, {1, 1, -1, -1}, {65504, -65504, 1, -1},
+    {0, -0.0f, 0x1p-24f, -0x1p-24f}, {INFINITY, -INFINITY, NAN, 65504},
+};
+
+static int export_fmt;  // XLATE_EXPORT=4/5/6 for FP16/UNORM16/SNORM16
 #define W(x) (prog[cur][plen[cur]++] = (uint32_t)(x))
 static void SOP1(int op, int sd, int s0) { W(0xBE800000u | sd << 16 | op << 8 | s0); }
 static void SOP2(int op, int sd, int s0, int s1) { W(0x80000000u | op << 23 | sd << 16 | s1 << 8 | s0); }
@@ -58,6 +65,43 @@ static void build(void) {
     SOPP(1, 0);                  // s_endpgm
     // pixel shader: v0,v1 = ij; v2,v3 = position x,y
     cur = 1;
+    if (numeric) {
+        if (numeric <= 2) {
+            // Register pair, then SGPR pair and signed inline source. Shift
+            // counts include the word boundary, sign bit, and 64 (masked to 0).
+            if (numeric == 1) {
+                VOP1(1, 10, K1); VOP1(1, 11, K0);
+                VOP3(353, 12, V+10, K0+32, K0);
+                VOP1(1, 11, 255); W(0x80000000u);
+                VOP3(355, 16, V+10, K0+63, K0);
+            } else {
+                SOP1(3, 8, K1); SOP1(3, 9, K0);
+                VOP3(353, 12, 8, K0+32, K0);
+                VOP3(355, 16, 193, K0+64, K0);
+            }
+            VOP3(354, 14, V+12, K0+32, K0);
+            VOP1(6, 4, V+13); VOP1(6, 5, V+14);
+            VOP1(5, 6, V+16); VOP1(5, 7, V+17);
+            EXP(15, 0, 1, 4, 5, 6, 7);
+        } else {
+            static const float input[][4] = {
+                {70000, -70000, 1.000732421875f, -1.000732421875f},
+                {0, -0.0f, 0x1.cp-24f, -0x1.cp-24f},
+                {INFINITY, -INFINITY, NAN, 65504},
+            };
+            for (int i = 0; i < 4; ++i) {
+                uint32_t bits;
+                memcpy(&bits, &input[numeric - 3][i], sizeof bits);
+                VOP1(1, 8 + i, 255); W(bits);
+            }
+            VOP2(47, 4, V+8, 9);
+            VOP2(47, 5, V+10, 11);
+            EXP(15, 0, 1, 4, 5, 0, 0);
+            prog[cur][plen[cur]-2] |= 1u << 10;
+        }
+        SOPP(1, 0);
+        return;
+    }
     if (getenv("PSTABLE")) { SMRD(2, 4, 0, 0); SOPP(12, 0x7f); }  // s_load_dwordx4 s[4:7], s[0:1] (V# from a table)
     VINTRP(0, 4, 0, 0, 0); VINTRP(1, 4, 0, 0, 1);  // attr0.x..w -> v4..v7
     VINTRP(0, 5, 0, 1, 0); VINTRP(1, 5, 0, 1, 1);
@@ -87,7 +131,18 @@ static void build(void) {
     EXP(15, 1, 0, 4, 5, 6, 7);   // exp mrt1 (helper lanes on)
     SOP1(4, EXEC, 14);           // s_mov_b64 exec, s[14:15]
     VOPC(0x14, F2, 3);           // v_cmpx_gt_f32 vcc, 2.0, v3   (old-style kill on the same rows)
-    EXP(15, 0, 1, 4, 5, 6, 7);   // exp mrt0
+    if (export_fmt) {
+        // One pair comes from VALU, the other is already packed. This catches
+        // matching but wrong pack/unpack operations that would cancel each other.
+        VOP1(1, 10, FM1);
+        VOP2(export_fmt == 4 ? 47 : export_fmt == 5 ? 46 : 45, 11, F05, 10);
+        VOP1(1, 12, 255);
+        W(export_fmt == 4 ? 0x3c003800u : export_fmt == 5 ? 0xffff8000u : 0x80014000u);
+        EXP(15, 0, 1, 11, 12, 0, 0);
+        prog[cur][plen[cur]-2] |= 1u << 10; // COMPR
+    } else {
+        EXP(15, 0, 1, 4, 5, 6, 7);
+    }
     SOPP(1, 0);
 }
 
@@ -110,6 +165,7 @@ static int opt_direct_vsharp(void) { return getenv("D1_NO_DIRECT_VSHARP") == NUL
 
 static VkShaderModule module(VkDevice dev, int stage, const uint32_t* code, int n) {
     GcnShaderIn in = {.stage = stage, .code = code, .code_dwords = (size_t)n, .ps_input_ena = 0x302,
+                      .ps_col_format = stage == GCN_STAGE_PS ? (uint32_t)export_fmt : 0,
                       .flatten = opt_flatten(), .direct_flat = opt_direct_flat(),
                       .direct_vsharp = opt_direct_vsharp()};
     GcnShaderOut out;
@@ -135,6 +191,15 @@ static VkShaderModule module(VkDevice dev, int stage, const uint32_t* code, int 
 static int compile_capture(VkDevice dev, const char* dir);
 
 int main(int argc, char** argv) {
+    if (getenv("XLATE_EXPORT")) {
+        export_fmt = atoi(getenv("XLATE_EXPORT"));
+        if (export_fmt < 4 || export_fmt > 6) return 2;
+    }
+    if (getenv("XLATE_NUMERIC")) {
+        numeric = atoi(getenv("XLATE_NUMERIC"));
+        if (numeric < 1 || (size_t)numeric >= sizeof expected / sizeof *expected) return 2;
+        export_fmt = numeric >= 3 ? 4 : 0;
+    }
     build();
     VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "xlate_vktest", 1, "d1native", 1, VK_API_VERSION_1_2};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &ai};
@@ -213,9 +278,16 @@ int main(int argc, char** argv) {
     VkAttachmentDescription att = {0, VK_FORMAT_R32G32B32A32_SFLOAT, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                    VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
                                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL};
-    VkAttachmentReference aref = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sp = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, 0, 1, &aref};
-    VkRenderPassCreateInfo rpci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, 0, 0, 1, &att, 1, &sp};
+    // The helper-lane test exports MRT1 while only MRT0 is read back.
+    VkAttachmentReference aref[2] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                     {VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED}};
+    VkSubpassDescription sp = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, 0, 2, aref};
+    // Make the color writes and final layout transition visible to the
+    // transfer that reads the rendered pixels back for comparison.
+    VkSubpassDependency readback = {0, VK_SUBPASS_EXTERNAL,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, 0};
+    VkRenderPassCreateInfo rpci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, 0, 0, 1, &att, 1, &sp, 1, &readback};
     VkRenderPass rp;
     CK(vkCreateRenderPass(dev, &rpci, 0, &rp));
     VkFramebufferCreateInfo fbci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, 0, 0, rp, 1, &view, 4, 4, 1};
@@ -237,8 +309,8 @@ int main(int argc, char** argv) {
     VkPipelineViewportStateCreateInfo vps = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, 0, 0, 1, &vp, 1, &sc};
     VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .lineWidth = 1};
     VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = 1};
-    VkPipelineColorBlendAttachmentState cba = {.colorWriteMask = 15};
-    VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &cba};
+    VkPipelineColorBlendAttachmentState cba[2] = {{.colorWriteMask = 15}, {.colorWriteMask = 15}};
+    VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 2, .pAttachments = cba};
     VkGraphicsPipelineCreateInfo gpci = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .stageCount = 2, .pStages = st,
                                          .pVertexInputState = &vis, .pInputAssemblyState = &ias, .pViewportState = &vps,
                                          .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cbs,
@@ -317,9 +389,21 @@ int main(int argc, char** argv) {
         for (int x = 0; x < 4; x++) {
             float* p = px + (y * 4 + x) * 4;
             float want[4] = {0.5f, x < 1 ? 4.0f : 0.5f, 1.0f, y % 2 ? -1.0f : 1.0f};
+            if (export_fmt) {
+                want[0] = want[2] = export_fmt == 4 ? 0.5f :
+                    export_fmt == 5 ? 32768.0f / 65535.0f : 16384.0f / 32767.0f;
+                want[1] = export_fmt == 5 ? 0 : -1;
+                want[3] = export_fmt == 6 ? -1 : 1;
+            }
             if (y >= 2) for (int c = 0; c < 4; c++) want[c] = -1;  // discarded: the clear colour stays
             int ok = 1;
-            for (int c = 0; c < 4; c++) ok &= fabsf(p[c] - want[c]) < 1e-5f;
+            for (int c = 0; c < 4; c++) {
+                if (!numeric) ok &= fabsf(p[c] - want[c]) < 1e-5f;
+                else {
+                    float v = expected[numeric][c];
+                    ok &= isnan(v) ? isnan(p[c]) : !memcmp(&p[c], &v, sizeof v);
+                }
+            }
             bad += !ok;
             printf(" (%.2f %.2f %.2f %.2f)%s", p[0], p[1], p[2], p[3], ok ? "" : "!");
         }

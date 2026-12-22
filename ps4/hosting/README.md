@@ -186,6 +186,35 @@ run). The project's own mission scripts (`ps4/scripts/56578/<world>`) ship in th
 
 To preview a template change without any server: `python3 ps4/hosting/d1-render-env mission1 RUN=/x/run STAGING=/x/s LOGS=/x/l STORE=/x/st REPO=/x/repo FIXTURES=/x/repo/ps4/fixtures/56578 BIN=/x/bin PRIVATE=/x/p`.
 
+### First mission results
+
+Release the activity host, responder, schedule and post-game watcher together. The hand-played
+schedule registers the outro on arrival in the requested slice. The timeout remains available
+when the client omits the arrival report.
+
+The watcher writes `postgame[@connection] GROUP BOARD_PATH<TAB>PHASE_PATH` as one UTF-8 line.
+The separator is a literal tab. The host builds both frames off the tick and sends the board
+twice before phase 7, leaving at least one normal sensor interval for the UI to copy it.
+A missing score, a board encoding error or a superseding mission step skips the board
+and still sends phase 7. A new join discards outstanding results. A busy control file delays
+publication without replaying the rewards. Keep the phase 7 file available.
+
+The hosted watcher queues unsent store commands in memory, in cue order with their original
+character targets. It retries on each poll while the host runs, independently of the results
+command. The Linux watcher checks both control files each poll. The time allowed for a
+profile push only delays the next store batch. A slow store cannot block the scoreboard,
+and a slow host cannot stall grants. Once published, a batch is never sent again. Stopping the
+watcher discards any unsent batches and logs their count.
+
+Only the reward display comes from the sample row. The host uses the joined player key,
+credited kills, death and orb creation reports, and elapsed world ticks from the first
+scheduled sensor update through the final step. A PvE precision source is still unknown,
+so precision and its ratio remain zero. The store owns inventory and XP. With
+`D1_AH_STEP_KILLS=1` and `D1_KILL_XP` enabled, scheduled missions can use the store
+forwarder even when the script sidecar is disabled. In a shared instance, the elected
+physics host can report a teammate's kill. The matching member collects the credit
+on its own connection before the host snapshots that player's scoreboard.
+
 ### Dev switches (all off)
 
 `up --dev` makes the tester a **dev key** (`D1H_DEV_TESTERS=<tester>`). Every switch below applies to dev keys only, so a

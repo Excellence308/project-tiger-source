@@ -9,7 +9,7 @@ param([string]$Mingw = '', [string]$Names = '', [string]$VulkanInclude = $env:VU
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if ($Mingw) { $env:PATH = "$Mingw;$env:PATH" }   # else gcc is taken from PATH (MinGW-w64 x86_64)
-$srcs = 'loader','detour','d1guard','settings','d1mouse','d1tele','d1rate','hle_kernel','hle_system','hle_av','hle_gpu','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_translate','spirv','win32','win_net','hle_net','shadnet' | ForEach-Object { "src/$_.c" }
+$srcs = 'loader','detour','d1guard','settings','d1mouse','d1tele','d1rate','d1interp','hle_kernel','hle_system','hle_av','hle_gpu','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet' | ForEach-Object { "src/$_.c" }
 $hleSrcs = $srcs | Where-Object { $_ -notmatch 'win32|win_net' }   # the files with HLE( ) functions
 New-Item -ItemType Directory -Force build | Out-Null
 $gen = @('-I', 'gen_hle.py', 'build') + $hleSrcs

@@ -217,6 +217,60 @@ impl Columns {
     }
 }
 
+/// Per-player PvE totals. The wire order comes from Columns, as in Crucible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MissionScore {
+    pub kills: u32,
+    pub deaths: u32,
+    pub orbs_created: u32,
+}
+
+impl MissionScore {
+    pub(crate) fn stats(self) -> Vec<crate::pvp::StatEntry> {
+        [("kills", self.kills), ("deaths", self.deaths), ("orbs_created", self.orbs_created)]
+            .into_iter()
+            .map(|(name, value)| crate::pvp::StatEntry { name_hash: fnv1(name), value: f64::from(value) })
+            .collect()
+    }
+}
+
+/// One scheduled mission belongs to one connection. Only the display reward
+/// comes from the list. The join, incident chains and mission clock own the rest.
+#[derive(Clone, Copy, Debug)]
+pub struct MissionResult {
+    pub player: [u8; 8],
+    pub score: MissionScore,
+    pub ticks: i32,
+    pub host: u64,
+}
+
+impl MissionResult {
+    pub fn apply(self, params: &mut d1_oracle::sensor::SensorPhaseUpdate) -> Result<(), String> {
+        use crate::pvp::PlayerStatsEntry;
+        let mut boards = params.clients.iter_mut().filter_map(|c| c.a_value.as_mut())
+            .filter(|(tag, _)| *tag == TAG);
+        let (_, template) = boards.next().ok_or("missing scoreboard")?;
+        if boards.next().is_some() || template.len() != SIZE || template[..4] != 1i32.to_le_bytes() {
+            return Err("expected a single-player scoreboard".into());
+        }
+        let state = ScoreboardState {
+            players: vec![PlayerStatsEntry {
+                character_key: String::new(), team: None,
+                stats: self.score.stats(),
+            }],
+            global: Vec::new(), notifications: Vec::new(), teams: Vec::new(),
+        };
+        let mut row = image(&state, &Columns::default(), &|_| Some(self.player));
+        let rewards = PLAYER_ROWS + ROW_REWARD_COUNT..PLAYER_ROWS + PLAYER_STRIDE;
+        row[rewards.clone()].copy_from_slice(&template[rewards]);
+        put_i32(&mut row, CLOCK_TICKS, self.ticks);
+        row[CLOCK_HOST..CLOCK_HOST + 8].copy_from_slice(&self.host.to_le_bytes());
+        *template = row;
+        crate::generated::rename_player_bundles(params, self.player);
+        Ok(())
+    }
+}
+
 fn put_i32(b: &mut [u8], at: usize, v: i32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }

@@ -30,7 +30,7 @@ typedef struct {
     int leader;     // starts a block (main program only)
 } Inst;
 
-enum { PROV_NONE, PROV_USER, PROV_LOAD };
+enum { PROV_NONE, PROV_USER, PROV_LOAD, PROV_CONST };
 typedef struct { int kind; GcnRef ref; int dword; int flat; } Prov;  // flat: block dword + 1, or 0
 
 // Where SGPRs are written and where branches go, by instruction index (see stable()).
@@ -78,23 +78,25 @@ typedef struct {
 } Block;
 
 static int gcnx_vsdebug(void) {
-    static int v = -1;
+    static _Thread_local int v = -1;
     if (v < 0) v = getenv("GCNX_VSDEBUG") != NULL;
     return v;
 }
 static int gcnx_debug(void) {
-    static int v = -1;
+    static _Thread_local int v = -1;
     if (v < 0) v = getenv("GCNX_DEBUG") != NULL;
     return v;
 }
 
-typedef struct {
+typedef struct GcnTranslation {
     Spv m;
+    SpvId fn, entry_label;
     SpvWords vars, prolog, body;
     SpvWords* out_sec;          // active emission section (&t->body, &t->prolog, or &t->m.funcs)
     const GcnShaderIn* in;
     GcnShaderOut* out;
     int ps;
+    struct { int start, sum; unsigned slope; SpvId u, v, z; } sun;
     int spv_opt;                // 1 unless D1_NO_SPV_OPT is set
     int earlyz_opt;             // 1 unless D1_NO_SPV_OPT or D1_NO_EARLYZ_OPT is set
     int struct_ext;             // 1 unless D1_NO_SPV_OPT or D1_NO_STRUCT_EXT is set
@@ -108,10 +110,12 @@ typedef struct {
     // entry-hoisted push constants & promoted-1D v_row (populated in t->prolog on first use)
     SpvId cached_flat_base, cached_crop_mask, cached_crop_bda;
     SpvId cached_1d_vrow[GCN_MAX_RES];
+    // At most one live crop rectangle, local to an emitted GCN block.
+    struct { int reuse, slot; SpvId enabled, rect, limit; } crop;
     // registers
     SpvId sgpr[128], vgpr[256], scc, pcvar, itervar;
     Prov prov[128];
-    const struct Flow* fi;      // decode-only prescan information (NULL when straight-line or !flatten)
+    struct Flow* fi;            // decode-only prescan information (NULL for straight-line code)
     int cur_i;                  // index of the instruction being translated
     int exec_dynamic;           // 1 if any reachable instruction modifies exec dynamically
     int may_discard;            // 1 if PS may discard pixels (requires OpKill)
@@ -815,6 +819,14 @@ static uint32_t img_dim_count(uint32_t type) {  // coordinate count
     }
 }
 
+// The complete descriptor-dependent input to image emission. Keep the
+// worker's post-join validation and normal translation on the same path.
+GcnImageFormat gcn_image_format(const uint32_t d[8]) {
+    if (!d) return (GcnImageFormat){9, 0};
+    uint32_t type = d[3] >> 28, nfmt = (d[1] >> 26) & 0xf;
+    return (GcnImageFormat){type < 8 ? 9 : type, nfmt == 4 ? 1 : nfmt == 5 ? 2 : 0};
+}
+
 // image resource for T# in s[srsrc..+8)
 static int image_res(T* t, unsigned srsrc) {
     GcnRef r;
@@ -825,13 +837,8 @@ static int image_res(T* t, unsigned srsrc) {
     if (i >= 0) return i;
     if (o->nimages >= GCN_MAX_RES) return -1;
     uint32_t d[8];
-    uint32_t type = 9, is_int = 0;
-    if (!desc_query(t, &r, 8, d)) {
-        type = d[3] >> 28;
-        uint32_t nfmt = (d[1] >> 26) & 0xF;
-        is_int = nfmt == 4 ? 1 : nfmt == 5 ? 2 : 0;  // 1 = UINT, 2 = SINT: must match the view's format
-        if (type < 8) type = 9;
-    }
+    GcnImageFormat format = gcn_image_format(desc_query(t, &r, 8, d) ? NULL : d);
+    uint32_t type = format.type, is_int = format.is_int;
     i = o->nimages++;
     o->images[i] = (GcnResource){
         .binding = t->in->image_binding_base + i,
@@ -862,7 +869,16 @@ static int find_sampler(const GcnResource* list, int n, const GcnRef* r, uint8_t
 static int sampler_res(T* t, unsigned ssamp, int is_cmp) {
     GcnRef r;
     memset(&r, 0, sizeof r);
-    if (!ref_of(t, ssamp, 4, &r)) return -1;
+    if (!ref_of(t, ssamp, 4, &r)) {
+        // A shader may assemble S# in SGPRs. Every word must dominate this use.
+        if (ssamp > 104 - 4) return -1;
+        r.user = -1;
+        for (unsigned j = 0; j < 4; ++j) {
+            Prov* p = &t->prov[ssamp + j];
+            if (p->kind != PROV_CONST || !stable(t, ssamp + j)) return -1;
+            r.sampler[j] = (uint32_t)p->dword;
+        }
+    }
     GcnShaderOut* o = t->out;
     uint8_t cmp = (uint8_t)(is_cmp != 0);
     int i = find_sampler(o->samplers, o->nsamplers, &r, cmp);
@@ -1108,6 +1124,9 @@ static void do_sop1(T* t, const GcnInst* in, int* swappc) {
     if (!strcmp(nm, "s_mov_b32")) {
         Prov p = s0 < 104 && stable(t, s0) ? t->prov[s0] : (Prov){PROV_NONE};
         sset(t, sd, src(t, s0, in->literal));
+        uint32_t bits;
+        if (src_const_u32(s0, in->literal, &bits))
+            p = (Prov){.kind = PROV_CONST, .dword = (int)bits};
         if (sd < 104) t->prov[sd] = p;
         return;
     }
@@ -1185,7 +1204,11 @@ static void do_sopk(T* t, const GcnInst* in) {
     int16_t simm = (int16_t)(d & 0xffff);
     const char* nm = gcn_op_name(GCN_SOPK, in->op);
     if (!nm) { unsupported(t, "sopk?"); return; }
-    if (!strcmp(nm, "s_movk_i32")) { sset(t, sd, ku(t, (uint32_t)(int32_t)simm)); return; }
+    if (!strcmp(nm, "s_movk_i32")) {
+        sset(t, sd, ku(t, (uint32_t)(int32_t)simm));
+        if (sd < 104) t->prov[sd] = (Prov){.kind = PROV_CONST, .dword = simm};
+        return;
+    }
     if (!strcmp(nm, "s_addk_i32")) { sset(t, sd, emit(t, SpvOpIAdd, t->t_u32, 2, sget(t, sd), ku(t, (uint32_t)(int32_t)simm))); return; }
     if (!strcmp(nm, "s_mulk_i32")) { sset(t, sd, emit(t, SpvOpIMul, t->t_u32, 2, sget(t, sd), ku(t, (uint32_t)(int32_t)simm))); return; }
     if (!strncmp(nm, "s_cmpk_", 7)) {
@@ -1726,13 +1749,45 @@ static void do_valu(T* t, const Valu* v) {
         SpvId f = ext(t, t->t_f32, t->spv_opt ? GLSLNClamp : GLSLFClamp, 3, FS(0), t->cf0, kf(t, 4294967040.0f));
         vset(t, v->dst, emit(t, SpvOpConvertFToU, t->t_u32, 1, f));
         return;
+    } else if (!strcmp(nm, "v_lshl_b64") || !strcmp(nm, "v_lshr_b64") || !strcmp(nm, "v_ashr_i64")) {
+        unsigned s = v->src[0];
+        SpvId hi = s >= 256 ? ld(t, vreg(t, s - 255)) : s64src(t, s, v->lit, 1);
+        SpvId pair = addr64(t, US(0), hi);
+        SpvId sh = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, US(1), ku(t, 63));
+        unsigned op = !strcmp(nm, "v_lshl_b64") ? SpvOpShiftLeftLogical :
+                      !strcmp(nm, "v_ashr_i64") ? SpvOpShiftRightArithmetic : SpvOpShiftRightLogical;
+        SpvId result = emit(t, op, t->t_u64, 2, pair, sh);
+        vset(t, v->dst, emit(t, SpvOpUConvert, t->t_u32, 1, result));
+        hi = emit(t, SpvOpShiftRightLogical, t->t_u64, 2, result, ku(t, 32));
+        vset(t, v->dst + 1, emit(t, SpvOpUConvert, t->t_u32, 1, hi));
+        return;
     } else if (!strcmp(nm, "v_cvt_pkrtz_f16_f32")) {
-        SpvId v2 = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, FS(0), FS(1));
-        vset(t, v->dst, ext(t, t->t_u32, GLSLPackHalf2x16, 1, v2));
+        // Correct PackHalf's nearest rounding when it increased the magnitude.
+        // The previous half encoding is one step toward zero for either sign,
+        // including finite overflow to infinity. Zero cannot borrow across lanes.
+        SpvId f[] = {FS(0), FS(1)};
+        SpvId v2 = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, f[0], f[1]);
+        SpvId packed = ext(t, t->t_u32, GLSLPackHalf2x16, 1, v2);
+        SpvId rounded = ext(t, t->t_v2f, GLSLUnpackHalf2x16, 1, packed);
+        for (unsigned j = 0; j < 2; j++) {
+            SpvId h = emit(t, SpvOpCompositeExtract, t->t_f32, 2, rounded, j);
+            // Compare IEEE magnitudes as unsigned bits. Exclude non-finite
+            // inputs explicitly, including NaNs whose payload changed in packing.
+            SpvId mask = ku(t, 0x7fffffff);
+            SpvId mag = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, U(t, f[j]), mask);
+            SpvId out_mag = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, U(t, h), mask);
+            SpvId finite = emit(t, SpvOpULessThan, t->t_bool, 2, mag, ku(t, 0x7f800000));
+            SpvId above = emit(t, SpvOpUGreaterThan, t->t_bool, 2, out_mag, mag);
+            SpvId over = emit(t, SpvOpLogicalAnd, t->t_bool, 2, finite, above);
+            SpvId step = sel(t, t->t_u32, over, ku(t, 1u << (16 * j)), t->c0);
+            packed = emit(t, SpvOpISub, t->t_u32, 2, packed, step);
+        }
+        vset(t, v->dst, packed);
         return;
     } else if (!strcmp(nm, "v_cvt_pknorm_u16_f32") || !strcmp(nm, "v_cvt_pknorm_i16_f32")) {
         SpvId v2 = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, FS(0), FS(1));
-        vset(t, v->dst, ext(t, t->t_u32, nm[14] == 'u' ? GLSLPackUnorm2x16 : GLSLPackSnorm2x16, 1, v2));
+        unsigned pack = !strcmp(nm, "v_cvt_pknorm_u16_f32") ? GLSLPackUnorm2x16 : GLSLPackSnorm2x16;
+        vset(t, v->dst, ext(t, t->t_u32, pack, 1, v2));
         return;
     } else if (!strcmp(nm, "v_cvt_pk_u8_f32")) {
         // byte src1 of src2 = u8(src0)
@@ -2129,24 +2184,22 @@ static SpvId push_crop_bda(T* t) {
     return emit(t, SpvOpLoad, t->t_u64, 1, p);
 }
 
-// Dynamically uniform 2D UV crop for padded target region views.
-// Push constant member 4 = crop_mask (bit i = VS image i, bit 16+i = PS image i);
-// member 6 = crop_bda -> float[32][8]: {scale_x, scale_y, min_u, min_v, max_u, max_v, 0, 0}.
-static void crop_uv_2d(T* t, int slot, SpvId* u, SpvId* v, SpvId* gx, SpvId* gy) {
-    unsigned bit_idx = (unsigned)slot + (t->ps ? 16u : 0u);
-    SpvId mask = push_crop_mask(t);
-    SpvId masked = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, mask, ku(t, 1u << bit_idx));
-    SpvId do_crop = emit(t, SpvOpINotEqual, t->t_bool, 2, masked, t->c0);
-    SpvId l_then = spv_id(&t->m), l_else = spv_id(&t->m), l_merge = spv_id(&t->m);
-    emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
-    emitv(t, SpvOpBranchConditional, 3, do_crop, l_then, l_else);
+// A filter often takes many taps from one image. Look ahead only to the
+// next image instruction so single taps keep their existing shader binaries.
+// Register equality is a hint only. Reuse requires the resolved image slot.
+static int next_crop_tap(const T* t) {
+    const GcnInst* current = &t->insts[t->cur_i].in;
+    for (int i = t->cur_i + 1; i < t->ninst && !t->insts[i].leader; ++i) {
+        const GcnInst* g = &t->insts[i].in;
+        if (g->enc != GCN_MIMG) continue;
+        const char* name = gcn_op_name(GCN_MIMG, g->op);
+        return !((g->w1 ^ current->w1) & (31u << 16)) && name &&
+               (!strncmp(name, "image_sample", 12) || !strncmp(name, "image_gather4", 13));
+    }
+    return 0;
+}
 
-    emitv(t, SpvOpLabel, 1, l_then);
-    SpvId bda = push_crop_bda(t);
-    SpvId addr0 = bit_idx ? emit(t, SpvOpIAdd, t->t_u64, 2, bda, spv_const_u64(&t->m, (uint64_t)bit_idx * 32)) : bda;
-    SpvId addr1 = emit(t, SpvOpIAdd, t->t_u64, 2, addr0, spv_const_u64(&t->m, 16));
-    SpvId w0 = psb_load(t, addr0, t->t_v4f, t->t_psb_v4f, 4);
-    SpvId w1 = psb_load(t, addr1, t->t_v2f, t->t_psb_v2f, 4);
+static void crop_transform(T* t, SpvId w0, SpvId w1, SpvId* u, SpvId* v, SpvId* gx, SpvId* gy) {
     SpvId sx = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 0);
     SpvId sy = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 1);
     SpvId min_u = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 2);
@@ -2161,12 +2214,62 @@ static void crop_uv_2d(T* t, int slot, SpvId* u, SpvId* v, SpvId* gx, SpvId* gy)
         gx_c = emit(t, SpvOpFMul, t->t_v2f, 2, *gx, sv);
         gy_c = emit(t, SpvOpFMul, t->t_v2f, 2, *gy, sv);
     }
+    *u = u_c;
+    *v = v_c;
+    *gx = gx_c;
+    *gy = gy_c;
+}
+
+// Dynamically uniform 2D UV crop for padded target region views.
+// Push constant member 4 = crop_mask (bit i = VS image i, bit 16+i = PS image i);
+// member 6 = crop_bda -> float[32][8]: {scale_x, scale_y, min_u, min_v, max_u, max_v, 0, 0}.
+static void crop_uv_2d(T* t, int slot, SpvId* u, SpvId* v, SpvId* gx, SpvId* gy) {
+    if (t->crop.enabled && t->crop.slot == slot) {
+        // Only the first tap may dereference the BDA, which can be null or
+        // shorter than this slot when its mask bit is clear. Select the
+        // original values on that path, including signed zeros and NaNs.
+        SpvId a = *u, b = *v, dx = *gx, dy = *gy;
+        crop_transform(t, t->crop.rect, t->crop.limit, &a, &b, &dx, &dy);
+        *u = sel(t, t->t_f32, t->crop.enabled, a, *u);
+        *v = sel(t, t->t_f32, t->crop.enabled, b, *v);
+        if (*gx) {
+            *gx = sel(t, t->t_v2f, t->crop.enabled, dx, *gx);
+            *gy = sel(t, t->t_v2f, t->crop.enabled, dy, *gy);
+        }
+        return;
+    }
+    t->crop.enabled = 0;
+    unsigned bit_idx = (unsigned)slot + (t->ps ? 16u : 0u);
+    SpvId mask = push_crop_mask(t);
+    SpvId masked = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, mask, ku(t, 1u << bit_idx));
+    SpvId do_crop = emit(t, SpvOpINotEqual, t->t_bool, 2, masked, t->c0);
+    SpvId l_then = spv_id(&t->m), l_else = spv_id(&t->m), l_merge = spv_id(&t->m);
+    emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
+    emitv(t, SpvOpBranchConditional, 3, do_crop, l_then, l_else);
+
+    emitv(t, SpvOpLabel, 1, l_then);
+    SpvId bda = push_crop_bda(t);
+    SpvId addr0 = bit_idx ? emit(t, SpvOpIAdd, t->t_u64, 2, bda, spv_const_u64(&t->m, (uint64_t)bit_idx * 32)) : bda;
+    SpvId addr1 = emit(t, SpvOpIAdd, t->t_u64, 2, addr0, spv_const_u64(&t->m, 16));
+    SpvId w0 = psb_load(t, addr0, t->t_v4f, t->t_psb_v4f, 4);
+    SpvId w1 = psb_load(t, addr1, t->t_v2f, t->t_psb_v2f, 4);
+    SpvId u_c = *u, v_c = *v, gx_c = *gx, gy_c = *gy;
+    crop_transform(t, w0, w1, &u_c, &v_c, &gx_c, &gy_c);
     emitv(t, SpvOpBranch, 1, l_merge);
 
     emitv(t, SpvOpLabel, 1, l_else);
     emitv(t, SpvOpBranch, 1, l_merge);
 
     emitv(t, SpvOpLabel, 1, l_merge);
+    if (t->crop.reuse && next_crop_tap(t)) {
+        SpvId zero[] = {t->cf0, t->cf0, t->cf0, t->cf0};
+        SpvId z4 = spv_const_composite(&t->m, t->t_v4f, zero, 4);
+        SpvId z2 = spv_const_composite(&t->m, t->t_v2f, zero, 2);
+        t->crop.slot = slot;
+        t->crop.enabled = do_crop;
+        t->crop.rect = emit(t, SpvOpPhi, t->t_v4f, 4, w0, l_then, z4, l_else);
+        t->crop.limit = emit(t, SpvOpPhi, t->t_v2f, 4, w1, l_then, z2, l_else);
+    }
     *u = emit(t, SpvOpPhi, t->t_f32, 4, u_c, l_then, *u, l_else);
     *v = emit(t, SpvOpPhi, t->t_f32, 4, v_c, l_then, *v, l_else);
     if (*gx) {
@@ -2583,15 +2686,20 @@ static void do_exp(T* t, const GcnInst* in) {
     SpvId f[4] = {0, 0, 0, 0};
     unsigned out_en = en;
     if (compr) {
+        // EXP carries raw pairs. SPI_SHADER_COL_FORMAT controls their interpretation,
+        // independently of the packing instruction and the attachment's storage format.
+        unsigned fmt = tgt < 8 ? (t->in->ps_col_format >> (4 * tgt)) & 15 : 0;
+        unsigned unpack = fmt == 5 ? GLSLUnpackUnorm2x16 :
+                          fmt == 6 ? GLSLUnpackSnorm2x16 : GLSLUnpackHalf2x16;
         // compressed: en bits 0-1 cover vsrc0, bits 2-3 cover vsrc1 (vsrc2/vsrc3 are unused)
         out_en = (en & 1 ? 3 : 0) | (en & 4 ? 12 : 0);
         if (!t->spv_opt || (en & 1)) {
-            SpvId a = ext(t, t->t_v2f, GLSLUnpackHalf2x16, 1, ld(t, vreg(t, e & 0xff)));
+            SpvId a = ext(t, t->t_v2f, unpack, 1, ld(t, vreg(t, e & 0xff)));
             f[0] = emit(t, SpvOpCompositeExtract, t->t_f32, 2, a, 0);
             f[1] = emit(t, SpvOpCompositeExtract, t->t_f32, 2, a, 1);
         }
         if (!t->spv_opt || (en & 4)) {
-            SpvId b = ext(t, t->t_v2f, GLSLUnpackHalf2x16, 1, ld(t, vreg(t, (e >> 8) & 0xff)));
+            SpvId b = ext(t, t->t_v2f, unpack, 1, ld(t, vreg(t, (e >> 8) & 0xff)));
             f[2] = emit(t, SpvOpCompositeExtract, t->t_f32, 2, b, 0);
             f[3] = emit(t, SpvOpCompositeExtract, t->t_f32, 2, b, 1);
         }
@@ -2930,6 +3038,9 @@ static void fclass_step(FloatClassState* fc, const GcnInst* g, int cur_exec_dyn)
         if (!v.nm) { memset(fc, 0, sizeof *fc); return; }
         int out_cls = valu_out_fclass(fc, &v, cur_exec_dyn);
         if (out_cls >= 0) fc_set(fc, v.dst, out_cls);
+        // The high word is also overwritten. Do not propagate its old float
+        // range proof into the next block after a 64-bit shift.
+        if (g->enc == GCN_VOP3 && g->op >= 353 && g->op <= 355) fc_clear(fc, v.dst + 1);
         return;
     }
     case GCN_VINTRP:
@@ -3123,6 +3234,13 @@ static void unif_state_step(UnifState* st, const GcnInst* g) {
     }
 }
 
+static void analyze(T* t);
+#ifdef __linux__
+#include "d1translation.h"
+#else
+#define analyze_cached analyze
+#endif
+
 static int collect(T* t) {
     const GcnShaderIn* in = t->in;
     size_t pc = 0, max_target_dw = 0;
@@ -3170,25 +3288,29 @@ static int collect(T* t) {
             t->has_exp = 1;
     }
     t->insts[0].leader = 1;
+    // Reuse the block index as a PC -> instruction index during leader
+    // discovery. Only decoded main-program PCs can be branch targets.
+    t->block_of_pc_len = pc + 1;
+    t->block_of_pc = calloc(t->block_of_pc_len, sizeof *t->block_of_pc);
+    if (!t->block_of_pc) return -1;
     if (any_branch) {
+        for (int i = 0; i < t->ninst; i++)
+            if (!t->insts[i].fetch) t->block_of_pc[t->insts[i].pc / 4] = i + 1;
         for (int i = 0; i < t->ninst; i++) {
             Inst* x = &t->insts[i];
             if (x->fetch || !is_branch(&x->in)) continue;
             uint32_t target = x->pc + 4 + (uint32_t)((int16_t)(x->in.w0 & 0xffff) * 4);
-            int found = 0;
-            for (int j = 0; j < t->ninst; j++)
-                if (!t->insts[j].fetch && t->insts[j].pc == target) { t->insts[j].leader = 1; found = 1; }
+            int found = target / 4 < pc ? t->block_of_pc[target / 4] : 0;
             if (!found) {
                 snprintf(t->out->error, sizeof t->out->error, "branch at 0x%x to 0x%x outside the program", x->pc, target);
                 return -1;
             }
+            t->insts[found - 1].leader = 1;
             for (int j = i + 1; j < t->ninst; j++)
                 if (!t->insts[j].fetch) { t->insts[j].leader = 1; break; }
         }
+        memset(t->block_of_pc, 0, t->block_of_pc_len * sizeof *t->block_of_pc);
     }
-    t->block_of_pc_len = in->code_dwords + 1;
-    t->block_of_pc = calloc(t->block_of_pc_len, sizeof *t->block_of_pc);
-    if (!t->block_of_pc) return -1;
     t->nblocks = 0;
     for (int i = 0; i < t->ninst; i++)
         if (t->insts[i].leader && !t->insts[i].fetch) {
@@ -3263,6 +3385,43 @@ static int collect(T* t) {
             }
         }
     }
+    analyze_cached(t);
+    t->emit_kill = t->ps && t->has_exp && t->exec_dynamic && (t->may_discard || !t->earlyz_opt);
+    // Mark small pure out-of-line TERM_END epilogue blocks (e.g. shared `exp null; s_endpgm`)
+    // so structured CFG can clone them inline as structured OpReturn exits from any depth.
+    if (t->struct_ext && t->dispatch) {
+        for (int b = 1; b < t->nblocks; b++) {
+            Block* bk = &t->blk[b];
+            if (!bk->reach || bk->term != TERM_END) continue;
+            if (bk->term_i < bk->start || bk->term_i - bk->start > 16) continue;
+            int pure = 1;
+            for (int i = bk->start; i < bk->term_i; i++) {
+                int enc = t->insts[i].in.enc;
+                if (enc == GCN_SMRD || enc == GCN_MUBUF || enc == GCN_MTBUF ||
+                    enc == GCN_MIMG || enc == GCN_DS) {
+                    pure = 0;
+                    break;
+                }
+            }
+            if (!pure) continue;
+            int has_nonadj_branch = 0;
+            for (int p = 0; p < t->nblocks; p++) {
+                if (!t->blk[p].reach) continue;
+                for (int k = 0; k < t->blk[p].nsucc; k++) {
+                    if (t->blk[p].succ[k] == b &&
+                        (p != b - 1 || t->blk[p].term == TERM_JUMP || t->blk[p].term == TERM_CBRANCH)) {
+                        if (p != b - 1) has_nonadj_branch = 1;
+                    }
+                }
+            }
+            if (has_nonadj_branch) bk->inline_end = 1;
+        }
+    }
+    return 0;
+}
+
+static void analyze(T* t) {
+    const GcnShaderIn* in = t->in;
     // block-scoped EXEC forward dataflow + PS may_discard analysis.
     t->exec_dynamic = 0;
     t->may_discard = 0;
@@ -3363,7 +3522,6 @@ static int collect(T* t) {
         }
         t->may_discard = t->exec_dynamic;
     }
-    t->emit_kill = t->ps && t->has_exp && t->exec_dynamic && (t->may_discard || !t->earlyz_opt);
     // block-scoped user_live_in forward dataflow: bit u is 1 if s[u] may still hold its initial
     // push.user[u] value along some CFG path reaching block b.
     t->blk[0].user_live_in = 0xFFFFu;
@@ -3477,37 +3635,6 @@ static int collect(T* t) {
             }
         }
     }
-    // Mark small pure out-of-line TERM_END epilogue blocks (e.g. shared `exp null; s_endpgm`)
-    // so structured CFG can clone them inline as structured OpReturn exits from any depth.
-    if (t->struct_ext && t->dispatch) {
-        for (int b = 1; b < t->nblocks; b++) {
-            Block* bk = &t->blk[b];
-            if (!bk->reach || bk->term != TERM_END) continue;
-            if (bk->term_i < bk->start || bk->term_i - bk->start > 16) continue;
-            int pure = 1;
-            for (int i = bk->start; i < bk->term_i; i++) {
-                int enc = t->insts[i].in.enc;
-                if (enc == GCN_SMRD || enc == GCN_MUBUF || enc == GCN_MTBUF ||
-                    enc == GCN_MIMG || enc == GCN_DS) {
-                    pure = 0;
-                    break;
-                }
-            }
-            if (!pure) continue;
-            int has_nonadj_branch = 0;
-            for (int p = 0; p < t->nblocks; p++) {
-                if (!t->blk[p].reach) continue;
-                for (int k = 0; k < t->blk[p].nsucc; k++) {
-                    if (t->blk[p].succ[k] == b &&
-                        (p != b - 1 || t->blk[p].term == TERM_JUMP || t->blk[p].term == TERM_CBRANCH)) {
-                        if (p != b - 1) has_nonadj_branch = 1;
-                    }
-                }
-            }
-            if (has_nonadj_branch) bk->inline_end = 1;
-        }
-    }
-    return 0;
 }
 
 // Lightweight decode-only prescan of SGPR writes and branch edges for stable() (replaces Pass 1).
@@ -3994,6 +4121,138 @@ static SpvId emit_branch_cond(T* t, const GcnInst* g) {
     return (g->op & 1) ? pos : emit(t, SpvOpLogicalNot, t->t_bool, 1, pos);
 }
 
+// Only specialize the two directional shadow programs. Recognize their CB
+// layouts and the arithmetic at the substitution points, never guest addresses.
+// The draw must independently verify the actual fit/clear/resolve chain before
+// it supplies a nonzero parameter. Other draws keep the original arithmetic.
+static int cascade_op(const T* t, int i, const char* name) {
+    if (i < 0 || i >= t->ninst) return 0;
+    const GcnInst* g = &t->insts[i].in;
+    const char* nm = gcn_op_name(g->enc, g->op);
+    return nm && !strcmp(nm, name);
+}
+
+static void cascade_scan(T* t) {
+    unsigned fit = 0, filter = 0, images = 0, loads = 0, shadow = 0;
+    int log_floor = -1, uv = -1, sum = -1;
+    for (int i = 0; i < t->ninst; ++i) {
+        const GcnInst* g = &t->insts[i].in;
+        if (g->enc == GCN_MIMG) {
+            ++images;
+            if (cascade_op(t, i, "image_load_mip") && ((g->w0 >> 8) & 15) == 1) {
+                unsigned res = (g->w1 >> 16) & 31;
+                if (images == 2) shadow = res;
+                if (images == 1 || res == shadow) loads++;
+            }
+        }
+        if (g->enc == GCN_SMRD && g->op >= 8 && (g->w0 & 256)) {
+            unsigned base = ((g->w0 >> 9) & 63) * 2;
+            unsigned off = (g->w0 & 255) * 4;
+            if (base == 0) {
+                if (off == 0x1e0) fit |= 1;
+                if (off == 0x1f0) fit |= 2;
+                if (off == 0x200) fit |= 4;
+                if (off == 0x210) fit |= 8;
+            }
+            if (base == 12 && g->op == 10) {
+                if (off == 0xf0) filter |= 1;
+                if (off == 0x110) { filter |= 2; t->sun.slope = (g->w0 >> 15) & 127; }
+            }
+        }
+        if (g->enc == GCN_VOP1 && cascade_op(t, i, "v_floor_f32") && cascade_op(t, i+1, "v_floor_f32")) {
+            if (cascade_op(t, i-2, "v_log_f32") && cascade_op(t, i-1, "v_log_f32") &&
+                cascade_op(t, i+2, "v_exp_f32") && cascade_op(t, i+3, "v_exp_f32")) log_floor = i;
+            if (loads == 10 && cascade_op(t, i+2, "s_waitcnt") && cascade_op(t, i+3, "v_sub_f32")) uv = i;
+        }
+        if (g->enc == GCN_SOP1 && g->has_literal && g->literal == 0x3e800000 &&
+            cascade_op(t, i, "s_mov_b32") && cascade_op(t, i-1, "v_add_f32") &&
+            cascade_op(t, i-2, "v_add_f32")) sum = i - 1;
+    }
+    if ((t->in->cascade & GCN_CASCADE_FIT) && images == 4 && fit == 15 && log_floor >= 0) {
+        t->out->cascade = GCN_CASCADE_FIT;
+        t->sun.start = log_floor;
+    } else if ((t->in->cascade & GCN_CASCADE_PCF) && !t->dispatch &&
+               images == 10 && loads == 10 && filter == 3 && uv >= 0 && sum > uv) {
+        t->out->cascade = GCN_CASCADE_PCF;
+        t->sun.start = uv;
+        t->sun.sum = sum;
+    }
+}
+
+static SpvId cascade_param(T* t) {
+    SpvId p = emit(t, SpvOpAccessChain, spv_ptr(&t->m, SpvStoragePushConstant, t->t_u32), 2, t->push_var, ku(t, 5));
+    return F(t, emit(t, SpvOpLoad, t->t_u32, 1, p));
+}
+
+// Convolve the game's separable [1-f, 1, f] tent with [1, 2, 1].
+// Each axis sums to 8 at every subtexel phase. Filter visibility after
+// each depth comparison, never average unrelated caster depths.
+static void cascade_axis(T* t, SpvId uv, SpvId size, SpvId coord[5], SpvId weight[5]) {
+    SpvId base = ext(t, t->t_f32, GLSLFloor, 1, uv);
+    SpvId f = emit(t, SpvOpFSub, t->t_f32, 2, uv, base);
+    SpvId two_f = emit(t, SpvOpFAdd, t->t_f32, 2, f, f);
+    weight[0] = emit(t, SpvOpFSub, t->t_f32, 2, t->cf1, f);
+    weight[1] = emit(t, SpvOpFSub, t->t_f32, 2, kf(t, 3), two_f);
+    weight[2] = kf(t, 3);
+    weight[3] = emit(t, SpvOpFAdd, t->t_f32, 2, t->cf1, two_f);
+    weight[4] = f;
+    SpvId center = emit(t, SpvOpConvertFToS, t->t_i32, 1, base);
+    SpvId last = emit(t, SpvOpISub, t->t_i32, 2, size, ki(t, 1));
+    for (int i = 0; i < 5; ++i) {
+        SpvId c = emit(t, SpvOpIAdd, t->t_i32, 2, center, ki(t, i-2));
+        c = ext(t, t->t_i32, GLSLSMax, 2, c, ki(t, 0));
+        coord[i] = ext(t, t->t_i32, GLSLSMin, 2, c, last);
+    }
+}
+
+static void cascade_pcf(T* t, unsigned dst) {
+    if (t->out->nimages != 2 || t->out->images[1].type != 9 || t->out->images[1].is_int ||
+        !t->in_attr[0]) return;
+    // attr0.zw is the fit's actual magnification, shared by the whole
+    // cascade. Transition from the native tent over one octave.
+    SpvId fit = emit(t, SpvOpLoad, t->t_v4f, 1, t->in_attr[0]);
+    SpvId sx = emit(t, SpvOpCompositeExtract, t->t_f32, 2, fit, 2);
+    SpvId sy = emit(t, SpvOpCompositeExtract, t->t_f32, 2, fit, 3);
+    SpvId area = emit(t, SpvOpFMul, t->t_f32, 2, sx, sy);
+    SpvId inv = ext(t, t->t_f32, GLSLInverseSqrt, 1, ext(t, t->t_f32, GLSLNMax, 2, area, t->cf1));
+    SpvId ratio = emit(t, SpvOpFMul, t->t_f32, 2, cascade_param(t), inv);
+    SpvId coarse = emit(t, SpvOpFOrdGreaterThan, t->t_bool, 2, ratio, t->cf1);
+    SpvId wide = spv_id(&t->m), merge = spv_id(&t->m);
+    emitv(t, SpvOpSelectionMerge, 2, merge, 0);
+    emitv(t, SpvOpBranchConditional, 3, coarse, wide, merge);
+    emitv(t, SpvOpLabel, 1, wide);
+    SpvId x[5], y[5], wx[5], wy[5];
+    SpvId img = emit(t, SpvOpLoad, t->img_type[1], 1, t->img_var[1]);
+    SpvId size = emit(t, SpvOpImageQuerySizeLod, t->t_v2i, 2, img, ki(t, 0));
+    cascade_axis(t, t->sun.u, emit(t, SpvOpCompositeExtract, t->t_i32, 2, size, 0), x, wx);
+    cascade_axis(t, t->sun.v, emit(t, SpvOpCompositeExtract, t->t_i32, 2, size, 1), y, wy);
+    SpvId slope = F(t, sget(t, t->sun.slope));
+    SpvId total = t->cf0;
+    for (int j = 0; j < 5; ++j) {
+        SpvId row = t->cf0;
+        for (int i = 0; i < 5; ++i) {
+            SpvId coord = emit(t, SpvOpCompositeConstruct, t->t_v2i, 2, x[i], y[j]);
+            SpvId tex = emit(t, SpvOpImageFetch, t->t_v4f, 4, img, coord, 2, ki(t, 0));
+            SpvId z = emit(t, SpvOpCompositeExtract, t->t_f32, 2, tex, 0);
+            SpvId dz = emit(t, SpvOpFSub, t->t_f32, 2, t->sun.z, z);
+            SpvId occ = emit(t, SpvOpFMul, t->t_f32, 2, dz, slope);
+            occ = ext(t, t->t_f32, GLSLFClamp, 3, occ, t->cf0, t->cf1);
+            row = ext(t, t->t_f32, GLSLFma, 3, occ, wx[i], row);
+        }
+        total = ext(t, t->t_f32, GLSLFma, 3, row, wy[j], total);
+    }
+    // The original epilogue divides by four, applies contrast, squares
+    // the red channel and blends between cascades. Keep it intact.
+    SpvId sum = ext(t, t->t_f32, GLSLFma, 3, total, kf(t, -1.0f/16.0f), kf(t, 4));
+    SpvId native = F(t, ld(t, vreg(t, dst)));
+    SpvId strength = emit(t, SpvOpFSub, t->t_f32, 2, ratio, t->cf1);
+    strength = ext(t, t->t_f32, GLSLNMin, 2, strength, t->cf1);
+    SpvId delta = emit(t, SpvOpFSub, t->t_f32, 2, sum, native);
+    st(t, vreg(t, dst), U(t, ext(t, t->t_f32, GLSLFma, 3, delta, strength, native)));
+    emitv(t, SpvOpBranch, 1, merge);
+    emitv(t, SpvOpLabel, 1, merge);
+}
+
 static void translate_inst(T* t, const Inst* x) {
     const GcnInst* g = &x->in;
     int swappc = 0;
@@ -4012,7 +4271,27 @@ static void translate_inst(T* t, const Inst* x) {
         Valu v;
         decode_valu(g, &v);
         if (!v.nm) { unsupported(t, "valu?"); break; }
+        if (t->out->cascade == GCN_CASCADE_FIT &&
+            (t->cur_i == t->sun.start || t->cur_i == t->sun.start+1)) {
+            // Only the log-scale floors, never the later texel-origin floors.
+            SpvId steps = ext(t, t->t_f32, GLSLNMax, 2, cascade_param(t), t->cf1);
+            SpvId scaled = emit(t, SpvOpFMul, t->t_f32, 2, fsrc(t, &v, 0), steps);
+            SpvId snapped = ext(t, t->t_f32, GLSLFloor, 1, scaled);
+            vset(t, v.dst, U(t, emit(t, SpvOpFDiv, t->t_f32, 2, snapped, steps)));
+            break;
+        }
+        if (t->out->cascade == GCN_CASCADE_PCF && t->cur_i == t->sun.start) {
+            // The consecutive floors consume continuous texel coordinates.
+            // The first depth subtraction consumes the receiver's light-space Z.
+            Valu next, compare;
+            decode_valu(&t->insts[t->cur_i+1].in, &next);
+            decode_valu(&t->insts[t->cur_i+3].in, &compare);
+            t->sun.u = fsrc(t, &v, 0);
+            t->sun.v = fsrc(t, &next, 0);
+            t->sun.z = fsrc(t, &compare, 0);
+        }
         do_valu(t, &v);
+        if (t->out->cascade == GCN_CASCADE_PCF && t->cur_i == t->sun.sum) cascade_pcf(t, v.dst);
         break;
     }
     case GCN_VINTRP: do_vintrp(t, g); break;
@@ -4053,6 +4332,7 @@ static void emit_block_body(T* t, int b) {
         memset(&t->cur_fclass, 0, sizeof t->cur_fclass);
         memset(&t->cur_unif, 0, sizeof t->cur_unif);
     }
+    t->crop.enabled = 0;  // an earlier emission may not dominate this one
     t->cur_user_live = bk->user_live_in;
     for (int i = bk->start; i < bk->end; i++) {
         if (i == bk->term_i) break;
@@ -4400,30 +4680,49 @@ static void translate_body_dispatch(T* t) {
 }
 
 // ------------------------------------------------------------------------------------------
-int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
+void gcn_translate_discard(GcnTranslation* t) {
+    if (!t) return;
+    spv_free(&t->m);
+    free(t->fi);
+    free(t->vars.w);
+    free(t->prolog.w);
+    free(t->body.w);
+    free(t->insts);
+    free(t->block_of_pc);
+    free(t->blk);
+    free(t->lane_var);
+    free(t->lane_prov);
+    free(t);
+}
+
+GcnTranslation* gcn_translate_begin(const GcnShaderIn* in, GcnShaderOut* out) {
     memset(out, 0, sizeof *out);
     T* t = calloc(1, sizeof *t);
-    if (!t) return -1;
-    t->insts = calloc(MAX_INST, sizeof *t->insts);
+    if (!t) return NULL;
+    // At least one word per instruction, and at most one inlined fetch.
+    // collect() initializes each Inst before use. Avoid clearing MAX_INST on
+    // every translation, especially for short shaders.
+    size_t cap = in->code_dwords < MAX_INST ? in->code_dwords : MAX_INST;
+    if (in->fetch) cap += in->fetch_dwords < MAX_INST - cap ? in->fetch_dwords : MAX_INST - cap;
+    t->insts = malloc((cap ? cap : 1) * sizeof *t->insts);
     t->in = in;
     t->out = out;
     t->ps = in->stage == GCN_STAGE_PS;
     t->out_sec = &t->body;
     t->spv_opt = getenv("D1_NO_SPV_OPT") == NULL;
+    t->crop.reuse = t->spv_opt && in->crop_uv && !getenv("D1_NO_CROP_REUSE");
     t->earlyz_opt = t->spv_opt && getenv("D1_NO_EARLYZ_OPT") == NULL;
     t->struct_ext = t->spv_opt && getenv("D1_NO_STRUCT_EXT") == NULL;
-    struct Flow* flow = NULL;
-    int rc = -1;
-    if (!t->insts || collect(t)) goto done;
+    if (!t->insts || collect(t)) goto fail;
+    if (t->ps && in->cascade) cascade_scan(t);
     out->emits_kill = (uint8_t)(t->ps && t->emit_kill);
     out->nblocks = (uint16_t)t->nblocks;
 
-    // Lightweight decode-only prescan for flattening stability when the shader has branches.
-    if (in->flatten && t->dispatch) {
-        flow = malloc(sizeof *flow);
-        if (!flow) goto done;
-        prescan_flow(t, flow);
-        t->fi = flow;
+    // Inline sampler provenance also needs the flow proof when flattening is off.
+    if (t->dispatch) {
+        t->fi = malloc(sizeof *t->fi);
+        if (!t->fi) goto fail;
+        prescan_flow(t, t->fi);
     }
     if (t->dispatch && !getenv("D1_NO_STRUCTURED_CFG")) {
         int has_loops = 0;
@@ -4467,11 +4766,11 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     SPV_OP(&m->globals, SpvOpTypeSampler, t->t_sampler);
 
     // push constants: { uint64 mem_offset; uint user_data[32]; uint64 vs_flat, ps_flat;
-    //                   [uint32 crop_mask, crop_pad; uint64 crop_bda;] } (user data VS: 0..15, PS: 16..31)
+    //                   [uint32 crop_mask, cascade; uint64 crop_bda;] } (user data VS: 0..15, PS: 16..31)
     SpvId arr = spv_array(m, t->t_u32, 32);
     deco(t, arr, SpvDecorationArrayStride, 1, 4);
     SpvId pst = spv_id(m);
-    if (in->crop_uv) {
+    if (in->crop_uv || out->cascade) {
         SPV_OP(&m->globals, SpvOpTypeStruct, pst, t->t_u64, arr, t->t_u64, t->t_u64, t->t_u32, t->t_u32, t->t_u64);
     } else {
         SPV_OP(&m->globals, SpvOpTypeStruct, pst, t->t_u64, arr, t->t_u64, t->t_u64);
@@ -4481,7 +4780,7 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 1, SpvDecorationOffset, 8);
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 2, SpvDecorationOffset, GCN_PUSH_VS_FLAT);
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 3, SpvDecorationOffset, GCN_PUSH_PS_FLAT);
-    if (in->crop_uv) {
+    if (in->crop_uv || out->cascade) {
         SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 4, SpvDecorationOffset, GCN_PUSH_CROP_MASK);
         SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 5, SpvDecorationOffset, GCN_PUSH_CROP_MASK + 4);
         SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 6, SpvDecorationOffset, GCN_PUSH_CROP_BDA);
@@ -4490,8 +4789,9 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     spv_name(m, t->push_var, "pc");
 
     // entry block: variables are collected in t->vars, code in t->body
-    SpvId fn = spv_id(m), entry_label = spv_id(m);
-    t->cur_blk = entry_label;
+    t->fn = spv_id(m);
+    t->entry_label = spv_id(m);
+    t->cur_blk = t->entry_label;
     if (t->dispatch && !t->structured) {
         t->pcvar = spv_id(m);
         SPV_OP(&t->vars, SpvOpVariable, t->t_pc_u32, t->pcvar, SpvStorageFunction, t->c0);
@@ -4548,6 +4848,29 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
         st(t, vreg(t, 3), UI(t, emit(t, SpvOpLoad, t->t_i32, 1, t->in_instidx)));
     }
 
+    return t;
+fail:
+    gcn_translate_discard(t);
+    return NULL;
+}
+
+// Only do_smrd creates PROV_LOAD references. Include all MUBUF
+// instructions conservatively, including those in an inlined fetch shader.
+int gcn_translate_may_query_indirect(const GcnTranslation* t, int include_images) {
+    int loaded = 0, resource = 0;
+    for (int i = 0; i < t->ninst; i++) {
+        const GcnInst* g = &t->insts[i].in;
+        if (g->enc == GCN_SMRD && g->op < 8) loaded = 1;
+        if (g->enc == GCN_MUBUF || (include_images && g->enc == GCN_MIMG)) resource = 1;
+        if (loaded && resource) return 1;
+    }
+    return 0;
+}
+
+int gcn_translate_finish(GcnTranslation* t) {
+    Spv* m = &t->m;
+    SpvId fn = t->fn, entry_label = t->entry_label;
+    GcnShaderOut* out = t->out;
     if (t->structured) {
         LoopCtx root_loop = {.hdr = -1, .exit0 = -1, .exit1 = -1};
         struct_emit(t, 0, t->nblocks, t->nblocks, 0, NULL, root_loop, 0);
@@ -4644,20 +4967,13 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     spv_emit0(f, SpvOpFunctionEnd);
 
     out->spirv = spv_finish(m, &out->spirv_words);
-    rc = 0;
-done:
-    spv_free(&t->m);
-    free(flow);
-    free(t->vars.w);
-    free(t->prolog.w);
-    free(t->body.w);
-    free(t->insts);
-    free(t->block_of_pc);
-    free(t->blk);
-    free(t->lane_var);
-    free(t->lane_prov);
-    free(t);
-    return rc;
+    gcn_translate_discard(t);
+    return 0;
+}
+
+int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
+    GcnTranslation* t = gcn_translate_begin(in, out);
+    return t ? gcn_translate_finish(t) : -1;
 }
 
 void gcn_translate_free(GcnShaderOut* out) {

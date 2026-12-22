@@ -294,7 +294,15 @@ u64 sceKernelGetTscFrequency(void) { TRACE(); return d1_tsc_freq(); }
 
 static void us_sleep(u32 us) { struct timespec ts = {us / 1000000, (long)(us % 1000000) * 1000}; nanosleep(&ts, NULL); }
 HLE(libkernel)
-s32 sceKernelUsleep(u32 us) { WS("sceKernelUsleep", (us_sleep(us), 0)); return 0; }
+s32 sceKernelUsleep(u32 us) {
+    u64 start = d1_ws_now(), caller = (u64)__builtin_return_address(0);
+#ifdef __linux__
+    if (!d1_submit_sleep(caller, us))
+#endif
+        us_sleep(us);
+    d1_ws_add("sceKernelUsleep", caller, start);
+    return 0;
+}
 HLE(libScePosix, usleep)
 int hle_posix_usleep(u32 us) { WS("usleep", (us_sleep(us), 0)); return 0; }
 HLE(libkernel)
@@ -882,6 +890,9 @@ struct GEqueue {
     pthread_mutex_t m;
     pthread_cond_t c;
     EqSlot slots[64];
+    // Published under queues_lock. A filter collision only costs a lock:
+    // the slots under m still decide which events actually fire.
+    u32 filters;
     int n;
     struct GEqueue* next;
 };
@@ -908,17 +919,26 @@ s32 sceKernelCreateEqueue(GEqueue** out, const char* name) {
 
 int d1_eq_add(GEqueue* q, u64 ident, s16 filter, void* udata, u64 data) {
     if (!q) return -1;
+    // Registration is rare. Use the dispatch lock order so a concurrent
+    // trigger sees the entire registration or runs before it.
+    pthread_mutex_lock(&queues_lock);
     pthread_mutex_lock(&q->m);
     int i;
     for (i = 0; i < q->n; i++)
         if (q->slots[i].ev.ident == ident && q->slots[i].ev.filter == filter) break;
     if (i == q->n) {
-        if (q->n >= 64) { pthread_mutex_unlock(&q->m); return -1; }
+        if (q->n >= 64) {
+            pthread_mutex_unlock(&q->m);
+            pthread_mutex_unlock(&queues_lock);
+            return -1;
+        }
         q->n++;
     }
     q->slots[i].ev = (KEvent){ident, filter, 1 /*EV_ADD*/, 0, data, udata};
     q->slots[i].triggered = 0;
+    q->filters |= 1u << ((u16)filter & 31);
     pthread_mutex_unlock(&q->m);
+    pthread_mutex_unlock(&queues_lock);
     return 0;
 }
 
@@ -927,8 +947,8 @@ int d1_eq_add(GEqueue* q, u64 ident, s16 filter, void* udata, u64 data) {
 void d1_eq_trigger(u64 ident, s16 filter, u64 data, int display) {
     pthread_mutex_lock(&queues_lock);
     for (GEqueue* q = all_queues; q; q = q->next) {
+        if (!(q->filters & (1u << ((u16)filter & 31)))) continue;
         pthread_mutex_lock(&q->m);
-        int hit = 0;
         for (int i = 0; i < q->n; i++) {
             EqSlot* s = &q->slots[i];
             if (s->ev.ident != ident || s->ev.filter != filter) continue;
@@ -940,9 +960,11 @@ void d1_eq_trigger(u64 ident, s16 filter, u64 data, int display) {
                 s->ev.data = data;
             }
             s->triggered = 1;
-            hit = 1;
+            // Registration is unique per (ident, filter). The first reader
+            // consumes the slot, so only one waiter on this queue can use it.
+            pthread_cond_signal(&q->c);
+            break;
         }
-        if (hit) pthread_cond_broadcast(&q->c);
         pthread_mutex_unlock(&q->m);
     }
     pthread_mutex_unlock(&queues_lock);
@@ -961,12 +983,19 @@ static int eq_collect(GEqueue* q, KEvent* ev, int num) {
 
 HLE(libkernel)
 s32 sceKernelWaitEqueue(GEqueue* q, KEvent* ev, int num, int* out, u32* timeout) {
+    if (num < 1) {
+        if (out) *out = 0;
+        return KERR(BSD_EINVAL);
+    }
     if (!q) return KERR(BSD_EBADF);
     struct timespec dl;
-    if (timeout) abs_after_us(CLOCK_MONOTONIC, *timeout, &dl);
+    // A zero timeout polls once under the lock, as in shadPS4's WaitForEvents.
+    // Even an expired condvar wait would drop the lock and enter the scheduler.
+    int poll = timeout && !*timeout;
+    if (timeout && !poll) abs_after_us(CLOCK_MONOTONIC, *timeout, &dl);
     pthread_mutex_lock(&q->m);
     int n;
-    while ((n = eq_collect(q, ev, num)) == 0) {
+    while ((n = eq_collect(q, ev, num)) == 0 && !poll) {
         if (timeout) {
             if (WS("sceKernelWaitEqueue", pthread_cond_timedwait(&q->c, &q->m, &dl)) == ETIMEDOUT) {
                 n = eq_collect(q, ev, num);
