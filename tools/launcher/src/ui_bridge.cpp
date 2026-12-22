@@ -326,7 +326,58 @@ std::string encodeInfoMessage(const InfoSnapshot& info) {
     return msg.dump(0);
 }
 
+std::string encodeDisplayMessage(const LauncherSettings& s, bool saved, std::string_view error) {
+    const bool modeOk = s.fullscreen == "off" || s.fullscreen == "borderless" || s.fullscreen == "exclusive";
+    Json payload = Json::object();
+    payload["width"] = Json::number(s.width);
+    payload["height"] = Json::number(s.height);
+    payload["fullscreen"] = Json::string(modeOk ? s.fullscreen : std::string());
+    payload["fps"] = Json::number(s.fps);
+    payload["guard"] = Json::number(s.guard);
+    payload["floorFps"] = Json::number(s.floorFps);
+    payload["showFps"] = Json::boolean(s.showFps);
+    payload["fps60"] = Json::boolean(s.fps60);
+    // no "unsupported": Windows applies every choice of the page
+    payload["saved"] = Json::boolean(saved);
+    payload["error"] = Json::string(sanitizeBridgeText(error));
+    Json msg = Json::object();
+    msg["type"] = Json::string("state/display");
+    msg["payload"] = std::move(payload);
+    return msg.dump(0);
+}
+
 namespace {
+// The settings/save-display payload: every field, of its type and in range ("" and `out` filled), else what is wrong.
+std::string displayFromJson(const Json* p, LauncherSettings& out) {
+    if (!p || !p->isObject()) return "settings/save-display requires a payload";
+    const auto whole = [&](const char* key, int& to) {
+        const Json* v = p->find(key);
+        if (!v || v->type() != Json::Type::Number) return false;
+        const long long n = v->asInt(-1000);
+        if (n < -2 || n > 7680 || v->dump(0) != std::to_string(n)) return false;  // asInt cuts a fraction off: 60.5 is not 60
+        to = static_cast<int>(n);
+        return true;
+    };
+    const auto flag = [&](const char* key, bool& to) {
+        const Json* v = p->find(key);
+        if (!v || v->type() != Json::Type::Bool) return false;
+        to = v->asBool();
+        return true;
+    };
+    const Json* mode = p->find("fullscreen");
+    if (!whole("width", out.width) || !whole("height", out.height) || !whole("fps", out.fps) || !whole("guard", out.guard) || !whole("floorFps", out.floorFps) ||
+        !flag("showFps", out.showFps) || !flag("fps60", out.fps60) || !mode || !mode->isString()) {
+        return "settings/save-display requires every Display setting";
+    }
+    out.fullscreen = mode->asString();
+    if (!knobProblem(kKnobWidth, std::to_string(out.width)).empty() || !knobProblem(kKnobHeight, std::to_string(out.height)).empty()) return "the render size is out of range";
+    if (!knobProblem("D1_FULLSCREEN", out.fullscreen).empty()) return "unknown window mode";
+    if (out.fps != kFpsMatchMonitor && out.fps != -1 && !knobProblem("D1_FPS", std::to_string(out.fps)).empty()) return "the frame rate is out of range";
+    if (out.guard < 0 || out.guard > 2) return "unknown keep game speed choice";
+    if (out.floorFps != 0 && !knobProblem("D1_FPS_FLOOR", std::to_string(out.floorFps)).empty()) return "the lowest frame rate is out of range";
+    return {};
+}
+
 // ["a","b"] from the valid Guardian names of a JSON array of strings; false when `v` is not an array.
 bool nameList(const Json* v, std::string& out) {
     if (!v || v->type() != Json::Type::Array) return false;
@@ -479,6 +530,15 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         }
         act.type = ActionType::SetLanguage;
         act.language = static_cast<int>(id->asInt(-1));
+        return act;
+    }
+    if (kind == "settings/get-display") {
+        act.type = ActionType::GetDisplay;
+        return act;
+    }
+    if (kind == "settings/save-display") {
+        act.error = displayFromJson(doc.find("payload"), act.display);
+        if (act.error.empty()) act.type = ActionType::SaveDisplay;
         return act;
     }
     if (kind == "tools/teleport" || kind == "tools/open-items") {

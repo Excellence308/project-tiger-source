@@ -118,6 +118,16 @@ WEB_MISSING = ("The Windows launcher's screen needs PyQt6-WebEngine (Fedora: pyt
 
 
 # ---------------------------------------------------------------- settings file (linux.env)
+# One set of setting names on all three systems: the Windows launcher's. (new name, the older Linux name that is still read.)
+SETTING_NAMES = (("D1_LAUNCHER_FPS60", "D1_FPS60"), ("D1_LAUNCHER_WIDTH", "D1_WIDTH"), ("D1_LAUNCHER_HEIGHT", "D1_HEIGHT"))
+
+
+def with_older_names(upd):
+    """`upd` with the older names set to the same values, so a launcher from before the shared names, started on the same file, keeps the
+    settings. The new names win when the two differ (read_env, and adopt_setting_names in d1-linux.sh)."""
+    return {**upd, **{older: upd[new] for new, older in SETTING_NAMES if new in upd}}
+
+
 def read_env():
     vals = {}
     if CONF.is_file():
@@ -131,6 +141,11 @@ def read_env():
                 vals[k.strip()] = parts[0] if parts else ""
             except ValueError:
                 vals[k.strip()] = v.strip()
+    for new, old in SETTING_NAMES:
+        if not vals.get(new) and vals.get(old) and (old != "D1_FPS60" or vals[old] == "1"):      # (the older switch is on only as 1)
+            vals[new] = vals[old]                  # a settings file from before the shared names
+    if vals.get("D1_LAUNCHER_FPS60", "") not in ("", "0"):
+        vals["D1_LAUNCHER_FPS60"] = "1"            # anything but 0 is on, as d1-linux.sh and the Windows launcher read it
     if REL:
         own = vals.get("D1_USE_OWN") == "1"      # developers: keep their own source and emulator
         put = vals.setdefault if own else vals.__setitem__
@@ -422,7 +437,7 @@ def write_state(env, **kv):
 
 
 def size_key(env):
-    return f"{env.get('D1_WIDTH', '') or '1920'}x{env.get('D1_HEIGHT', '') or '1080'}"
+    return f"{env.get('D1_LAUNCHER_WIDTH', '') or '1920'}x{env.get('D1_LAUNCHER_HEIGHT', '') or '1080'}"
 
 
 def config_done(env):
@@ -806,7 +821,7 @@ def build_report(run, env):
                 lines.append("distro: " + l.split("=", 1)[1].strip('"'))
     except OSError:
         pass
-    shown = ("D1_WIDTH", "D1_HEIGHT", "D1_FPS", "D1_FPS_FAST_GUARD", "D1_FULLSCREEN", "D1_OVERLAY", "D1_PC_LAYOUT")
+    shown = ("D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT", "D1_FPS", "D1_FPS_FAST_GUARD", "D1_FULLSCREEN", "D1_OVERLAY", "D1_PC_LAYOUT")
     lines.append("settings: " + " ".join(f"{k}={env[k]}" for k in shown if env.get(k)))
     if REL:
         lines.append("release mode: " + str(REL.name))
@@ -3376,6 +3391,24 @@ class Launcher(QMainWindow):
         write_env({"D1_LAUNCHER_LANGUAGE": str(act["id"])})
         self.ui_push()
 
+    # settings/get-display and settings/save-display: the Display page. Its own keys only; every other line of the settings file stays
+    def ui_get_display(self, act):
+        self.ui_send(bridge.display_message(read_env(), MAC))
+
+    def ui_save_display(self, act):
+        old = read_env()
+        upd = with_older_names(bridge.display_to_env(act))
+        try:
+            write_env(upd)
+        except OSError as e:
+            self.say(f"settings: could not save the Display settings ({e.strerror})")
+            self.ui_send(bridge.display_message(old, MAC, error="The settings file could not be written."))
+            return
+        self.load_settings()                # the Settings window shows (and would save) the same values
+        self.say(f"settings saved to {CONF}")
+        self.ui_send(bridge.display_message(read_env(), MAC, saved=True))
+        self.apply_render_size(old, upd)
+
     # tools/teleport: the Settings switch "F10 test teleport" (D1_TELEPORT)
     def ui_tools_teleport(self, act):
         if not self.test_allowed():
@@ -3628,11 +3661,11 @@ class Launcher(QMainWindow):
             cl.addLayout(form)
             self.f["D1_OVERLAY"] = Switch()
             cl.addWidget(toggle_row("Show the frame rate", "A counter in the corner of the game", self.f["D1_OVERLAY"]))
-            self.f["D1_FPS60"] = Switch()
-            self.f["D1_FPS60"].setToolTip("Uses the 60 Hz engine clock patch. Off by default: above 30 the first mission's Breach to Divide "
+            self.f["D1_LAUNCHER_FPS60"] = Switch()
+            self.f["D1_LAUNCHER_FPS60"].setToolTip("Uses the 60 Hz engine clock patch. Off by default: above 30 the first mission's Breach to Divide "
                                           "transition can crash (project issue 662).")
             cl.addWidget(toggle_row("Frame rate above 30 (experimental)", "Uses the 60 Hz game clock so the in-game frame-rate setting can go above 30. "
-                                    "Known issue: a crash in the first mission between the Breach and the Divide (#662).", self.f["D1_FPS60"]))
+                                    "Known issue: a crash in the first mission between the Breach and the Divide (#662).", self.f["D1_LAUNCHER_FPS60"]))
             self.f["D1_LAUNCHER_TOWER_NPCS"] = Switch()
             cl.addWidget(toggle_row("Tower characters", "On This PC, an Orbit session places the characters of all three Tower areas (the Cryptarch, "
                                     "the Postmaster, the Gunsmith...), not only Tower North's. On by default.", self.f["D1_LAUNCHER_TOWER_NPCS"]))
@@ -4008,7 +4041,7 @@ class Launcher(QMainWindow):
                 w.setCurrentText(val)
             elif isinstance(w, QCheckBox):
                 w.setChecked(val != "0" if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS") else val == "1")
-        self.size_choice.set_value(f"{env.get('D1_WIDTH') or '1920'}x{env.get('D1_HEIGHT') or '1080'}")
+        self.size_choice.set_value(f"{env.get('D1_LAUNCHER_WIDTH') or '1920'}x{env.get('D1_LAUNCHER_HEIGHT') or '1080'}")
         self.guard_changed()
         if not REL and (not self.f["D1_SRC"].text() or not self.f["D1_EMU"].text()):
             self.autodetect(quiet=True)
@@ -4084,13 +4117,13 @@ class Launcher(QMainWindow):
             for k in ("D1_SRC", "D1_EMU", "D1_EMU_BIN", "D1_SERVER_BIN"):
                 upd[k] = ""
         width, _x, height = self.size_choice.value().partition("x")
-        upd["D1_WIDTH"], upd["D1_HEIGHT"] = ("", "") if (width, height) == ("1920", "1080") else (width, height)   # 1920x1080 is the default: no line
+        upd["D1_LAUNCHER_WIDTH"], upd["D1_LAUNCHER_HEIGHT"] = ("", "") if (width, height) == ("1920", "1080") else (width, height)   # 1920x1080 is the default: no line
         if not upd["D1_FPS_FAST_GUARD"]:
             upd["D1_FPS_FLOOR"] = ""                    # the floor only goes with a guard (as in the Windows launcher)
         elif upd["D1_FPS_FLOOR"] and not (upd["D1_FPS_FLOOR"].isdigit() and 10 <= int(upd["D1_FPS_FLOOR"]) <= 60):
             QMessageBox.warning(self, "Settings", "The lowest frame rate is a number from 10 to 60 (or empty).")
             return
-        for k in ("D1_WIDTH", "D1_HEIGHT"):
+        for k in ("D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT"):
             if upd[k] and not upd[k].isdigit():
                 QMessageBox.warning(self, "Settings", "The render size must be numbers.")
                 return
@@ -4102,15 +4135,18 @@ class Launcher(QMainWindow):
                     QMessageBox.warning(self, "Settings", "Sensitivity must be a number such as 1.0.")
                     return
         upd["D1_CREATE_GUARDIAN"] = ""                  # the old "Guardian on This PC" choice: creation is always offered now
-        write_env(upd)
+        write_env(with_older_names(upd))
         self.load_what_works()
         self.say(f"settings saved to {CONF}")
         self.set_banner("Settings saved.", "ok")
         self.refresh_all()
         self.go(0)
-        # the render size is written into the emulator's config: apply it now
+        self.apply_render_size(old, upd)
+
+    def apply_render_size(self, old, upd):
+        """The render size is written into the emulator's config: apply a changed one now (else the next Play does)."""
         if self.script and self.proc is None and self.folders_ok() and \
-                (upd.get("D1_WIDTH") or "1920", upd.get("D1_HEIGHT") or "1080") != (old.get("D1_WIDTH") or "1920", old.get("D1_HEIGHT") or "1080"):
+                (upd.get("D1_LAUNCHER_WIDTH") or "1920", upd.get("D1_LAUNCHER_HEIGHT") or "1080") != (old.get("D1_LAUNCHER_WIDTH") or "1920", old.get("D1_LAUNCHER_HEIGHT") or "1080"):
             self.enqueue([("Emulator settings", self.script_cmd("config"))])
 
     def choose_game(self):

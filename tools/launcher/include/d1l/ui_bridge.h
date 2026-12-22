@@ -17,6 +17,7 @@
 
 #include "d1l/diag.h"
 #include "d1l/hosted.h"
+#include "d1l/session.h"
 
 namespace d1l {
 
@@ -39,7 +40,7 @@ struct InitSnapshot {
     Servers serversMode = Servers::Hosted;
 };
 
-enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage, HomeOpen };
+enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage, HomeOpen, GetDisplay, SaveDisplay };
 
 struct BridgeAction {
     ActionType type = ActionType::Invalid;
@@ -50,6 +51,7 @@ struct BridgeAction {
     int activity = 0;      // Play on "test" with session mission1: the activity index (1-65535), 0 for none
     bool enabled = false;  // TestTool "teleport": the new state of the toggle
     int language = 1;      // SetLanguage: a PS4 system language id (kLanguageIds)
+    LauncherSettings display;  // SaveDisplay: the Display group (setDisplayKnobs); the other fields are the defaults and are not to be saved
     std::string name;    // Friends (not refresh): a valid Guardian name (accountNameOk)
     std::string error;   // non-empty when Invalid
 };
@@ -101,6 +103,9 @@ struct InfoSnapshot {
     GameLanguages languages;    // left out of the message while unknown
 };
 std::string encodeInfoMessage(const InfoSnapshot& info);
+
+// The Display settings page ("state/display"): the saved values, whether this answers a save that worked, and why one did not ("" otherwise).
+std::string encodeDisplayMessage(const LauncherSettings& settings, bool saved, std::string_view error);
 
 // The site's public info endpoints (same origin as /api/notice), polled at most once a minute. siteApiUrl is "" for an address that may not
 // be fetched (update.h urlAllowed).

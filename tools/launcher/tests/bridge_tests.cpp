@@ -126,6 +126,31 @@ int main() {
         EXPECT(parseClientAction(R"({"type":"settings/set-language","payload":{"id":99}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"settings/set-language","payload":{"id":"5"}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"settings/set-language"})").type == ActionType::Invalid);
+        // the Display page
+        EXPECT(parseClientAction(R"({"type":"settings/get-display"})").type == ActionType::GetDisplay);
+        const std::string save = R"({"type":"settings/save-display","payload":{"width":2560,"height":1440,"fullscreen":"borderless","fps":120,"guard":2,"floorFps":40,"showFps":true,"fps60":true}})";
+        a = parseClientAction(save);
+        EXPECT(a.type == ActionType::SaveDisplay && a.display.width == 2560 && a.display.height == 1440 && a.display.fullscreen == "borderless");
+        EXPECT(a.display.fps == 120 && a.display.guard == 2 && a.display.floorFps == 40 && a.display.showFps && a.display.fps60);
+        const auto with = [&](const std::string& from, const std::string& to) {
+            std::string t = save;
+            t.replace(t.find(from), from.size(), to);
+            return parseClientAction(t).type;
+        };
+        EXPECT(with("\"fps\":120", "\"fps\":-2") == ActionType::SaveDisplay);  // the monitor's rate
+        EXPECT(with("\"fps\":120", "\"fps\":-1") == ActionType::SaveDisplay);
+        EXPECT(with("\"fps\":120", "\"fps\":0") == ActionType::SaveDisplay);
+        for (const char* bad : {"5", "1001", "60.5", "\"60\"", "null"}) EXPECT(with("\"fps\":120", std::string("\"fps\":") + bad) == ActionType::Invalid);
+        EXPECT(with("2560", "100") == ActionType::Invalid);
+        EXPECT(with("borderless", "window\\nD1_X=1") == ActionType::Invalid);  // nothing but the known words reaches the settings file
+        EXPECT(with("\"guard\":2", "\"guard\":3") == ActionType::Invalid);
+        EXPECT(with("\"floorFps\":40", "\"floorFps\":61") == ActionType::Invalid);
+        EXPECT(with(",\"fps60\":true", "") == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-display"})").type == ActionType::Invalid);
+        const std::string shown = encodeDisplayMessage(parseClientAction(save).display, true, "");
+        EXPECT(has(shown, R"("type":"state/display")") && has(shown, R"("width":2560)") && has(shown, R"("fps60":true)") && has(shown, R"("saved":true)"));
+        EXPECT(has(encodeDisplayMessage({}, false, "x wss://h.example"), "[redacted]"));
+
         for (const char* t : {"settings", "setup", "report-send", "report-save", "activities", "known-issues"}) {
             a = parseClientAction(std::string(R"({"type":"home/open","payload":{"target":")") + t + R"("}})");
             EXPECT(a.type == ActionType::HomeOpen && a.target == t);
