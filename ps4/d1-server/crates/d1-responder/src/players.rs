@@ -109,8 +109,18 @@ pub fn unfollow_card(account: u64) {
 /// it the others keep the gear it signed on with, and a gun equipped since does 1 damage to them.
 pub fn card_changed() {
     let account = current().unwrap_or_else(primary).account;
+    let mut viewers = Vec::new();
     if let Ok(mut f) = followed().lock() {
-        f.iter_mut().filter(|((_, a), _)| *a == account).for_each(|(_, (_, due))| *due = true);
+        for (&(viewer_conn, target_acct), (_, due)) in f.iter_mut() {
+            if target_acct == account {
+                *due = true;
+                viewers.push(viewer_conn);
+            }
+        }
+    }
+    for conn in viewers {
+        let acct = of_connection(conn).unwrap_or_else(primary).account;
+        crate::player_store::wake_player(acct);
     }
 }
 

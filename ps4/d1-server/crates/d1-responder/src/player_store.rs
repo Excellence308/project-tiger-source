@@ -3266,10 +3266,8 @@ fn write_card_level(char_obj: &mut [u8], level: Option<u32>, light: Option<u32>)
     }
 }
 
-/// Current player's key for per-player loadout pushes, generations and rebuild bookkeeping: 0 for
-/// the responder's own player (including work with no player context, as a bare thread has), the
-/// account only for another player. The same rule as [`current_store`], so a push queued on a
-/// thread with no context for the primary is found by the connection task that takes it.
+/// Current player's key for per-player loadout pushes, generations, push channel, and rebuild
+/// bookkeeping: 0 for the responder's own player, the account SOID for any other player.
 fn player_push_key() -> u64 {
     match crate::players::current() {
         Some(id) if crate::players::current_is_other() => id.account,
@@ -3277,8 +3275,159 @@ fn player_push_key() -> u64 {
     }
 }
 
+/// Map an account SOID to its push-bus key (0 for the responder's own player, else the account).
+pub fn push_key_for_account(account: u64) -> u64 {
+    if account == crate::players::primary().account {
+        0
+    } else {
+        account
+    }
+}
+
+/// Push key for the current task/thread context.
+pub fn current_push_key() -> u64 {
+    player_push_key()
+}
+
+/// An in-process push item sent directly over a BAP session's `tokio::sync::mpsc` channel,
+/// waking the connection task immediately via `tokio::select!` with zero filesystem polling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionPush {
+    Profile { payload: Vec<u8>, item: Option<(u64, Vec<u8>)> },
+    Account { payload: Vec<u8> },
+    Wake,
+}
+
+#[derive(Default)]
+struct PushBus {
+    next_session_id: u64,
+    senders: std::collections::HashMap<u64, (u64, tokio::sync::mpsc::UnboundedSender<SessionPush>)>,
+    backlog: std::collections::HashMap<u64, std::collections::VecDeque<SessionPush>>,
+}
+
+fn push_bus() -> &'static Mutex<PushBus> {
+    static BUS: OnceLock<Mutex<PushBus>> = OnceLock::new();
+    BUS.get_or_init(Default::default)
+}
+
+/// Per-session receiver registered with the in-process push bus. Dropping it unregisters the
+/// session and preserves any unread pushes in the per-player backlog so reconnects never lose them.
+pub struct PushReceiver {
+    key: u64,
+    session_id: u64,
+    rx: tokio::sync::mpsc::UnboundedReceiver<SessionPush>,
+}
+
+impl PushReceiver {
+    pub async fn recv(&mut self) -> Option<SessionPush> {
+        self.rx.recv().await
+    }
+
+    pub fn try_recv(&mut self) -> Result<SessionPush, tokio::sync::mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+}
+
+impl Drop for PushReceiver {
+    fn drop(&mut self) {
+        let mut bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+        if bus.senders.get(&self.key).is_some_and(|(id, _)| *id == self.session_id) {
+            bus.senders.remove(&self.key);
+        }
+        let mut unread = std::collections::VecDeque::new();
+        while let Ok(item) = self.rx.try_recv() {
+            if !matches!(item, SessionPush::Wake) {
+                unread.push_back(item);
+            }
+        }
+        if !unread.is_empty() {
+            let entry = bus.backlog.entry(self.key).or_default();
+            while let Some(item) = unread.pop_back() {
+                entry.push_front(item);
+            }
+        }
+    }
+}
+
+/// Subscribe a BAP connection task to immediate in-process pushes for `push_key`. Any pushes
+/// queued while no session was attached are immediately drained into the returned channel.
+pub fn subscribe_pushes(push_key: u64) -> PushReceiver {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+    bus.next_session_id = bus.next_session_id.wrapping_add(1).max(1);
+    let session_id = bus.next_session_id;
+    if let Some(mut queued) = bus.backlog.remove(&push_key) {
+        while let Some(item) = queued.pop_front() {
+            let _ = tx.send(item);
+        }
+    }
+    bus.senders.insert(push_key, (session_id, tx));
+    PushReceiver { key: push_key, session_id, rx }
+}
+
+/// Whether a live BAP session task is subscribed for `push_key`.
+pub fn has_push_subscriber(push_key: u64) -> bool {
+    push_bus()
+        .lock()
+        .is_ok_and(|bus| bus.senders.get(&push_key).is_some_and(|(_, tx)| !tx.is_closed()))
+}
+
+/// Enqueue a push for `push_key`, waking its BAP session task immediately if attached, or
+/// buffering it in the per-player backlog otherwise.
+pub fn enqueue_push(push_key: u64, item: SessionPush) {
+    let mut bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, tx)) = bus.senders.get(&push_key) {
+        if tx.send(item.clone()).is_ok() {
+            return;
+        }
+        bus.senders.remove(&push_key);
+    }
+    if !matches!(item, SessionPush::Wake) {
+        bus.backlog.entry(push_key).or_default().push_back(item);
+    }
+}
+
+/// Wake the BAP session task for `account` (if connected) so it delivers pending state immediately.
+pub fn wake_player(account: u64) {
+    let pk = push_key_for_account(account);
+    let bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, tx)) = bus.senders.get(&pk) {
+        let _ = tx.send(SessionPush::Wake);
+    }
+}
+
+/// Record a payload as sent by the responder itself (so `note_profile_delivered` does not re-decode it).
+fn note_own_push_payload(pk: u64, payload: &[u8]) {
+    let mut own = OWN_INPROC_PUSHES.lock().unwrap_or_else(|e| e.into_inner());
+    let sent = own.entry(pk).or_default();
+    *sent = [std::mem::take(&mut sent[1]), payload.to_vec()];
+}
+
+static OWN_INPROC_PUSHES: Mutex<BTreeMap<u64, [Vec<u8>; 2]>> = Mutex::new(BTreeMap::new());
+
+/// Deliver an account payload for the current player: over the in-process `mpsc` channel whenever
+/// a BAP session is attached (zero disk I/O), falling back to `D1_ACCOUNT_PUSH_FILE` only when no
+/// session is attached and the file knob is set.
+pub(crate) fn publish_account_bytes(payload: &[u8]) -> anyhow::Result<()> {
+    let pk = player_push_key();
+    if has_push_subscriber(pk) {
+        enqueue_push(pk, SessionPush::Account { payload: payload.to_vec() });
+        return Ok(());
+    }
+    if let Some(p) = account_push_file() {
+        write_push_file(&p, payload)?;
+    } else {
+        enqueue_push(pk, SessionPush::Account { payload: payload.to_vec() });
+    }
+    Ok(())
+}
+
 /// Per-player peer card and character object an equip or perk rebuild changed, waiting for that
-/// player's next echo to push them as family-0 and family-3 deltas: (peer card, key, character).
+/// player's connection to push them as family-0 and family-3 deltas: (peer card, key, character).
 fn loadout_pushes() -> &'static Mutex<std::collections::HashMap<u64, (Vec<u8>, u64, Vec<u8>)>> {
     static P: OnceLock<Mutex<std::collections::HashMap<u64, (Vec<u8>, u64, Vec<u8>)>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
@@ -3311,14 +3460,27 @@ fn queue_loadout_push(peer: Vec<u8>, key: u64, character: Vec<u8>) -> anyhow::Re
         .lock()
         .map_err(|_| anyhow::anyhow!("poisoned"))?
         .insert(pk, (peer, key, character));
+    enqueue_push(pk, SessionPush::Wake);
     crate::players::card_changed();
     Ok(())
 }
 
-/// Whether anything waits to be pushed: the profile or account push file, or an equip's loadout.
+/// Put a loadout push back if the socket write failed so it is never dropped.
+pub fn requeue_loadout_push(peer: Vec<u8>, key: u64, character: Vec<u8>) {
+    let pk = player_push_key();
+    if let Ok(mut map) = loadout_pushes().lock() {
+        map.entry(pk).or_insert((peer, key, character));
+    }
+}
+
+/// Whether anything waits to be pushed: in-process backlog, external CLI push files, or loadout.
 pub fn push_waiting() -> bool {
     let pk = player_push_key();
-    profile_push_file().is_some_and(|p| p.exists())
+    let has_backlog = push_bus()
+        .lock()
+        .is_ok_and(|b| b.backlog.get(&pk).is_some_and(|q| !q.is_empty()));
+    has_backlog
+        || profile_push_file().is_some_and(|p| p.exists())
         || account_push_file().is_some_and(|p| p.exists())
         || loadout_pushes().lock().is_ok_and(|p| p.contains_key(&pk))
         || crate::investment::starter_quest::waiting()
@@ -4447,12 +4609,34 @@ fn push_writer(push: &Path) -> &'static Mutex<()> {
     WRITERS.lock().unwrap_or_else(|e| e.into_inner()).entry(push.to_path_buf()).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
 }
 
-/// [`write_push`] with one new item: its encoded element and SOID beside the push
-/// (`.item`, `.soid`), as a purchase writes them (`vendor::publish`).
+/// [`write_push`] with one new item: delivers immediately over the current player's in-process
+/// `tokio::sync::mpsc` channel when a BAP session is subscribed (zero disk I/O, zero 120s sleep),
+/// falling back to `D1_PROFILE_PUSH_FILE` only when no session is attached and the file knob is set.
 pub fn write_push_with_item(encoded: &[u8], item: Option<(u64, &[u8])>) -> anyhow::Result<()> {
+    let pk = player_push_key();
+    if has_push_subscriber(pk) {
+        note_own_push_payload(pk, encoded);
+        enqueue_push(
+            pk,
+            SessionPush::Profile {
+                payload: encoded.to_vec(),
+                item: item.map(|(soid, el)| (soid, el.to_vec())),
+            },
+        );
+        return Ok(());
+    }
     if let Some(push) = profile_push_file() {
         let _one = push_writer(&push).lock().unwrap_or_else(|e| e.into_inner());
         write_push_locked(&push, encoded, item)?;
+    } else {
+        note_own_push_payload(pk, encoded);
+        enqueue_push(
+            pk,
+            SessionPush::Profile {
+                payload: encoded.to_vec(),
+                item: item.map(|(soid, el)| (soid, el.to_vec())),
+            },
+        );
     }
     Ok(())
 }
@@ -4518,11 +4702,7 @@ pub fn push_account(what: &str) -> anyhow::Result<()> {
     // sign-in settings push at 10:51:01 on 14 Nov resolved the character and left the select screen
     // with no pick). The store keeps the full account.
     let pushed = payload.clone();
-    if let Some(p) = account_push_file() {
-        write_push_file(&p, &pushed)?;
-    } else {
-        tracing::warn!("      ⚠ {what}: D1_ACCOUNT_PUSH_FILE is unset: the account is saved but not pushed");
-    }
+    publish_account_bytes(&pushed)?;
     let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     s.record.account.payload = Some(payload);
     s.save(&format!("{what}: account pushed"))
@@ -6444,12 +6624,19 @@ fn decode_later(payload: Vec<u8>, follow_equips: bool) {
     }));
 }
 
-/// A profile push the client received (`D1_PROFILE_PUSH_FILE`, with its optional item).
+/// A profile push the client received (via the in-process push channel or `D1_PROFILE_PUSH_FILE`).
 pub fn note_profile_delivered(payload: &[u8], item: Option<(u64, &[u8])>) {
     let mut decode = false;
+    let pk = player_push_key();
     // The responder's own push: the store has this profile, or a newer one saved while the push waited.
-    let own = profile_push_file()
+    let own_inproc = OWN_INPROC_PUSHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&pk)
+        .is_some_and(|sent| sent.iter().any(|s| s == payload));
+    let own_file = profile_push_file()
         .is_some_and(|p| OWN_PUSHES.lock().unwrap_or_else(|e| e.into_inner()).get(&p).is_some_and(|sent| sent.iter().any(|s| s == payload)));
+    let own = own_inproc || own_file;
     with("profile push", |s| {
         decode = !own && s.set_profile(payload, "push");
         if let Some((soid, element)) = item {
@@ -6681,12 +6868,26 @@ fn note_vendor(c: VendorCommit) {
     with("vendor", |s| s.commit_vendor(c));
 }
 
-/// Save a vendor change, then push it: a profile alone goes out as the store has it, so it must be saved first.
-/// The writer lock is held from the save on, so no other push can name a bought item before the item is sent.
+/// Save a vendor change, then push it: delivers immediately over the player's in-process
+/// `tokio::sync::mpsc` channel whenever a BAP session is attached (zero disk polling, zero 120s
+/// wait). Falls back to `D1_PROFILE_PUSH_FILE` only when no session is attached and the file knob
+/// is set.
 pub fn commit_and_push(c: VendorCommit) {
-    let Some(push) = profile_push_file() else { return note_vendor(c) };
-    let _one = push_writer(&push).lock().unwrap_or_else(|e| e.into_inner());
+    let pk = player_push_key();
     let (payload, added, what) = (c.profile_payload.clone(), c.added.clone(), c.what.clone());
+    if has_push_subscriber(pk) {
+        note_vendor(c);
+        note_own_push_payload(pk, &payload);
+        enqueue_push(pk, SessionPush::Profile { payload, item: added });
+        return;
+    }
+    let Some(push) = profile_push_file() else {
+        note_vendor(c);
+        note_own_push_payload(pk, &payload);
+        enqueue_push(pk, SessionPush::Profile { payload, item: added });
+        return;
+    };
+    let _one = push_writer(&push).lock().unwrap_or_else(|e| e.into_inner());
     note_vendor(c);
     if let Err(e) = write_push_locked(&push, &payload, added.as_ref().map(|(soid, element)| (*soid, element.as_slice()))) {
         tracing::warn!("      ⛔ {what}: saved, but its push was not written ({e:#}); it is served at the next sign-on");
@@ -12342,5 +12543,50 @@ content_index	stats
         assert_eq!((content(0), content(1), content(5), content(9)), (100, 101, 105, 109));
         assert_eq!((content(6), content(7), content(8)), (206, 207, 208));
         assert_eq!(grant_list_for_class(&own, &grant, 0, false), grant);
+    }
+
+    #[test]
+    fn in_process_push_channel_wakes_immediately_and_isolates_players() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let key_a = 0xD101_0000_0007_1001u64;
+            let key_b = 0xD101_0000_0007_2001u64;
+            let mut rx_a = subscribe_pushes(key_a);
+            let mut rx_b = subscribe_pushes(key_b);
+            assert!(has_push_subscriber(key_a));
+            assert!(has_push_subscriber(key_b));
+
+            // Push for A wakes A immediately without touching disk or waking B.
+            enqueue_push(key_a, SessionPush::Account { payload: b"acct-a".to_vec() });
+            enqueue_push(key_a, SessionPush::Profile { payload: b"prof-a".to_vec(), item: Some((0x99, b"item-a".to_vec())) });
+            enqueue_push(key_b, SessionPush::Account { payload: b"acct-a".to_vec() }); // identical bytes for B
+
+            let got_a1 = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a.recv())
+                .await
+                .expect("A woke immediately")
+                .unwrap();
+            let got_a2 = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a.recv())
+                .await
+                .expect("A received second FIFO push")
+                .unwrap();
+            let got_b1 = tokio::time::timeout(std::time::Duration::from_millis(50), rx_b.recv())
+                .await
+                .expect("B woke immediately")
+                .unwrap();
+            assert_eq!(got_a1, SessionPush::Account { payload: b"acct-a".to_vec() });
+            assert_eq!(got_a2, SessionPush::Profile { payload: b"prof-a".to_vec(), item: Some((0x99, b"item-a".to_vec())) });
+            assert_eq!(got_b1, SessionPush::Account { payload: b"acct-a".to_vec() });
+
+            // Unread pushes survive a disconnect/reconnect in FIFO order.
+            enqueue_push(key_a, SessionPush::Profile { payload: b"pending-1".to_vec(), item: None });
+            drop(rx_a);
+            assert!(!has_push_subscriber(key_a));
+            let mut rx_a2 = subscribe_pushes(key_a);
+            let replayed = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a2.recv())
+                .await
+                .expect("reconnected session gets buffered push")
+                .unwrap();
+            assert_eq!(replayed, SessionPush::Profile { payload: b"pending-1".to_vec(), item: None });
+        });
     }
 }
