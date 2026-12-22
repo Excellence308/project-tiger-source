@@ -561,7 +561,7 @@ static int sync_memory_cb(VkCommandBuffer cb) {
     }
     if (first_dirty < D1_GPU_PAGES) {
         if (vk.table_stage_in_cb) {
-            if (!idle++) vkDeviceWaitIdle(vk.dev);
+            vkDeviceWaitIdle(vk.dev);
             vk.table_stage_in_cb = 0;
         }
         enum { MAX_SPANS = 64, GAP_COALESCE = 512 };
