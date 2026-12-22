@@ -3467,6 +3467,11 @@ impl ScriptBridge {
         if let Some(old) = self.run.take() {
             self.stop_run(old, now);
         }
+        // A new run starts with none of the last one's consoles.
+        self.routed_consoles.clear();
+        if let Some((mh, q)) = self.interaction_link.as_ref() {
+            public_row_links().forget_if(*mh, Arc::as_ptr(q) as usize);
+        }
         self.wipe = None;
         self.wipe_armed = false;
         self.wipe_dead = 0;
