@@ -49,7 +49,8 @@ N+1, or the last airlock before the treasure room) replays round N in full, beca
 
 Every wait threshold and offset (\`build.mjs\`, \`OURS\`); the airlock wait; the end of the treasure room; wave 2 and 3 gating (wave 2 with the
 twist, wave 3 after the twist and wave 2); the vip twist's target c; a boss round's twist starting once its adds are down; which squads are
-in the last fight and the boss add counts. From \`steps.mjs\` (level 28 only, the one level played): the doors' moments and how long a faction door stays
+in the last fight and the boss add counts; the orders of a squad (\`build.mjs\`, \`squadTask\`: the task of its faction's \`main_objective\` its name
+says, \`boss_task\` or \`snipers\`, else \`follow_player_task\`; without one a squad stands in the room it is placed in). From \`steps.mjs\` (level 28 only, the one level played): the doors' moments and how long a faction door stays
 open; a boss round's adds killed as its boss falls; the defend twist's mines and the destroy twist's objects one at a time, the gaps
 between them and which destroy objects come in which order; and, with the script host's arena assist (\`D1_AH_SCRIPTS_ARENA_ASSIST=1\`), the
 countdown length of a mine or object, the pairing of a disarm or destruction with the oldest one up, and when an objective's follow task
@@ -63,7 +64,7 @@ of the rounds; a round's field door opens with \`seq_round_N\`, its faction door
 \`seq_round_end\`, and both close once the airlock objective is done; a boss round's dome goes to 0 at its start and to 1 with
 \`seq_<faction>_boss\`. A boss round goes on when its boss falls, killing its adds. The defend twist shows one mine at a time and the
 destroy twist two passes of three objects, one at a time; each waits for its object to fall, and each twist has one limit for all of it (ours). The vip twist gives the VIP the
-twist's AI objective. The treasure room's floor door opens 3.6 s after the room's objective.
+twist's AI objective and one of its tasks (ours). The treasure room's floor door opens 3.6 s after the room's objective.
 
 A mine's disarm or an object's destruction reaches the script only as the object no longer alive. The client sends incidents for them
 (\`capture\`, \`destructible_kill\`) but no row: the script host's arena assist (\`src/arena_assist.mjs\`, off unless
@@ -73,7 +74,7 @@ twist ends at its limit.
 ## Not written
 
 The hop-ons (\`ho_teleport_*\`, \`ho_*area\`), the performances and the bosses' machine cues (\`boss_machine\`, \`valik_machine\`, \`skolas_machine\`,
-\`qodron_machine\`: no name to cue is in the data), the door blocks (\`o_door_block*\`), the warden's gift, the AI objectives, nav points and firing
+\`qodron_machine\`: no name to cue is in the data), the door blocks (\`o_door_block*\`), the warden's gift, the nav points and firing
 areas of the vip twist, squad groups, the skulls (\`script_skulls\`), the step-start incidents 3715 to 3719 and the lifetime value 9 between rounds
 (client and host details), and the airlock's nav point.
 

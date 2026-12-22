@@ -75,6 +75,21 @@ arena_champion_l32_squadwait cw_26
 
 def arm_squad(sq):
     sq.set_objective(main_objective)
+    order_squad(sq)
+
+# The task of a squad (ours, by its name): without one it stays in the room it is placed in.
+def order_squad(sq):
+    if sq == sq_boss_1:
+        sq.set_task("boss_task")
+        return
+    if sq == cloud_center_squad:
+        return
+    if sq == vip_vex_cloud:
+        return
+    if sq == sq_boss_qodron:
+        sq.set_task("boss_task")
+        return
+    sq.set_task("follow_player_task")
 
 # The wait on a squad (ours, see arena_champion_l32_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):

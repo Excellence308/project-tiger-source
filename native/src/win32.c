@@ -526,6 +526,54 @@ void d1w_tcb_set(Tcb* tcb) { TlsSetValue(d1w_tls_slot(), tcb); }
 Tcb* d1w_tcb_get(void) { return (Tcb*)TlsGetValue(tcb_slot); }
 
 // ------------------------------------------------------------------------------------------
+// A jump to a wild address is a return or call through a bad slot, and the normal report only lists
+// module addresses. Also show the raw stack words and registers, and follow each nearby caller's call
+// (and the first import that callee calls) through the import table to the code that really ran.
+static int peek(u64 a, void* out, size_t n) {
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (const void*)a, out, n, &got) && got == n;
+}
+static u64 call_target(const u8* call, u64 at) {   // `at`: the address of an E8 rel32
+    s32 rel;
+    memcpy(&rel, call + 1, 4);
+    u64 t = at + 5 + rel;
+    u8 b[6];
+    if (peek(t, b, 6) && b[0] == 0xFF && b[1] == 0x25) {   // jmp [rip+d]: an import's PLT entry
+        memcpy(&rel, b + 2, 4);
+        if (!peek(t + 6 + rel, &t, 8)) t = 0;
+        d1_log("      import at 0x%llx -> 0x%llx", (unsigned long long)at, (unsigned long long)t);
+    }
+    return t;
+}
+static int dump_code(u64 a, u8 b[32]) {
+    char hex[65];
+    if (!peek(a, b, 32)) {
+        d1_log("      goes to 0x%llx, which can't be read", (unsigned long long)a);
+        return 0;
+    }
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", b[i]);
+    d1_log("      code at 0x%llx: %s", (unsigned long long)a, hex);
+    return 1;
+}
+static void wild_jump_report(const CONTEXT* c) {
+    d1_log("\nwild jump to 0x%llx: exe at 0x%llx, rbp=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx", c->Rip,
+           (unsigned long long)GetModuleHandleA(NULL), c->Rbp, c->Rbx, c->Rcx, c->Rdx);
+    for (int i = 0; i < 4; i++) {
+        u64 v;
+        u8 call[5], code[32];
+        if (!peek(c->Rsp + i * 8, &v, 8)) break;
+        d1_log("    raw stack[%d]: 0x%llx", i, (unsigned long long)v);
+        if (!d1_module_by_addr(v) || !peek(v - 5, call, 5) || call[0] != 0xE8) continue;
+        u64 t = call_target(call, v - 5);
+        if (!dump_code(t, code)) continue;
+        for (int j = 0; j + 5 <= 32; j++)
+            if (code[j] == 0xE8) {
+                u64 t2 = call_target(code + j, t + j);
+                if (dump_code(t2, code)) break;
+            }
+    }
+}
+
 // crash handler: the Windows counterpart of the sigaction handler in loader.c
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
     EXCEPTION_RECORD* er = ep->ExceptionRecord;
@@ -550,6 +598,7 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
     }
     u64 fault = (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
                         er->NumberParameters >= 2 ? (u64)er->ExceptionInformation[1] : 0;
+    if (c->Rip < 0x10000) wild_jump_report(c);
     d1_crash_report(what, c->Rip, fault, c->Rsp, c->Rax, c->Rdi, c->Rsi, code);
     return EXCEPTION_CONTINUE_SEARCH;  // not reached: d1_crash_report exits
 }

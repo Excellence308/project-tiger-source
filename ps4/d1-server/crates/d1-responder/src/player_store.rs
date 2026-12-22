@@ -2623,13 +2623,20 @@ pub fn grant_equipment(grant_peer: &[u8]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> 
     write_peer_level(&mut peer_obj, store_level(&s), store_gear_light(&s));
     let class = peer_obj.get(0x0A).copied().unwrap_or(0);
     let list = grant_list_for_class(&peer_obj[PEER_EQUIPMENT_AT..PEER_EQUIPMENT_AT + EQUIPMENT_BYTES], &list, class, pickup_keeps_own_cards(create_if_new(), s.chr().created));
+    let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+    drop_replaced_weapon_tables(&mut peer_obj, 0, &list);
     peer_obj[PEER_EQUIPMENT_AT..PEER_EQUIPMENT_AT + EQUIPMENT_BYTES].copy_from_slice(&list);
     let mut char_obj = decoded(&oracle, CARD_TAG, &character)?;
     write_card_level(&mut char_obj, store_level(&s), store_gear_light(&s));
+    drop_replaced_weapon_tables(&mut char_obj, shift, &list);
     char_obj
         .get_mut(CHARACTER_EQUIPMENT_AT..CHARACTER_EQUIPMENT_AT + EQUIPMENT_BYTES)
         .ok_or_else(|| anyhow::anyhow!("the character object is short"))?
         .copy_from_slice(&list);
+    // The stored cards are what a level-up sends again: they carry the new weapon's stats.
+    let attacks = store_attacks(&s);
+    finish_weapon_tables(&mut peer_obj, 0, &attacks);
+    finish_weapon_tables(&mut char_obj, shift, &attacks);
     let (peer, character) = std::thread::scope(|t| {
         let p = t.spawn(|| crate::vendor::encode(&oracle, PEER_TAG, &peer_obj, &crate::vendor::unique_name("grant")));
         let c = t.spawn(|| crate::vendor::encode(&oracle, CARD_TAG, &char_obj, &crate::vendor::unique_name("grant")));
@@ -2878,6 +2885,36 @@ fn fill_empty_weapon_tables(peer_obj: &mut [u8]) -> usize {
         n += 1;
     }
     n
+}
+
+/// The weapon stat tables of a peer view (`shift` 0) or character object (`shift`
+/// `CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT`) made ready to send: each never-written one filled
+/// ([`fill_empty_weapon_tables`]) and each held weapon's Attack set from `attacks`. Returns how many
+/// were filled.
+fn finish_weapon_tables(obj: &mut [u8], shift: usize, attacks: &std::collections::HashMap<u64, u32>) -> usize {
+    let Some(view) = obj.get_mut(shift..) else { return 0 };
+    let filled = fill_empty_weapon_tables(view);
+    for (slot, &t) in PEER_WEAPON_TABLES.iter().enumerate() {
+        let e = PEER_EQUIPMENT_AT + PEER_EQUIPMENT_STRIDE * (6 + slot);
+        let soid = view.get(e..e + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        if let (Some(a), Some(table)) = (soid.and_then(|s| attacks.get(&s)), view.get_mut(t..t + WEAPON_TABLE_BYTES)) {
+            set_table_attack(table, *a);
+        }
+    }
+    filled
+}
+
+/// Zero each weapon stat table whose slot `list` (a new equipment list) gives another item than
+/// `obj` holds, so [`finish_weapon_tables`] fills it for the new one.
+fn drop_replaced_weapon_tables(obj: &mut [u8], shift: usize, list: &[u8]) {
+    for (slot, &t) in PEER_WEAPON_TABLES.iter().enumerate() {
+        let at = 64 * (6 + slot) + 8;
+        if obj.get(PEER_EQUIPMENT_AT + shift + at..PEER_EQUIPMENT_AT + shift + at + 2) != list.get(at..at + 2) {
+            if let Some(table) = obj.get_mut(t + shift..t + shift + WEAPON_TABLE_BYTES) {
+                table.fill(0);
+            }
+        }
+    }
 }
 
 /// An empty weapon entry names no object (`+0x0A = 0xFFFF`). 0 is record 0 of the object table, the
@@ -5974,16 +6011,9 @@ fn card_with_level(oracle: &str, name: &str, payload: &[u8], level: u32, light: 
         if fill_vehicle_object(&mut obj) {
             tracing::info!("      ⭐ vehicle: the equipped vehicle of {name} named the Ghost; its definition's object written");
         }
-        let filled = fill_empty_weapon_tables(&mut obj);
+        let filled = finish_weapon_tables(&mut obj, 0, attacks);
         if filled > 0 {
             tracing::info!("      ⭐ weapon stats: {filled} empty weapon stat table(s) of {name} filled from the committed table");
-        }
-        for (slot, &t) in PEER_WEAPON_TABLES.iter().enumerate() {
-            let e = PEER_EQUIPMENT_AT + PEER_EQUIPMENT_STRIDE * (6 + slot);
-            let soid = obj.get(e..e + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-            if let (Some(a), Some(table)) = (soid.and_then(|s| attacks.get(&s)), obj.get_mut(t..t + WEAPON_TABLE_BYTES)) {
-                set_table_attack(table, *a);
-            }
         }
     }
     if obj == before {
@@ -7128,19 +7158,21 @@ fn run_command_inner(cmd: Command) -> anyhow::Result<String> {
 fn set_card_level(level: u32) -> anyhow::Result<String> {
     let m = current_store().ok_or_else(|| anyhow::anyhow!("the store is off"))?;
     let oracle = crate::vendor::oracle_path();
-    let (peer_at, peer, key, (character, stored), light) = {
+    let (peer_at, peer, key, (character, stored), light, attacks) = {
         let s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
         let peer_at = s.chr().roster.iter().position(|c| c.name.starts_with("f0t1-"))
             .ok_or_else(|| anyhow::anyhow!("no stored peer card"))?;
         let card = &s.chr().roster[peer_at];
         let key = card.name.trim_end_matches(".bin").rsplit('-').next()
             .and_then(|k| u64::from_str_radix(k, 16).ok()).ok_or_else(|| anyhow::anyhow!("peer card has no key"))?;
-        (peer_at, card.payload.clone(), key, character_or_derived(&s, &oracle)?, store_gear_light(&s))
+        (peer_at, card.payload.clone(), key, character_or_derived(&s, &oracle)?, store_gear_light(&s), store_attacks(&s))
     };
     let mut peer_obj = decoded(&oracle, PEER_TAG, &peer)?;
     let mut char_obj = decoded(&oracle, CARD_TAG, &character)?;
     write_peer_level(&mut peer_obj, Some(level), light);
     write_card_level(&mut char_obj, Some(level), light);
+    finish_weapon_tables(&mut peer_obj, 0, &attacks);
+    finish_weapon_tables(&mut char_obj, CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT, &attacks);
     let (peer, _) = crate::vendor::encode(&oracle, PEER_TAG, &peer_obj, &crate::vendor::unique_name("level"))?;
     let (character, _) = crate::vendor::encode(&oracle, CARD_TAG, &char_obj, &crate::vendor::unique_name("level"))?;
     remember_decoded(PEER_TAG, &peer, &peer_obj);
@@ -10678,6 +10710,87 @@ mod tests {
         let peer = d1_rsat::decode(u32::from_str_radix(&PEER_TAG[2..], 16).unwrap(), &pushed.expect("the level-up's cards").0).unwrap().object;
         assert!(level.unwrap() > 1);
         assert_eq!(peer[0x30..0x34], level.unwrap().to_le_bytes());
+    }
+
+    /// A rifle picked up mid-mission keeps its stat table (magazine, Optics) when the level-up sends
+    /// the cards again. Needs the owned eboot (`D1_EBOOT`) for the native codec's schemas.
+    #[test]
+    fn a_level_up_after_a_pickup_keeps_the_weapons_stat_table() {
+        level_up_after_a_pickup(None);
+    }
+
+    /// The same into an occupied primary slot: the old weapon's table does not stay.
+    #[test]
+    fn a_level_up_after_a_pickup_over_a_weapon_takes_the_new_ones_stats() {
+        level_up_after_a_pickup(Some(5263));
+    }
+
+    fn level_up_after_a_pickup(held: Option<u16>) {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let d = tempdir("pickup-level");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let tag = |t: &str| u32::from_str_radix(&t[2..], 16).unwrap();
+        let entry = PEER_EQUIPMENT_AT + 64 * 6;
+        let table = PEER_WEAPON_TABLES[0];
+        // The card before: an empty primary slot and a table never written, or `held` and its table.
+        let card = m.lock().unwrap().chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).unwrap().payload.clone();
+        let mut peer = d1_rsat::decode(tag(PEER_TAG), &card).unwrap().object;
+        peer[entry + 8..entry + 12].fill(0xFF);
+        peer[table..table + WEAPON_TABLE_BYTES].fill(0);
+        if let Some(content) = held {
+            write_equipment_entry(&mut peer[entry..entry + 64], 0xD100_0000_0000_0402, content, 1, 1);
+            write_weapon_table(&mut peer[table..table + WEAPON_TABLE_BYTES], &fixture_weapon_stats(content).unwrap());
+        }
+        let empty = d1_rsat::encode(tag(PEER_TAG), &peer).unwrap().payload;
+        for c in m.lock().unwrap().chr_mut().roster.iter_mut().filter(|c| c.name.starts_with("f0t1-")) {
+            c.payload = empty.clone();
+        }
+        // The pickup: the Khvostov in the primary slot, its item (level 1) held and equipped in the
+        // profile, so the table carries that item's own Attack (`D1_WEAPON_ATTACK`).
+        write_equipment_entry(&mut peer[entry..entry + 64], 0xD100_0000_0000_0401, 3598, 19, 2364);
+        let attack = {
+            let mut s = m.lock().unwrap();
+            let mut item = d1_rsat::decode(ITEM_ELEMENT_TAG, &s.chr().items[0].element).unwrap().object;
+            item[..8].copy_from_slice(&0xD100_0000_0000_0401u64.to_le_bytes());
+            item[0x24..0x26].copy_from_slice(&3598u16.to_le_bytes());
+            let item = at_item_level(&d1_rsat::encode(ITEM_ELEMENT_TAG, &item).unwrap().payload, 1).unwrap();
+            s.put_item(0xD100_0000_0000_0401, &item);
+            let mut profile = match s.chr().profile_object.clone() {
+                Some(p) => p,
+                None => d1_rsat::decode(0x8080_1743, s.chr().profile.as_deref().unwrap()).unwrap().object,
+            };
+            let at = crate::progression::layout::EQUIPPED + 8 * 6;
+            profile[at..at + 8].copy_from_slice(&0xD100_0000_0000_0401u64.to_le_bytes());
+            s.chr_mut().profile_object = Some(profile);
+            element_attack(&d1_rsat::decode(ITEM_ELEMENT_TAG, &item).unwrap().object).unwrap()
+        };
+        assert!(attack > 0, "a level 1 weapon has Attack");
+        let saved = std::env::var_os("D1_WEAPON_ATTACK");
+        std::env::set_var("D1_WEAPON_ATTACK", "1");
+        let picked = grant_equipment(&d1_rsat::encode(tag(PEER_TAG), &peer).unwrap().payload);
+        let leveled = set_card_level(2);
+        let pushed = take_loadout_push();
+        TEST_STORE.with(|t| t.set(None));
+        match saved {
+            Some(v) => std::env::set_var("D1_WEAPON_ATTACK", v),
+            None => std::env::remove_var("D1_WEAPON_ATTACK"),
+        }
+        picked.unwrap();
+        leveled.unwrap();
+        let (peer, _, character) = pushed.expect("the level-up's cards");
+        let mut want = vec![0u8; WEAPON_TABLE_BYTES];
+        write_weapon_table(&mut want, &fixture_weapon_stats(3598).unwrap());
+        set_table_attack(&mut want, attack);
+        let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+        let peer = d1_rsat::decode(tag(PEER_TAG), &peer).unwrap().object;
+        let character = d1_rsat::decode(tag(CARD_TAG), &character).unwrap().object;
+        assert_eq!(&peer[table..table + WEAPON_TABLE_BYTES], &want[..], "peer view");
+        assert_eq!(&character[table + shift..table + shift + WEAPON_TABLE_BYTES], &want[..], "character");
     }
 
     #[test]

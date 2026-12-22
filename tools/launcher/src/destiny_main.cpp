@@ -1740,12 +1740,8 @@ void accountRequest(bool put, std::string name, std::string start) {
 
 void requestAddress();
 
-// Before the address: who is this? On the hosted servers the Play first asks for the account; a failed answer never blocks the Play.
+// Before the address: who is this? On the hosted servers (Our servers and the Test server) the Play first asks for the account; a failed answer never blocks the Play.
 void requestAccount() {
-    if (app.testPlay) {  // the test server has its own Guardian, kept by its server: no account request to the website
-        requestAddress();
-        return;
-    }
     if (d1_hosted::loadKey().empty()) {  // requestAddress opens the key box
         requestAddress();
         return;

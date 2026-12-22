@@ -1,17 +1,44 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
+import { HDR, comment } from "../strike-gen/lib.mjs";
 import { buildBatch7 } from "./batch7_common.mjs";
 import { INTERACT_CLASS, listenerBind } from "./common.mjs";
 import { flow, taskHash } from "./ref_flow.mjs";
 
 export const W = "mission_traitor";
 // The regions are slice sets' own names (warp_ruins 224, lower_tower 96, tower 192). No name was found for the mission's two script
-// bundles: each is a file named for its group id (ours). The bundle served in slice 192 on entry that holds only objects (0x4c527387) is
-// not written.
+// bundles, nor for the one of the chasm's platforms (0x4c527387, slice set 192): each is a file named for its group id (ours).
 const START = "warp_ruins";
 const LOWER = "bundle_253d3c66";
 const TOWER = "bundle_8a595800";
+const BLOCKS = "bundle_4c527387";
+const BLOCK_CLASS = `${W}_timed_block`;
+
+const blockClass = `${HDR.trim()}
+#
+# es\\${W}\\${BLOCK_CLASS}.esu
+#
+${comment("One of the platforms over the chasm, as the bundle keeps it (rows <name>.o_block): a placement that holds one object. Our name for the class.")}
+
+object o_block
+`;
+
+// The platforms over the chasm: one thread per position along the crossing, each driving that block of both rows. The timing is from the
+// 56578 reference notes, one source; stopping at the end of a cycle is ours.
+const blockThread = (i) => {
+  const both = (call) => [1, 2].map((row) => `        timed_blocks_${row}[${i}].o_block.${call}`).join("\n");
+  return `script timed_block_${i}():
+${i ? `    sleep(${5 * i})\n` : ""}    while not blocks_stopped:
+${both("create()")}
+        sleep(0.5)
+${both("set_device_position(1)")}
+        sleep(11)
+${both("set_device_position(0)")}
+        sleep(3)
+${both("delete_object()")}
+        sleep(10)`;
+};
 
 // The elevator's controls: the lower tower's bundle holds the object pf_tower_elevator._object with its filter, whose import identifier is
 // the one of the elevator objective's listener (checked here, this throws if not). It is armed while the elevator objective runs and its
@@ -34,8 +61,8 @@ export const spec = {
   phaseBundle: W,
   start: [START, "phase_lower_tower_main"],
   pad: 26,
-  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the tower elevator's controls (pf_tower_elevator, in the lower tower's bundle).", { disarm: true })]],
-  encountersComment: `The encounters are the mission's own bundles; neither has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The bundle served on the entry to slice 192 that holds only blocks and a volume (0x4c527387) is not written.`,
+  extraClasses: [[BLOCK_CLASS, blockClass], [`${W}_interact`, INTERACT_CLASS(W, "Used by the tower elevator's controls (pf_tower_elevator, in the lower tower's bundle).", { disarm: true })]],
+  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The bundle served on the entry to slice 192 that holds the chasm's platforms (0x4c527387) is written too; its two volume rows are not.`,
   rootComment: `Queen's Ransom (world ${W}; activity 218 and the activities that name the same world). The root starts nothing of its own: it declares the six phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order; the order here is the one that run shows them in, and the last phase (tower_outro) is inferred. The start slice and the slice after it (224 and 32) are served by public hosts and are not part of the mission script. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: warp_ruins is slice set 224, lower_tower 96 and tower 192). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 224 and move 224, 32, 96, 192. A phase's region here is the slice its first objective is served in: the first phase in warp_ruins, the elevator and ascent phases in lower_tower and the rest in tower. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
   sliceNote: "# slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants",
@@ -78,12 +105,13 @@ pf_tower_elevator.finish()`,
       name: "phase_tower_cross",
       region: "lower_tower",
       short: "ascend the tower, cross the chasm",
-      comment: `the ascent. Two objectives in the order one run of the live capture shows them: pf_ascend_tower (a goto, active in slice 96 and then 192) and pf_cross_chasm (a goto, active in slice 192). The chasm table of the tower's bundle is started at the first objective: it places the servitors and gives each of the three skiff volumes a Vex cloud and a pack. The phase's lower-tower location and its monitor are declared; the monitor's use is not observed.`,
+      comment: `the ascent. Two objectives in the order one run of the live capture shows them: pf_ascend_tower (a goto, active in slice 96 and then 192) and pf_cross_chasm (a goto, active in slice 192). The chasm table of the tower's bundle is started at the first objective: it places the servitors and gives each of the three skiff volumes a Vex cloud and a pack. The chasm's platforms (the blocks bundle) start with it and keep running after the crossing objective (one player ends it; the others still have to cross); neither objective waits on them. The phase's lower-tower location and its monitor are declared; the monitor's use is not observed.`,
       objectives: ["pf_ascend_tower", "pf_cross_chasm"],
       decls: [["location", "lower_tower"]],
       monitors: ["pm_lower_tower"],
-      encs: [TOWER],
+      encs: [TOWER, BLOCKS],
       body: `${TOWER}.begin_chasm()
+${BLOCKS}.begin_blocks()
 pf_ascend_tower.announce()
 sleep_until(pf_ascend_tower.reached())
 pf_ascend_tower.finish()
@@ -95,10 +123,11 @@ pf_cross_chasm.finish()`,
       name: "phase_tower_find",
       region: "tower",
       short: "find the boss",
-      comment: `the top. One objective, pf_find_boss (a goto), active in slice 192; it is done once its trigger has fired (trigger firing is never on the wire).`,
+      comment: `the top. One objective, pf_find_boss (a goto), active in slice 192; it is done once its trigger has fired (trigger firing is never on the wire). The phase begins the chasm's platforms again, which changes nothing while they run and brings them back after a hard wipe here.`,
       objectives: ["pf_find_boss"],
-      encs: [TOWER],
-      body: `pf_find_boss.announce()
+      encs: [TOWER, BLOCKS],
+      body: `${BLOCKS}.begin_blocks()
+pf_find_boss.announce()
 sleep_until(pf_find_boss.reached())
 pf_find_boss.finish()`,
     },
@@ -106,15 +135,17 @@ pf_find_boss.finish()`,
       name: "phase_tower_kill",
       region: "tower",
       short: "kill the boss",
-      comment: `the boss. One objective, pf_kill_boss (no trigger of its own), active in slice 192. After a short pause the phase starts the boss table of the tower's bundle (boss and escorts, the servitors' new task, the shanks) and ends the objective a little after the boss is counted as taken (under 5% health, also requiring squad defeat unless capture is enabled). The skiff triggers and the third spawn trigger of the bundle (pt_skiff01 to pt_skiff03, pt_spawn03) are declared; what they gate is not observed.`,
+      comment: `the boss. One objective, pf_kill_boss (no trigger of its own), active in slice 192. After a short pause the phase starts the boss table of the tower's bundle (boss and escorts, the servitors' new task, the shanks) and ends the objective a little after the boss is counted as taken (under 5% health, also requiring squad defeat unless capture is enabled). The skiff triggers and the third spawn trigger of the bundle (pt_skiff01 to pt_skiff03, pt_spawn03) are declared; what they gate is not observed. The chasm's platforms are begun again as in the phase before, and stopped once the objective is done: the mission then only ends, so nobody has to cross any more.`,
       objectives: ["pf_kill_boss"],
-      encs: [TOWER],
-      body: `sleep(3)
+      encs: [TOWER, BLOCKS],
+      body: `${BLOCKS}.begin_blocks()
+sleep(3)
 ${TOWER}.begin_boss()
 pf_kill_boss.announce()
 sleep_until(${TOWER}.is_boss_captured())
 sleep(2)
-pf_kill_boss.finish()`,
+pf_kill_boss.finish()
+${BLOCKS}.stop_blocks()`,
     },
     {
       name: "phase_tower_outro",
@@ -219,6 +250,18 @@ ${lift}`;
           ],
         });
         return `${chasm}\n\n${boss}\n\ndef uses_capture():\n    return sq_boss.capture_enabled()`;
+      },
+    },
+    {
+      bundle: BLOCKS,
+      id: 0x4c527387,
+      extraDecls: [1, 2].map((row) => `static_array<${BLOCK_CLASS}, 5> timed_blocks_${row}`),
+      header: `The platforms over the chasm: the bundle 0x4c527387 (slice set 192; no name found for it), two rows of five. begin_blocks() runs them until stop_blocks(): the two rows run in step, block i starts 5*i s after block 0, and each cycle creates the block, sets its device position to 1 after 0.5 s, back to 0 after 11 s, deletes it 3 s later and waits 10 s. The timing is from the 56578 reference notes, one source; we have not observed it. That a block is solid at position 1 is an assumption. They run from the crossing phase to the end of the boss fight (the crossing objective is ended by one player, and the others still have to cross); stop_blocks() is called once the boss objective is done, after which the mission only ends. Then no block is created: one already up finishes its cycle (position 0, then deleted). A hard wipe starts this bundle again with the phase, and each phase from the crossing to the boss calls begin_blocks() (a no-op while they run), so the cycle runs again; a late joiner gets the rows as they are. Not written: the bundle's two volumes (spawnoverridevolume, dangerous_volume).`,
+      body(e) {
+        e.bools.push("blocks_running = false", "blocks_stopped = false");
+        const wake = [0, 1, 2, 3, 4].map((i) => `    timed_block_${i}.wake()`).join("\n");
+        // waking a running thread starts it over, so only the first call wakes them (the flag is fresh after a hard wipe rebuilds the bundle)
+        return [`def begin_blocks():\n    if not blocks_running:\n        blocks_running = true\n${wake.replace(/^/gm, "    ")}`, "def stop_blocks():\n    blocks_stopped = true", ...[0, 1, 2, 3, 4].map(blockThread)].join("\n\n");
       },
     },
   ],
