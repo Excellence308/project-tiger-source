@@ -326,6 +326,10 @@ fn check_inner(a: &ScriptedActivity, p: &Params, launch: &Launch, warns: &mut Ve
         incidents_path: p.incidents_path.map(String::from),
         tick_hz: TICK_HZ,
         phase_index: p.start_phase.get(&a.index).copied(),
+        end_kind: Some(match a.end {
+            d1_activity_host::row_encoders::EndKind::Gameplay => "gameplay",
+            d1_activity_host::row_encoders::EndKind::Cinematic => "cinematic",
+        }.into()),
     };
     let started = Instant::now();
     let result = match link.send(&hello) {

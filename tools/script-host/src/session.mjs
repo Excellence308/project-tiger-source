@@ -21,6 +21,8 @@ import { NamedMembers } from "./named_members.mjs";
 import { aliasContent, annotateContent, parseBundles, standInBundles } from "./scripts.mjs";
 import {
   lifetimeWirePhase,
+  RUNTIME_LIFETIME_ACTIVE,
+  RUNTIME_LIFETIME_CINEMATIC_HOLD,
   RUNTIME_LIFETIME_ENDED,
   types56578,
 } from "./types56578.mjs";
@@ -107,6 +109,12 @@ export class ActivitySession {
     this.stubHits = new Map();
     this.rowGaps = new Map();
     this.lifetime = undefined;
+    this.lifetimeItem = undefined;
+    this.lifetimeState = undefined;
+    this.endKind = options.endKind;
+    this.playingCinematics = new Set();
+    this.phaseStartedInStep = false;
+    this.cinematicStartedInStep = false;
     this.endedSent = false;
     this.hardWipeArmed = false;
     this.allDead = false;
@@ -425,6 +433,7 @@ export class ActivitySession {
   phaseStarted(decl) {
     const name = this.phaseRowOf.get(decl) ?? decl;
     const authored = this.activity.phases.find((p) => p.name === name);
+    this.phaseStartedInStep = true;
     this.out.push({
       decl,
       index: this.runtime.phaseIndex,
@@ -437,6 +446,61 @@ export class ActivitySession {
           : this.api.sliceRegionHash(authored.slice) >>> 0,
       type: "phase",
     });
+  }
+
+  // Synchronise the VM's internal lifetime row with a host/bridge state transition so the VM
+  // never stays stuck at cinematic hold (3) when a gameplay phase begins, allowing a later phase
+  // cinematic to transition 2 -> 3 (wire 3 -> 4) again.
+  syncRuntimeLifetime(targetState) {
+    if (!this.lifetimeItem || this.lifetime === targetState) {
+      return false;
+    }
+    const item = this.lifetimeItem;
+    const prevCount = this.changes.length;
+    const w = this.runtime?.writer;
+    if (typeof w?.lifetimeState === "function") {
+      w.lifetimeState(item, targetState);
+    } else if (typeof w?.setLifetimeState === "function") {
+      w.setLifetimeState(item, targetState);
+    } else if (typeof w?.lifetime === "function") {
+      w.lifetime(item, { state: targetState });
+    }
+    // Keep the runtime's stored row state in lockstep even when the writer API has no setter.
+    const stored = this.runtime?.itemState?.lifetime?.(item);
+    if (stored && typeof stored === "object" && stored.state !== targetState) {
+      stored.state = targetState;
+    }
+    const key = this.api?.itemKey?.(item.bundle, item.typeIndex);
+    const record = key !== undefined ? this.runtime?.world?.at?.(key) : undefined;
+    if (record && typeof record === "object") {
+      if (record.lifetime && typeof record.lifetime === "object") {
+        record.lifetime.state = targetState;
+      } else if (record.state && typeof record.state === "object" && "state" in record.state) {
+        record.state.state = targetState;
+      }
+    }
+    const emittedByWriter = this.changes
+      .slice(prevCount)
+      .some((c) => c.kind === "lifetime" && c.state?.state === targetState);
+    this.lifetime = targetState;
+    this.lifetimeState = { ...(this.lifetimeState ?? {}), state: targetState };
+    if (!emittedByWriter) {
+      this.changes.push({
+        item,
+        kind: "lifetime",
+        state: { ...this.lifetimeState },
+      });
+    }
+    return true;
+  }
+
+  // Release cinematic hold (3 -> 2, wire 4 -> 3) when no cinematic is playing, keeping the VM and
+  // the wire in lockstep.
+  releaseCinematicHold() {
+    if (this.lifetime !== RUNTIME_LIFETIME_CINEMATIC_HOLD || this.playingCinematics.size > 0) {
+      return false;
+    }
+    return this.syncRuntimeLifetime(RUNTIME_LIFETIME_ACTIVE);
   }
 
   activityComplete() {
@@ -463,11 +527,54 @@ export class ActivitySession {
 
   // Item changes become one `rows` message; then the derived signals.
   collect() {
-    if (this.namedMembers) this.changes.push(...this.namedMembers.due(this.runtime.now));
+    // Track cinematic playback and lifetime state before synchronising hold transitions.
+    let sawLifetimeHoldInStep = false;
+    for (const change of this.changes) {
+      if (change.kind === "cinematic" && change.item) {
+        const key = keyOf(change.item);
+        const playing = change.state?.playing != null;
+        if (playing) {
+          if (!this.playingCinematics.has(key)) {
+            this.cinematicStartedInStep = true;
+          }
+          this.playingCinematics.add(key);
+        } else {
+          this.playingCinematics.delete(key);
+        }
+      } else if (change.kind === "lifetime") {
+        this.lifetimeItem = change.item;
+        this.lifetimeState = { ...change.state };
+        this.lifetime = change.state?.state;
+        if (change.state?.state === RUNTIME_LIFETIME_CINEMATIC_HOLD) {
+          sawLifetimeHoldInStep = true;
+        }
+      }
+    }
+    // F35 in lockstep with the VM: when a gameplay phase begins with no cinematic playing while
+    // still in cinematic hold (3), transition both the VM and the wire 3 -> 2 (wire 4 -> 3).
+    if (this.phaseStartedInStep) {
+      this.phaseStartedInStep = false;
+      if (this.endKind === "gameplay") {
+        this.releaseCinematicHold();
+      }
+    }
+    // Re-enter cinematic hold (2 -> 3, wire 3 -> 4) if a later phase starts a cinematic while the
+    // VM is active and the runtime did not emit the lifetime transition itself.
+    if (this.cinematicStartedInStep) {
+      this.cinematicStartedInStep = false;
+      if (
+        this.endKind === "gameplay" &&
+        !sawLifetimeHoldInStep &&
+        this.lifetime === RUNTIME_LIFETIME_ACTIVE &&
+        this.playingCinematics.size > 0
+      ) {
+        this.syncRuntimeLifetime(RUNTIME_LIFETIME_CINEMATIC_HOLD);
+      }
+    }
     if (this.changes.length > 0) {
       this.arena?.apply(this.changes);
       if (this.namedMembers) {
-        for (const line of this.namedMembers.apply(this.changes, this.runtime.now)) this.log(line);
+        for (const line of this.namedMembers.apply(this.changes)) this.log(line);
       }
       const changes = this.changes.map((change) => {
         if (change.kind === "playerObjective" && change.state.progress && progressCounters()) {
@@ -612,6 +719,9 @@ export class ActivitySession {
         break;
       case "cinematic_skipped":
         this.skipped(msg);
+        break;
+      case "release_cinematic_hold":
+        this.releaseCinematicHold();
         break;
       case "incident":
         this.incident(msg);
@@ -789,7 +899,6 @@ export class ActivitySession {
         this.stateOnly.clear();
         this.reportFlow.on = false;
         this.entered.clear();
-        this.namedMembers?.wiped();
         this.earlyTriggers?.wiped();
         r.resetCurrentPhase();
         this.kills?.reset();
