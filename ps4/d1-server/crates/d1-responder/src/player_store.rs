@@ -1428,6 +1428,79 @@ impl Store {
         true
     }
 
+    /// Synchronous sign-on loadout invariant enforcement (`D1_SIGNON_LOADOUT_REPAIR`, on unless "0"):
+    /// runs directly at store open instead of spawning a 2-minute polling loop. Backfills the
+    /// Arcadia ship once (if `D1_MISSION1_SHIP_GRANT=1`, activity 164 completed, no ship held),
+    /// drops foreign-class subclasses, equips held-but-unequipped ship (0x0C) and primary weapon
+    /// (0x02), and re-seals legacy opened engrams. Marks `profile_stale = true` when anything changed
+    /// so the caller re-encodes and saves before serving the first sign-on response.
+    pub fn enforce_loadout_invariants_at_signon(&mut self, oracle: &str, template: Option<&[u8]>) -> bool {
+        if !crate::vendor::signon_loadout_repair_enabled() {
+            return false;
+        }
+        let mut object = match self.chr().profile_object.clone() {
+            Some(o) => o,
+            None => {
+                let Some(payload) = self.chr().profile.clone() else { return false };
+                match crate::vendor::decode_object(oracle, "0x80801743", &payload, &crate::vendor::unique_name("signon-invariants")) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        tracing::warn!("      ⛔ player store: stored profile did not decode for sign-on loadout invariants ({e:#})");
+                        return false;
+                    }
+                }
+            }
+        };
+        let completed_agr = self.chr().completions.contains_key(&164);
+        let stored_items: Vec<(u64, Vec<u8>)> = self
+            .chr()
+            .items
+            .iter()
+            .map(|i| (i.soid, i.element.clone()))
+            .collect();
+        let mut next_soid = self
+            .record
+            .account
+            .next_item_soid
+            .unwrap_or(FIRST_ITEM_SOID);
+        let backfill = crate::rewards::mission1_ship_grant_enabled();
+        let report = match crate::vendor::enforce_profile_invariants_in_store(
+            &mut object,
+            backfill,
+            completed_agr,
+            &stored_items,
+            &mut next_soid,
+            template,
+            |item| Ok(crate::vendor::encode(oracle, "0x80801732", item, &crate::vendor::unique_name("signon-item"))?.0),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("      ⛔ player store: sign-on loadout invariant enforcement failed ({e:#})");
+                return false;
+            }
+        };
+        if report.changes.is_empty() {
+            return false;
+        }
+        self.record.account.next_item_soid = Some(next_soid);
+        for (soid, wire) in &report.added_items {
+            self.put_item(*soid, wire);
+        }
+        if !report.dropped_items.is_empty() {
+            self.chr_mut()
+                .items
+                .retain(|i| !report.dropped_items.contains(&i.soid));
+        }
+        let c = self.chr_mut();
+        c.profile_object = Some(object);
+        c.profile_stale = true;
+        tracing::warn!(
+            "      ⭐⭐ SIGN-ON LOADOUT INVARIANTS (synchronous): {}",
+            report.changes.join("; ")
+        );
+        true
+    }
+
     /// Sign-on: an emblem the character holds but has not equipped (equipped[12] empty: an emblem
     /// given before emblems could be equipped) is equipped, the first one the emblem bucket holds.
     /// The profile is decoded for it only when the summary shows no emblem equipped and no object is
@@ -2172,6 +2245,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                 );
                 s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots")));
                 s.apply_character_user_data_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-user-data")));
+                s.enforce_loadout_invariants_at_signon(&oracle, template.as_deref());
                 if s.chr().profile_stale {
                     match reencode(&mut s) {
                         Ok(()) => tracing::warn!("      💾 the stored profile was edited since it was encoded: re-encoded"),
@@ -2190,7 +2264,6 @@ fn global() -> Option<&'static Mutex<Store>> {
                     start_control(path);
                 }
                 start_periodic_save(cfg.save_every);
-                crate::vendor::repair_loadout_after_signon(None);
                 Some(Mutex::new(s))
             }
             Err(e) => {
@@ -2313,21 +2386,20 @@ fn open_other(dir: &Path, id: &Identity) -> Option<&'static Mutex<Store>> {
             let oracle = crate::vendor::oracle_path();
             let light = s.clear_light_override_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-light-other")));
             let slots = s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots-other")));
-            if light || slots {
+            let template = std::env::var_os("D1_VENDOR_ITEM_TEMPLATE").and_then(|p| std::fs::read(p).ok());
+            let invariants = s.enforce_loadout_invariants_at_signon(&oracle, template.as_deref());
+            if light || slots || invariants || s.chr().profile_stale {
                 if let Err(e) = reencode(&mut s) {
                     tracing::warn!("      ⛔ player store: re-encoding '{player}' after the sign-on edits failed ({e:#}); serving the last encoding");
                 }
             }
-            if s.record.player != player {
+            if s.record.player != player || invariants {
                 s.record.player = player.clone();
                 let _ = s.save(&format!("player {player}"));
             }
             tracing::warn!("      💾 player store: '{player}' ({:#x}) opened beside the responder's own player (D1_MP=1)", id.account);
             let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
             map.insert(id.account, m);
-            // The sign-on loadout repair global() runs for the responder's own player (a held,
-            // unequipped ship or primary). It runs on its own thread, after this lock is released.
-            crate::vendor::repair_loadout_after_signon(Some(*id));
             Some(m)
         }
         Err(e) => {
@@ -3506,21 +3578,22 @@ pub fn follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::char
     let subclass = ready.iter().find(|r| r.2 == 0).map(|r| &r.3);
     let mut table_note = String::new();
     // Rebuild subclass ability rows (+0x40..+0x194), all 4 sandbox perk tables (+0x798..+0x838),
-    // and derived armor stats (+0x838..+0x8B8) when opted in via `D1_LIVE_PERK_REBUILD=1`.
-    // Snapshot specs under the lock, then run Python outside the lock with a bounded timeout.
+    // and derived armor stats (+0x838..+0x8B8) natively in Rust when opted in via `D1_LIVE_PERK_REBUILD=1`.
     if live_perk_rebuild_enabled() && ready.iter().any(|r| matches!(r.2, 0..=8 | 11 | 16)) {
+        let armor_opts = std::env::var("D1_ARMOR_ABILITY_OPTIONS").as_deref() == Ok("1");
         let rebuilt = m
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))
-            .and_then(|s| collect_perk_specs(&s))
-            .and_then(|sp| run_rebuild_perks(&sp, PERK_REBUILD_TIMEOUT).map(|r| (sp, r)));
-        let applied = rebuilt.and_then(|(sp, result)| apply_perk_result(&result, &sp, &mut peer_obj, Some(&mut char_obj)));
+            .and_then(|s| collect_native_perk_specs(&s))
+            .and_then(|sp| {
+                crate::perks::derive_native(&sp, &crate::perks::ContentCacheLoader, armor_opts)
+                    .map(|d| (sp, d))
+            });
+        let applied = rebuilt.and_then(|(sp, derived)| apply_derived_perks(&derived, &sp, &mut peer_obj, Some(&mut char_obj)));
         match applied {
             Ok(n) => table_note.push_str(&format!(", {n} active perks")),
             Err(e) => {
-                tracing::warn!("      ⛔ equip: perk rebuild skipped ({e:#})");
-                // A warm rebuild on the worker follows, so the new item's perks still arrive.
-                request_perk_rebuild(std::time::Duration::ZERO);
+                tracing::warn!("      ⛔ equip: native perk rebuild skipped ({e:#})");
                 if let Some(element) = subclass {
                     match subclass_abilities_for(element, &peer_obj) {
                         Ok(rebuilt) => {
@@ -3595,32 +3668,13 @@ pub fn follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::char
     Ok(format!("{}{table_note}; peer card and character queued", notes.join("; ")))
 }
 
-const PERK_REBUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// What an equipment entry held when the rebuild's inputs were snapshotted: nothing equipped
-/// (its tables may be cleared), an item that decoded (its table is written from the tool's reply),
-/// or an item that did not decode (its tables stay untouched).
-#[derive(Clone, Debug, PartialEq)]
-enum Slot<T> {
-    Empty,
-    Ready(T),
-    Failed,
-}
-
-struct PerkSpecs {
-    subclass: Slot<String>,
-    primary: Slot<String>,
-    special: Slot<String>,
-    heavy: Slot<String>,
-    /// Armor, ghost and artifact entries: (equipment index, (grid spec, stat spec)).
-    armor: Vec<(usize, Slot<(String, String)>)>,
-}
-
 /// Equipment entries that feed the character perks and the derived stats.
 const PERK_ARMOR_ENTRIES: [usize; 7] = [16, 1, 2, 3, 4, 5, 11];
 
-/// Snapshot equipped item grid/roll/level CLI arguments from `s.chr()` while the store lock is held.
-fn collect_perk_specs(s: &Store) -> anyhow::Result<PerkSpecs> {
+/// Snapshot equipped item grid/roll/level inputs directly from `s.chr()` for native Rust perk
+/// and derived armor stat computation (no CLI strings, no `python3` subprocess).
+fn collect_native_perk_specs(s: &Store) -> anyhow::Result<crate::perks::NativePerkSpecs> {
+    use crate::perks::{ItemGridInput, NativePerkSpecs, SlotInput, StatItemInput};
     let profile = s
         .chr()
         .profile_object
@@ -3628,271 +3682,93 @@ fn collect_perk_specs(s: &Store) -> anyhow::Result<PerkSpecs> {
         .ok_or_else(|| anyhow::anyhow!("no decoded profile_object"))?;
     let items = &s.chr().items;
 
-    let decode_equipped = |eq_idx: usize| -> Slot<Vec<u8>> {
+    let decode_equipped = |eq_idx: usize| -> SlotInput<Vec<u8>> {
         let at = crate::progression::layout::EQUIPPED + 8 * eq_idx;
-        let Some(raw) = profile.get(at..at + 8) else { return Slot::Failed };
+        let Some(raw) = profile.get(at..at + 8) else { return SlotInput::Failed };
         let soid = u64::from_le_bytes(raw.try_into().unwrap_or([0; 8]));
         if soid == 0 {
-            return Slot::Empty;
+            return SlotInput::Empty;
         }
-        let Some(item) = items.iter().find(|i| i.soid == soid) else { return Slot::Failed };
+        let Some(item) = items.iter().find(|i| i.soid == soid) else { return SlotInput::Failed };
         let wire = &item.element;
         let el = if wire.len() == 184 {
             wire.clone()
         } else {
             match d1_rsat::decode(ITEM_ELEMENT_TAG, wire) {
                 Ok(d) => d.object,
-                Err(_) => return Slot::Failed,
+                Err(_) => return SlotInput::Failed,
             }
         };
         if el.len() < 0x86 {
-            return Slot::Failed;
+            return SlotInput::Failed;
         }
-        Slot::Ready(el)
+        SlotInput::Ready(el)
     };
 
-    // `<grid>:<active nodes>:<roll>` of a decoded item (a grid-less or all-off item has an empty
-    // node list: the tool then reports an explicit empty perk table for it).
-    let grid_spec = |el: &[u8]| -> Option<String> {
+    let grid_input = |el: &[u8]| -> Option<ItemGridInput> {
         let grid = u16::from_le_bytes(el.get(0x58..0x5A)?.try_into().ok()?);
-        let active: Vec<String> = (0..36usize).filter(|&i| el[0x5A + i] > 0).map(|i| format!("{i}={}", el[0x5A + i])).collect();
-        let roll_hex: String = el[0x7E..0x86].iter().map(|b| format!("{b:02x}")).collect();
-        Some(format!("{grid}:{}:{roll_hex}", active.join(",")))
+        let active: Vec<(usize, u8)> = (0..36usize)
+            .filter_map(|i| (el[0x5A + i] > 0).then_some((i, el[0x5A + i])))
+            .collect();
+        let roll: [u8; 8] = el.get(0x7E..0x86)?.try_into().ok()?;
+        Some(ItemGridInput { grid, active, roll })
     };
-    let stat_spec = |eq_idx: usize, el: &[u8]| -> Option<String> {
-        let grid = u16::from_le_bytes(el.get(0x58..0x5A)?.try_into().ok()?);
-        let active: Vec<String> = (0..36usize).filter(|&i| el[0x5A + i] > 0).map(|i| format!("{i}={}", el[0x5A + i])).collect();
-        let roll_hex: String = el[0x7E..0x86].iter().map(|b| format!("{b:02x}")).collect();
-        let level = i32::from_le_bytes(el.get(0x18..0x1C)?.try_into().ok()?);
-        let curve_off = i16::from_le_bytes(el.get(0x20..0x22)?.try_into().ok()?);
-        Some(format!("{eq_idx}:{grid}:{}:{roll_hex}:{level}:{curve_off}", active.join(",")))
-    };
-    let simple = |eq_idx: usize| -> Slot<String> {
+
+    let simple = |eq_idx: usize| -> SlotInput<ItemGridInput> {
         match decode_equipped(eq_idx) {
-            Slot::Empty => Slot::Empty,
-            Slot::Failed => Slot::Failed,
-            Slot::Ready(el) => grid_spec(&el).map_or(Slot::Failed, Slot::Ready),
+            SlotInput::Empty => SlotInput::Empty,
+            SlotInput::Failed => SlotInput::Failed,
+            SlotInput::Ready(el) => grid_input(&el).map_or(SlotInput::Failed, SlotInput::Ready),
         }
     };
+
     let armor = PERK_ARMOR_ENTRIES
         .iter()
         .map(|&eq_idx| {
             let slot = match decode_equipped(eq_idx) {
-                Slot::Empty => Slot::Empty,
-                Slot::Failed => Slot::Failed,
-                Slot::Ready(el) => match (grid_spec(&el), stat_spec(eq_idx, &el)) {
-                    (Some(g), Some(st)) => Slot::Ready((g, st)),
-                    _ => Slot::Failed,
+                SlotInput::Empty => SlotInput::Empty,
+                SlotInput::Failed => SlotInput::Failed,
+                SlotInput::Ready(el) => match (
+                    grid_input(&el),
+                    el.get(0x18..0x1C).and_then(|b| b.try_into().ok()).map(i32::from_le_bytes),
+                    el.get(0x20..0x22).and_then(|b| b.try_into().ok()).map(i16::from_le_bytes),
+                ) {
+                    (Some(grid), Some(level), Some(curve_off)) => {
+                        SlotInput::Ready(StatItemInput { eq_idx, grid, level, curve_off })
+                    }
+                    _ => SlotInput::Failed,
                 },
             };
             (eq_idx, slot)
         })
         .collect();
-    Ok(PerkSpecs { subclass: simple(0), primary: simple(6), special: simple(7), heavy: simple(8), armor })
-}
 
-/// Run `tools/item_manager/rebuild_perks.py` outside any store lock, bounded by `timeout`.
-fn run_rebuild_perks(specs: &PerkSpecs, timeout: std::time::Duration) -> anyhow::Result<Value> {
-    let tool = std::env::var("D1_REBUILD_PERKS_TOOL")
-        .or_else(|_| {
-            std::env::var("D1_TALENT_NODE_TOOL").map(|p| {
-                std::path::Path::new(&p)
-                    .with_file_name("rebuild_perks.py")
-                    .to_string_lossy()
-                    .into_owned()
-            })
-        })
-        .map_err(|_| anyhow::anyhow!("D1_REBUILD_PERKS_TOOL is unset"))?;
-    anyhow::ensure!(std::path::Path::new(&tool).is_file(), "rebuild_perks tool not found: {tool}");
-    let python = python_command();
-    let mut cmd = std::process::Command::new(&python);
-    cmd.arg("-I")
-        .arg(&tool)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    for (flag, slot) in [
-        ("--subclass", &specs.subclass),
-        ("--primary", &specs.primary),
-        ("--special", &specs.special),
-        ("--heavy", &specs.heavy),
-    ] {
-        if let Slot::Ready(spec) = slot {
-            cmd.arg(flag).arg(spec);
-        }
-    }
-    for (_, slot) in &specs.armor {
-        if let Slot::Ready((grid, stat)) = slot {
-            cmd.arg("--item").arg(grid).arg("--stat-item").arg(stat);
-        }
-    }
-    // D1_ARMOR_ABILITY_OPTIONS=1: exotic armour that changes an ability (Celestial Nighthawk's Golden
-    // Gun) adds its options to that ability row, as the subclass grid's own options are.
-    if std::env::var("D1_ARMOR_ABILITY_OPTIONS").as_deref() == Ok("1") {
-        cmd.arg("--armor-ability-options");
-    }
-    run_rebuild_perks_cmd(cmd, timeout)
-}
-
-/// Spawn `cmd` outside any store lock, enforcing a hard `timeout` (`kill` on expiry), draining both
-/// pipes on their own threads so a large output cannot block the child, and parsing the final JSON
-/// line from stdout. Fails closed on non-zero exit or timeout.
-fn run_rebuild_perks_cmd(mut cmd: std::process::Command, timeout: std::time::Duration) -> anyhow::Result<Value> {
-    use std::io::Read;
-    cmd.stdin(std::process::Stdio::null());
-    let mut child = cmd.spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
-            }
-            buf
-        })
-    };
-    let out_reader = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err_reader = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {}
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(e.into());
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            // The readers end when the pipes close; they are not joined here so a grandchild that
-            // kept a pipe open cannot hold the caller.
-            anyhow::bail!("rebuild_perks timed out after {}ms", timeout.as_millis());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    };
-    // The child is gone; a grandchild holding a pipe open must not hold us, so the readers get a
-    // bounded wait.
-    let join_bounded = |h: std::thread::JoinHandle<Vec<u8>>, what: &str| -> anyhow::Result<Vec<u8>> {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !h.is_finished() {
-            anyhow::ensure!(std::time::Instant::now() < end, "rebuild_perks {what} pipe still open after the child exited");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        h.join().map_err(|_| anyhow::anyhow!("{what} reader panicked"))
-    };
-    let stdout = join_bounded(out_reader, "stdout")?;
-    let stderr = join_bounded(err_reader, "stderr")?;
-    anyhow::ensure!(status.success(), "rebuild_perks failed: {}", String::from_utf8_lossy(&stderr));
-    let text = String::from_utf8_lossy(&stdout);
-    let result: Value = text
-        .lines()
-        .rev()
-        .find_map(|l| serde_json::from_str(l.trim()).ok())
-        .ok_or_else(|| anyhow::anyhow!("rebuild_perks printed no JSON"))?;
-    anyhow::ensure!(result["ok"].as_bool() == Some(true), "rebuild_perks returned !ok");
-    Ok(result)
-}
-
-/// `rebuild_perks.py`'s reply, strictly parsed: any malformed value rejects the whole reply.
-struct ParsedPerks {
-    /// (ability row slot, row byte, 16 option words)
-    rows: Option<Vec<(usize, u8, [u32; 16])>>,
-    char_perks: Vec<u16>,
-    primary: Option<Vec<u16>>,
-    special: Option<Vec<u16>>,
-    heavy: Option<Vec<u16>>,
-    stats: Vec<(u8, u32)>,
-    derived: Vec<usize>,
-}
-
-fn parse_perk_list(result: &Value, key: &str, cap: usize, required: bool) -> anyhow::Result<Option<Vec<u16>>> {
-    match &result[key] {
-        Value::Null if !required => Ok(None),
-        Value::Array(a) => {
-            anyhow::ensure!(a.len() <= cap, "{key} has {} entries, the table holds {cap}", a.len());
-            a.iter()
-                .map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| anyhow::anyhow!("{key}: bad perk index {v}")))
-                .collect::<anyhow::Result<Vec<u16>>>()
-                .map(Some)
-        }
-        other => anyhow::bail!("{key} is {other}, want an array"),
-    }
-}
-
-fn parse_perk_result(result: &Value) -> anyhow::Result<ParsedPerks> {
-    let rows = match &result["slots"] {
-        Value::Null => None,
-        Value::Array(a) => {
-            let mut rows = Vec::new();
-            for slot in a {
-                let idx = slot["slot"].as_u64().ok_or_else(|| anyhow::anyhow!("ability slot without an index"))? as usize;
-                anyhow::ensure!(idx < 5, "ability slot {idx} is past the 5 rows");
-                let row = slot["row"].as_u64().and_then(|r| u8::try_from(r).ok()).ok_or_else(|| anyhow::anyhow!("ability slot {idx}: bad row"))?;
-                let opts = slot["options"].as_array().ok_or_else(|| anyhow::anyhow!("ability slot {idx}: no options"))?;
-                anyhow::ensure!(opts.len() <= 16, "ability slot {idx}: {} options", opts.len());
-                let mut words = [0u32; 16];
-                for (k, o) in opts.iter().enumerate() {
-                    let s = o.as_str().ok_or_else(|| anyhow::anyhow!("ability slot {idx}: option {k} is not a string"))?;
-                    words[k] = u32::from_str_radix(s.trim_start_matches("0x"), 16)
-                        .map_err(|_| anyhow::anyhow!("ability slot {idx}: option {k} {s:?} is not hex"))?;
-                }
-                rows.push((idx, row, words));
-            }
-            Some(rows)
-        }
-        other => anyhow::bail!("slots is {other}, want an array or null"),
-    };
-    let char_perks = parse_perk_list(result, "char_perks", 32, true)?.unwrap_or_default();
-    let mut stats = Vec::new();
-    match &result["char_stats"] {
-        Value::Null => {}
-        Value::Object(o) => {
-            for (k, v) in o {
-                let key = k.parse::<u8>().map_err(|_| anyhow::anyhow!("char_stats key {k:?}"))?;
-                let val = v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| anyhow::anyhow!("char_stats {k}: bad value {v}"))?;
-                stats.push((key, val));
-            }
-        }
-        other => anyhow::bail!("char_stats is {other}, want an object"),
-    }
-    let derived = match &result["derived_items"] {
-        Value::Null => Vec::new(),
-        Value::Array(a) => a
-            .iter()
-            .map(|v| v.as_u64().map(|n| n as usize).ok_or_else(|| anyhow::anyhow!("derived_items: bad entry {v}")))
-            .collect::<anyhow::Result<Vec<usize>>>()?,
-        other => anyhow::bail!("derived_items is {other}, want an array"),
-    };
-    Ok(ParsedPerks {
-        rows,
-        char_perks,
-        primary: parse_perk_list(result, "primary_perks", 16, false)?,
-        special: parse_perk_list(result, "special_perks", 16, false)?,
-        heavy: parse_perk_list(result, "heavy_perks", 16, false)?,
-        stats,
-        derived,
+    Ok(NativePerkSpecs {
+        subclass: simple(0),
+        primary: simple(6),
+        special: simple(7),
+        heavy: simple(8),
+        armor,
     })
 }
 
-/// Apply `rebuild_perks.py` JSON output into decoded `peer_obj` and optionally `char_obj`, failing
-/// closed: a malformed reply writes nothing; a table is written only from an item that decoded
-/// (or cleared for an entry holding nothing); a table whose item failed to decode stays as it was,
-/// with one warning; stats are written only when every equipped armor entry decoded and derived.
-fn apply_perk_result(
-    result: &Value,
-    specs: &PerkSpecs,
+/// Apply natively derived perks, subclass abilities, and armor stats into decoded `peer_obj`
+/// (`f0t1`) and optionally `char_obj` (`f3`), failing closed: a table is written only from an item
+/// that decoded (or cleared for an entry holding nothing); a table whose item failed to decode
+/// stays as it was, with one warning; stats are written only when every equipped armor entry
+/// decoded and derived.
+fn apply_derived_perks(
+    derived: &crate::perks::DerivedPerks,
+    specs: &crate::perks::NativePerkSpecs,
     peer_obj: &mut [u8],
     char_obj: Option<&mut [u8]>,
 ) -> anyhow::Result<usize> {
-    let parsed = parse_perk_result(result)?;
+    use crate::perks::SlotInput;
     let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
     anyhow::ensure!(peer_obj.len() >= 0x8B8, "the peer view is {} bytes, short of the perk and stat tables", peer_obj.len());
     if let Some(co) = char_obj.as_deref() {
         anyhow::ensure!(co.len() >= 0x8B8 + shift, "the character object is {} bytes, short of the perk and stat tables", co.len());
     }
-    // Work on a copy so a failure part-way leaves both objects as they were.
     let mut peer = peer_obj.to_vec();
     let mut count = 0usize;
 
@@ -3904,7 +3780,7 @@ fn apply_perk_result(
         perks.len()
     };
 
-    if let (Slot::Ready(_), Some(rows)) = (&specs.subclass, &parsed.rows) {
+    if let (SlotInput::Ready(_), Some(rows)) = (&specs.subclass, &derived.rows) {
         for (idx, row, words) in rows {
             let at = 0x40 + 68 * idx;
             peer[at] = *row;
@@ -3914,34 +3790,40 @@ fn apply_perk_result(
         }
     }
 
-    let char_ok = !matches!(specs.subclass, Slot::Failed) && specs.armor.iter().all(|(_, s)| !matches!(s, Slot::Failed));
+    let char_ok = !matches!(specs.subclass, SlotInput::Failed)
+        && specs.armor.iter().all(|(_, s)| !matches!(s, SlotInput::Failed));
     if char_ok {
-        count += put_table(&mut peer, 0x798, 32, &parsed.char_perks);
+        count += put_table(&mut peer, 0x798, 32, &derived.char_perks);
     } else {
         tracing::warn!("      ⛔ perks: an equipped subclass/armor item did not decode; the character perk table stays as it was");
     }
     for (name, slot, got, offset) in [
-        ("primary", &specs.primary, &parsed.primary, 0x7D8usize),
-        ("special", &specs.special, &parsed.special, 0x7F8),
-        ("heavy", &specs.heavy, &parsed.heavy, 0x818),
+        ("primary", &specs.primary, &derived.primary, 0x7D8usize),
+        ("special", &specs.special, &derived.special, 0x7F8),
+        ("heavy", &specs.heavy, &derived.heavy, 0x818),
     ] {
         match (slot, got) {
-            (Slot::Ready(_), Some(perks)) => count += put_table(&mut peer, offset, 16, perks),
-            (Slot::Ready(_), None) => anyhow::bail!("the tool returned no {name} perk table for the {name} weapon it was given"),
-            (Slot::Empty, _) => {
+            (SlotInput::Ready(_), Some(perks)) => count += put_table(&mut peer, offset, 16, perks),
+            (SlotInput::Ready(_), None) => anyhow::bail!("native perk rebuild returned no {name} perk table"),
+            (SlotInput::Empty, _) => {
                 put_table(&mut peer, offset, 16, &[]);
             }
-            (Slot::Failed, _) => tracing::warn!("      ⛔ perks: the {name} weapon did not decode; its perk table stays as it was"),
+            (SlotInput::Failed, _) => tracing::warn!("      ⛔ perks: the {name} weapon did not decode; its perk table stays as it was"),
         }
     }
 
-    let armor_failed = specs.armor.iter().any(|(_, s)| matches!(s, Slot::Failed));
-    let equipped: Vec<usize> = specs.armor.iter().filter(|(_, s)| matches!(s, Slot::Ready(_))).map(|(i, _)| *i).collect();
+    let armor_failed = specs.armor.iter().any(|(_, s)| matches!(s, SlotInput::Failed));
+    let equipped: Vec<usize> = specs
+        .armor
+        .iter()
+        .filter(|(_, s)| matches!(s, SlotInput::Ready(_)))
+        .map(|(i, _)| *i)
+        .collect();
     if armor_failed {
         tracing::warn!("      ⛔ perks: an armor item did not decode; the derived stats stay as they were");
     } else if !equipped.is_empty() {
-        if equipped.iter().all(|i| parsed.derived.contains(i)) {
-            for (stat_key, val) in &parsed.stats {
+        if equipped.iter().all(|i| derived.derived.contains(i)) {
+            for (stat_key, val) in &derived.stats {
                 let slot = (0..16usize)
                     .find(|&i| peer[0x838 + 8 * i] == *stat_key)
                     .or_else(|| (0..16usize).find(|&i| peer[0x838 + 8 * i] == 0xFF))
@@ -3952,7 +3834,7 @@ fn apply_perk_result(
                 peer[off + 4..off + 8].copy_from_slice(&val.to_le_bytes());
             }
         } else {
-            tracing::warn!("      ⛔ perks: the tool did not derive every equipped armor item; the derived stats stay as they were");
+            tracing::warn!("      ⛔ perks: native perk rebuild did not derive every equipped armor item; the derived stats stay as they were");
         }
     }
 
@@ -3995,17 +3877,19 @@ fn commit_perk_rebuild(
 }
 
 /// Rebuild active perks, subclass ability rows, and derived armor stats in `f0t1` + `character`
-/// for the current player (`current_store()`). Releases the store lock while Python and the codec
-/// run, and discards the result if a newer equip or character switch occurred in the meantime.
+/// natively in Rust for the current player (`current_store()`). Releases the store lock while
+/// reading/deriving and encoding, and discards the result if a newer equip or character switch
+/// occurred in the meantime.
 pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
     anyhow::ensure!(live_perk_rebuild_enabled(), "D1_LIVE_PERK_REBUILD is off");
     let m = current_store().ok_or_else(|| anyhow::anyhow!("no store"))?;
     let oracle = crate::vendor::oracle_path();
+    let armor_opts = std::env::var("D1_ARMOR_ABILITY_OPTIONS").as_deref() == Ok("1");
     let (orig_char, orig_gen, specs, peer_at, key, peer_bytes, char_bytes, stored) = {
         let s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
         let orig_char = s.character_soid();
         let orig_gen = current_loadout_generation();
-        let specs = collect_perk_specs(&s)?;
+        let specs = collect_native_perk_specs(&s)?;
         let (peer_at, key, peer_bytes) = s
             .chr()
             .roster
@@ -4020,10 +3904,10 @@ pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
         let (char_bytes, stored) = character_or_derived(&s, &oracle)?;
         (orig_char, orig_gen, specs, peer_at, key, peer_bytes, char_bytes, stored)
     };
-    let result = run_rebuild_perks(&specs, PERK_REBUILD_TIMEOUT)?;
+    let derived = crate::perks::derive_native(&specs, &crate::perks::ContentCacheLoader, armor_opts)?;
     let mut peer_obj = decoded(&oracle, PEER_TAG, &peer_bytes)?;
     let mut char_obj = decoded(&oracle, CARD_TAG, &char_bytes)?;
-    let count = apply_perk_result(&result, &specs, &mut peer_obj, Some(&mut char_obj))?;
+    let count = apply_derived_perks(&derived, &specs, &mut peer_obj, Some(&mut char_obj))?;
     let peer_enc = crate::vendor::encode(&oracle, PEER_TAG, &peer_obj, &crate::vendor::unique_name("perks"))?.0;
     let char_enc = crate::vendor::encode(&oracle, CARD_TAG, &char_obj, &crate::vendor::unique_name("perks"))?.0;
     remember_decoded(PEER_TAG, &peer_enc, &peer_obj);
@@ -4034,9 +3918,9 @@ pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
     Ok(format!("{count} active sandbox perks pushed to peer view"))
 }
 
-/// Stand-in delay before the activity-join rebuild: unverified, chosen so the rebuilt peer view is
-/// pushed after the join's own state settles. Only a lab run can say what the right moment is.
-pub const PERK_JOIN_DELAY: std::time::Duration = std::time::Duration::from_secs(12);
+/// Join-time perk rebuild runs immediately (zero artificial delay): native Rust derivation
+/// completes in-process without spawning `python3 rebuild_perks.py`.
+pub const PERK_JOIN_DELAY: std::time::Duration = std::time::Duration::ZERO;
 
 #[derive(Default)]
 struct RebuildSlot {
@@ -4093,15 +3977,14 @@ fn finish_rebuild_round(seen: u64) -> bool {
     }
 }
 
-/// Ask for the current player's perks to be rebuilt and pushed after `delay` (a no-op when
-/// `D1_LIVE_PERK_REBUILD` is off). At most one worker thread runs per player: a request while one
-/// runs replaces the pending one, and the worker reruns once with the newest state.
+/// Rebuild the current player's perks and push synchronously when `delay` is zero (no background
+/// thread or sleep needed with native Rust derivation), or on a coalesced worker if a non-zero
+/// delay is explicitly requested. A no-op when `D1_LIVE_PERK_REBUILD` is off.
 pub fn request_perk_rebuild(delay: std::time::Duration) {
     if !live_perk_rebuild_enabled() || !note_rebuild_request(delay) {
         return;
     }
-    let who = crate::players::current();
-    std::thread::spawn(move || {
+    let run_loop = |who: Option<Identity>| {
         // A panic must not leave this player's worker flag set for good.
         struct Clear(Option<Identity>);
         impl Drop for Clear {
@@ -4119,14 +4002,20 @@ pub fn request_perk_rebuild(delay: std::time::Duration) {
                 continue; // a newer request replaced this pending one
             }
             match rebuild_equipped_perks_and_queue_push() {
-                Ok(what) => tracing::warn!("      ⭐⭐ PERKS REBUILT: {what}"),
+                Ok(what) => tracing::warn!("      ⭐⭐ PERKS REBUILT (native): {what}"),
                 Err(e) => tracing::warn!("      ⛔ perks rebuild skipped: {e:#}"),
             }
             if finish_rebuild_round(seen) {
                 break;
             }
         });
-    });
+    };
+    let who = crate::players::current();
+    if delay.is_zero() {
+        run_loop(who);
+    } else {
+        std::thread::spawn(move || run_loop(who));
+    }
 }
 
 /// The Python that runs `D1_TALENT_NODE_TOOL`: `D1_PYTHON` when set and not empty, else `python` on
@@ -8553,7 +8442,7 @@ mod tests {
         Store::open(dir, ACCT, CHR, PROF, src).unwrap()
     }
 
-    /// The rebuild tool's specs carry each active node's state byte: a multi-step node's step is in it.
+    /// Native perk specs carry each active node's state byte: a multi-step node's step is in it.
     #[test]
     fn perk_specs_carry_the_state_bytes() {
         let mut s = Store::in_memory(Identity { account: ACCT, character: CHR, profile: PROF }, &lab_sources());
@@ -8565,10 +8454,16 @@ mod tests {
         let mut element = vec![0u8; 184];
         (element[0x18], element[0x58], element[0x5A + 2], element[0x7E]) = (40, 7, 3, 0xAB);
         s.put_item(soid, &element);
-        let specs = collect_perk_specs(&s).unwrap();
-        let Some((_, Slot::Ready((perks, stats)))) = specs.armor.iter().find(|(i, _)| *i == 1) else { panic!("no helmet spec") };
-        assert_eq!(perks, "7:2=3:ab00000000000000");
-        assert_eq!(stats, "1:7:2=3:ab00000000000000:40:0");
+        let specs = collect_native_perk_specs(&s).unwrap();
+        let Some((_, crate::perks::SlotInput::Ready(helm))) = specs.armor.iter().find(|(i, _)| *i == 1) else {
+            panic!("no helmet spec")
+        };
+        assert_eq!(helm.eq_idx, 1);
+        assert_eq!(helm.grid.grid, 7);
+        assert_eq!(helm.grid.active, vec![(2, 3)]);
+        assert_eq!(helm.grid.roll, [0xAB, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(helm.level, 40);
+        assert_eq!(helm.curve_off, 0);
     }
 
     /// The family-4 baseline the responder builds from these parts.
@@ -11354,10 +11249,7 @@ content_index	stats
     }
 
     #[test]
-    fn run_rebuild_perks_missing_tool_returns_err_and_skips_write() {
-        let mut cmd = std::process::Command::new("nonexistent-d1-rebuild-tool-binary");
-        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        assert!(run_rebuild_perks_cmd(cmd, std::time::Duration::from_millis(200)).is_err());
+    fn live_perk_rebuild_refuses_when_knob_is_off() {
         // With D1_LIVE_PERK_REBUILD unset (default), rebuild_equipped_perks_and_queue_push refuses.
         if std::env::var_os("D1_LIVE_PERK_REBUILD").is_none() {
             assert!(!live_perk_rebuild_enabled());
@@ -11365,50 +11257,45 @@ content_index	stats
         }
     }
 
-    #[test]
-    fn run_rebuild_perks_enforces_timeout() {
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut c = std::process::Command::new("ping");
-            c.args(["-n", "6", "127.0.0.1"]);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut cmd = {
-            let mut c = std::process::Command::new("sleep");
-            c.arg("5");
-            c
-        };
-        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let err = run_rebuild_perks_cmd(cmd, std::time::Duration::from_millis(120)).unwrap_err();
-        assert!(err.to_string().contains("timed out"), "expected timeout error, got: {err:#}");
+    fn native_grid_input() -> crate::perks::ItemGridInput {
+        crate::perks::ItemGridInput { grid: 1, active: vec![(0, 1)], roll: [0; 8] }
     }
 
-    fn armor_slot(eq: usize) -> (usize, Slot<(String, String)>) {
-        (eq, Slot::Ready(("1:0:00".into(), format!("{eq}:1:0:00:40:0"))))
+    fn armor_slot(eq: usize) -> (usize, crate::perks::SlotInput<crate::perks::StatItemInput>) {
+        (
+            eq,
+            crate::perks::SlotInput::Ready(crate::perks::StatItemInput {
+                eq_idx: eq,
+                grid: native_grid_input(),
+                level: 40,
+                curve_off: 0,
+            }),
+        )
     }
 
-    fn all_ready_specs() -> PerkSpecs {
-        PerkSpecs {
-            subclass: Slot::Ready("1:0:00".into()),
-            primary: Slot::Ready("1:0:00".into()),
-            special: Slot::Ready("1:0:00".into()),
-            heavy: Slot::Ready("1:0:00".into()),
+    fn all_ready_specs() -> crate::perks::NativePerkSpecs {
+        use crate::perks::SlotInput;
+        crate::perks::NativePerkSpecs {
+            subclass: SlotInput::Ready(native_grid_input()),
+            primary: SlotInput::Ready(native_grid_input()),
+            special: SlotInput::Ready(native_grid_input()),
+            heavy: SlotInput::Ready(native_grid_input()),
             armor: vec![armor_slot(1), armor_slot(2)],
         }
     }
 
-    fn good_result() -> Value {
-        serde_json::json!({
-            "ok": true,
-            "slots": [{ "slot": 0, "row": 2, "options": ["0x11223344"] }],
-            "char_perks": [104, 101],
-            "primary_perks": [412, 404],
-            "special_perks": [543],
-            "heavy_perks": [435, 438],
-            "char_stats": { "1": 2800, "5": 131, "6": 332, "7": 266 },
-            "derived_items": [1, 2]
-        })
+    fn good_derived() -> crate::perks::DerivedPerks {
+        let mut opt_words = [0u32; 16];
+        opt_words[0] = 0x1122_3344;
+        crate::perks::DerivedPerks {
+            rows: Some(vec![(0, 2, opt_words)]),
+            char_perks: vec![104, 101],
+            primary: Some(vec![412, 404]),
+            special: Some(vec![543]),
+            heavy: Some(vec![435, 438]),
+            stats: vec![(1, 2800), (5, 131), (6, 332), (7, 266)],
+            derived: vec![1, 2],
+        }
     }
 
     fn fresh_objects() -> (Vec<u8>, Vec<u8>) {
@@ -11434,10 +11321,10 @@ content_index	stats
     }
 
     #[test]
-    fn apply_perk_result_writes_all_four_perk_tables_and_derived_stats() {
+    fn apply_derived_perks_writes_all_four_perk_tables_and_derived_stats() {
         let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
         let (mut peer, mut char_obj) = fresh_objects();
-        let n = apply_perk_result(&good_result(), &all_ready_specs(), &mut peer, Some(&mut char_obj)).unwrap();
+        let n = apply_derived_perks(&good_derived(), &all_ready_specs(), &mut peer, Some(&mut char_obj)).unwrap();
         assert_eq!(n, 7);
         assert_eq!(peer[0x40], 2);
         assert_eq!(u32::from_le_bytes(peer[0x44..0x48].try_into().unwrap()), 0x1122_3344);
@@ -11456,11 +11343,12 @@ content_index	stats
     /// A slot holding nothing clears its table; a slot whose item failed to decode leaves it alone.
     #[test]
     fn weapon_tables_clear_only_for_an_empty_slot_never_for_a_failed_decode() {
+        use crate::perks::SlotInput;
         let mut specs = all_ready_specs();
-        specs.primary = Slot::Empty;
-        specs.special = Slot::Failed;
+        specs.primary = SlotInput::Empty;
+        specs.special = SlotInput::Failed;
         let (mut peer, mut char_obj) = fresh_objects();
-        apply_perk_result(&good_result(), &specs, &mut peer, Some(&mut char_obj)).unwrap();
+        apply_derived_perks(&good_derived(), &specs, &mut peer, Some(&mut char_obj)).unwrap();
         assert_eq!(u16_at(&peer, 0x7D8), 256, "empty slot cleared");
         assert_eq!(u16_at(&peer, 0x7F8), 0x5A5A, "failed decode untouched");
         assert_eq!(u16_at(&peer, 0x818), 435, "the decoded heavy is written");
@@ -11469,11 +11357,11 @@ content_index	stats
     /// A weapon that was passed in must come back as a table; a missing one rejects the reply.
     #[test]
     fn a_decoded_weapon_with_no_table_in_the_reply_rejects_everything() {
-        let mut r = good_result();
-        r["primary_perks"] = Value::Null;
+        let mut r = good_derived();
+        r.primary = None;
         let (mut peer, mut char_obj) = fresh_objects();
         let before = (peer.clone(), char_obj.clone());
-        assert!(apply_perk_result(&r, &all_ready_specs(), &mut peer, Some(&mut char_obj)).is_err());
+        assert!(apply_derived_perks(&r, &all_ready_specs(), &mut peer, Some(&mut char_obj)).is_err());
         assert_eq!((peer, char_obj), before, "nothing written");
     }
 
@@ -11481,9 +11369,9 @@ content_index	stats
     #[test]
     fn a_failed_armor_decode_leaves_character_perks_and_stats_untouched() {
         let mut specs = all_ready_specs();
-        specs.armor.push((3, Slot::Failed));
+        specs.armor.push((3, crate::perks::SlotInput::Failed));
         let (mut peer, mut char_obj) = fresh_objects();
-        apply_perk_result(&good_result(), &specs, &mut peer, Some(&mut char_obj)).unwrap();
+        apply_derived_perks(&good_derived(), &specs, &mut peer, Some(&mut char_obj)).unwrap();
         assert_eq!(u16_at(&peer, 0x798), 0x5A5A, "character perks untouched");
         assert_eq!(stat_of(&peer, 0x838, 1), None, "no stat written");
         assert_eq!(stat_of(&peer, 0x838, 0), Some(400), "Light kept");
@@ -11493,44 +11381,18 @@ content_index	stats
     /// Stats need every equipped armor entry derived; a partial reply writes none.
     #[test]
     fn partially_derived_armor_writes_no_stats() {
-        let mut r = good_result();
-        r["derived_items"] = serde_json::json!([1]);
+        let mut r = good_derived();
+        r.derived = vec![1];
         let (mut peer, mut char_obj) = fresh_objects();
-        apply_perk_result(&r, &all_ready_specs(), &mut peer, Some(&mut char_obj)).unwrap();
+        apply_derived_perks(&r, &all_ready_specs(), &mut peer, Some(&mut char_obj)).unwrap();
         assert_eq!(stat_of(&peer, 0x838, 1), None);
         assert_eq!(stat_of(&peer, 0x838, 5), None);
         // nothing equipped as armor: no stat is written either
         let mut specs = all_ready_specs();
-        specs.armor = vec![(1, Slot::Empty)];
+        specs.armor = vec![(1, crate::perks::SlotInput::Empty)];
         let (mut peer, mut char_obj) = fresh_objects();
-        apply_perk_result(&good_result(), &specs, &mut peer, Some(&mut char_obj)).unwrap();
+        apply_derived_perks(&good_derived(), &specs, &mut peer, Some(&mut char_obj)).unwrap();
         assert_eq!(stat_of(&peer, 0x838, 1), None);
-    }
-
-    /// Any malformed value rejects the whole reply and writes nothing.
-    #[test]
-    fn malformed_replies_are_rejected_whole() {
-        let cases: Vec<(&str, Value)> = vec![
-            ("row", serde_json::json!({"slots": [{"slot": 0, "row": "x", "options": []}]})),
-            ("option", serde_json::json!({"slots": [{"slot": 0, "row": 1, "options": ["zz"]}]})),
-            ("slot", serde_json::json!({"slots": [{"slot": 9, "row": 1, "options": []}]})),
-            ("perk", serde_json::json!({"char_perks": [70000]})),
-            ("char_perks missing", serde_json::json!({"char_perks": null})),
-            ("stat", serde_json::json!({"char_stats": {"1": "many"}})),
-            ("stat key", serde_json::json!({"char_stats": {"x": 5}})),
-            ("derived", serde_json::json!({"derived_items": ["a"]})),
-            ("too long", serde_json::json!({"primary_perks": vec![1; 17]})),
-        ];
-        for (what, patch) in cases {
-            let mut r = good_result();
-            for (k, v) in patch.as_object().unwrap() {
-                r[k] = v.clone();
-            }
-            let (mut peer, mut char_obj) = fresh_objects();
-            let before = (peer.clone(), char_obj.clone());
-            assert!(apply_perk_result(&r, &all_ready_specs(), &mut peer, Some(&mut char_obj)).is_err(), "{what}");
-            assert_eq!((peer, char_obj), before, "{what}: nothing written");
-        }
     }
 
     #[test]
@@ -11540,22 +11402,52 @@ content_index	stats
             peer[0x838 + 8 * i] = 40 + i as u8; // every record taken by other stats
         }
         let before = (peer.clone(), char_obj.clone());
-        assert!(apply_perk_result(&good_result(), &all_ready_specs(), &mut peer, Some(&mut char_obj)).is_err());
+        assert!(apply_derived_perks(&good_derived(), &all_ready_specs(), &mut peer, Some(&mut char_obj)).is_err());
         assert_eq!((peer, char_obj), before);
     }
 
-    /// Big output on both pipes must not dead-lock the child (the reader threads drain them).
     #[test]
-    fn run_rebuild_perks_cmd_reads_large_output() {
-        let python = std::env::var("D1_PYTHON").unwrap_or_else(|_| "python".into());
-        if std::process::Command::new(&python).arg("--version").output().is_err() {
-            return; // no python here
-        }
-        let mut cmd = std::process::Command::new(&python);
-        cmd.args(["-I", "-c", "import sys\nsys.stderr.write('e'*300000)\nsys.stdout.write('x'*300000+'\\n')\nsys.stdout.write('{\"ok\": true}\\n')"]);
-        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let r = run_rebuild_perks_cmd(cmd, std::time::Duration::from_secs(20)).unwrap();
-        assert_eq!(r["ok"], true);
+    fn native_apply_derived_perks_updates_f0t1_and_f3_consistently_with_zero_join_delay() {
+        assert_eq!(PERK_JOIN_DELAY, std::time::Duration::ZERO);
+        let (mut peer, mut char_obj) = fresh_objects();
+        let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+        let specs = crate::perks::NativePerkSpecs {
+            subclass: crate::perks::SlotInput::Ready(crate::perks::ItemGridInput { grid: 10, active: vec![(0, 1)], roll: [0; 8] }),
+            primary: crate::perks::SlotInput::Ready(crate::perks::ItemGridInput { grid: 20, active: vec![(0, 1)], roll: [0; 8] }),
+            special: crate::perks::SlotInput::Empty,
+            heavy: crate::perks::SlotInput::Empty,
+            armor: vec![(
+                1,
+                crate::perks::SlotInput::Ready(crate::perks::StatItemInput {
+                    eq_idx: 1,
+                    grid: crate::perks::ItemGridInput { grid: 30, active: vec![(0, 1)], roll: [0; 8] },
+                    level: 60,
+                    curve_off: 0,
+                }),
+            )],
+        };
+        let mut opt_words = [0u32; 16];
+        opt_words[0] = 0x1122_3344;
+        let derived = crate::perks::DerivedPerks {
+            rows: Some(vec![(0, 7, opt_words)]),
+            char_perks: vec![42, 77],
+            primary: Some(vec![202]),
+            special: None,
+            heavy: None,
+            stats: vec![(1, 400), (5, 95)],
+            derived: vec![1],
+        };
+        let count = apply_derived_perks(&derived, &specs, &mut peer, Some(&mut char_obj)).unwrap();
+        assert_eq!(count, 3, "2 char perks + 1 primary perk");
+        assert_eq!(peer[0x40], 7);
+        assert_eq!(u16_at(&peer, 0x798), 42);
+        assert_eq!(u16_at(&peer, 0x79A), 77);
+        assert_eq!(u16_at(&peer, 0x7D8), 202);
+        assert_eq!(u16_at(&peer, 0x7F8), 256, "empty special slot cleared to 256 sentinel");
+        assert_eq!(stat_of(&peer, 0x838, 1), Some(400));
+        assert_eq!(stat_of(&peer, 0x838, 5), Some(95));
+        assert_eq!(&char_obj[0x40 + shift..0x194 + shift], &peer[0x40..0x194], "f3 mirrors f0t1 ability rows");
+        assert_eq!(&char_obj[0x798 + shift..0x8B8 + shift], &peer[0x798..0x8B8], "f3 mirrors f0t1 perks & stats");
     }
 
     /// The push key is the same whether a thread has a player context or not, for the primary.

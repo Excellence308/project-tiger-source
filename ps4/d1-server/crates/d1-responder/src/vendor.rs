@@ -1472,56 +1472,105 @@ enum Outcome {
     Done(Vec<(u64, u16, usize)>, Option<[u8; d1_bap::character_lifecycle::LOOK_BYTES]>),
 }
 
-/// How often and how many times the repair waits for the store's profile and the purchase state.
-const REPAIR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
-const REPAIR_ATTEMPTS: u32 = 24;
+/// Synchronous sign-on profile invariant enforcement for [`crate::player_store::Store`]:
+/// backfills the Arcadia jumpship (when `backfill_arcadia && completed_agr` and no ship is held),
+/// removes foreign-class subclasses, equips any held-but-unequipped ship (0x0C) and primary weapon
+/// (0x02), and re-seals any legacy opened engrams. Returns a summary, any newly created/updated item
+/// elements `(soid, encoded_element)`, and any dropped foreign subclass instance SOIDs.
+pub(crate) struct StoreInvariantReport {
+    pub changes: Vec<String>,
+    pub added_items: Vec<(u64, Vec<u8>)>,
+    pub dropped_items: Vec<u64>,
+}
 
-/// `D1_SIGNON_LOADOUT_REPAIR` (on unless "0"; on by design, it repairs saved records): a saved Guardian
-/// that finished A Guardian Rises before the first-ship award existed has no ship, and one whose primary
-/// was never equipped shows no ship in orbit and the Ghost in hand in the world. Called from the store's
-/// initialisation, so it runs once per store open: on the hosted server every session starts a fresh
-/// responder, so that is every sign-in there; elsewhere it is once per responder start, not per
-/// sign-on. Returns at once; a background thread, as the store's own player (the knobs' one, not
-/// whoever's connection opened the store), waits for the store (its first read waits for that
-/// initialisation to return) and retries every 5 s up to 2 min until the store holds a profile and
-/// the purchase state (`D1_VENDOR_SALES`) is up, then, under the locks and publish a `give` and a live
-/// equip use: backfills the Arcadia once (`D1_MISSION1_SHIP_GRANT`, activity 164 completed, no ship
-/// held), equips a held-but-unequipped ship and primary in the profile and publishes once. Whatever the
-/// profile then equips for them is followed into the in-world loadout
-/// ([`crate::player_store::follow_equips`]) when the stored peer card does not already name it, so a
-/// follow that failed earlier is retried by the next run. A card of another class gets the Guardian's
-/// look first ([`crate::player_store::peer_card_look_fix`]), in the same write.
-///
-/// Also run for `who` when the first ship is given, so it shows in orbit without a new sign-in.
+pub(crate) fn enforce_profile_invariants_in_store(
+    profile: &mut [u8],
+    backfill_arcadia: bool,
+    completed_agr: bool,
+    stored_items: &[(u64, Vec<u8>)],
+    next_item_soid: &mut u64,
+    template: Option<&[u8]>,
+    enc: impl Fn(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<StoreInvariantReport> {
+    let mut report = StoreInvariantReport {
+        changes: Vec::new(),
+        added_items: Vec::new(),
+        dropped_items: Vec::new(),
+    };
+    // 1. Backfill Arcadia jumpship once if A Guardian Rises (164) is completed and no ship is held.
+    if backfill_arcadia && completed_agr && !holds_ship(profile) {
+        if let (Some(tpl), Some(ci)) = (
+            template,
+            crate::content::item_index(crate::rewards::ARCADIA_CLASS_JUMPSHIP),
+        ) {
+            if !crate::rewards::arcadia_already_held(
+                ci,
+                [],
+                stored_items.iter().map(|(soid, e)| (*soid, e.as_slice())),
+            ) {
+                if let Some((first, n, 0)) = bucket(0x0C) {
+                    if let Some(slot) = (first..first + n).find(|s| profile_entry(profile, *s).0 == 0xFFFF) {
+                        let soid = (*next_item_soid).max(FIRST_PURCHASE_SOID);
+                        let (soid, wire) = item_sidecar(tpl, soid, ci, &enc)?;
+                        *next_item_soid = soid + 1;
+                        let e = PROFILE_SLOTS + 32 * usize::from(slot);
+                        profile[e..e + 2].copy_from_slice(&ci.to_le_bytes());
+                        profile[e + 8..e + 16].copy_from_slice(&soid.to_le_bytes());
+                        profile[e + 0x10..e + 0x14].copy_from_slice(&1u32.to_le_bytes());
+                        report.added_items.push((soid, wire));
+                        report.changes.push(format!("Arcadia given ({soid:#x} in slot {slot})"));
+                    }
+                }
+            }
+        }
+    }
+    // 2. Drop foreign-class subclasses when class is corroborated by equipped gear.
+    match crate::player_store::repair_foreign_subclasses(profile) {
+        crate::player_store::SubclassRepair::Clean => {}
+        crate::player_store::SubclassRepair::Uncertain(line) => tracing::warn!("      {line}"),
+        crate::player_store::SubclassRepair::Dropped(class, items) => {
+            for d in &items {
+                tracing::warn!("      ⭐⭐ SIGN-ON REPAIR SUBCLASS: content {} is class {}'s, the Guardian is class {}: removed", d.content, d.item_class, class);
+                report.changes.push(format!("subclass {} (class {}) removed from a class {} Guardian", d.content, d.item_class, class));
+                if d.instance != 0 {
+                    report.dropped_items.push(d.instance);
+                }
+            }
+        }
+    }
+    // 3. Equip held-but-unequipped ship (0x0C) and primary weapon (0x02).
+    for (instance, content, index) in equip_held_unequipped(profile) {
+        report.changes.push(format!("{instance:#x} (content {content}) equipped at index {index}"));
+    }
+    // 4. Re-seal legacy opened engrams so a Cryptarch accepts them.
+    if let Some(tpl) = template {
+        for (at, soid, sealed) in opened_engrams(profile) {
+            let (soid, wire) = item_sidecar(tpl, soid, sealed, &enc)?;
+            profile[at..at + 2].copy_from_slice(&sealed.to_le_bytes());
+            report.added_items.push((soid, wire));
+            report.changes.push(format!("engram {soid:#x} sealed again ({sealed})"));
+        }
+    }
+    Ok(report)
+}
+
+/// `D1_SIGNON_LOADOUT_REPAIR` (on unless "0"): synchronously enforces loadout invariants for `who`
+/// (Arcadia ship / primary weapon equipped, foreign subclasses removed, opened engrams re-sealed,
+/// in-world peer card aligned) with zero background polling threads or 2-minute sleep loops.
+/// Store-open enforcement runs synchronously inside `player_store::Store::enforce_loadout_invariants_at_signon`;
+/// this entry point handles mid-session repairs (e.g. immediately after `give` awards the Arcadia).
 pub fn repair_loadout_after_signon(who: Option<crate::player_store::Identity>) {
     if !signon_loadout_repair_enabled() {
         return;
     }
-    std::thread::spawn(move || {
-        crate::players::run_as(who, || {
-            let mut why = String::new();
-            for attempt in 0..REPAIR_ATTEMPTS {
-                if attempt > 0 {
-                    std::thread::sleep(REPAIR_RETRY);
-                }
-                match repair_loadout() {
-                    Ok(Outcome::Nothing) => return,
-                    Ok(Outcome::NotReady(w)) => why = w,
-                    Ok(Outcome::Done(follow, look)) => {
-                        match crate::player_store::follow_equips(&follow, look) {
-                            Ok(w) => tracing::warn!("      ⭐⭐ SIGN-ON REPAIR LOADOUT: {w}"),
-                            Err(e) => tracing::warn!("      ⛔ sign-on repair: the in-world loadout did not follow ({e:#}); the next store open tries again"),
-                        }
-                        return;
-                    }
-                    Err(e) => {
-                        tracing::warn!("      ⛔ sign-on loadout repair failed: {e:#}");
-                        return;
-                    }
-                }
-            }
-            tracing::warn!("      sign-on loadout repair not run: {why}");
-        })
+    crate::players::run_as(who, || match repair_loadout() {
+        Ok(Outcome::Nothing) => {}
+        Ok(Outcome::NotReady(reason)) => tracing::debug!("      sign-on loadout repair skipped: {reason}"),
+        Ok(Outcome::Done(follow, look)) => match crate::player_store::follow_equips(&follow, look) {
+            Ok(w) => tracing::warn!("      ⭐⭐ SIGN-ON REPAIR LOADOUT: {w}"),
+            Err(e) => tracing::warn!("      ⛔ sign-on repair: the in-world loadout did not follow ({e:#})"),
+        },
+        Err(e) => tracing::warn!("      ⛔ sign-on loadout repair failed: {e:#}"),
     });
 }
 
@@ -2371,5 +2420,49 @@ mod tests {
     fn an_unknown_sale_is_refused() {
         let mut s = st(25_000);
         assert!(apply(&mut s, 6, 99).is_err());
+    }
+
+    /// Synchronous store invariant enforcement equips held-but-unequipped ship & primary and
+    /// backfills Arcadia when A Guardian Rises (164) is completed without any background polling loop.
+    #[test]
+    fn enforce_profile_invariants_in_store_backfills_and_equips_synchronously() {
+        let mut profile = st(0).profile;
+        // Hold a primary weapon in bucket 0x02 (unequipped), and no ship yet.
+        let primary_slot = bucket(0x02).unwrap().0 as usize;
+        let primary_soid = 0xD100_0000_0000_0901u64;
+        let e = PROFILE_SLOTS + 32 * primary_slot;
+        profile[e..e + 2].copy_from_slice(&3598u16.to_le_bytes());
+        profile[e + 8..e + 16].copy_from_slice(&primary_soid.to_le_bytes());
+        profile[e + 0x10..e + 0x14].copy_from_slice(&1u32.to_le_bytes());
+
+        let tpl = vec![0u8; 0x30];
+        let mut next_soid = 0xD100_0000_0000_0A00u64;
+        let report = enforce_profile_invariants_in_store(
+            &mut profile,
+            true,
+            true,
+            &[],
+            &mut next_soid,
+            Some(&tpl),
+            |raw| Ok(raw.to_vec()),
+        )
+        .unwrap();
+
+        assert_eq!(report.added_items.len(), 1, "Arcadia jumpship backfilled");
+        let ship_soid = report.added_items[0].0;
+        assert_eq!(ship_soid, 0xD100_0000_0000_0A00);
+        assert_eq!(next_soid, 0xD100_0000_0000_0A01);
+        let ship_eq_at = EQUIPPED + 8 * equipped_index(0x0C).unwrap();
+        let primary_eq_at = EQUIPPED + 8 * equipped_index(0x02).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(profile[ship_eq_at..ship_eq_at + 8].try_into().unwrap()),
+            ship_soid,
+            "backfilled Arcadia is equipped immediately"
+        );
+        assert_eq!(
+            u64::from_le_bytes(profile[primary_eq_at..primary_eq_at + 8].try_into().unwrap()),
+            primary_soid,
+            "held primary weapon is equipped immediately"
+        );
     }
 }

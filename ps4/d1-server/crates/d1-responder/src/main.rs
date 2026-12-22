@@ -58,6 +58,7 @@ mod discord_status; // D1_DISCORD_STATUS_FILE: sign-on / orbit for the emulator'
 mod character_user_data; // D1_CHARACTER_USER_DATA: investment 702's character data (seen items), kept and served in the profile
 mod account_user_data; // D1_ACCOUNT_USER_DATA: investment 701's account data, kept and served back
 mod oracle_proc; // D1_ORACLE_SERVE: one long-running d1-oracle instead of a process per call
+mod perks; // native Rust perk, subclass ability, and derived armor stat derivation
 mod player_store;
 mod progression;
 mod vendor;
