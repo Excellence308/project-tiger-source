@@ -672,7 +672,7 @@ s32 scePthreadOnce(int* once, void (PS4_SYSV_ABI *fn)(void)) {
 
 // ==========================================================================================
 // semaphores
-typedef struct { pthread_mutex_t m; pthread_cond_t c; int count, max; char name[32]; } GSema;
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int count, max, multi_waiters; char name[32]; } GSema;
 static GSema* sema_new(int init, int max, const char* name) {
     GSema* s = calloc(1, sizeof *s);
     pthread_mutex_init(&s->m, NULL);
@@ -711,6 +711,7 @@ void d1_kernel_wait_stats(void) {
 static int sema_wait(GSema* s, int need, const struct timespec* deadline_mono) {
     pthread_mutex_lock(&s->m);
     int r = 0;
+    if (need > 1) s->multi_waiters++;
     while (s->count < need) {
         if (deadline_mono) {
             if (pthread_cond_timedwait(&s->c, &s->m, deadline_mono) == ETIMEDOUT && s->count < need) { r = BSD_ETIMEDOUT; break; }
@@ -718,6 +719,7 @@ static int sema_wait(GSema* s, int need, const struct timespec* deadline_mono) {
             pthread_cond_wait(&s->c, &s->m);
         }
     }
+    if (need > 1) s->multi_waiters--;
     if (!r) s->count -= need;
     pthread_mutex_unlock(&s->m);
     return r;
@@ -753,7 +755,8 @@ s32 sceKernelSignalSema(GSema* s, int n) {
     if (!s) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&s->m);
     s->count += n;
-    pthread_cond_broadcast(&s->c);
+    if (n == 1 && s->multi_waiters == 0) pthread_cond_signal(&s->c);
+    else pthread_cond_broadcast(&s->c);
     pthread_mutex_unlock(&s->m);
     return 0;
 }
@@ -866,6 +869,9 @@ struct GEqueue {
     pthread_mutex_t m;
     pthread_cond_t c;
     EqSlot slots[64];
+    // Published under queues_lock. A filter collision only costs a lock:
+    // the slots under m still decide which events actually fire.
+    u32 filters;
     int n;
     struct GEqueue* next;
 };
@@ -892,17 +898,26 @@ s32 sceKernelCreateEqueue(GEqueue** out, const char* name) {
 
 int d1_eq_add(GEqueue* q, u64 ident, s16 filter, void* udata, u64 data) {
     if (!q) return -1;
+    // Registration is rare. Use the dispatch lock order so a concurrent
+    // trigger sees the entire registration or runs before it.
+    pthread_mutex_lock(&queues_lock);
     pthread_mutex_lock(&q->m);
     int i;
     for (i = 0; i < q->n; i++)
         if (q->slots[i].ev.ident == ident && q->slots[i].ev.filter == filter) break;
     if (i == q->n) {
-        if (q->n >= 64) { pthread_mutex_unlock(&q->m); return -1; }
+        if (q->n >= 64) {
+            pthread_mutex_unlock(&q->m);
+            pthread_mutex_unlock(&queues_lock);
+            return -1;
+        }
         q->n++;
     }
     q->slots[i].ev = (KEvent){ident, filter, 1 /*EV_ADD*/, 0, data, udata};
     q->slots[i].triggered = 0;
+    q->filters |= 1u << ((u16)filter & 31);
     pthread_mutex_unlock(&q->m);
+    pthread_mutex_unlock(&queues_lock);
     return 0;
 }
 
@@ -911,8 +926,8 @@ int d1_eq_add(GEqueue* q, u64 ident, s16 filter, void* udata, u64 data) {
 void d1_eq_trigger(u64 ident, s16 filter, u64 data, int display) {
     pthread_mutex_lock(&queues_lock);
     for (GEqueue* q = all_queues; q; q = q->next) {
+        if (!(q->filters & (1u << ((u16)filter & 31)))) continue;
         pthread_mutex_lock(&q->m);
-        int hit = 0;
         for (int i = 0; i < q->n; i++) {
             EqSlot* s = &q->slots[i];
             if (s->ev.ident != ident || s->ev.filter != filter) continue;
@@ -924,9 +939,11 @@ void d1_eq_trigger(u64 ident, s16 filter, u64 data, int display) {
                 s->ev.data = data;
             }
             s->triggered = 1;
-            hit = 1;
+            // Registration is unique per (ident, filter). The first reader
+            // consumes the slot, so only one waiter on this queue can use it.
+            pthread_cond_signal(&q->c);
+            break;
         }
-        if (hit) pthread_cond_broadcast(&q->c);
         pthread_mutex_unlock(&q->m);
     }
     pthread_mutex_unlock(&queues_lock);
@@ -945,12 +962,19 @@ static int eq_collect(GEqueue* q, KEvent* ev, int num) {
 
 HLE(libkernel)
 s32 sceKernelWaitEqueue(GEqueue* q, KEvent* ev, int num, int* out, u32* timeout) {
+    if (num < 1) {
+        if (out) *out = 0;
+        return KERR(BSD_EINVAL);
+    }
     if (!q) return KERR(BSD_EBADF);
     struct timespec dl;
-    if (timeout) abs_after_us(CLOCK_MONOTONIC, *timeout, &dl);
+    // A zero timeout polls once under the lock, as in shadPS4's WaitForEvents.
+    // Even an expired condvar wait would drop the lock and enter the scheduler.
+    int poll = timeout && !*timeout;
+    if (timeout && !poll) abs_after_us(CLOCK_MONOTONIC, *timeout, &dl);
     pthread_mutex_lock(&q->m);
     int n;
-    while ((n = eq_collect(q, ev, num)) == 0) {
+    while ((n = eq_collect(q, ev, num)) == 0 && !poll) {
         if (timeout) {
             if (WS("sceKernelWaitEqueue", pthread_cond_timedwait(&q->c, &q->m, &dl)) == ETIMEDOUT) {
                 n = eq_collect(q, ev, num);
