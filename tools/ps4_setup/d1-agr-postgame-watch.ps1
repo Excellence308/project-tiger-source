@@ -58,7 +58,7 @@ $need = @{
     rifle      = Join-Path $ch 'grants\khvostov-3598.bin'
     rifleProf  = Join-Path $ch 'grants\profile-tutorial-th.bin'
 }
-foreach ($k in $need.Keys) { if (-not (Test-Path -LiteralPath $need[$k])) { Note "MISSING $k : $($need[$k]); stopping"; exit 3 } }
+foreach ($k in $need.Keys) { if ($k -ne 'scoreboard' -and -not (Test-Path -LiteralPath $need[$k])) { Note "MISSING $k : $($need[$k]); stopping"; exit 3 } }
 
 function Wait-Taken([string]$path, [int]$seconds, [string]$what) {
     for ($i = 0; $i -lt $seconds; $i++) { if (-not (Test-Path -LiteralPath $path)) { Note "$what taken"; return }; Start-Sleep -Seconds 1 }
@@ -74,15 +74,18 @@ function Push-Profile([string]$file, [string]$what, [string]$item = '', [string]
 }
 function Publish-Results {
     $control = Join-Path $Staging 'ah-control.txt'
-    Wait-Taken $control 120 'previous activity control'
-    if (Test-Path -LiteralPath $control) { throw 'Activity control still busy' }
+    if (Test-Path -LiteralPath $control) { return $false }
     $pair = "postgame 0x4786c0e0 $($need.scoreboard)`t$($need.phase7)`n"
     [IO.File]::WriteAllText("$control.tmp", $pair, [Text.UTF8Encoding]::new($false))
-    [IO.File]::Move("$control.tmp", $control)
-    Wait-Taken $control 120 'postgame lists'
+    try { [IO.File]::Move("$control.tmp", $control) }
+    catch [IO.IOException] {
+        if (Test-Path -LiteralPath $control) { return $false }
+        throw
+    }
+    return $true
 }
 
-$state = @{ divide = $false; dock = $false; zero = $false; after = 0; quick = $false; done = $false; seen = $false }
+$state = @{ divide = $false; dock = $false; zero = $false; after = 0; quick = $false; pending = $false; done = $false; seen = $false }
 $pos = 0L; $carry = ''
 while ($true) {
     $alive = @(Get-Process -Name 'd1-activity-host' -ErrorAction SilentlyContinue).Count -gt 0
@@ -108,14 +111,17 @@ while ($true) {
         elseif ($state.zero -and $line -match 'mission step \d+ at ') { $state.after++ }
         if ($line -match 'activity 0x6e0dae89 complete') { Note 'the schedule completed the mission'; $state.quick = $true }
     }
-    if ((($state.zero -and $state.after -ge 4) -or $state.quick) -and -not $state.done) {
-        $state.done = $true
+    if ((($state.zero -and $state.after -ge 4) -or $state.quick) -and -not $state.done -and -not $state.pending) {
+        $state.pending = $true
         if ($state.quick) {
             Push-Profile $need.rifleProf 'the Breach rifle (skipped by the schedule)' $need.rifle 'd100000000000401'
             Start-Sleep -Seconds 5
         }
         Push-Profile $need.owned 'mission complete, XP 900, Arcadia owned' $need.item 'd1000000000003f1'
-        Publish-Results
+    }
+    if ($state.pending -and (Publish-Results)) {
+        $state.pending = $false
+        $state.done = $true
         Note 'post-game lists requested; CONTINUE (triangle held about 3 s) leaves for the Tower'
     }
     if ($alive) { $state.seen = $true }

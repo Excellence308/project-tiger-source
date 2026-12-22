@@ -538,14 +538,15 @@ impl std::fmt::Debug for PersonalFrames {
 pub struct ControlBuilder(pub std::sync::Arc<dyn Fn(u32, &str, i32, Option<crate::scoreboard_rows::MissionResult>) -> Result<Vec<u8>, String> + Send + Sync>);
 
 #[derive(Debug)]
-struct ControlFrames {
-    first: Vec<u8>,
-    results: Option<Vec<u8>>,
+enum ControlFrames {
+    Clients(Vec<u8>),
+    Postgame { board: Option<Vec<u8>>, phase: Vec<u8> },
 }
 
 #[derive(Debug)]
 struct PendingResults {
-    phase: Option<Vec<u8>>,
+    board: Option<Vec<u8>>,
+    phase: Vec<u8>,
     first_send: Option<Instant>,
     generation: u64,
 }
@@ -1259,8 +1260,22 @@ impl ActivityInstance {
         let Some(player) = crate::scoreboard_rows::native_identity(id) else { return };
         // The physics host can report kills made by another player. Deaths
         // belong to the reporter, as in the scripted activity path.
-        let own = kills != 0 && kill_credit(image) == Some(player);
-        if own && self.step_kills {
+        if let Some(killer) = kill_credit(image).filter(|_| kills != 0) {
+            if killer == player {
+                self.credit_step_kills(kills);
+            } else if let Some(group) = &self.group {
+                group.report_step_kills(killer, kills);
+            }
+        }
+        if self.mission_t0.is_some() {
+            self.step_score.deaths = self.step_score.deaths.saturating_add(deaths);
+            self.step_score.orbs_created = self.step_score.orbs_created.saturating_add(orbs_created);
+        }
+    }
+
+    fn credit_step_kills(&mut self, kills: u32) {
+        let Some(id) = self.joined_identity() else { return };
+        if self.step_kills {
             let who = crate::rewards::CharacterRef { identity: id.to_vec() };
             if let Some(cfg) = &self.script_config {
                 crate::script_bridge::pay_kills(&cfg.rewards, &who, kills);
@@ -1269,11 +1284,20 @@ impl ActivityInstance {
             }
         }
         if self.mission_t0.is_some() {
-            if own {
-                self.step_score.kills = self.step_score.kills.saturating_add(kills);
-            }
-            self.step_score.deaths = self.step_score.deaths.saturating_add(deaths);
-            self.step_score.orbs_created = self.step_score.orbs_created.saturating_add(orbs_created);
+            self.step_score.kills = self.step_score.kills.saturating_add(kills);
+        }
+    }
+
+    /// Drain before taking a control command's score snapshot. Never call the
+    /// store with the shared membership lock held.
+    fn collect_step_kills(&mut self) {
+        let Some(group) = &self.group else { return };
+        let Some(player) = self.joined_identity().and_then(crate::scoreboard_rows::native_identity) else { return };
+        let kills = group.take_step_kills(player);
+        if kills != 0 && self.mission_steps.contains_key(&self.activity_index)
+            && !self.script_bridge.as_ref().is_some_and(|b| b.scripted())
+        {
+            self.credit_step_kills(kills);
         }
     }
 
@@ -1699,8 +1723,10 @@ impl ActivityInstance {
         if self.advance_mission(now) {
             self.sensor_last_sent = None;
         }
-        if self.pending_results.as_ref().is_some_and(|r| r.generation != self.frames_installed) {
-            self.pending_results = None;
+        if let Some(r) = self.pending_results.as_mut().filter(|r| r.generation != self.frames_installed) {
+            // A later step invalidates the board, never the way out of this mission.
+            r.board = None;
+            r.first_send = None;
         }
         // Stamp mode: after a frame could not be stamped, only heartbeats until the backoff ends.
         if self
@@ -1744,8 +1770,8 @@ impl ActivityInstance {
                 }
             }
         }
-        let (mut payload, phase) = if self.pending_results.is_some() {
-            (self.sensor_payload.clone()?, None)
+        let (mut payload, phase) = if let Some(r) = &self.pending_results {
+            (r.board.as_ref().unwrap_or(&r.phase).clone(), None)
         } else {
             self.current_sensor_payload()?
         };
@@ -1778,16 +1804,16 @@ impl ActivityInstance {
         }
         self.sensor_sent = true;
         self.sensor_last_sent = Some(now);
-        if let Some(results) = &mut self.pending_results {
-            if results.phase.is_none() {
-                self.pending_results = None;
-            } else if results.first_send.replace(now).is_some() {
-                // This payload is the resend. Reserve the next sensor turn
-                // for the phase before accepting more control builds.
-                self.sensor_payload = results.phase.take();
-                results.first_send = None;
-                self.sensor_sent = false;
-                self.sensor_last_sent = None;
+        if let Some(mut r) = self.pending_results.take() {
+            if r.board.is_some() {
+                if r.first_send.replace(now).is_some() {
+                    r.board = None;
+                    r.first_send = None;
+                }
+                self.pending_results = Some(r);
+            } else {
+                // Repeat mode can resend CONTINUE until the next world/step.
+                self.sensor_payload = Some(r.phase);
             }
         }
         self.sensors_sent += 1;
@@ -2160,6 +2186,10 @@ impl ActivityInstance {
             // ── rung: wait 4 join_result ───────────────────────────────────────────────────────
             ClientMessage::JoinRequest { struct_image } => {
                 self.squad_live.reset();
+                // A different join must never receive the previous mission's exit.
+                self.pending_results = None;
+                self.control_builds.clear();
+                self.step_score = Default::default();
                 let mission = match crate::public_host::role_of_join(struct_image) {
                     crate::public_host::HostRole::PublicInstance { mission_host, .. } => Some(mission_host),
                     _ => None,
@@ -2977,25 +3007,21 @@ impl ActivityInstance {
     }
 
     fn poll_control(&mut self) {
+        self.collect_step_kills();
         // Finished `clients` builds go out in the order they were asked for.
         while let Some((file, asked_at, rx)) = self.control_builds.first() {
             if self.pending_results.is_some() {
                 break;
             }
             match rx.try_recv() {
-                Ok(Ok(_)) if *asked_at != self.frames_installed => {
-                    tracing::info!("⭐ control: sensor clients {file} superseded by a mission step; not served");
+                Ok(Ok(ControlFrames::Clients(_))) if *asked_at != self.frames_installed => {
+                    tracing::info!("control: sensor clients {file} superseded by a mission step");
                 }
-                Ok(Ok(frames)) => {
-                    tracing::info!("control: sensor clients {file} ({} bytes)", frames.first.len());
-                    self.sensor_payload = Some(frames.first);
-                    if let Some(phase) = frames.results {
-                        self.pending_results = Some(PendingResults {
-                            phase: Some(phase), first_send: None, generation: self.frames_installed,
-                        });
-                        self.sensor_last_sent = None;
-                        self.sensor_sent = false;
-                    }
+                Ok(Ok(ControlFrames::Clients(frame))) => self.sensor_payload = Some(frame),
+                Ok(Ok(ControlFrames::Postgame { board, phase })) => {
+                    self.pending_results = Some(PendingResults {
+                        board, phase, first_send: None, generation: *asked_at,
+                    });
                 }
                 Ok(Err(e)) => tracing::warn!("control: clients {file}: {e}"),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -3005,6 +3031,8 @@ impl ActivityInstance {
             }
             self.control_builds.remove(0);
         }
+        // Leave the command in place while the encoder queue is full.
+        if self.control_builds.len() >= MAX_CONTROL_BUILDS { return; }
         let Some(path) = self.control_file.as_ref() else { return };
         // Take the file by renaming it, then read the taken copy: a line appended after the rename
         // lands in a fresh file for the next poll instead of being lost between a read and a delete,
@@ -3057,29 +3085,25 @@ impl ActivityInstance {
                         let team0 = matches!(&self.sensor_team_frames, Some((_, _, set)) if set.contains(&self.activity_index));
                         let (tx, rx) = std::sync::mpsc::channel();
                         let (path, team) = (file.to_string(), if team0 { 0 } else { -1 });
-                        // One postgame command owns both lists. Never let an encoder
-                        // race, a stale build or another connection separate the pair.
                         let paired = line.trim_start().starts_with("postgame");
-                        let result = if paired {
-                            let Some(result) = self.mission_result() else {
-                                tracing::warn!("control: postgame requires a joined mission");
-                                continue;
-                            };
-                            Some(result)
-                        } else {
-                            None
-                        };
+                        let result = paired.then(|| self.mission_result()).flatten();
                         std::thread::spawn(move || {
                             let build = || {
-                                let (first, phase) = if paired {
-                                    let (board, phase) = path.split_once('\t').ok_or("expected scoreboard and phase paths")?;
-                                    (board, Some(phase))
-                                } else {
-                                    (path.as_str(), None)
-                                };
-                                let first = (b.0)(group, first, team, result)?;
-                                let results = phase.map(|p| (b.0)(group, p, team, None)).transpose()?;
-                                Ok(ControlFrames { first, results })
+                                if !paired {
+                                    return (b.0)(group, &path, team, None).map(ControlFrames::Clients);
+                                }
+                                let (board, phase) = path.split_once('\t').ok_or("expected scoreboard and phase paths")?;
+                                // CONTINUE is mandatory. A missing score must never
+                                // cause a default (sample player) board to be built.
+                                let phase = (b.0)(group, phase, team, None)?;
+                                let board = result.and_then(|score| match (b.0)(group, board, team, Some(score)) {
+                                    Ok(frame) => Some(frame),
+                                    Err(e) => {
+                                        tracing::warn!("postgame: skipping scoreboard: {e}");
+                                        None
+                                    }
+                                });
+                                Ok(ControlFrames::Postgame { board, phase })
                             };
                             let _ = tx.send(build());
                         });
@@ -3961,6 +3985,39 @@ mod tests {
         assert_eq!(result.ticks, 280);
         assert_eq!(log.lock().unwrap().len(), 2);
 
+        // A host reports a teammate's kill. Only that member can collect
+        // the score and XP, once, even with the same player in another group.
+        let groups = crate::group::InstanceGroups::shared();
+        let member = |conn, host: u64, player: u64| {
+            let mut m = ActivityInstance::new(host, "step group", now);
+            m.set_group(crate::group::GroupLink::new(groups.clone(), conn));
+            m.activity_index = 164;
+            m.set_step_kills(true);
+            m.set_mission_steps(std::collections::HashMap::from([(164, Vec::new())]));
+            let mut image = vec![0; 0x100];
+            image[8..16].copy_from_slice(&host.to_le_bytes());
+            image[0x28..0x30].copy_from_slice(&player.to_le_bytes());
+            m.on_client_message(&ClientMessage::JoinRequest { struct_image: image }, now);
+            m.script_config = i.script_config.clone();
+            m.mission_t0 = Some(now);
+            m.mission_step_at = Some(now);
+            m
+        };
+        let mut host = member(1, i.ah_id, OWN);
+        let mut mate = member(2, i.ah_id, OWN + 1);
+        let mut other = member(3, i.ah_id + 1, OWN + 1);
+        let mate_id = mate.joined_identity().unwrap().to_vec();
+        host.step_reports(&chain(&[incidents::KILL], OWN + 1), 1);
+        mate.step_reports(&chain(&[incidents::KILL], OWN), 1); // not the physics host
+        for m in [&mut host, &mut mate, &mut other] {
+            m.poll_control();
+            m.poll_control();
+        }
+        assert_eq!(host.step_score.kills, 0);
+        assert_eq!(other.step_score.kills, 0);
+        assert_eq!(mate.mission_result().unwrap().score.kills, 1);
+        assert_eq!(log.lock().unwrap()[2..], [(mate_id, 1)]);
+
         // mission1 can run without D1_AH_SCRIPTS. Its store still receives kills.
         i.script_config = None;
         i.set_step_kills(true);
@@ -4016,6 +4073,56 @@ mod tests {
         assert_eq!(frame(10000), Some(vec![1]));
         assert_eq!(frame(10001), Some(vec![7]));
         assert_eq!(frame(20001), None);
+    }
+
+    #[test]
+    fn postgame_keeps_continue_when_the_board_is_missing_failed_or_superseded() {
+        for case in ["missing", "failed", "stale build", "stale resend", "stale phase", "new join"] {
+            let (mut i, now) = instance();
+            i.on_client_message(&join_request([0; 4]), now);
+            i.heartbeats = 1;
+            i.sensor_sent = true;
+            if case != "missing" {
+                i.mission_t0 = Some(now);
+                i.mission_step_at = Some(now);
+            }
+            let path = std::env::temp_dir().join(format!("d1ah-exit-{}", std::process::id()));
+            i.set_control_file(path.clone());
+            i.set_control_builder(ControlBuilder(std::sync::Arc::new(move |_, name, _, result| {
+                match name {
+                    "phase" => Ok(vec![7]),
+                    "board" if case == "failed" => Err("score encoder failed".into()),
+                    "board" if result.is_some() && case != "missing" => Ok(vec![1]),
+                    _ => panic!("must not encode a sample board"),
+                }
+            })));
+            std::fs::write(path, "postgame 0x1 board\tphase\n").unwrap();
+            i.poll_control();
+            if case == "stale build" { i.frames_installed += 1; }
+            let until = Instant::now() + Duration::from_secs(5);
+            while !i.control_builds.is_empty() {
+                assert!(Instant::now() < until);
+                std::thread::yield_now();
+                i.poll_control();
+            }
+            let frame = |i: &mut ActivityInstance, secs| match i.sensor_due(now + Duration::from_secs(secs))?.message {
+                AhMessage::SensorAuthUpdate { payload } => Some(payload),
+                _ => None,
+            };
+            if case == "new join" {
+                i.on_client_message(&join_request([1; 4]), now);
+                assert!(i.pending_results.is_none());
+                continue;
+            }
+            if case == "stale resend" || case == "stale phase" {
+                assert_eq!(frame(&mut i, 0), Some(vec![1]));
+                if case == "stale phase" { assert_eq!(frame(&mut i, 10), Some(vec![1])); }
+                i.frames_installed += 1;
+                i.sensor_payload = Some(vec![9]);
+            }
+            assert_eq!(frame(&mut i, 11), Some(vec![7]), "{case}");
+            assert!(i.pending_results.is_none());
+        }
     }
 
     #[test]
@@ -5377,11 +5484,21 @@ mod tests {
     #[test]
     fn hand_played_outro_uses_current_slice_and_has_a_fallback() {
         let file = include_str!("../../../../fixtures/56578/mission/agr-steps-hand-played.txt");
-        let when = file.lines().find(|l| l.ends_with("agr-outro105-register.draft.txt"))
-            .and_then(|l| StepWhen::parse(l.split_whitespace().nth(1)?)).unwrap();
-        let StepWhen::OnSlice { slice, timeout } = when else { panic!("registration must wait for arrival") };
+        let mut lines = file.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+        let request = lines.find(|l| l.contains("agr-outro104-clear26-request105.draft.txt")).unwrap();
+        let slice = request.split_whitespace().last().unwrap().parse().unwrap();
+        let register = lines.next().unwrap();
+        assert!(register.ends_with("agr-outro105-register.draft.txt"));
+        // Before #1435 lands, exercise the same arrival trigger with the
+        // existing delay as its timeout. Afterwards check the actual target.
+        let timeout = match StepWhen::parse(register.split_whitespace().nth(1).unwrap()).unwrap() {
+            StepWhen::AfterPrevious(delay) => delay,
+            StepWhen::OnSlice { slice: target, timeout } => { assert_eq!(target, slice); timeout }
+            _ => panic!("unexpected outro registration trigger"),
+        };
+        let when = StepWhen::OnSlice { slice, timeout };
         let (mut i, now) = hold_fixture(false, &[when.clone()]);
-        i.on_client_message(&slice_image(Some(104), Some((slice, 2))), now);
+        i.on_client_message(&slice_image(None, Some((slice, 2))), now);
         assert!(!i.advance_mission(now + Duration::from_secs(1)));
         i.on_client_message(&slice_image(Some(slice), None), now + Duration::from_secs(2));
         assert!(i.advance_mission(now + Duration::from_secs(2)));

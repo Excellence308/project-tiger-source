@@ -104,6 +104,31 @@ class Watch(unittest.TestCase):
         self.assertEqual(ah.read_text(), 'clients@7 0x1 another list\n')
         self.assertEqual(self.control.read_text(), 'kill 0x7\n')
 
+    def test_busy_mailbox_retries_without_another_cue_or_duplicate_rewards(self):
+        self.quick_cue()
+        w = self.watcher(True, control=True)
+        original = w.publish_results
+        attempts = []
+
+        def publish(conn):
+            attempts.append(conn)
+            return len(attempts) > 1 and original(conn)
+
+        w.publish_results = publish
+        w.alive = iter([True, True, False]).__next__
+        self.assertEqual(w.run_loop(), 0)
+        self.assertEqual(attempts, [None, None])
+        self.assertEqual(len(self.published), 1)
+        self.assertEqual(self.taken, [['complete 164', 'give 2390487995']])
+
+    def test_a_missing_board_still_requests_continue_and_a_slow_take_is_not_replayed(self):
+        (self.fx / 'postgame/agr-postgame-scoreboard-arcadia-ratio30.draft.txt').unlink()
+        w = self.watcher(True, control=True)
+        w.check_files()
+        w.sleep = lambda _: None
+        self.assertTrue(w.publish_results(5))
+        self.assertIn('phase7', (self.run_dir / 'ah-control.txt').read_text())
+
     def test_another_missions_slice_sets_are_not_its_cues(self):
         follow = 'activity follow: the client launched activity hash 0x{:08x} = index {}; publishing it instead of 416'
         log = self.logs / 'activity-host.log'

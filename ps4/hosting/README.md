@@ -190,21 +190,23 @@ To preview a template change without any server: `python3 ps4/hosting/d1-render-
 
 ### First mission results
 
-Release the activity host, responder, schedule and post-game watcher together. The hand-played
-schedule registers the outro on arrival in the requested slice. The timeout remains available
-when the client omits the arrival report.
+Release the activity host, responder and post-game watcher together.
 
 The watcher writes `postgame[@connection] GROUP BOARD_PATH<TAB>PHASE_PATH` as one UTF-8 line.
 The separator is a literal tab. The host builds both frames off the tick and sends the board
 twice before phase 7, leaving at least one normal sensor interval for the UI to copy it.
-An intervening world or mission step supersedes the pair.
+A missing score, a board encoding error or a superseding mission step skips the board
+and still sends phase 7. A new join discards outstanding results. A busy control file delays
+publication without replaying the rewards. Keep the phase 7 file available.
 
 Only the reward display comes from the sample row. The host uses the joined player key,
 credited kills, death and orb creation reports, and elapsed world ticks from the first
 scheduled sensor update through the final step. A PvE precision source is still unknown,
 so precision and its ratio remain zero. The store owns inventory and XP. With
 `D1_AH_STEP_KILLS=1` and `D1_KILL_XP` enabled, scheduled missions can use the store
-forwarder even when the script sidecar is disabled.
+forwarder even when the script sidecar is disabled. In a shared instance, the elected
+physics host can report a teammate's kill. The matching member collects the credit
+on its own connection before the host snapshots that player's scoreboard.
 
 ### Dev switches (all off)
 

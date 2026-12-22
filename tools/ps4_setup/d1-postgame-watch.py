@@ -164,7 +164,7 @@ class Watcher:
         if known and not store:
             need.update(self.fixture_paths())
         for k, p in need.items():
-            if not os.path.exists(p):
+            if k != 'scoreboard' and not os.path.exists(p):
                 self.note(f'MISSING {k} : {p}; stopping'); return None
             if any(ch in p for ch in '\r\n\t'):
                 self.note(f'path contains a control delimiter: {p}; stopping'); return None
@@ -267,16 +267,14 @@ class Watcher:
         with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.run) as tmp:
             tmp.write(pair)
             tmp.flush()
-            for attempt in range(self.taken_wait + 1):
-                try:
-                    os.link(tmp.name, control)
-                    break
-                except FileExistsError:
-                    if attempt == self.taken_wait:
-                        self.note(f'postgame{target} not sent, activity control still busy')
-                        return False
-                    self.sleep(1)
-        return self.wait_taken(control, self.taken_wait, 'postgame lists')
+            try:
+                os.link(tmp.name, control)
+            except FileExistsError:
+                return False
+        # Once linked, the host owns this command. A slow take must never
+        # cause a second publication after the first file disappears.
+        self.wait_taken(control, self.taken_wait, 'postgame lists')
+        return True
 
     def run_loop(self):
         if self.check_files() is None:
@@ -284,7 +282,7 @@ class Watcher:
         mp = self.mp()
         if mp:
             self.note('D1_MP=1: each connection runs its own stages, with its own store lines and lists')
-        fresh = lambda: dict(divide=False, dock=False, zero=False, after=0, quick=False, done=False, away=False)
+        fresh = lambda: dict(divide=False, dock=False, zero=False, after=0, quick=False, pending=False, done=False, away=False)
         insts = {}  # connection (None without D1_MP) -> that instance's stages
         seen = False
         pos, carry = 0, ''
@@ -319,7 +317,7 @@ class Watcher:
                     # An orbit set plays other missions too, and slice sets 96 and 104 are in their worlds as well.
                     st['away'] = int(launched[1]) != ACTIVITY
                     if st['away']:
-                        st.update(divide=False, dock=False, zero=False, after=0, quick=False, done=False)
+                        st.update(divide=False, dock=False, zero=False, after=0, quick=False, pending=False, done=False)
                 if st['away']:
                     continue
                 who = lambda: self.character_of(conn) if mp else None
@@ -337,13 +335,16 @@ class Watcher:
                     st['after'] += 1
                 if 'activity 0x6e0dae89 complete' in line:
                     self.note('the schedule completed the mission'); st['quick'] = True
-                if ((st['zero'] and st['after'] >= 4) or st['quick']) and not st['done']:
-                    st['done'] = True
+                if ((st['zero'] and st['after'] >= 4) or st['quick']) and not (st['pending'] or st['done']):
+                    st['pending'] = True
                     if st['quick']:
                         self.rifle()
                     self.state('owned', who(), mp)
-                    if not self.publish_results(conn):
-                        continue
+            # A busy mailbox needs another poll even without new log lines.
+            # Keep the reward and rifle writes outside the retry path.
+            for conn, st in insts.items():
+                if st['pending'] and self.publish_results(conn):
+                    st.update(pending=False, done=True)
                     self.note('post-game lists requested' + (f' for connection {conn}' if mp else '')
                               + '; CONTINUE (triangle held about 3 s) leaves for the Tower')
             if is_alive:
