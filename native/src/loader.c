@@ -994,6 +994,35 @@ static int cmp_stub(const void* a, const void* b) {
     return ca < cb ? 1 : ca > cb ? -1 : 0;
 }
 
+#ifdef D1_PGO_GEN
+// The profile-gathering build (make PGO=gen). The game ends via _exit or externally, so
+// libgcov's at-exit write never happens: flush periodically and on normal exit.
+void __gcov_dump(void);
+void __gcov_reset(void);
+static void pgo_flush(void) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    __gcov_dump();
+    __gcov_reset();
+    pthread_mutex_unlock(&lock);
+}
+static void* pgo_thread(void* a) {
+    unsigned secs = (unsigned)(uintptr_t)a;
+    for (;;) {
+        sleep(secs);
+        pgo_flush();
+        d1_log("[pgo] profile written");
+    }
+    return NULL;
+}
+static void pgo_start(void) {
+    const char* e = getenv("D1_PGO_FLUSH_SECS");  // default 20; 0 = only at exit
+    int secs = e ? atoi(e) : 20;
+    pthread_t t;
+    if (secs > 0 && !pthread_create(&t, NULL, pgo_thread, (void*)(uintptr_t)secs)) pthread_detach(t);
+}
+#endif
+
 void d1_exit_summary(int code) {
     static atomic_int once;
     if (atomic_exchange(&once, 1)) _exit(code);
@@ -1014,6 +1043,9 @@ void d1_exit_summary(int code) {
     }
     if (g_report) fclose(g_report);
     g_report = NULL;
+#ifdef D1_PGO_GEN
+    if (code < 128) pgo_flush();  // not from a crash handler
+#endif
     _exit(code);
 }
 
@@ -1267,6 +1299,9 @@ int main(int argc, char** argv) {
     d1_shadnet_start();
     for (int i = 0; i < g_num_modules; i++) protect_module(&g_modules[i]);
     install_crash_handler();
+#ifdef D1_PGO_GEN
+    pgo_start();
+#endif
     d1_capture_init();
     if (getenv("D1_TIMEOUT")) {
         pthread_t wd;

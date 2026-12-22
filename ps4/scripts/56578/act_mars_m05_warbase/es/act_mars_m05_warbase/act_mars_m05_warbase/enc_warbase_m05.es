@@ -144,11 +144,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -198,7 +200,7 @@ def begin_bridge():
     lane_rear.wake()
     lane_preboss.wake()
 
-# The bridge as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; the dropship is only placed, its flight is not written).
+# The bridge as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; the dropship is only placed, its flight is not written).
 script lane_front():
     pt_bridge_spawn_close.reset()
     sleep_until(pt_bridge_spawn_close.is_triggered())

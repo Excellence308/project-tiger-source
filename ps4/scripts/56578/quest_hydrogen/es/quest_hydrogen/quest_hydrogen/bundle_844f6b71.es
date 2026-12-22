@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_hydrogen\quest_hydrogen\bundle_844f6b71.es
+#
+# The Prime's Path (244). Phase and wave order are ours, inferred from 56578 names and slice
+# membership. Fight the gatehouse boss and the numbered warbase waves. Reinforcement flights are
+# not scripted.
+
+@activity_bundle(0x844f6b71)
+bool attack_done = false
+squad boss
+quest_hydrogen_squadwait cw_0
+
+def arm_squad(sq):
+    pass
+
+# The wait on a squad (ours, see quest_hydrogen_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == boss:
+        cw_0.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == boss:
+        return cw_0.gone(boss, "boss", true, "a boss")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(boss, "boss", true, "a boss") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("quest_hydrogen: no squad report from the game yet in this world: waits hold")
+
+def place_group(squads):
+    for sq in squads:
+        arm_squad(sq)
+        carry_mark(sq)
+        sq.place()
+
+def place_arrays(groups):
+    for group in groups:
+        for sq in group:
+            arm_squad(sq)
+            carry_mark(sq)
+            sq.place()
+
+def place_squads(squads, groups):
+    place_group(squads)
+    place_arrays(groups)
+
+def group_dead(squads):
+    ok = true
+    for sq in squads:
+        if not squad_gone(sq):
+            ok = false
+    return ok
+
+def arrays_dead(groups):
+    ok = true
+    for group in groups:
+        for sq in group:
+            if not squad_gone(sq):
+                ok = false
+    return ok
+
+def squads_dead(squads, groups):
+    a = group_dead(squads)
+    b = arrays_dead(groups)
+    return a and b
+
+# Place a group (single squads and arrays of squads) and wait for it to be dead.
+def fight(squads, groups):
+    place_squads(squads, groups)
+    sleep_until(squads_dead(squads, groups))
+
+# A boss killed before it is seen standing must not hang the phase: wait
+# briefly for it to stand, then for it to fall.
+def wait_fall(boss):
+    sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
+    sleep_until(not boss.is_alive())
+
+def begin_attack():
+    sc_attack.wake()
+
+script sc_attack():
+    place_squads([boss], [])
+    sleep_until(squads_dead([boss], []))
+    attack_done = true
+
+def attack_cleared():
+    return attack_done

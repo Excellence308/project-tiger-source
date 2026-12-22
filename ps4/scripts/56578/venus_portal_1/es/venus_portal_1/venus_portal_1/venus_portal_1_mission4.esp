@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_portal_1\venus_portal_1\venus_portal_1_mission4.esp
+#
+# Phase 4, ruins_phase: the ruins. Go to the ruins (the ledge's Vex at their volume), then kill:
+# three waves, then the boss with its guards and the enforcer. The phase ends when the boss is
+# dead. The warpstorms, the boss's invincibility hop-on and the volume monitors are not written.
+
+venus_portal_1_goto_nav trigger_volume_ruins
+venus_portal_1_objective_nav kill_squad_ruins
+objective obj_ruins_strike
+squad_member sq_boss__ultra_hydra
+squad sq_strike01_4
+squad sq_strike02_4
+squad sq_strike03_4
+squad sq_strike01_6
+squad sq_strike02_6
+squad sq_strike03_6
+squad sq_strike01_8
+squad sq_strike02_8
+squad sq_strike03_8
+squad sq_boss
+squad sq_boss_guard01
+squad sq_boss_guard02
+squad sq_boss_guard03
+squad sq_boss_guard04
+squad sq_boss_guard05
+squad sq_boss_guard06
+squad sq_boss_enforcer
+encounter_handle enc_ruins_strike1
+
+script init(): pass
+
+script complete(): pass
+
+def place_all(squads):
+    for sq in squads:
+        sq.set_objective(obj_ruins_strike)
+        sq.place()
+
+def all_dead(squads):
+    for sq in squads:
+        if sq.alive_count() > 0:
+            return false
+    return true
+
+def fight(squads):
+    place_all(squads)
+    sleep(8)
+    sleep_until_timeout(all_dead(squads), 120)  # open value: ours
+
+script main():
+    trigger_volume_ruins.announce()
+    enc_ruins_strike1.begin_ledge()
+    sleep_until(trigger_volume_ruins.reached())
+    trigger_volume_ruins.finish()
+    kill_squad_ruins.announce()
+    fight([sq_strike01_4, sq_strike02_4, sq_strike03_4])
+    fight([sq_strike01_6, sq_strike02_6, sq_strike03_6])
+    fight([sq_strike01_8, sq_strike02_8, sq_strike03_8])
+    place_all([sq_boss, sq_boss_guard01, sq_boss_guard02, sq_boss_guard03, sq_boss_guard04, sq_boss_guard05, sq_boss_guard06, sq_boss_enforcer])
+    # a boss never reported alive is given up on after 30 s (ours); once seen, it must die
+    sleep_until_timeout(sq_boss__ultra_hydra.is_alive(), 30)  # open value: ours
+    sleep_until(not sq_boss__ultra_hydra.is_alive())
+    kill_squad_ruins.finish()

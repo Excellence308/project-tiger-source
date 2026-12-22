@@ -76,7 +76,7 @@ pf_obj_northerntides_kill.finish()`,
       region: "northern_tides",
       short: "the Ghost at the gate, the end (inferred last)",
       outro: true,
-      comment: `the gate and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, pf_obj_northerntides_ghost (an incoming and a completion line, no trigger of its own), done once a player has used the dead Ghost's interaction (pf_placement_gate_ghost, an object with an interactable; ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). The phase's own object row (pf_obj_northerntides_ghost._object) and nav point are not written.`,
+      comment: `the gate and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, pf_obj_northerntides_ghost (an incoming and a completion line, no trigger of its own), done once a player has used the dead Ghost's interaction (pf_placement_gate_ghost, an object with an interactable; ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The phase's own object row (pf_obj_northerntides_ghost._object) and nav point are not written.`,
       objectives: ["pf_obj_northerntides_ghost"],
       encs: [TIDES],
       body: `pf_obj_northerntides_ghost.announce()

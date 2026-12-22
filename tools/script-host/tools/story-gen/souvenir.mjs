@@ -149,7 +149,7 @@ survive_taken_objective.finish()`,
       region: "lens",
       short: "the end (the teleport, then complete)",
       outro: true,
-      comment: `the end. The phase row holds no objective; one run of the live capture shows the mission complete after the survive objective, and which rows change at the end is the teleport objects, so the four teleport points are placed and the phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end. The phase row holds no objective; one run of the live capture shows the mission complete after the survive objective, and which rows change at the end is the teleport objects, so the four teleport points are placed and the phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       encs: [FUNERAL],
       body: `${FUNERAL}.arm_teleports()

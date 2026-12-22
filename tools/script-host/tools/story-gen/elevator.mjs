@@ -92,7 +92,7 @@ pf_gen_obj_boss.finish()`,
       region: "ball",
       short: "take the stash (the end)",
       outro: true,
-      comment: `the stash. One objective, pf_objective_button_loot (no trigger of its own), active in slice 8; the phase is the last of the run's type-60 order. Nothing observed says what completes the objective (the loot button is an object and filter pair the phase holds, not written): its wait is an open value of ours. The phase then waits a short time and completes the activity (in that run the credits cinematic, activity 229, follows as a separate activity: not part of this script). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the stash. One objective, pf_objective_button_loot (no trigger of its own), active in slice 8; the phase is the last of the run's type-60 order. Nothing observed says what completes the objective (the loot button is an object and filter pair the phase holds, not written): its wait is an open value of ours. The phase then waits a short time and completes the activity (in that run the credits cinematic, activity 229, follows as a separate activity: not part of this script). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_objective_button_loot"],
       body: `pf_objective_button_loot.announce()
 sleep(10)  # open value: ours, nothing observed says what completes the loot

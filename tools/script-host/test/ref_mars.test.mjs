@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The Mars story worlds against the 56578 reference scripts: the replays check the order of the objects, squads and
+// The Mars story worlds against the 56578 reference notes: the replays check the order of the objects, squads and
 // objectives our generated scripts emit, as the reference describes them. They need the private content export
 // (D1_BUNDLES_DIR) and skip without it. Offline: the host's own script replay with synthetic assisted squads.
 // Nothing here says anything about the game.
@@ -50,7 +50,7 @@ const first = (logs, re) => {
   return l.t;
 };
 
-describe("The Black Garden follows the reference script on the content export", { skip }, () => {
+describe("The Black Garden follows the reference notes on the content export", { skip }, () => {
   it("the valley's gate and cable stand at 0 as the bundle loads, the gate rises 2.5 s after its defenders", async () => {
     const logs = await replay(M07, 400);
     const gate = "scp_specops_gate\\.o_sunken_warpgate";
@@ -74,7 +74,7 @@ describe("The Black Garden follows the reference script on the content export", 
 });
 
 const M01 = "act_mars_m01_valley";
-describe("Exclusion Zone follows the reference script on the content export", { skip }, () => {
+describe("Exclusion Zone follows the reference notes on the content export", { skip }, () => {
   it("the valley's gate and cable stand at 0 as the bundle loads", async () => {
     const logs = await replay(M01, 60);
     assert.ok(first(logs, /^lua scp_specops_gate\.o_sunken_warpgate t4#\d+ device position 0 /) < 1);
@@ -94,7 +94,7 @@ function near(a, b, what) {
 }
 
 const M05 = "act_mars_m05_warbase";
-describe("The Garden's Spire follows the reference script on the content export", { skip }, () => {
+describe("The Garden's Spire follows the reference notes on the content export", { skip }, () => {
   it("the gatehouse waves get their tasks, the mini-boss comes 0.7 s after the door button, the bridge squads get tasks", async () => {
     const logs = await replay(M05, 2500);
     const t = (re) => first(logs, re);
@@ -107,7 +107,7 @@ describe("The Garden's Spire follows the reference script on the content export"
 });
 
 const M06 = "act_mars_m06_subway";
-describe("A Rising Tide follows the reference script on the content export", { skip }, () => {
+describe("A Rising Tide follows the reference notes on the content export", { skip }, () => {
   it("the lobby's and the subway's squads go to the reference's tasks in its order, the clouds lower their squads", async () => {
     const logs = await replay(M06, 3000);
     const t = (re) => first(logs, re);
@@ -135,7 +135,7 @@ describe("A Rising Tide's warp gates are up and shielded before the objective, t
 });
 
 const M03 = "act_mars_m03_penthouse";
-describe("The Buried City follows the earlier reference script on the content export", { skip }, () => {
+describe("The Buried City follows the earlier reference notes on the content export", { skip }, () => {
   it("the office, atrium and penthouse squads go to the reference's tasks in its order, the close drives the node and the cages", async () => {
     const logs = await replay(M03, 3000);
     const t = (re) => first(logs, re);
@@ -148,7 +148,7 @@ describe("The Buried City follows the earlier reference script on the content ex
 });
 
 const TOUCHDOWN = "mission_touchdown";
-describe("Touchdown follows the reference script on the content export", { skip }, () => {
+describe("Touchdown follows the reference notes on the content export", { skip }, () => {
   it("the breech squads, the counterattack and the nodes' squads go to the reference's tasks in its order", async () => {
     const logs = await replay(TOUCHDOWN, 3000);
     const t = (re) => first(logs, re);
@@ -159,7 +159,7 @@ describe("Touchdown follows the reference script on the content export", { skip 
   });
 });
 
-describe("The Coming War follows the reference script on the content export", { skip }, () => {
+describe("The Coming War follows the reference notes on the content export", { skip }, () => {
   it("the reveal squads come with the reference's tasks, psions before the knight", async () => {
     const logs = await replay("mission_darksnow", 3000, { flowAny: [], untilComplete: true });
     const t = (re) => first(logs, re);

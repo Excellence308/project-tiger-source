@@ -28,6 +28,47 @@ fn the_data_is_valid() {
     assert!(problems.is_empty(), "{} problems:\n{}", problems.len(), problems.join("\n"));
 }
 
+/// The scripts of every raid started at each of their phases in turn (`D1_AH_SCRIPTS_START_PHASE`) and played on from there, once
+/// straight through and once with a wipe in the first phase: no encounter that lies before the start is completed or paid.
+#[test]
+fn a_raid_started_at_any_phase_pays_nothing_from_before_it() {
+    let lib = lib();
+    let raids: Vec<_> = lib.activities.iter().filter(|a| a.kind == ActivityKind::Raid).collect();
+    assert_eq!(raids.len(), 4);
+    for def in raids {
+        let phases = &def.script.as_ref().expect("a script").phases;
+        let opened_at = |i: usize| {
+            let hit = |t: &Trigger| matches!(t, Trigger::ScriptPhase(q) if *q == phases[i]);
+            def.encounters.iter().position(|e| e.begins_on.members().iter().any(hit))
+        };
+        for start in 0..phases.len() {
+            // The first encounter this phase or a later one opens: the first that may be completed.
+            let first = (start..phases.len()).find_map(opened_at).unwrap_or(def.encounters.len());
+            for wiped in [false, true] {
+                let store = Arc::new(MemoryCheckpointStore::new());
+                let mut run = ActivityRun::start(Arc::clone(def), def.activity_hashes[0], &[7], Modifiers::default(), store, NOW).0;
+                let mut fx = run.handle(Event::ScriptsBeginAt(phases[start].clone()));
+                if wiped {
+                    fx.extend(run.handle(Event::AllPlayersDead));
+                    fx.extend(run.handle(Event::WipeFinished));
+                }
+                for p in &phases[start + 1..] {
+                    fx.extend(run.handle(Event::ScriptPhase(p.clone())));
+                }
+                for e in &fx {
+                    let index = match e {
+                        Effect::EncounterCompleted { index, .. } | Effect::EncounterBegan { index, .. } | Effect::Wipe { index, .. } => *index,
+                        Effect::Rewards { encounter, .. } => def.encounter_index(encounter).unwrap_or(first),
+                        _ => continue,
+                    };
+                    // (a run that starts at the first encounter goes back to it)
+                    assert!(index >= first.min(def.encounters.len() - 1), "{} from {} (wiped {wiped}): {e:?}", def.id, phases[start]);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn every_strike_raid_and_arena_is_defined() {
     let lib = lib();

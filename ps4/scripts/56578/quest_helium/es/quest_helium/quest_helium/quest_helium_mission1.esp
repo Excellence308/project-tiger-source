@@ -14,8 +14,7 @@
 # depends on a trigger that may never fire; the squads are all that is waited on. The phase's
 # object o_gantry_arm, its hop-on ho_marked_void and the bundle's chest are not written. The
 # activity is completed after it: the phase waits a short time and completes the activity, and the
-# lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified;
-# the restored scripts were not read for this folder).
+# lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 quest_helium_objective helium_main_ball_objective
 encounter_handle bundle_45b25feb
@@ -23,7 +22,7 @@ encounter_handle bundle_45b25feb
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())

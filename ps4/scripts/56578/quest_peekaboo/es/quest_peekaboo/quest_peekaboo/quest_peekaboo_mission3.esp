@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_peekaboo\quest_peekaboo\quest_peekaboo_mission3.esp
+#
+# Phase 3, blackout_phase: Ours, inferred from the objective and encounter rows. The exterior
+# blights use their defenders as a stand-in. Destruction is not reported here. Inside, clear the
+# numbered groups and reach quarantine before the wizards.
+
+trigger_volume quarantine_volume
+player_trigger quarantine_trigger bind(quarantine_volume)
+quest_peekaboo_objective kill_wizards_objective
+encounter_handle bundle_95839a41
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    kill_wizards_objective.announce()
+    quarantine_trigger.reset()
+    sleep_until(quarantine_trigger.is_triggered())
+    bundle_95839a41.begin_attack()
+    sleep_until(bundle_95839a41.attack_cleared())
+    kill_wizards_objective.finish()
+    sleep(3)  # ours, as in other quests
+    set_activity_complete()

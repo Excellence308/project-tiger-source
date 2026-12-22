@@ -124,7 +124,7 @@ export class ScriptSet {
     };
   }
 
-  // A start-only stub for an activity no script starts (a world with no restored script): no
+  // A start-only stub for an activity no script starts (a world with no script): no
   // root, no mission scripts, no phases. A session on it runs on the activity's content bundles
   // (whose own scripts, if any, still run) and leaves the lifetime to the host, as the upstream
   // start-only stubs do. Only with content: a stub on stand-in bundles has nothing to serve.

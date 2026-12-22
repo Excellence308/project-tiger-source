@@ -21,7 +21,7 @@ script complete(): pass
 script main():
     sleep(0.4)
     bundle_0e747941.open_hall()
-    sleep(11.6)  # 0.9 s, then 8.7 s of dialogue, then 2 s: the 56578 reference script
+    sleep(11.6)  # 0.9 s, then 8.7 s of dialogue, then 2 s: the 56578 reference notes
     goto_airfield_trigger_volume_objective.announce()
     sleep_until(goto_airfield_trigger_volume_objective.reached())
     sleep(3)

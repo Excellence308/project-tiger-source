@@ -270,7 +270,7 @@ for (const strike of STRIKES) {
 
   describe(`the replay of ${strike.title} on the content export`, { skip: skipReplay }, () => {
     if (world === "act_moon_m3_lowercitadel") {
-      it("advances past the Knight when the client reports the combat squads cleared", async () => {
+      it("advances past the Knight on the key pickup, or 30 s after the combat squads are cleared", async () => {
         const bs = await loadBullshcript();
         const bundles = readBundlesFile(bundlesFile);
         const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
@@ -280,7 +280,7 @@ for (const strike of STRIKES) {
         // The arena only (the 56578 reference): the ultra and its first minions go in as the loot objective starts, the second minions once the first are dead.
         // The drops and waves go in at their own volumes, which this replay does not cross.
         const waited = new Set(["sq_arena", "sq_arena_minions", "sq_arena_minions_2"]);
-        const phasesWith = async (killsFromAlive) => {
+        const phasesWith = async (killsFromAlive, pickup = false) => {
           const session = await ActivitySession.create({
             activity: world, bs, bundles, emit: () => undefined,
             incidents: IncidentTable.load(), killsFromAlive, phaseIndex: 1, scripts,
@@ -298,6 +298,19 @@ for (const strike of STRIKES) {
           advance(20);
           send({ bundle: root.bundle, type: "trigger", type_index: trigger.typeIndex });
           advance(30);
+          // The key: the loot row is enabled before the arena goes in, and names its material to the host.
+          const changes = messages.filter((m) => m.type === "rows").flatMap((m) => m.changes);
+          const lootAt = changes.findIndex((c) => c.kind === "loot" && c.state.enabled);
+          assert.deepEqual(changes[lootAt]?.wire, { material: 0x9737bf52 });
+          assert.ok(lootAt < changes.findIndex((c) => c.kind === "squad" && c.item.bundle === encounter.bundle && c.state.placedAt !== undefined && encounter.rows.some((r) => r.name === "sq_arena" && r.typeIndex === c.item.typeIndex)), "enabled before the Knight");
+          if (pickup) {
+            send({ materials: [1], type: "loot" });
+            advance(30);
+            assert.deepEqual(phases(), ["phase_lowercitadel"], "another material, the arena standing");
+            send({ materials: [0x9737bf52], type: "loot" });
+            advance(30);
+            return phases();
+          }
           const squadRows = new Map(encounter.rows.filter((r) => waited.has(r.name)).map((r) => [r.name, r.typeIndex]));
           const placedBodies = (name) => messages.filter((m) => m.type === "rows").flatMap((m) => m.changes)
             .filter((c) => c.kind === "squad" && c.item.bundle === encounter.bundle && c.item.typeIndex === squadRows.get(name) && c.state.placedAt !== undefined)
@@ -318,7 +331,9 @@ for (const strike of STRIKES) {
           advance(20);
           assert.deepEqual(phases(), ["phase_lowercitadel"], "one combat squad still stands");
           alive("sq_arena_minions_2", 0);
-          advance(30);
+          advance(20);
+          assert.deepEqual(phases(), ["phase_lowercitadel"], "no pickup reported: the 30 s stand-in runs");
+          advance(40);
           return phases();
         };
         // The kill credit is no longer what ends this step: the shared squad wait (carry.mjs) counts a squad the client reported alive as fallen once its
@@ -326,6 +341,7 @@ for (const strike of STRIKES) {
         // that `or`. So both runs end the step on the client's counts; the credit's own effect is pinned in kills_from_alive_shared.test.mjs.
         assert.deepEqual(await phasesWith(false), ["phase_lowercitadel", "phase_strength"]);
         assert.deepEqual(await phasesWith(true), ["phase_lowercitadel", "phase_strength"]);
+        assert.deepEqual(await phasesWith(false, true), ["phase_lowercitadel", "phase_strength"]);
       });
     }
 

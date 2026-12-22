@@ -54,6 +54,7 @@ const STRIKES = [
     encounters: { bundle_6e792092: 0x6e792092, bundle_cc212d95: 0xcc212d95, bundle_f35bc347: 0xf35bc347 },
     regions: { launchtubes: 24, moonthrone: 64, moonbay: 56 },
     minMembers: 60,
+    doors: ["o_gate_intro", "o_gate_exit", "o_gate_exit_ketch", "bay_exit_door_object", "depot_entrance_door_object", "o_side_door"],
   },
   {
     world: "strike_dolphin_dlc03",
@@ -72,6 +73,8 @@ const STRIKES = [
       ["phase06", "dome_hive"],
       ["phase07", "dome_hive"],
     ],
+    // every door on the way has to be opened by the time the strike completes
+    doors: ["o_auto_door02", "o_basement_door01", "o_dome_hive_gate01", "o_arena_door01", "o_arena_door02"],
     encounters: { enc_dolphin_array_dlc03: 0x40852929, enc_dolphin_dome_c_dlc03: 0x7c0c3adf, enc_dolphin_dome_hive_dlc03: 0xf4ebf7bc },
     regions: { dry_sea: 88, dome_c: 72, dome_hive: 80, array: 0 },
     minMembers: 60,
@@ -288,6 +291,9 @@ for (const strike of STRIKES) {
 
       const logs = messages.filter((m) => m.type === "log").map((m) => m.text);
       assert.deepEqual(logs.filter((t) => /thread \S+ failed|is not a row/.test(t)), [], "no script thread failed and no member is an inert handle");
+      for (const door of strike.doors ?? []) {
+        assert.ok(logs.some((t) => t.includes(door) && t.includes("device position 1")), `${door} is opened`);
+      }
       const assists = session.assistList();
       assert.ok(assists.length > 0, "the lab assist released the player-only waits");
       assert.equal(
@@ -298,3 +304,17 @@ for (const strike of STRIKES) {
     });
   });
 }
+
+// Nothing takes the party up to the ketch or into the teleport entry unless the teleporter is opened before the wait.
+describe("The Shadow Thief opens the teleporter before it waits for the ketch", () => {
+  const dir = join(SCRIPTS, "strike_oyster/es/strike_oyster/strike_oyster");
+  const read = (n) => readFileSync(join(dir, n), "utf8").replace(/\r/g, "");
+
+  it("opens it once the first squads are down and arms the teleport entry there", () => {
+    const phase = read("strike_oyster_mission2.esp");
+    assert.match(phase, /throne_cleared\(\)\)\n {4}bundle_cc212d95\.open_teleporter\(\)\n[^]*ketch_trigger_volume_objective\.reached\(\)/);
+    const enc = read("bundle_cc212d95.es");
+    assert.match(enc, /def open_teleporter\(\):\n {4}pt_teleport_entry\.reset\(\)\n[^]*o_teleporter_gravlift\.create\(\)/);
+    assert.equal(enc.match(/pt_teleport_entry\.reset\(\)/g).length, 1, "the boss does not arm the entry again");
+  });
+});

@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_peekaboo\quest_peekaboo\quest_peekaboo_mission1.esp
+#
+# Phase 1, exterior_phase: Ours, inferred from the objective and encounter rows. The exterior
+# blights use their defenders as a stand-in. Destruction is not reported here. Inside, clear the
+# numbered groups and reach quarantine before the wizards.
+
+quest_peekaboo_objective destroy_blights_objective
+encounter_handle bundle_feb5625c
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    destroy_blights_objective.announce()
+    bundle_feb5625c.begin_attack()
+    sleep_until(bundle_feb5625c.attack_cleared())
+    destroy_blights_objective.finish()

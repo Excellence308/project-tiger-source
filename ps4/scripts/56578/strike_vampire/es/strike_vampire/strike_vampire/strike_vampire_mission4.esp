@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission4.esp
+#
+# Phase 4, phase_moonbay_pretank: the moon bay before the tank. The hall, the overlook's snipers
+# and the bay's squads fight at their volumes. The bay and depot doors are opened as the phase
+# starts (stand-in).
+
+strike_vampire_goto_nav bay_trigger_volume_objective
+object bay_entrance_door_object
+object bay_exit_door_object
+object depot_entrance_door_object
+encounter_handle bundle_9f24395b
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    bay_entrance_door_object.create()
+    bay_entrance_door_object.set_device_position(1)
+    bay_exit_door_object.create()
+    bay_exit_door_object.set_device_position(1)
+    depot_entrance_door_object.create()
+    depot_entrance_door_object.set_device_position(1)
+    bay_trigger_volume_objective.announce()
+    bundle_9f24395b.begin_bay()
+    sleep_until(bay_trigger_volume_objective.reached())
+    bay_trigger_volume_objective.finish()
+    sleep_until(bundle_9f24395b.bay_cleared())

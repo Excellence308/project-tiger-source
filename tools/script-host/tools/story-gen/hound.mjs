@@ -118,7 +118,7 @@ trenches_destroy_aaguns_generic_obj.finish()`,
       region: "turret",
       short: "kill the tank (inferred last)",
       outro: true,
-      comment: `the end of the mission (inferred last: nothing follows it by name). One objective, trenches_kill_tank_generic_obj (no trigger of its own), done once the Siva tank's squad is dead (inferred from the names). The trenches bundle places the tank and its skiff squads, the three skiffs, the four reinforcement squads, the two melee squads and the reinforcement captain as it starts, one group after the other, each once the one before is dead (ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission (inferred last: nothing follows it by name). One objective, trenches_kill_tank_generic_obj (no trigger of its own), done once the Siva tank's squad is dead (inferred from the names). The trenches bundle places the tank and its skiff squads, the three skiffs, the four reinforcement squads, the two melee squads and the reinforcement captain as it starts, one group after the other, each once the one before is dead (ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["trenches_kill_tank_generic_obj"],
       encs: [TRENCHES],
       body: `trenches_kill_tank_generic_obj.announce()

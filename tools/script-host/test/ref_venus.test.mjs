@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The Venus missions follow the 56578 reference scripts: order of objectives, lines, objects and squads, and the waits between.
+// The Venus missions follow the 56578 reference notes: order of objectives, lines, objects and squads, and the waits between.
 // Offline replays on the private content export (D1_BUNDLES_DIR) with synthetic assists; they skip without it. Nothing here says
 // a door opens or a squad stands in game.
 

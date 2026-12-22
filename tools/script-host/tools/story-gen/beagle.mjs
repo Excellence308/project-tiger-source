@@ -106,7 +106,7 @@ obj_kill_hive.finish()`,
       region: "rocketyard",
       short: "the sensor grid, clear out the hostiles (inferred last)",
       outro: true,
-      comment: `the end of the rocketyard (inferred last: its name says reveal). Two objectives in the order of the names (ours): obj_sensor_grid (no trigger of its own; what completes it is not known: an open value of ours) and obj_clear_out_hostiles (done once the rocketyard bundle's Fallen squads, the Vandals, the three Fallen groups, the reinforcements and the ambush Vandals, are dead, each group once the one before is dead; ours). The activity is completed once they are dead: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the rocketyard (inferred last: its name says reveal). Two objectives in the order of the names (ours): obj_sensor_grid (no trigger of its own; what completes it is not known: an open value of ours) and obj_clear_out_hostiles (done once the rocketyard bundle's Fallen squads, the Vandals, the three Fallen groups, the reinforcements and the ambush Vandals, are dead, each group once the one before is dead; ours). The activity is completed once they are dead: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["obj_sensor_grid", "obj_clear_out_hostiles"],
       encs: [ROCKETYARD],
       body: `obj_sensor_grid.announce()

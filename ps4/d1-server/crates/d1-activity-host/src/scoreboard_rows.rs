@@ -36,13 +36,13 @@
 //! | `+0x4D3C` | the display category (raw u32) | FNV-1 of nothing, as the post-game run served it |
 //! | `+0x4D40` | `0x8080055B`: the match clock, i32 world ticks elapsed in play ([`CLOCK_TICKS`]) and the u64 activity-host id ([`CLOCK_HOST`]) | 0; stream R fills it once play starts |
 //!
-//! **The columns are content, and only three are known.** A stat block is a list of f32 slots in
-//! the order of the activity mode's scoreboard definition. The post-game run read definition
-//! `0x80AA3EE6`'s list (23 stats: `kills` at 0, `precision_kills` at 18, `deaths` at 22, each the
-//! FNV-1 of its name). [`Columns::default`] is that list with the 20 unnamed slots left empty;
-//! `D1_AH_CRUCIBLE_COLUMNS` replaces it. Which definition each Crucible mode uses, and the team and
-//! global lists, are not in the exported content (the strikes/raids/Crucible note): the team list
-//! defaults to `score` in slot 0, a **stand-in**, and the global list to nothing.
+//! **The columns are content.** A stat block is a list of f32 slots in the order of the activity
+//! mode's scoreboard definition. The post-game run read definition `0x80AA3EE6`'s list (23 stats:
+//! `kills` at 0, `precision_kills` at 18, `deaths` at 22, each the FNV-1 of its name):
+//! [`Columns::default`], for missions. Every Crucible mode's definition starts with the same 30
+//! stats instead ([`Columns::crucible`]): `deaths` is at 19 and `score` at 20, where the mission
+//! list has a death counter. Their team lists start with `score`; the global list is unknown and
+//! left empty. `D1_AH_CRUCIBLE_COLUMNS` replaces them.
 //!
 //! ## The lifetime's named values (`score_to_win`)
 //!
@@ -154,6 +154,21 @@ impl Default for Columns {
 }
 
 impl Columns {
+    /// The Crucible's list: the 30 player stats every mode's definition starts with, in order (read from the running
+    /// game, 56578, in a Rumble match; what follows them differs per mode and is not sent). `None`: a stat with no
+    /// known name. `damage_assists` and `player_deaths` are filled from the host's `assists` and `deaths`.
+    pub fn crucible() -> Self {
+        const PLAYER: [Option<&str>; 30] = [
+            Some("kills"), Some("melee_kills"), Some("precision_kill_ratio"), Some("melee_kill_ratio"), Some("super_kills"),
+            Some("super_kill_ratio"), Some("grenade_kills"), Some("grenade_kill_ratio"), Some("primary_kills"),
+            Some("primary_kill_ratio"), Some("special_kills"), Some("special_kill_ratio"), Some("heavy_kills"),
+            Some("heavy_kill_ratio"), Some("close_calls"), Some("rescues"), Some("precision_kills"), Some("deaths"),
+            Some("orbs_created"), Some("deaths"), Some("score"), Some("assists"), None, None, Some("kd_ratio"), None, None,
+            Some("time_alive"), Some("time_alive_rate"), Some("longest_life"),
+        ];
+        Self { player: PLAYER.iter().map(|n| n.map(fnv1)).collect(), ..Self::default() }
+    }
+
     /// Parse a column file: three sections `player:`, `team:` and `global:` (a bare list is the
     /// player section), one column per line in order, each a stat name, an FNV-1 hash (`0x…`) or
     /// `-` for an unnamed slot. `#` starts a comment.
@@ -205,14 +220,14 @@ impl Columns {
         Ok(c)
     }
 
-    /// `D1_AH_CRUCIBLE_COLUMNS` (a file), else the default.
+    /// `D1_AH_CRUCIBLE_COLUMNS` (a file), else the Crucible's list.
     pub fn from_env() -> Result<Self, String> {
         match std::env::var("D1_AH_CRUCIBLE_COLUMNS") {
             Ok(p) if !p.trim().is_empty() => {
                 let text = std::fs::read_to_string(p.trim()).map_err(|e| format!("{}: {e}", p.trim()))?;
                 Self::parse(&text)
             }
-            _ => Ok(Self::default()),
+            _ => Ok(Self::crucible()),
         }
     }
 }
@@ -579,5 +594,16 @@ mod tests {
             assert_eq!(*g, Some(w), "slot {i}");
         }
         assert_eq!(got.len(), 23);
+    }
+
+    #[test]
+    fn a_crucible_row_shows_the_score_where_the_mission_list_has_deaths() {
+        // The stat hashes at 19-21 of the Crucible definitions: deaths, score, damage_assists.
+        let c = Columns::crucible();
+        assert_eq!((c.player.len(), c.player[19], c.player[20], c.player[21]), (30, Some(0xcfc7f8d0), Some(fnv1("score")), Some(fnv1("assists"))));
+        let b = image(&state(), &c, &ids);
+        let f = |row: usize, col: usize| f32::from_le_bytes(b[PLAYER_ROWS + PLAYER_STRIDE * row + ROW_STATS + 4 * col..][..4].try_into().unwrap());
+        assert_eq!((f(0, 0), f(0, 19), f(0, 20)), (3.0, 1.0, 300.0));
+        assert_eq!((f(1, 0), f(1, 19), f(1, 20)), (0.0, 3.0, 0.0), "three deaths are not a score");
     }
 }

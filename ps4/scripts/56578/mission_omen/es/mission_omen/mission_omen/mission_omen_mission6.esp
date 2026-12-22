@@ -10,7 +10,7 @@
 # inferred from the row names), and it is done once the echo is dead. The phase waits a short time
 # and completes the activity (one run of the live capture (Xbox 360, build 51539) shows the
 # mission completing after it). The lifetime then ends the game after the results (30 follows the
-# #506 scripts' usage, unverified; the restored scripts were not read for this folder).
+# #506 scripts' usage, unverified).
 
 mission_omen_objective pf_obj_defeat_gatekeeper
 encounter_handle bundle_14d44d70
@@ -18,7 +18,7 @@ encounter_handle bundle_14d44d70
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     pf_obj_defeat_gatekeeper.announce()

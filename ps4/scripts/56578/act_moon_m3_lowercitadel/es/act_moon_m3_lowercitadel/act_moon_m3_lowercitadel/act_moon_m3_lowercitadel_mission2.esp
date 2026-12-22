@@ -5,22 +5,26 @@
 #
 # Phase 2, phase_lowercitadel: the Lower Citadel. Two objectives in the order one run of the live
 # capture shows them, both active in slice 40: the ultra trigger (a volume with its own trigger)
-# and the loot. The loot's own rows (its loot row, its squad binding) are not written and what
-# completes the objective is not observed: ours, it is done once the arena's ultra and its minions
-# are dead (the reference's loot objective is bound to the arena squad and clears on the pickup).
-# The encounter (enc_lowercitadel_amb1) is woken as the phase starts: the reference loads it with
-# the bubble, and its drops, waves and halls each go in at their own trigger volume, on the tasks
-# the reference names; the arena goes in as the loot objective starts (the reference waits for the
+# and the loot. The objective's loot row is enabled as it starts (the Knight's key: what drops is
+# the client's content) and it is done when the pickup is counted, as the reference's loot
+# objective clears on the pickup. The pickup is not yet seen in game: ours, a stand-in, with the
+# arena's ultra and its minions dead and no pickup reported it is done 30 s later. The encounter
+# (enc_lowercitadel_amb1) is woken as the phase starts: the reference loads it with the bubble,
+# and its drops, waves and halls each go in at their own trigger volume, on the tasks the
+# reference names; the arena goes in as the loot objective starts (the reference waits for the
 # loot flag).
 
 @hard_wipe()
 act_moon_m3_lowercitadel_goto_nav pf_obj_ultra_trigger
-act_moon_m3_lowercitadel_objective_nav pf_objective_loot
+act_moon_m3_lowercitadel_objective_loot_nav pf_objective_loot
 encounter_handle enc_lowercitadel_amb1
 
 script init(): pass
 
 script complete(): pass
+
+def user_import():
+    pf_objective_loot.bind_loot("0x9737BF52")
 
 script main():
     enc_lowercitadel_amb1.begin_bubble()
@@ -28,7 +32,10 @@ script main():
     sleep_until(pf_obj_ultra_trigger.reached())
     pf_obj_ultra_trigger.finish()
     pf_objective_loot.announce()
+    pf_objective_loot._loot.enable()  # before the arena goes in, so the Knight cannot die first
     enc_lowercitadel_amb1.begin_citadel()
-    sleep_until(enc_lowercitadel_amb1.arena_cleared())
+    sleep_until(pf_objective_loot._loot.get_count() >= 1 or enc_lowercitadel_amb1.arena_cleared())
+    # Stand-in (ours) until a lab run shows the pickup: with the arena cleared and no pickup reported, the objective finishes after 30 s.
+    sleep_until_timeout(pf_objective_loot._loot.get_count() >= 1, 30)
     pf_objective_loot.finish()
     sleep(2)

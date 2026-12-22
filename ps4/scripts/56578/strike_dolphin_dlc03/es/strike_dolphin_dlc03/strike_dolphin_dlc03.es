@@ -65,7 +65,18 @@ strike_dolphin_dlc03_mission7 phase05
 strike_dolphin_dlc03_mission8 phase06
 strike_dolphin_dlc03_mission9 phase07
 
+# doors of the activity's own bundle that no phase holds (stand-in: opened at the start, never shut)
+object o_dome_hive_gate01
+object o_arena_door01
+object o_arena_door02
+
 @startup()
 script ss_strike_dolphin_dlc03():
     print("script startup")
+    o_dome_hive_gate01.create()
+    o_dome_hive_gate01.set_device_position(1)
+    o_arena_door01.create()
+    o_arena_door01.set_device_position(1)
+    o_arena_door02.create()
+    o_arena_door02.set_device_position(1)
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

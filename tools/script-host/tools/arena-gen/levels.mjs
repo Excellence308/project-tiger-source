@@ -24,6 +24,7 @@ export const LEVELS = [
     row: 27,
     hash: 0xca475a4c,
     dest: "arena_champion",
+    played: true, // #1345: the one level played; only it takes the doors, pregame intro and steps.mjs
     capture: "level 28",
     rounds: [
       { faction: "hive", waves: [

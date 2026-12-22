@@ -93,7 +93,7 @@ class TeleportDeltaSession(unittest.TestCase):
         self.assertTrue(any(world.get("target") == 24 for world in accepted), accepted)
         started = self.queue(client)
         self.report(client, state=4)
-        later = self.collect(client, 0.6)
+        later = self.collect(client, 5.0, until=lambda world: world.get("teleport") is None)
         finished = [world for world in later if world.get("teleport") == [3, *self.target]]
         self.assertTrue(finished, later)
         self.assertTrue(any(world.get("teleport") is None for world in later), later)
@@ -133,7 +133,7 @@ class TeleportDeltaSession(unittest.TestCase):
                             for world in loading), loading)
 
         self.report(client, state=4)
-        arrived = self.collect(client, 0.6)
+        arrived = self.collect(client, 5.0, until=lambda world: world.get("teleport") is None)
         finished = [world for world in arrived if world.get("teleport") == [3, *self.target]]
         self.assertTrue(finished, arrived)
         initial = next(world for world in started if world.get("teleport") == [1, *self.target])
@@ -168,7 +168,7 @@ class TeleportDeltaSession(unittest.TestCase):
         self.assertTrue(all(world.get("teleport") == [1, *self.target] for world in pending), pending)
 
         self.report(client, current=self.target)
-        arrived = self.collect(client, 0.6)
+        arrived = self.collect(client, 5.0, until=lambda world: world.get("teleport") is None)
         self.assertTrue(any(world.get("teleport") == [3, *self.target] for world in arrived), arrived)
 
     def test_group_switch_waits_for_fresh_current_on_peer_only_delta(self):

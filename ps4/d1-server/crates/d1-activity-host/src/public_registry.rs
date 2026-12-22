@@ -509,12 +509,19 @@ impl PublicRegistry {
     pub fn leave(&mut self, character: impl Into<CharacterRef>, now: Instant) -> Option<u64> {
         let character = character.into();
         let host = self.instance_of(character.clone())?;
-        let i = self.instances.get_mut(&host)?;
+        self.leave_from(host, character, now);
+        Some(host)
+    }
+
+    /// [`Self::leave`] for one instance only: a character's other instance keeps it.
+    pub fn leave_from(&mut self, host: u64, character: impl Into<CharacterRef>, now: Instant) {
+        let character = character.into();
+        let Some(i) = self.instances.get_mut(&host) else { return };
+        let before = i.members.len();
         i.members.retain(|m| m.character != character);
-        if i.members.is_empty() {
+        if i.members.is_empty() && before > 0 {
             i.emptied = Some(now);
         }
-        Some(host)
     }
 
     /// ⭐ For stream H's matchmaker (`d1_mp::matchmaking::PublicInstances::instances`): every

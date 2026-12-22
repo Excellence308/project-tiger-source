@@ -11,9 +11,13 @@
 # own trigger names: the view trigger (the party has the core in view) completes goto_core; one
 # run of the live capture shows the fallback after its main one (the 60 s hold is an open value:
 # ours), done at the view trigger or at the fallback trigger; disable_shroud is done once the
-# shroud's three nodes (breech, passage, wall) have each had their capture trigger fire (inferred
-# from the row names; one run of the live capture shows none of them). The phase's devices, ghost
-# links, turret squads, shells, stun hop-on and look triggers are not written.
+# shroud's three nodes have each had their capture trigger fire (inferred from the row names; one
+# run of the live capture shows none of them). The three triggers are armed together as the
+# objective goes up, so a node the party reaches early still counts. Each node's shell object is
+# placed at the start of the phase and removed once its node is reached (the passage, wall and
+# breech order, and the holds, are the 56578 reference notes'). The phase's devices, ghost links
+# (no script class reads them), turret squads, stun hop-on and look triggers are not written, so
+# no door is opened by this phase.
 
 mission_touchdown_objective goto_core
 mission_touchdown_objective goto_core_fallback
@@ -23,6 +27,9 @@ trigger_volume fallback_volume
 trigger_volume breech_node_capture_volume
 trigger_volume passage_node_capture_volume
 trigger_volume wall_node_capture_volume
+object passage_shell
+object wall_shell
+object breech_shell
 player_trigger view_trigger bind(view_volume)
 player_trigger fallback_trigger bind(fallback_volume)
 player_trigger breech_node_capture_trigger bind(breech_node_capture_volume)
@@ -37,6 +44,9 @@ script complete(): pass
 
 script main():
     goto_core.announce()
+    passage_shell.create()
+    wall_shell.create()
+    breech_shell.create()
     bundle_45de78dc.place_guards()
     bundle_9e7d3c02.begin_core()
     goto_core_fallback.announce()
@@ -47,16 +57,22 @@ script main():
     goto_core.finish()
     goto_core_fallback.finish()
     disable_shroud.announce()
-    # the three nodes in the reference's order; the core falls 51 s after the last one, the objective ends 3 s after that
+    # armed together: a trigger stays fired until reset, so a node reached early still counts
     passage_node_capture_trigger.reset()
+    wall_node_capture_trigger.reset()
+    breech_node_capture_trigger.reset()
+    # each node's shell goes once its node is reached; the holds are the 56578 reference notes'
     sleep_until(passage_node_capture_trigger.is_triggered())
     bundle_9e7d3c02.after_passage()
-    wall_node_capture_trigger.reset()
+    sleep(18)
+    passage_shell.delete_object()
     sleep_until(wall_node_capture_trigger.is_triggered())
-    breech_node_capture_trigger.reset()
+    wall_shell.delete_object()
     sleep_until(breech_node_capture_trigger.is_triggered())
     bundle_9e7d3c02.after_breech_node()
-    sleep(48)
+    sleep(47)
+    breech_shell.delete_object()
+    sleep(1)
     bundle_9e7d3c02.core_falls()
     sleep(3)
     disable_shroud.finish()

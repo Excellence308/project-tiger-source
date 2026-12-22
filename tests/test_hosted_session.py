@@ -124,6 +124,25 @@ class Functions(unittest.TestCase):
         self.assertEqual(run_pwsh(['-File', drv], env).stdout.strip(), '[]')
 
 
+def cleanup_when_released(tmp, seconds=10.0):
+    """Remove a TemporaryDirectory whose files a stopped process may still hold for a moment.
+
+    On Windows a process stopped with Stop-Process can keep its redirected log open for a short
+    time after it is gone, and removing the folder then fails with WinError 32. Retry until the
+    handle is released, then give up quietly: a leftover temporary folder fails no test."""
+    import time
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            tmp.cleanup()
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                shutil.rmtree(tmp.name, ignore_errors=True)
+                return
+            time.sleep(0.2)
+
+
 @unittest.skipUnless(PWSH and WINDOWS, 'the relay double is a .cmd file and the scripts are Windows scripts')
 class FakeRelay(unittest.TestCase):
     """Start-D1Relay against a fake d1-relay: the command line, the ready line, and every way it fails."""
@@ -131,7 +150,7 @@ class FakeRelay(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(cleanup_when_released, self._tmp)
         self.exe = self.tmp / 'd1-relay.cmd'
         self.exe.write_text(FAKE_RELAY)
         self.key = self.tmp / 'tester-key.txt'
@@ -453,7 +472,10 @@ class SessionDryRun(unittest.TestCase):
         (self.appdata / 'd1reimagined' / 'tester-key.txt').write_text(text)
 
     def dry(self, session, settings, env=None):
-        env = {'D1_ROOT': str(self.lab), 'LOCALAPPDATA': str(self.appdata), **(env or {})}
+        # Tester mode comes from either D1_GAME or the user's saved paths. Only the
+        # cases explicitly supplying a game directory should exercise tester mode.
+        env = {'D1_ROOT': str(self.lab), 'LOCALAPPDATA': str(self.appdata),
+               'D1_PATHS_CONFIG': str(self.tmp / 'paths.json'), 'D1_GAME': '', **(env or {})}
         (self.tmp / 'launcher.env').write_text(settings, encoding='utf-8')
         return run_pwsh(['-File', str(SESSION), '-Session', session, '-Name', 't-hosted', '-Settings',
                          str(self.tmp / 'launcher.env'), '-DryRun'], env, timeout=300)
@@ -485,6 +507,18 @@ class SessionDryRun(unittest.TestCase):
         r = self.dry('together', 'D1_SERVERS=local\n')
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('-Session together needs hosted servers', r.stdout + r.stderr)
+
+    def test_test_together_starts_as_together_does_under_its_own_name(self):
+        self.key()
+        hosted = 'D1_SERVERS=hosted\nD1_RELAY_URL=wss://relay.example/ws\n'
+        ours, test = self.dry('together', hosted), self.dry('test-together', hosted)
+        self.assertEqual(test.returncode, 0, test.stdout + test.stderr)
+        self.assertIn('-RelaySession test-together', test.stdout)
+        uuid = lambda s: re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', 'ID', s)
+        self.assertEqual(uuid(stable(test.stdout)).replace('test-together', 'together'), uuid(stable(ours.stdout)))
+        r = self.dry('test-together', 'D1_SERVERS=local\n')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('-Session test-together needs hosted servers', r.stdout + r.stderr)
 
     def test_an_unknown_mode_stops_before_launch(self):
         r = self.dry('orbit', 'D1_SERVERS=cloud\n')

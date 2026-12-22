@@ -94,6 +94,8 @@ for a_ in sys.argv[2:]:
         brain.FOLLOW = True               # strike rules (one team, respawn on the nav mesh), goal = the route
     if a_.startswith('aimz='):      # PvE aim height above the enemy's part (A/B for the self-hits)
         brain.PVE_AIM_Z = float(a_[5:])
+    if a_.startswith('leash='):     # enemies further than this from you are not targets (arenas)
+        brain.LEASH_M = float(a_[6:])
     if a_ == 'labaids':            # lab 'fall:' of stuck squads + rescue teleports (off by default)
         brain.LAB_AIDS = True
     if a_ == 'withyou':            # you play alongside: your Guardian is never moved, no uses done for you

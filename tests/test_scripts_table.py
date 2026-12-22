@@ -121,7 +121,11 @@ class Committed(unittest.TestCase):
             self.assertEqual(f[3], '@generated', l)
             self.assertTrue(f[0].isdigit() and f[2].startswith('0x'), l)
             for t in f[4:]:
-                self.assertRegex(t, r'^(start=\d+|hash=0x[0-9a-f]{8}|kind=cinematic|type2?=0x[0-9a-f]{8}|place=0x[0-9a-f]{8}|next=\d+:0x[0-9a-f]{8}|world=[a-z0-9_]+)$', l)
+                self.assertRegex(t, r'^(start=\d+|hash=0x[0-9a-f]{8}|kind=cinematic|type2?=0x[0-9a-f]{8}|place=0x[0-9a-f]{8}|next=\d+:0x[0-9a-f]{8}|world=[a-z0-9_]+|team=0)$', l)
+        # the arenas (and only they) name the spawn team of the bundle the bridge writes for the joining player
+        arenas = [l for l in rows if l.split()[1].startswith('arena_')]
+        self.assertTrue(arenas and all(l.endswith(' team=0') for l in arenas), arenas)
+        self.assertEqual([l for l in rows if 'team=' in l], arenas)
         reveal = next(l for l in rows if l.startswith('165 '))
         self.assertIn('next=0:0x8ae8da69', reveal)
 

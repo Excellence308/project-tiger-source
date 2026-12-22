@@ -110,6 +110,14 @@ pub fn decode<S: PlayerStore + Clone>(s: &mut S, m: &Market, chr: CharacterId, v
     Ok(Purchase { what: format!("decoded at vendor {vendor} sale {sale}: {}", p.what), ..p })
 }
 
+/// `pool` without the gear that requires a level above `level`; unchanged when nothing else is in it.
+fn wearable(pool: Vec<u16>, level: u32) -> Vec<u16> {
+    let items = &crate::rewards::tables::tables().items;
+    let requires = |c: &u16| crate::content::item_hash(*c).and_then(|h| items.get(&h)).map_or(0, |r| r.required_level);
+    let keep: Vec<u16> = pool.iter().copied().filter(|c| requires(c) <= level).collect();
+    if keep.is_empty() { pool } else { keep }
+}
+
 /// What opening the sealed `engram` gives: `opened` (the manifest's "decrypt" item) names the tier, and the
 /// rolled item goes into `bucket`. `held` is the instance and slot of an engram that was held; None for
 /// one a Cryptarch sells, which opens as it is bought.
@@ -121,6 +129,7 @@ pub fn open<S: PlayerStore + Clone>(
     let (instance, eslot) = held.unwrap_or((soid, 0));
     let tier = m.t.items.get(&opened).map(|r| r.tier).unwrap_or(0);
     let candidates = if engram_sources_on() { pool_for_engram(m.t, engram, bucket, tier, c.class) } else { pool(m.t, bucket, tier, c.class) };
+    let candidates = wearable(candidates, c.level);
     if candidates.is_empty() {
         return refuse(Status::UnknownError, format!("no tier-{tier} item for bucket {bucket:#x}, class {}", c.class));
     }
@@ -134,6 +143,10 @@ pub fn open<S: PlayerStore + Clone>(
         if let Some(basis) = crate::player_store::gear_light_now() {
             light = guardian_decode_light(basis, tier, seed);
         }
+    }
+    if crate::content::drop_light_enabled() {
+        let level = crate::player_store::level_now().unwrap_or(40);
+        light = crate::content::band_drop_light(content, light, level, crate::player_store::gear_light_now);
     }
     let item = Item::instanced(content, soid, light);
     let slot = store::give(work, Owner::Character(chr), bucket, item.clone(), 1)
@@ -218,6 +231,18 @@ mod tests {
         let mut s = rich();
         let e = buy(&mut s, &m, CHR, 17, 52, Clock { unix: WEDNESDAY, stamp: 1 }, BuyOptions::default()).unwrap_err();
         assert_eq!(e.status, Status::NoFunds);
+    }
+
+    /// #1395: a low-level Guardian's green engram opens into gear it can equip.
+    #[test]
+    fn an_engram_opens_into_gear_the_guardian_can_equip() {
+        let requires = |c: &u16| crate::rewards::tables::tables().items[&crate::content::item_hash(*c).unwrap()].required_level;
+        let all = pool(crate::tables::tables(), 2, 3, 0);
+        let low = wearable(all.clone(), 2);
+        assert!(!low.is_empty() && low.len() < all.len() && low.iter().all(|c| requires(c) <= 2));
+        assert_eq!(wearable(all.clone(), 40), all, "level 40: every one");
+        let high: Vec<u16> = all.into_iter().filter(|c| requires(c) > 2).collect();
+        assert_eq!(wearable(high.clone(), 2), high, "nothing to equip: the pool as it was");
     }
 
     #[test]

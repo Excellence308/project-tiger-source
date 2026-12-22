@@ -20,6 +20,7 @@ HANDLERS = {
     "ui/ready": "ui_ready",
     "update/retry": "ui_update_retry",
     "home/play": "ui_home_play",
+    "home/open": "ui_home_open",
     "settings/set-language": "ui_set_language",
     "tools/teleport": "ui_tools_teleport",
     "tools/open-items": "ui_tools_open_items",
@@ -33,7 +34,11 @@ LOCAL_MODES = ("this-pc", "test-this-pc")
 SESSIONS = ("orbit", "mission1", "tower")
 FRIEND_OPS = ("refresh", "request", "accept", "decline", "remove")
 EXTERNAL = ("discord", "logs-folder", "data-folder")
+HOME_TARGETS = ("settings", "setup", "report-send", "report-save", "activities", "known-issues")      # "activities" is test-only
 LANGUAGES = (0, 1, 2, 3, 4, 5, 17)      # PS4 system language ids Destiny 1 shipped (emulator General console_language); 1 = English
+# The game language ids (above) by the locale code in a package's header (u16 little-endian at +0x22): the game's own seven, from the
+# estate (ps4/d1-server/crates/d1-pkg/src/manifest.rs LANGUAGES: en fr it de sp jpn pt). Locale 0 is language-independent.
+PACKAGE_LOCALES = {1: 1, 2: 2, 3: 5, 4: 4, 5: 3, 6: 0, 7: 17}
 INFO_MAX = 16 * 1024
 PLAYERS_PATH, ROTATION_PATH, FRIENDS_URL = "/api/players-online", "/api/rotation", "https://d1reimagined.com/api/friends"
 
@@ -68,11 +73,14 @@ def parse_action(text):
         return None, "unknown action type: " + kind
     if kind == "open/external" and p.get("target") not in EXTERNAL:
         return None, "unknown external target"
+    if kind == "home/open" and p.get("target") not in HOME_TARGETS:
+        return None, "unknown home target"
     if kind == "home/play":
         if p.get("mode") not in MODES:
             return None, "home/play requires payload.mode of ours, this-pc, test or test-this-pc"
         if p.get("mode") in TEST_MODES and "session" in p:
-            if p["session"] not in SESSIONS:
+            # "test-together" (the Test servers' shared set) is the hosted Test server's own button: never This PC, no activity
+            if p["session"] not in SESSIONS and (p["session"], p["mode"]) != ("test-together", "test"):
                 return None, "unknown session"
             act = p.get("activity")
             if act is not None and (isinstance(act, bool) or not isinstance(act, int) or not 0 <= act <= 65535 or p["session"] != "mission1"):
@@ -94,6 +102,43 @@ def test_refused(mode):
     return mode in ("ours", "this-pc")
 
 
+def package_languages(dirs):
+    """The game language ids (LANGUAGES order) that the .pkg files in `dirs` carry data for. `dirs[0]` is the base game's packages
+    folder, the rest the update's. None (the page then offers every shipped language) unless the base was fully read: its folder
+    missing or unlistable, no package in it, or one of its packages unreadable could each leave a language out. An unreadable update
+    folder or file only means no language from it. Reads the 2-byte locale of each file's header, nothing else."""
+    found = set()
+    for n, d in enumerate(dirs):
+        readable = 0
+        try:
+            names = sorted(Path(d).iterdir())
+        except OSError:
+            if n == 0:
+                return None
+            continue
+        for f in names:
+            if f.suffix.lower() != ".pkg":
+                continue
+            try:
+                if not f.is_file():         # (before Python 3.14 is_file raises on a folder that lists but cannot be searched, or a disk error)
+                    continue
+                with open(f, "rb") as fh:
+                    head = fh.read(0x24)
+            except OSError:
+                if n == 0:
+                    return None
+                continue
+            if len(head) < 0x24:
+                continue
+            readable += 1
+            lang = PACKAGE_LOCALES.get(int.from_bytes(head[0x22:0x24], "little"))
+            if lang is not None:
+                found.add(lang)
+        if n == 0 and readable == 0:
+            return None
+    return [i for i in LANGUAGES if i in found]
+
+
 def message(kind, payload):
     return json.dumps({"type": kind, "payload": payload})
 
@@ -103,9 +148,15 @@ def init_message(version, release_label, tester_mode, servers_mode):
                             "serversMode": servers_mode if servers_mode in ("hosted", "local") else "hosted"})
 
 
-def info_message(rotation="", players="", status="", news="", teleport=False, language=1):
-    return message("state/info", {"rotation": sanitize(rotation), "players": sanitize(players), "status": sanitize(status),
-                                  "news": sanitize(news), "teleport": bool(teleport), "language": language if language in LANGUAGES else 1})
+def info_message(rotation="", players="", status="", news="", teleport=False, language=1, setup="", setup_state="", setup_next="", setup_hint="",
+                 activities_why="", languages=None):
+    payload = {"rotation": sanitize(rotation), "players": sanitize(players), "status": sanitize(status),
+               "news": sanitize(news), "teleport": bool(teleport), "language": language if language in LANGUAGES else 1,
+               "setup": sanitize(setup), "setupState": sanitize(setup_state), "setupNext": sanitize(setup_next),
+               "setupHint": sanitize(setup_hint), "activitiesWhy": sanitize(activities_why)}
+    if languages is not None:       # the languages this copy of the game has data for; left out when that is not known
+        payload["languages"] = [i for i in LANGUAGES if i in languages]
+    return message("state/info", payload)
 
 
 def byte_text(n):

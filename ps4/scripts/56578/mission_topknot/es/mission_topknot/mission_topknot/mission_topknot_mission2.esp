@@ -10,12 +10,18 @@
 # places its squads in the eight steps that run shows them change (Cabal and Hive minions and
 # anchor, three more Hive minions, then the Taken minion, anchor, turrets and summoner), each once
 # the one before is dead (ours: that the steps are sequential is not observed), as the first
-# objective starts; it is done once the last is dead (ours). The phase's rapture hop-on (no verb
-# writes it) and filter, the wall monitor, the gateway trigger and look trigger and the gateway
-# prefab are not written.
+# objective starts; it is done once the last is dead (ours). The wall's gateway prefab stands as
+# the assault starts. Once the first objective is done, the second waits for the gateway trigger
+# (gateway_activate_trigger, with its volume gateway_activate_volume) and then activates the
+# prefab (ours: read from the row names; the live capture shows neither). The enter volume also
+# ends that wait, so a party that crossed the trigger too early is not stuck. The phase's gateway
+# look trigger and point (no verb reads a look trigger), rapture hop-on and filter (what turning
+# the hop-on on would do is not known) and the wall monitor are not written.
 
 mission_topknot_objective assault_gateway
 mission_topknot_goto_nav enter_gateway
+trigger_volume gateway_activate_volume
+player_trigger gateway_activate_trigger bind(gateway_activate_volume)
 encounter_handle bundle_71a2d9c5
 
 script init(): pass
@@ -28,5 +34,8 @@ script main():
     sleep_until(bundle_71a2d9c5.assault_cleared())
     assault_gateway.finish()
     enter_gateway.announce()
+    gateway_activate_trigger.reset()
+    sleep_until(gateway_activate_trigger.is_triggered() or enter_gateway.reached())  # ours: inferred from the row names
+    bundle_71a2d9c5.activate_gateway()
     sleep_until(enter_gateway.reached())
     enter_gateway.finish()

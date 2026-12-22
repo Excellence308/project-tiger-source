@@ -5,7 +5,7 @@
 #
 # Phase 7, phase_door_launchtubes: the gate, once the cinematic has played. The gate locks come
 # off and the gate's Knights and first thrall come out on their tasks (the bundle bundle_43f9e8c0,
-# as the 56578 reference script has it: the locks are deleted, not created); four seconds on the
+# as the 56578 reference notes have it: the locks are deleted, not created); four seconds on the
 # phase's combat trigger group goes on and the wave is announced (seq_wave_announce), three
 # seconds on the objective pf_gen_obj_kill_all begins, and it is done two seconds after a player
 # enters the court (pt_spawn_court_interior), not when the gate squads are dead; the trigger group

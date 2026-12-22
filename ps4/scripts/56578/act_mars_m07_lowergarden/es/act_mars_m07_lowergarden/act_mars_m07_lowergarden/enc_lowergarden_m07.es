@@ -9,7 +9,7 @@
 # the nexus squads; in 105 the five minion waves, and the three heart minotaurs of the heart
 # prefab sp_specops_heart), the four triggers (pt_foyer, pt_glyph_a, pt_glyph_b, pt_center, each
 # behind a volume; read from the names, ours) and the kiosk placement. Written besides (the 56578
-# reference script's values, order and timing; the trigger each waits on is ours where the
+# reference notes' values, order and timing; the trigger each waits on is ours where the
 # reference's glyph or kiosk object is not written): the two control devices
 # (o_device_control_east and _west) created at 0 and set to 1 as the glyphs are reached, the two
 # ghost cages (created and set to 1, then deleted), the spire's scaffolding, eye and tower of the
@@ -341,11 +341,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -383,7 +385,7 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-# the two control devices and the door to the heart stand shut from the start (the 56578 reference script's value, 0)
+# the two control devices and the door to the heart stand shut from the start (the 56578 reference notes' value, 0)
 def begin_lower():
     o_device_control_east.create()
     o_device_control_east.set_device_position(0)
@@ -396,7 +398,7 @@ def begin_lower():
 
 # the west glyph's devices: the Ghost's cage appears 1 s after the party reaches the glyph (ours: the reference waits for the glyph placement, which
 # is not written), the control goes to 1 4 s later, and 2 s after that the spire's scaffolding and eye appear and the cage goes to 1 (the 56578
-# reference script's order and timing; its glyph objects are not written)
+# reference notes' order and timing; its glyph objects are not written)
 script sc_west_devices():
     pt_glyph_a.reset()
     sleep_until(pt_glyph_a.is_triggered())
@@ -438,7 +440,7 @@ script sc_east_devices():
             o_block.set_device_position(0)
 
 # the kiosk: 1 s after it is used its position is 0.1, 5 s later 1 and the block, if it is up, goes to 0; 3 s after that the key and its lasers
-# appear, 27 s after them the door to the heart goes to 1 and 4 s later the lasers are gone (the 56578 reference script's values and timing; ours
+# appear, 27 s after them the door to the heart goes to 1 and 4 s later the lasers are gone (the 56578 reference notes' values and timing; ours
 # waits for the kiosk placement's use where the reference waits for the kiosk to be active)
 script sc_kiosk_devices():
     sleep_until(sp_placement_kiosk.used())

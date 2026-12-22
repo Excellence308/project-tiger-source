@@ -13,7 +13,8 @@ D1_AH_PUBLIC_* and D1_AH_SCRIPTS* lines, then the hosted overrides:
     script config only in the sensor-phase arm; without them no sidecar ever starts)
   - the mission1/tower-only knobs unset; never D1_AH_SCRIPTS_ASSIST (testers play it themselves)
   - the sidecar's inputs: Node 22 (D1H_NODE), the built BullShcript (D1H_TIGER, MIT), the content-bundle export
-    (D1H_BUNDLES), and the project's own scripts for this activity's world (ps4/scripts/56578/<world> of the release)
+    (D1H_BUNDLES), and the project's own scripts for this activity's world (ps4/scripts/56578/<world> of the release;
+    with D1_AH_PUBLIC_AMBIENT=1 also the ambient_* worlds a public instance runs)
 Dev override: with D1H_SCRIPTS_OVERRIDE_DIR set, <dir>/<world>/ replaces the release's scripts for that world, for dev
 keys (D1H_DEV_TESTERS) and for everyone once <dir>/<world>/.testers exists.
 Anything missing refuses the set (exit 2; exit 4 when an input you bring is missing) instead of serving a
@@ -26,7 +27,7 @@ WHO = 'd1-activity-env'
 TAKE = re.compile(r'^(D1_AH_WORLDS[A-Z0-9_]*|D1_AH_PUBLIC_[A-Z0-9_]+|D1_AH_SCRIPTS[A-Z0-9_]*)=(.*)$')
 UNSET = ('D1_AH_SENSOR_AUTHORITY', 'D1_AH_MISSION_STEPS',
          'D1_AH_TEAM0_ACTIVITIES', 'D1R_POSTGAME', 'D1_LOOT_GRANT', 'D1_LOOT_GRANT_ROSTER',
-         'D1_AH_SCRIPTS_START_PHASE', 'D1_AH_HOLD_STEPS_IN_SLICE_LOAD', 'D1_AH_SCRIPTS_ASSIST',
+         'D1_AH_SCRIPTS_START_PHASE', 'D1_AH_SCRIPTS_START_POINT', 'D1_AH_HOLD_STEPS_IN_SLICE_LOAD', 'D1_AH_SCRIPTS_ASSIST',
          'D1_AH_SCRIPTS_ASSIST_KINDS')
 
 
@@ -53,12 +54,17 @@ def main():
                 break
     if not world or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', world) or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', activity):
         o.die(WHO, f'activity {index} is not in {table}')
-    scripts = os.path.join(repo, 'ps4', 'scripts', '56578', world)
+    root = os.path.join(repo, 'ps4', 'scripts', '56578')
     override = os.environ.get('D1H_SCRIPTS_OVERRIDE_DIR', '')
-    if override:
-        priv = os.path.join(override, world)
-        if os.path.isdir(priv) and (o.is_dev(os.environ.get('D1R_TESTER', '')) or os.path.exists(os.path.join(priv, '.testers'))):
-            scripts = priv
+
+    def folder(w):
+        if override:
+            priv = os.path.join(override, w)
+            if os.path.isdir(priv) and (o.is_dev(os.environ.get('D1R_TESTER', '')) or os.path.exists(os.path.join(priv, '.testers'))):
+                return priv
+        return os.path.join(root, w)
+
+    scripts = folder(world)
     if not os.path.exists(scripts):
         o.die(WHO, f'missing {scripts}')
     o.check_inputs(WHO, repo)
@@ -96,6 +102,10 @@ def main():
         'D1_TIGER_DIR': o.TIGER,
         'D1_BUNDLES_DIR': o.BUNDLES,
     })
+    # A public instance's ambient run loads its own world (ambient_*), whatever activity the set plays.
+    if out.get('D1_AH_PUBLIC_AMBIENT') == '1':
+        out['D1_SCRIPTS_DIR_FOR'] += ''.join(
+            f';{w}={folder(w)}' for w in sorted(os.listdir(root)) if w.startswith('ambient_') and w != activity)
     o.emit(WHO, out)
 
 

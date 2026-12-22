@@ -4,7 +4,7 @@
 
 BullShcript source for the strike Winter's Run (world `venus_portal_2`; activity 86 and the weekly strike activities that name the same world). It is **ours**: written for this
 project from the rows of the content export and the order of the triggers in a live capture. It is not
-Bungie's script and nothing here is copied from the restored scripts (their `venus_portal_2` is a start-only
+Bungie's script and nothing here is copied from one (the existing `venus_portal_2` is a start-only
 stub that names the world and its start slice and nothing else). It is the strike's own folder: load it
 with `D1_SCRIPTS_DIR_FOR=venus_portal_2=<this folder>`.
 
@@ -26,7 +26,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. Nothing about the binder is stored in this repository, and no restored file is needed to
+0x4786c0e0`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of `D1_SCRIPTS_DIR` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -62,7 +62,7 @@ export's 56 bundle hashes; 33 match a name, and the rest (ambient, public-event 
 | `enc_technogod_portal2` | `0xb51c3dae` | the Technogod: the Fallen, the Archon's squads, the soul coffin (135 rows) |
 | `0x989f44bc` | no name found | 27 rows (sequences, one trigger `pt_vns02_010_40`, volumes, locations): by analogy with the other worlds' `_audio` bundles, the strike's dialogue; not scripted |
 
-`portal_2_activity` is the only phase-bundle name that does not follow the restored scripts' `<world>_activity`
+`portal_2_activity` is the only phase-bundle name that does not follow the reference notes' `<world>_activity`
 pattern for the other portal strikes; it is the bundle that holds exactly the phase rows, and the FNV-1 of that
 name is its group id. The encounter names follow the pattern `enc_<region>_portal2`, with the region the name
 the export's slice sets carry (`baby_dock`, `thieves_den`, `technogod` are the FNV-1 of the names whose hashes
@@ -115,7 +115,7 @@ waits (20 s each) where a player would be the real wait.
   placeholder of ours.
 - 30 s: how long a boss's `is_alive()` (the clouds, the Archon) is waited on before its death is. Ours.
 - 3 s: the pause before the last phase completes the activity. Ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified.
+- `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which dock squads answer the first objective and which the second:
   ours (the rows say neither). That `tg_boss_fight_respawn` is armed for the fight is our reading of its name.

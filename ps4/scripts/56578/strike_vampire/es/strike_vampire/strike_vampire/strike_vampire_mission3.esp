@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission3.esp
+#
+# Phase 3, phase_moonbay_eye: the eye. Its squads fight from the eye start volume, then the exit
+# dregs, then the eye's boss must fall.
+
+strike_vampire_goto_nav eye_trigger_volume_objective
+encounter_handle bundle_9f24395b
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    eye_trigger_volume_objective.announce()
+    bundle_9f24395b.begin_eye()
+    sleep_until(eye_trigger_volume_objective.reached())
+    eye_trigger_volume_objective.finish()
+    sleep_until(bundle_9f24395b.eye_cleared())

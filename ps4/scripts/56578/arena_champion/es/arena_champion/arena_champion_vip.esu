@@ -3,22 +3,30 @@
 #
 # es\arena_champion\arena_champion_vip.esu
 #
-# The vip twist (rows twist_vip_<faction>._player_objective_vip, .o_vip_target_a..c and
-# .o_capture_radius_a..c). The vip squad itself is a squad of the faction bundle
-# (vip_<faction>_major, and vip_vex_cloud in the Vex bundle) that the bundle script places. Ours:
-# the first target and its radius (a) stand while the objective runs; the second and third, the
-# three AI objectives, the nav points and the firing areas are not written. Our name for the
-# class.
+# The vip twist (rows twist_vip_<faction>._player_objective_vip, .o_vip_target_c, .o_capture_radius_c, ._ai_objective_c): after the VIP is placed, the objective and the target come and the VIP is given the twist's AI objective; it ends when the VIP falls. Our name for the class.
 
 player_objective _player_objective_vip
-object o_vip_target_a
-object o_capture_radius_a
+object o_vip_target_c
+object o_capture_radius_c
+objective _ai_objective_c
 
 def begin():
-    o_vip_target_a.create()
-    o_capture_radius_a.create()
+    pass  # the twist runs from run(), once the faction script has placed the VIP
+
+def run(vip):
+    sleep(6.8)
+    _player_objective_vip.set_incoming()
+    sleep(3.9)
     _player_objective_vip.set_active()
+    sleep(1.0)
+    o_vip_target_c.create()
+    o_capture_radius_c.create()
+    sleep(1.0)
+    vip.set_objective(_ai_objective_c)
+    vip.set_task("0x66853275")  # ours: the one of its four tasks the reference notes show (the name behind the hash is not known)
 
 def finish():
     _player_objective_vip.set_complete()
     _player_objective_vip.clear()
+    o_capture_radius_c.delete_object()
+    o_vip_target_c.delete_object()

@@ -79,7 +79,7 @@ clear_taken.finish()`,
       region: "mind_a",
       short: "goto the elevator, the end",
       outro: true,
-      comment: `opening the door. One objective of the phase is seen in the capture, goto the elevator (a volume with its own trigger); the activity completes after it. The phase's goto_door and malice objectives (and the vault trigger, the ghost links and the door device) are NEVER seen in that run and are not scripted (open). The script waits a short time after the elevator objective and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `opening the door. One objective of the phase is seen in the capture, goto the elevator (a volume with its own trigger); the activity completes after it. The phase's goto_door and malice objectives (and the vault trigger, the ghost links and the door device) are NEVER seen in that run and are not scripted (open). The script waits a short time after the elevator objective and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["goto_elevator"],
       body: `goto_elevator.announce()
 sleep_until(goto_elevator.reached())

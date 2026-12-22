@@ -7,7 +7,7 @@ param(
     [string]$HostsList = (Join-Path $PSScriptRoot 'd1-hosts.txt'),
     [string]$Distro = 'Ubuntu-24.04',
     [string]$ServerScript = (Join-Path $PSScriptRoot 'wsl-servers-loopback.sh'),
-    [int]$Minutes = 8,
+    [int]$Minutes = 8,  # 0 = no limit: the run ends when the emulator ends or OUT\stop appears
     [int]$TitleDelaySeconds = 60,
     [int]$TitleTaps = 3,
     [int]$TapIntervalSeconds = 12,
@@ -79,7 +79,7 @@ param(
     [string]$RelayInstallId = '',
     [string]$RelayRelease = '',
     # The session (orbit, mission1 or tower): the relay's --session, the same value as Start-D1Session.ps1's -Session.
-    [ValidateSet('', 'orbit', 'mission1', 'tower', 'together')][string]$RelaySession = '',
+    [ValidateSet('', 'orbit', 'mission1', 'tower', 'together', 'test-together')][string]$RelaySession = '',
     # A story mission, strike or raid (its 56578 index) for the hosted set to play: the relay client's --activity. Only with -RelaySession mission1.
     [ValidateRange(0, 65535)][int]$RelayActivity = 0,
     # A local port (the launcher's choice) for the relay client's --items-port: the item manager of Our servers. 0 = off. Needs -Hosted.
@@ -144,7 +144,7 @@ function Get-D1EmulatorExitMeaning([int]$Code) {
 function Format-D1EmulatorExitLine([int]$ProcessId, [DateTime]$StartedUtc, [DateTime]$EndedUtc, [object]$Code, [bool]$Window, [bool]$ByTheSession) {
     $after = [int][Math]::Max(0, [Math]::Round(($EndedUtc - $StartedUtc).TotalSeconds))
     $known = $null -ne $Code
-    $meaning = if ($ByTheSession) { 'stopped by the session' } elseif (-not $known) { 'the exit code could not be read' } else { Get-D1EmulatorExitMeaning ([int]$Code) }
+    $meaning = if ($ByTheSession) { if ($script:EmuTimeLimit) { 'stopped by the session at its time limit' } else { 'stopped by the session' } } elseif (-not $known) { 'the exit code could not be read' } else { Get-D1EmulatorExitMeaning ([int]$Code) }
     "exited $($EndedUtc.ToUniversalTime().ToString('o')) pid=$ProcessId after=${after}s code=$(if ($known) { [int]$Code } else { '?' }) hex=$(if ($known) { '0x' + (Get-D1ExitHex ([int]$Code)) } else { '?' }) window=$(if ($Window) { 'yes' } else { 'no' }) meaning=$meaning"
 }
 # The refusal's text for an emulator that ended before it opened a window (it is the first line of boot-refused.txt; d1-agr-run.ps1
@@ -164,7 +164,7 @@ function Get-D1EmulatorEndedText([int]$Seconds, [object]$Code) {
     "The game's emulator closed $Seconds s after it started (exit code 0x$(Get-D1ExitHex ([int]$Code))$(if ($m -ne '-') { ": $m" })). It did not open a window."
 }
 $script:EmuExitLog = $null; $script:EmuStartedUtc = $null; $script:EmuWindowSeen = $false
-$script:EmuExitWritten = $false; $script:EmuStoppedByUs = $false; $script:EmuExitInfo = $null
+$script:EmuExitWritten = $false; $script:EmuStoppedByUs = $false; $script:EmuTimeLimit = $false; $script:EmuExitInfo = $null
 # Notes whether the emulator has a window yet (a polled fact: a window that opens and closes between two polls is not seen).
 function Update-D1EmulatorWindow {
     if ($script:EmuWindowSeen -or -not $emu) { return }
@@ -184,7 +184,7 @@ function Write-D1EmulatorExit {
         [IO.File]::AppendAllText($script:EmuExitLog, (Format-D1EmulatorExitLine $emu.Id $script:EmuStartedUtc $ended $code $script:EmuWindowSeen $script:EmuStoppedByUs) + "`n")
         $script:EmuExitInfo = [ordered]@{ seconds = [int][Math]::Max(0, [Math]::Round(($ended - $script:EmuStartedUtc).TotalSeconds)); code = $code
             hex = $(if ($null -ne $code) { "0x$(Get-D1ExitHex $code)" } else { '?' }); windowSeen = $script:EmuWindowSeen; stoppedByTheSession = $script:EmuStoppedByUs
-            meaning = $(if ($script:EmuStoppedByUs) { 'stopped by the session' } elseif ($null -eq $code) { 'the exit code could not be read' } else { Get-D1EmulatorExitMeaning $code }) }
+            meaning = $(if ($script:EmuStoppedByUs) { if ($script:EmuTimeLimit) { 'stopped by the session at its time limit' } else { 'stopped by the session' } } elseif ($null -eq $code) { 'the exit code could not be read' } else { Get-D1EmulatorExitMeaning $code }) }
     } catch { }
 }
 # Every refusal (a "Refusing ..." throw, a missing input, a failed setup step) is also written, as plain text, to
@@ -700,7 +700,8 @@ function Sync-D1RelayItems([string]$RunDir) {
 }
 function Start-D1Relay([string]$Exe, [string]$Url, [string]$KeyFile, [string]$InstallId, [string]$Release, [string]$Session, [string]$RunDir, [int]$TimeoutSeconds = 60, [string]$LabAddr = '', [int]$LowPortOffset = 0, [int]$Activity = 0, [int]$ItemsPort = 0) {
     function Format-RelayArg([string]$v) { ConvertTo-D1ProcessArg $v }   # one quoting rule (D1Paths.ps1)
-    $D1TogetherUnsupported = "Our servers can't do Play together yet. Turn it off in Settings to play on your own."
+    $D1TogetherUnsupported = "Our servers can't do Play together yet. Try again later."
+    $shared = $Session -in 'together', 'test-together'   # Play together: Our servers' set or the Test servers' own
     # The address $Url is on this command line and nowhere else. $LabAddr (the contained network's host side) is given only when the emulator has one.
     $relayWords = @('client', '--url', $Url, '--key-file', $KeyFile, '--install-id', $InstallId, '--release', $Release, '--session', $Session)
     if ($LabAddr) {
@@ -734,7 +735,7 @@ function Start-D1Relay([string]$Exe, [string]$Url, [string]$KeyFile, [string]$In
         if ($ready) {
             # Play together: the relay says which address and Guardian name this tester has in the shared set, before `ready`. An older relay says nothing.
             $peer = $null
-            if ($Session -eq 'together') {
+            if ($shared) {
                 $peerLine = @($lines | Where-Object { $_ -match '^d1-relay: peer address=' }) | Select-Object -First 1
                 if (-not $peerLine -or -not ($peerLine.Trim() -cmatch '^d1-relay: peer address=(10\.78\.0\.(?:[1-9]|1[0-2])) player=([A-Za-z0-9_-]{1,16})$')) { $reason = $D1TogetherUnsupported; $plainReason = $true; break }
                 $peer = [pscustomobject]@{ Address = $Matches[1]; Player = $Matches[2] }
@@ -761,7 +762,7 @@ function Start-D1Relay([string]$Exe, [string]$Url, [string]$KeyFile, [string]$In
         if ((Get-Date) -gt $deadline) { $reason = "d1-relay was not ready after $TimeoutSeconds s"; break }
         Start-Sleep -Milliseconds 200
     } while ($true)
-    if ($Session -eq 'together' -and $reason -ceq 'd1-relay: refused: unknown session') { $reason = $D1TogetherUnsupported; $plainReason = $true }
+    if ($shared -and $reason -ceq 'd1-relay: refused: unknown session') { $reason = $D1TogetherUnsupported; $plainReason = $true }
     $reason = Get-D1BindHint $reason (Test-D1Wine)
     Stop-Relay
     # The same record a local stop leaves (Stop-WinServers): what was stopped, and how.
@@ -1015,7 +1016,7 @@ if ($NoEmulator) {
     $receipt.serverPids = @($winServers.Id)
     $receipt | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'receipt.json') -Encoding utf8
     "Servers up (pids $(@($winServers.Id) -join ' ')); create $(Join-Path $out 'stop') to stop them"
-    $end = (Get-Date).AddMinutes($Minutes)
+    $end = if ($Minutes -gt 0) { (Get-Date).AddMinutes($Minutes) } else { [DateTime]::MaxValue }
     while ((Get-Date) -lt $end -and -not (Test-Path -LiteralPath (Join-Path $out 'stop')) -and
         -not @($winServers | Where-Object HasExited).Count) { Start-Sleep -Seconds 1 }
     $receipt.serversExitedByThemselves = @($winServers | Where-Object HasExited | ForEach-Object { $_.Id })
@@ -1228,7 +1229,7 @@ $logPos = 0L; $inWizard = $false; $wizardTapCount = 0; $nextWizardTap = Get-Date
 $atTitle = $false; $titleStateTaps = 0; $nextTitleStateTap = Get-Date
 $atStart = $false; $startSince = $null; $startTapCount = 0; $nextStartTap = Get-Date
 $atCharacter = $false; $characterSince = $null; $characterTapCount = 0; $nextCharacterTap = Get-Date
-$end = $started.AddMinutes($Minutes)
+$end = if ($Minutes -gt 0) { $started.AddMinutes($Minutes) } else { [DateTime]::MaxValue }
 # A stuck run can end early and cleanly: create OUT\stop (as with -ServersOnly); the evidence still runs.
 $stopFile = Join-Path $out 'stop'
 $noWindowSaid = $false; $noWindowLine = $null
@@ -1308,7 +1309,7 @@ $receipt.wizardTaps = $wizardTapCount
 $receipt.characterTaps = $characterTapCount
 $receipt.startTaps = $startTapCount
 $receipt.emulatorExitedByItself = $emu.HasExited
-if (-not $emu.HasExited) { $script:EmuStoppedByUs = $true; Stop-Process -Id $emu.Id; $emu.WaitForExit(15000) | Out-Null }
+if (-not $emu.HasExited) { $script:EmuStoppedByUs = $true; $script:EmuTimeLimit = (Get-Date) -ge $end; Stop-Process -Id $emu.Id; $emu.WaitForExit(15000) | Out-Null }
 $receipt.emulatorExitCode = if ($emu.HasExited) { try { $emu.ExitCode } catch { $null } } else { $null }
 Write-D1EmulatorExit
 $receipt.emulatorWindowSeen = $script:EmuWindowSeen

@@ -17,13 +17,13 @@ lists and display checks read them.
 ## The default list
 
 `ps4/profiles/lab-base.env` and the launcher's new-Guardian route (`tools/launcher/Start-D1Session.ps1`)
-serve these 36 flags. With them a Guardian can launch story missions, strikes, patrols, raids and the
+serve these 37 flags. With them a Guardian can launch story missions, strikes, patrols, raids and the
 Crucible, and the Director shows The Dark Below and House of Wolves as owned. 435 (the Dreadnaught and
 the Taken King's activities) is left out since #726: our servers add it only for a picked activity
 that needs it. With it the Director also shows the Dreadnaught.
 
 ```
-98,419,433,440,830,832,833,834,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,
+98,419,433,440,830,832,833,834,1761,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,
 3536,3544,3558,3568,3587,3594,3595,3912,5015,5021,5436,5987,5998,6018,6029
 ```
 
@@ -35,6 +35,7 @@ that needs it. With it the Director also shows the Dreadnaught.
 | 435 | Needed by 83 activities, among them every Dreadnaught activity (Patrol the Dreadnaught, The Dreadnaught, Dread Patrol, the Taken King strikes and King's Fall). Without it the Dreadnaught is empty. | **Not in the default list since #726**: our servers add it (and 128 for Vault of Glass) only for a picked activity that needs it (tools/launcher/activities.tsv), because some of that content still crashes or stalls.
 | 830, 833, 834 | Read together by 116 activities' join rules (Crucible, the Dreadnaught's strikes and raids among them). The Director's Dark Below requirement reads 830 and 833; with them clear it is not met. |
 | 832 | The Director's Dark Below requirement. Without it The Dark Below shows "requires". |
+| 1761 | The Director's Vault of Glass (Venus) and Crota's End (Moon) nodes, and nothing else in the game's data: without it the Director only hints at them (node state 2, artwork and no marker), and they cannot be selected. The Vault of Glass node also takes 1638. Read from the nodes' own state lists (0x264360, 56578). Whether the raid can then be launched is still its own rule (128 for the Vault of Glass). |
 | 2480 | The level-15 subclasses (Bladedancer, Defender, Sunsinger): each definition's unlock list reads it (opcode 1), next to its class flag (Hunter 2493, Titan 2515, Warlock 2522). Unset, they show "Requires level 15" at any level. Source: the contributor's reading of the subclass definitions (#788). A level-40 tester whose list lacked it was refused Defender (17 December). Served from level 15 with `D1_SUBCLASS_LEVELS=1`. |
 | 2539, 2549 | No activity rule reads them; in the default list since October. |
 | 2667 | No activity rule reads it; served with 2669 in the tested set. |
@@ -82,7 +83,7 @@ The store keeps the list it was seeded with. To bring an existing Guardian to th
 the game runs, append one line to the run's `store-control.txt` (it applies from the next sign-in):
 
 ```
-unlock -3389 -305 -309 -3392 -307 -310 +435 +830 +832 +833 +2667 +2669 +3912 +5015 +5436 +5987 +6018
+unlock -3389 -305 -309 -3392 -307 -310 +435 +830 +832 +833 +1761 +2667 +2669 +3912 +5015 +5436 +5987 +6018
 ```
 
 ## Finding a flag yourself

@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission1.esp
+#
+# Phase 1, phase_launchtubes_main: the launch tubes. The gateway's Hive at the start volume and
+# the court at its volume; then "kill the bowl": the pods, the tube squads and the tube objective
+# squads, done at the arena end volume once they are down. The phase ends at the volume that
+# leaves the launch tubes. Its gates are opened as it starts (stand-in); the row o_gate_blocker is
+# left uncreated.
+
+strike_vampire_objective kill_bowl_generic_objective
+object o_gate_intro
+object o_gate_exit
+object o_gate_exit_ketch
+object o_gate_exit_screen
+encounter_handle bundle_d733da5c
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    o_gate_intro.create()
+    o_gate_intro.set_device_position(1)
+    o_gate_exit.create()
+    o_gate_exit.set_device_position(1)
+    o_gate_exit_ketch.create()
+    o_gate_exit_ketch.set_device_position(1)
+    o_gate_exit_screen.create()
+    o_gate_exit_screen.set_device_position(1)
+    kill_bowl_generic_objective.announce()
+    bundle_d733da5c.begin_gateway()
+    bundle_d733da5c.begin_bowl()
+    sleep_until(bundle_d733da5c.bowl_cleared())
+    kill_bowl_generic_objective.finish()
+    sleep_until(bundle_d733da5c.exit_reached())

@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission5.esp
+#
+# Phase 5, phase_moonbay_tank: the tank and its drop.
+
+strike_vampire_objective kill_tank_generic_objective
+object bay_entrance_door_object
+object bay_exit_door_object
+encounter_handle bundle_9f24395b
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    bay_entrance_door_object.create()
+    bay_entrance_door_object.set_device_position(1)
+    bay_exit_door_object.create()
+    bay_exit_door_object.set_device_position(1)
+    kill_tank_generic_objective.announce()
+    bundle_9f24395b.begin_tank()
+    sleep_until(bundle_9f24395b.tank_cleared())
+    kill_tank_generic_objective.finish()

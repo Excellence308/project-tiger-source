@@ -96,7 +96,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The airfield as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; its Taken effect, blights, schism objects and carrier
+# The airfield as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its Taken effect, blights, schism objects and carrier
 # panels are not written). The elevator squads come at the elevator blight's trigger 4.6 s in (ours: the carrier panel's own trigger is a prefab row).
 def begin_airfield():
     for sq in [cabal_playfight_squad, taken_playfight_squad, upper_phalanx_squad, elevator_psion_squad01, elevator_psion_squad02, elevator_psion_squad03, elevator_phalanx_squad01, elevator_phalanx_squad02, upper_bridge_psion_squad01, upper_bridge_phalanx_squad01, upper_bridge_phalanx_squad02, lower_bridge_phalanx_squad01, lower_bridge_phalanx_squad02, bridge_anchor_squad]:

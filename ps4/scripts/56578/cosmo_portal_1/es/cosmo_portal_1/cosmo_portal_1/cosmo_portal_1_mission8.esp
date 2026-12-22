@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\cosmo_portal_1\cosmo_portal_1\cosmo_portal_1_mission8.esp
+#
+# Phase 8, phase07: the end of the strike.
+
+cosmo_portal_1_objective obj_s1_phase07_m1
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    obj_s1_phase07_m1.announce()
+    sleep(3)
+    obj_s1_phase07_m1.finish()
+    set_activity_complete()

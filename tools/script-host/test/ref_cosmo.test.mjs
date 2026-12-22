@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Restoration, The Dark Within and The Last Array follow the 56578 reference script: the order of the objects, tasks and waits in our
+// Restoration, The Dark Within and The Last Array follow the 56578 reference notes: the order of the objects, tasks and waits in our
 // generated scripts. Offline text checks of the committed scripts; nothing here says a squad moves in game.
 
 import assert from "node:assert/strict";
@@ -48,12 +48,13 @@ describe("The Last Array", () => {
     assert.match(c, /sq\.set_objective\(obj_dome_c_m4_hive\)/);
     inOrder(c, ['sq_fallen_corridor01a.set_task("0x3063824D")', "sleep_until(pm_corridor01c_spawn", 'sq_fallen_corridor01c1.set_task("0xE8837089")', "sq_fallen_flank01.place()", 'sq_fallen_ctrlambush01.set_task("0x796C857D")',
       "script run_hive_waves()", 'sq_hive_assault_thrall_first1.set_task("0x35D0A469")', 'sq_hive_assault_heavy03a.set_task("0x2B7C851D")']);
-    assert.match(c, /sleep_until\(pm_corridor01c_spawn\.test_any_inside\(\) or pm_corridor01d_spawn/, "the step the reference gives past_corridor01() also ends when the party is past it");
-    assert.match(c, /sleep_until\(pm_refresh_outdoor_enc01\.test_any_inside\(\) or pm_outdoor_enc_start\.test_any_inside\(\)\)\n/, "the outdoor step waits on the exact monitors");
+    assert.match(c, /sleep_until\(pm_corridor01c_spawn\.was_entered\(\) or pm_corridor01d_spawn/, "the step the reference gives past_corridor01() also ends when the party is past it");
+    assert.match(c, /sleep_until\(pm_refresh_outdoor_enc01\.was_entered\(\) or pm_outdoor_enc_start\.was_entered\(\)\)\n/, "the outdoor step waits on the exact monitors");
+    assert.match(c, /sleep_until\(pm_outdoor_enc_wave02\.test_any_inside\(\)\)/, "wave02 is crossed on the way in: only who is there now counts");
     assert.doesNotMatch(c, /sleep_until_timeout\((?!boss\.is_alive)/, "no wait of ours ends a step early");
     assert.doesNotMatch(c, /def outside|def past_corridor|def bring_in|def place_on_task/);
     const a = text(w, "enc_dome_a_m4.es");
-    inOrder(a, ["sleep_until(pm_players_domea_upper02.test_any_inside())", 'sq_hive_upper01.set_task("0x185D6C4D")', "sq_hive_upper03.place()"]);
+    inOrder(a, ["sleep_until(pm_players_domea_upper02.was_entered())", 'sq_hive_upper01.set_task("0x185D6C4D")', "sq_hive_upper03.place()"]);
   });
   it("lets the console be used without clearing the corridors first", () => {
     const m = text(w, `${w}_mission2.esp`);

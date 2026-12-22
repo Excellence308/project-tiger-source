@@ -15,7 +15,7 @@ function readme(m) {
 
 BullShcript source for the story mission ${title} (world \`${world}\`; activity ${activity} and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, objective order and slice sequence taken from the live capture (Xbox 360, build 51539) of this same world. It is not
-Bungie's script and nothing here is copied from the restored scripts (${m.restored ?? "the restored sets hold only a start-only stub for this world; they were not read for this folder"}). The activity
+Bungie's script and nothing here is copied from one${m.restored ? ` (${m.restored})` : ""}. The activity
 host starts it with its own start-only stub otherwise. It is the mission's own folder: load it with \`D1_SCRIPTS_DIR_FOR=${world}=<this folder>\`. It is written the way the strikes were (#506, \`tools/script-host/tools/strike-gen\`); the generator is \`tools/script-host/tools/story-gen\`.
 
 Offline results only: the replay below is a unit test (\`tools/script-host/test/${m.test ?? "story_oryx_archive.test.mjs"}\`) on the content export, with no emulator, no
@@ -34,7 +34,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (\`0x4786c0e0\`, 21 rows: the lifetime, its timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
-\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No restored file is needed to load this folder.
+\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -96,14 +96,14 @@ const ORYX = {
   activity: 182,
   extraClass: "the reactor prefab",
   captureRuns: "",
-  restored: "the restored 56578 set holds only a start-only stub for this world; the restored 41375 script of the Lower Citadel's ambush was read for the values named in the paragraph on the community source below",
+  restored: "the 41375 reference notes of the Lower Citadel's ambush were read for the values named in the paragraph on the community source below",
   provenance: `**The start slice is \`capture\`: slice set 16 (\`hellmouth\`).** The activity table's \`private_start\` for this world is 24; one run of the live capture never shows it and starts in slice 16 (the table's public start agrees); the fixture is not edited and the script starts in \`hellmouth\`.
 
 **The slice sequence is \`capture\`:** one run of the live capture shows 16, 96, 40, 104, 72 (\`hellmouth\`, \`uppercitadel\`, \`lowercitadel\`, \`wisdom\`, \`reactor\`). The objective order in that run is \`capture\`: the first goto is active in 16 and is done after the party enters 96; the wisdom goto is active in 40 and then 104; the reactor goto is served on 72. The trigger rows served on each entry agree with the phases they belong to. The group \`fea07b4b\` (\`sq_slope_dreg_*\`) is served only during the stretch from Wisdom to the reactor; the script places the slope's dregs after the exit objective for that reason (inferred). In the boss fight the knight ultra's intro (\`per_knight_ultra_intro\`) turns on at the start of the boss and \`ho_invincible_boss\` shortly after (\`capture\`): neither is written (no verb for them is known here).
 
 **The first phase is inferred.** \`phase_hellmouth\` carries no objective row; its dialogue rows (\`seq_dialog_hellmouth_intro\`, \`seq_dialog_hellmouth_uppercitadel_transition\`) and the transition volume \`tv_hellmouth_uppercitadel_transition\` suggest the intro, so it is placed first. The five other phases are in the capture's order. The bundle lists the phases in no order.
 
-**One community source:** the Wisdom side of the Lower Citadel's ambush (the Wisdom transport, hall, two waves and the cutter's drop: their tasks, volumes, delays and order) follows the 41375 reference script (credited in CREDITS.md; see THIRD_PARTY.md), as values, order and timings in our own words; the cutter flies through the Moon's one shared ship helper (\`moon_ship.mjs\`). Its waits are uncapped as the reference's are. Every other flow below is read from row names and is labelled ours or inferred.`,
+**One community source:** the Wisdom side of the Lower Citadel's ambush (the Wisdom transport, hall, two waves and the cutter's drop: their tasks, volumes, delays and order) follows the 41375 reference notes (credited in CREDITS.md; see THIRD_PARTY.md), as values, order and timings in our own words; the cutter flies through the Moon's one shared ship helper (\`moon_ship.mjs\`). Its waits are uncapped as the reference's are. Every other flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle, three encounters and the ambient, loot and materials bundles of the slice sets matched; 15 of the world's 28 bundles have a name in all, the rest are empty, public or object bundles that hold no phase row or squad of this mission",
   bundles: [
     ["`act_moon_m6_reactor`", "`0x32f2a74a`", "the six phase rows (type 60), their objectives, triggers and volumes (72 rows)"],
@@ -185,7 +185,7 @@ const ARCHIVE = {
 const B1 = {
   test: "story_batch1.test.mjs",
   replayLead: "Offline replay against the content export (synthetic, the lab assist's 20 s release; script seconds):",
-  restored: "the repo holds no script for this world; the restored sets were not read for this folder",
+  restored: "the repo holds no script for this world",
   regen: "regenerates this folder and its five siblings, byte for byte",
   siblingLabel: "The sibling missions are",
   nameRule: "The phase bundle is the world's own name; the audio bundle is `seq_` plus the world's name (with or without its `act_` prefix); the encounters are `enc_<region>_<mission suffix>`.",
@@ -207,7 +207,7 @@ const SWORD = {
 
 **What the capture does not show is open:** what the henge kill waits on in the original (the capture serves no Hellmouth group: the kill is the Hellmouth bundle's two henge waves, placed and waited on by us, the second wave's major knight standing for the first Blade Prince, ours), what completes the relic objective (also a 10 s wait of ours), the squad assignment (the overlook's squads for the clear objective, the chain room's for the darkness kill, ours), trigger conditions, counters, failure and retry, checkpoints and rewards.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the one encounter matched; 3 of the world's 27 bundles have a name in all (the other encounter-sized bundles of the Moon's public slices were not matched by the names tried)",
   bundles: [
     ["`act_moon_m4_uppercitadel`", "`0xbd2ad5ae`", "the six phase rows (type 60), their objectives, triggers and volumes (60 rows)"],
@@ -254,7 +254,7 @@ const ISHTAR = {
 
 **What the capture does not show is open:** what completes the loot objective (a 10 s wait of ours), that the analyze objective is done by its interaction (inferred from the rows), which squads belong to secure, defend and objective01 (ours), what the dome trigger does (we wait on it before the interaction), trigger conditions, counters, failure and retry, checkpoints and rewards, and the transit slices' content.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the one encounter matched; 3 of the world's 53 bundles have a name in all (the dig site's, and the other public bundles of the slice sets, were not matched by the names tried)",
   bundles: [
     ["`act_venus_m02_southern_tides`", "`0x6d4a34f4`", "the five phase rows (type 60), their objectives, interaction, triggers and volumes (62 rows)"],
@@ -300,7 +300,7 @@ const KETCH = {
 
 **What the capture does not show is open:** what completes the first goto (that phase has no trigger row: the script waits for the party at the encounter's bottom volume, ours), which squad is Kell (ours), the order of the squads, trigger conditions, counters, failure and retry, checkpoints and rewards, and the transit slice's content.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and two of the three encounters matched; 4 of the world's 51 bundles have a name in all (the dock's bundle, the Venus bundles shared with its siblings and the slice sets' ambient, loot and materials bundles were not matched by the names tried)",
   bundles: [
     ["`act_venus_m06_ketch`", "`0x21d6e12f`", "the five phase rows (type 60), their objectives, triggers and volumes (50 rows)"],
@@ -348,7 +348,7 @@ const BURIED = {
 
 **What the capture does not show is open:** what completes the downtown interact objective (no interactable row is in the phase; a 10 s wait of ours), the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
 
-**No restored script was read for this folder.** Every flow below is read from row names and is labelled ours or inferred.`,
+Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the two encounters matched; 4 of the world's 62 bundles have a name in all (the ambient, loot and materials bundles of the slice sets and the public bundles were not matched by the names tried)",
   bundles: [
     ["`act_mars_m03_penthouse`", "`0xd3b45b3e`", "the eight phase rows (type 60), their objectives, interaction, triggers and volumes (83 rows)"],
@@ -371,7 +371,7 @@ const BURIED = {
   regionNote: "Regions: a phase's `@phase` region is the slice its name carries, `plains` for the first phase (the start, slice 144). The goto phases are active in the slice before their destination in the capture; the script does not model that.",
   replay: "`phase_m03_downtown_goto` begins at 0 s, `phase_m03_downtown` 23, `phase_m03_atrium_goto` 58, `phase_m03_atrium` 80, `phase_m03_penthouse_goto` 103, `phase_m03_penthouse` 127, `phase_m03_penthouse_darkness` 150, `phase_m03_penthouse_close` 280, `activity_complete` at about 305 s with 31 assists",
   members: 103,
-  openValues: "- Squad tasks, their triggers and the gaps between steps of the Buried City's office, atrium and penthouse come from the reference script of the 2014 build (v41375), not from the 56578 build's (whose scripts for these steps are not available to us); values and order only, the code and words are ours. The tasks are checked against the 56578 content export (each is a task of its objective row). Not seen in game yet.\n- 10 s: how long the downtown interact objective waits before it is done (`phase_m03_downtown`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).\n",
+  openValues: "- Squad tasks, their triggers and the gaps between steps of the Buried City's office, atrium and penthouse come from the reference notes of the 2014 build (v41375), not from the 56578 build's (whose scripts for these steps are not available to us); values and order only, the code and words are ours. The tasks are checked against the 56578 content export (each is a task of its objective row). Not seen in game yet.\n- 10 s: how long the downtown interact objective waits before it is done (`phase_m03_downtown`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).\n",
   unobserved: "the close phase, beyond its interaction, does",
   notWritten: [
     "The mission's dialogue and music sequences (the audio bundle's `seq_d_*`, `seq_m_*` rows) and the phase objectives' own incoming and completion lines beyond waiting on them.",

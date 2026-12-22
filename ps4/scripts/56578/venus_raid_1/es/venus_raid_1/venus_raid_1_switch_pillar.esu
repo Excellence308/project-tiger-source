@@ -9,17 +9,50 @@
 # defenders take. The attack-point sets and firing areas are not written. The
 # community (Destinypedia, unverified) calls them the three sync plates.
 # Our name for the class.
+#
+# The altar shows who holds the plate with its device (0.1 the party, 0 nobody)
+# and an objective timer that fills while the party takes it: quickly the first
+# time, slowly after a loss, when the device is set again each second. Leaving
+# lets it run out, and then the plate is nobody's. The plate counts as held once
+# its timer is full. The order is read from a live capture; the lengths and rates
+# are open values. Not written: the Vex taking a plate.
 
 trigger_volume _volume
 player_monitor pm_volume bind(_volume)
 objective _ai_objective
 object o_altar
+int take_seconds = 7
+int first_rate = 7
+int leave_rate = 5
+bool taken = false
+bool taken_before = false
 
 def raise():
     o_altar.create()
+    sc_plate.wake()
+
+script sc_plate():
+    while true:
+        sleep_until(pm_volume.test_any_inside(), 0.1)
+        o_altar.activate(take_seconds)
+        if not taken_before:
+            o_altar.set_rate_multiplier(first_rate)
+        o_altar.set_device_position(0.1)
+        while pm_volume.test_any_inside() and not o_altar.is_expired():
+            sleep_until_timeout(o_altar.is_expired() or not pm_volume.test_any_inside(), 1)
+            if taken_before and pm_volume.test_any_inside() and not o_altar.is_expired():
+                o_altar.set_device_position(0.1)
+        if pm_volume.test_any_inside():
+            taken = true
+            taken_before = true
+            sleep_until(not pm_volume.test_any_inside(), 0.1)
+            taken = false
+        o_altar.set_rate_multiplier(0 - leave_rate)
+        sleep(take_seconds / leave_rate)
+        o_altar.set_device_position(0)
 
 def assign(sq):
     sq.set_objective(_ai_objective)
 
 def held():
-    return pm_volume.test_any_inside()
+    return taken and pm_volume.test_any_inside()

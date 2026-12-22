@@ -222,6 +222,9 @@ struct EmulatorExit {
 // Lines `started <UTC ISO time> pid=<n>` and `exited <UTC ISO time> pid=<n> after=<seconds>s code=<decimal> hex=0x<8 hex digits>
 // window=<yes|no> meaning=<short text or ->`. Anything else is ignored.
 EmulatorExit parseEmulatorExitLog(std::string_view text);
+// True when the run's script stopped the emulator because the session reached its time limit (meaning=stopped by the session at its
+// time limit). Launcher sessions have no limit; lab and scripted runs do.
+bool endedAtTimeLimit(const EmulatorExit& exitLog);
 
 // What the launcher itself knows of the last session (set by Destiny.exe while it runs).
 struct SessionFacts {

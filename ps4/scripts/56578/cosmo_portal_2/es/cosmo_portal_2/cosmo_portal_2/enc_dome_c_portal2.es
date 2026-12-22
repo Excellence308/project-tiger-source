@@ -182,6 +182,12 @@ script sc_end():
     pt_hivetrash01.reset()
     pt_hivetrash02.reset()
     place_group([sq_objective_endsquad])
+    # The way on opens when the last squad is down, before the fights that wait on a
+    # volume (a volume behind a shut door could never be entered). Stand-in: when the
+    # original opened it is not in our data, and neither is the 180 s after which it
+    # opens with a squad member still standing.
+    sleep_until_timeout(group_dead([sq_objective_endsquad]), 180)
+    o_basement_door01.set_device_position(1)
     sleep_until(group_dead([sq_objective_endsquad]))
     sleep_until(pt_hivetrash01.is_triggered())
     place_group([sq_hive_trash00, sq_hive_trash01, sq_hive_trash02, sq_fallen_trash00, sq_fallen_trash01, sq_fallen_trash02])
@@ -189,7 +195,6 @@ script sc_end():
     sleep_until(pt_hivetrash02.is_triggered())
     place_group([sq_hive_trash03, sq_hive_trash04, sq_hive_trash05, sq_hive_trash06, sq_fallen_trash03, sq_fallen_trash04, sq_fallen_trash05, sq_fallen_trash06, sq_fallen_trash_boss01, sq_fallen_trash_boss02])
     sleep_until(group_dead([sq_hive_trash03, sq_hive_trash04, sq_hive_trash05, sq_hive_trash06, sq_fallen_trash03, sq_fallen_trash04, sq_fallen_trash05, sq_fallen_trash06, sq_fallen_trash_boss01, sq_fallen_trash_boss02]))
-    o_basement_door01.delete_object()
     end_done = true
 
 def end_cleared():

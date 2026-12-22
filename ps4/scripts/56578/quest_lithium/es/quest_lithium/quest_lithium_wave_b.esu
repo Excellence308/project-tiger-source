@@ -11,23 +11,33 @@
 static_array<squad, 2> primary_squads
 static_array<squad, 1> secondary_squads
 static_array<squad, 1> anchor_squads
+quest_lithium_squadwait cw_0
+quest_lithium_squadwait cw_1
+quest_lithium_squadwait cw_2
 
 def place_all():
-    for sq in primary_squads:
-        sq.place()
-    for sq in secondary_squads:
-        sq.place()
-    for sq in anchor_squads:
-        sq.place()
+    cw_0.mark()
+    primary_squads[0].place()
+    cw_1.mark()
+    primary_squads[1].place()
+    cw_2.mark()
+    secondary_squads[0].place()
+    anchor_squads[0].place()
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(primary_squads[0], "quest_lithium_wave_b.primary_squads[0]", false, "")
+        cw_1.observe(primary_squads[1], "quest_lithium_wave_b.primary_squads[1]", false, "")
+        cw_2.observe(secondary_squads[0], "quest_lithium_wave_b.secondary_squads[0]", false, "")
 
 def dead():
-    for sq in primary_squads:
-        if sq.alive_count() > 0:
-            return false
-    for sq in secondary_squads:
-        if sq.alive_count() > 0:
-            return false
-    for sq in anchor_squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+    ok = true
+    if not cw_0.gone(primary_squads[0], "quest_lithium_wave_b.primary_squads[0]", false, ""):
+        ok = false
+    if not cw_1.gone(primary_squads[1], "quest_lithium_wave_b.primary_squads[1]", false, ""):
+        ok = false
+    if not cw_2.gone(secondary_squads[0], "quest_lithium_wave_b.secondary_squads[0]", false, ""):
+        ok = false
+    return ok

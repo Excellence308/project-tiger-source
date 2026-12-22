@@ -8,7 +8,7 @@
 #   ./gcndis <capture dir>                disassemble a frame capture's shaders (also built by make)
 
 CC ?= gcc
-CFLAGS ?= -O2 -g
+CFLAGS ?= -O3 -g
 CFLAGS += -fPIE -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Wno-missing-field-initializers -mstackrealign -fno-omit-frame-pointer -Ibuild -Isrc
 LDFLAGS += -pthread -pie -ldl -lm
 NAMES ?=
@@ -25,14 +25,26 @@ XLATE_HEADERS = src/gcn_translate.h src/d1translation.h src/spirv.h src/gcn.h
 gcnxlate: tools/gcnxlate.c $(XLATE) $(XLATE_HEADERS)
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcnxlate.c $(XLATE) -pthread -ldl -lm
 
-# LTO is optional (e.g. make LTO=-flto=auto). Rebuild when flags change,
-# including a return to the default build. Keep unchanged stamp mtimes.
-LTO ?=
+# Build with link-time optimisation by default so small helpers inline across files.
+# LTO= (empty) turns it off; PGO=gen / PGO=use enable profile-guided optimisation.
+LTO ?= -flto=auto
+PGO ?=
+PGO_DIR ?= $(CURDIR)/build/pgo
+ifeq ($(PGO),gen)
+  PGO_FLAGS := -fprofile-generate=$(PGO_DIR) -fprofile-update=atomic -DD1_PGO_GEN
+  PGO_LD := -fprofile-generate=$(PGO_DIR)
+else ifeq ($(PGO),use)
+  PGO_FLAGS := -fprofile-use=$(PGO_DIR) -fprofile-correction -Wno-missing-profile
+  PGO_LD := -fprofile-use=$(PGO_DIR)
+else
+  PGO_FLAGS :=
+  PGO_LD :=
+endif
 OBJS := $(SRCS:src/%.c=build/%.o) build/stub.o build/hle_table.o build/nid_names.o
 .PHONY: FORCE
 build/flags: FORCE
 	@mkdir -p build
-	@printf '%s\n' '$(CC)' '$(CPPFLAGS)' '$(CFLAGS)' '$(LDFLAGS)' '$(LTO)' > $@.tmp
+	@printf '%s\n' '$(CC)' '$(CPPFLAGS)' '$(CFLAGS)' '$(LDFLAGS)' '$(LTO)' '$(PGO)' '$(PGO_DIR)' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 
 build/names: FORCE
@@ -41,10 +53,10 @@ build/names: FORCE
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 
 d1native: $(OBJS)
-	$(CC) $(CFLAGS) $(LTO) -o $@ $^ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LTO) $(PGO_LD) -o $@ $^ $(LDFLAGS)
 
 build/%.o: src/%.c build/flags
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LTO) -MMD -MP -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LTO) $(PGO_FLAGS) -MMD -MP -c $< -o $@
 
 build/stub.o: src/stub.S build/flags
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -55,7 +67,7 @@ build/hle_table.o: build/hle_table.c build/flags
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-lto -MMD -MP -c $< -o $@
 
 build/nid_names.o: build/nid_names.c build/flags
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LTO) -MMD -MP -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LTO) $(PGO_FLAGS) -MMD -MP -c $< -o $@
 
 -include $(OBJS:.o=.d)
 

@@ -5,15 +5,14 @@
 #
 # Phase 5, phase_solarforge_end: the end of the mission (inferred: the phase row has no objective
 # and no other row). The phase waits a short time and completes the activity. The lifetime then
-# ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored
-# scripts were not read for this folder).
+# ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     sleep(3)  # open value: ours

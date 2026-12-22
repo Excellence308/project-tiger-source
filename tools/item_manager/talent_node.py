@@ -6,12 +6,13 @@
 #   python talent_node.py --element IN.bin --peer PEER.bin --node N --out-element OUT.bin --out-peer OUT.bin [--grid G]
 #   --grid G: first give the element grid G with its default nodes (character creation: the new subclass).
 #
-# Element (0x80801732): +0x58 u16 grid index, +0x5A 36 node bytes (1 = active). The node joins the
+# Element (0x80801732): +0x58 u16 grid index, +0x5A 36 node bytes (0 = off; else active). The node joins the
 # active set and every other node in its exclusive set leaves it (each node's set: tools/ps4_setup/
 # d1-talent-grid.py GRID --sets; 0x811C9DC5 = no set). The peer view's ability rows (+0x40), options
 # and perks (+0x798) are rebuilt from the active nodes (d1-character-fixup.py peer --grid G --active).
 # Prints one JSON line: {"ok", "grid", "active", "changed", "error"?}.
 import argparse
+import hashlib
 import json
 import os
 import struct
@@ -30,6 +31,7 @@ GRID_AT, NODES_AT, NODE_BYTES = 0x58, 0x5A, 36
 FIXUP = os.path.join(m.REPO, "tools", "ps4_setup", "d1-character-fixup.py")
 SERVER_DIR = os.path.join(m.REPO, "ps4", "d1-server")
 SETS_CACHE = os.path.join(m.WORK, "grid-sets.json")
+KEPT = os.path.join(m.WORK, "talent-kept")  # fixed at import: a call's m.WORK is a scratch folder
 PEER_TAG = "0x808017FD"
 SUBCLASS_TABLE = os.path.join(m.REPO, "ps4", "fixtures", "56578", "items", "subclass-grid.tsv")
 _SUBCLASS_GRIDS = None
@@ -156,7 +158,7 @@ def sets_of(grid):
     except (OSError, ValueError):  # missing, truncated or corrupt: rebuilt below, never fatal
         pass
     s = cache.get(str(grid))
-    if isinstance(s, dict) and "sets" in s and "no_set" in s:
+    if isinstance(s, dict) and "sets" in s and "no_set" in s and "rolls" in s:
         return s
     r = subprocess.run([sys.executable, "-I", grids.TOOL, str(grid), "--sets"], env=grids._env(),
                        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -234,17 +236,39 @@ def _run(a):
     s = sets_of(grid)
     sets, no_set = s["sets"], s["no_set"]
     nodes = el[NODES_AT:NODES_AT + NODE_BYTES]
-    before = [i for i in range(NODE_BYTES) if nodes[i] == 1]
+    before = [i for i in range(NODE_BYTES) if nodes[i] != 0]
     if a.node >= 0:  # -1: no change, only rebuild the peer view from the item's active nodes
         if not a.node < min(len(sets), NODE_BYTES):
             print(json.dumps({"ok": False, "error": f"node {a.node} is outside grid {grid}"}))
             return 1
+        # An option node's state is exactly 1. A multi-step node's is its step + 1, rolled by its +0x7E byte.
+        kind, byte, count = s["rolls"].get(str(a.node)) or (None, -1, 1)
+        fresh = el[0x7E + byte] % count + 1 if kind == "multi" and byte >= 0 else 1
+        # A byte above 1 is a rolled step: kept while the node is switched off, as the responder's 802 does.
+        # shortcut: keyed by store folder, instance and grid (the tool is told no account), and only this
+        # tool's switches are kept: a node switched in game (the responder's 802) and back here gets a
+        # fresh roll. Keep them in the store record if either shows.
+        store = hashlib.sha256(os.path.abspath(m._store_dir()).encode()).hexdigest()[:12]
+        path = os.path.join(KEPT, f"{store}-{struct.unpack_from('<Q', el, 0)[0]:x}-{grid}.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                kept = json.load(f)
+        except (OSError, ValueError):
+            kept = {}
+        was = dict(kept)
         for i in range(len(sets)):
             if i != a.node and sets[a.node] != no_set and sets[i] == sets[a.node]:
+                if nodes[i] > 1:
+                    kept[str(i)] = nodes[i]
                 nodes[i] = 0
-        nodes[a.node] = 1
+        back = kept.pop(str(a.node), fresh)
+        nodes[a.node] = 1 if kind == "option" else nodes[a.node] or back  # an active node keeps its step
         el[NODES_AT:NODES_AT + NODE_BYTES] = nodes
-    active = [i for i in range(NODE_BYTES) if nodes[i] == 1]
+        if kept != was:
+            os.makedirs(m.W(KEPT), exist_ok=True)
+            with open(m.W(path), "w", encoding="utf-8") as f:
+                json.dump(kept, f)
+    active = [i for i in range(NODE_BYTES) if nodes[i] != 0]
     # Only with --ornaments (the responder's D1_ORNAMENTS): without it the manifest is not read, nothing is
     # written at +0x26 and the result carries no "ornament". An ornament node plugs an ornament item with its
     # own art. What +0x26 holds (the first of eight u16 extra-content slots, 0xFFFF = none) was observed in game

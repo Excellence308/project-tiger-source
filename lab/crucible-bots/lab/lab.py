@@ -141,11 +141,115 @@ class Game:
             out.append(dict(h=h, kind=i8, sub=sub, A=ta, B=tb, rev=rev, owner=own, pending=pend))
         return local, out
 
+    # The reader knows the body/torso component tags of the enemies seen before; other activities' enemies carry
+    # others. A member the reader cannot place is looked at once: a component that links
+    # to the member's transform (+0x2C), owns itself (+0x24) and holds a world position at +0x1A0 (more than 5 m from the
+    # origin: the local parts read ~0) becomes a body tag. Learnt tags go to lab/body-tags.txt and are loaded at start.
+    BODY_TAGS_FILE = os.path.join(HERE, 'body-tags.txt')
+
+    def _load_body_tags(self):
+        import d1_squad_tracking as st_
+        try:
+            for l_ in open(self.BODY_TAGS_FILE):
+                if l_.startswith('0x'):
+                    st_.BODY_TAGS.add(int(l_.split()[0], 16))
+        except OSError:
+            pass
+
+    def _learn_body_tags(self, snap):
+        import d1_squad_tracking as st_
+        r, p = self.tracker, self.tracker.p
+        now_ = time.time()
+        if now_ - getattr(self, '_learn_t', 0) < 10.0:
+            return False
+        self._learn_t = now_
+        learnt = False
+        content = r.content()[1]
+        start, count = struct.unpack('<hh', p.read(content + 0x2BD1C + 4, 4))
+        want = {(q['group'], q['index']) for q in snap.get('squads', [])
+                if any(e.get('reason') == 'no supported physical component' for e in q.get('errors', []))}
+        if not want:
+            return False
+        for j in range(count):
+            try:
+                dx = p.u(content + 0x2A51C + 2 * (start + j), 'H')
+                rec = content + 0x510 + dx * 0x38
+                comp = r.resolve(p.u(rec + 16, 'I')) + p.u(rec + 24, 'Q')
+                h, kind, index = struct.unpack('<IBxh', p.read(r.resolve(p.u(comp + 0x1A8, 'I')), 8))
+            except (OSError, struct.error, st_.Unavailable):
+                continue                           # an empty slot
+            if (h, index) not in want:
+                continue
+            n = p.u(comp + 0x278, 'i')
+            pairs = p.read(comp + 0x27C, n * 8) if 0 < n <= 32 else b''
+            for i in range(len(pairs) // 8):
+                try:
+                    handle = r.pair(pairs[i * 8:(i + 1) * 8])
+                    tbl = r.base + st_.MEMBER_TABLE
+                    ent = p.u(tbl + 8, 'Q') + (handle & 0x1FFF) * p.u(tbl + 16, 'I')
+                    transform = struct.unpack_from('<I', p.read(ent, 0x58), 0x3C)[0]
+                    if transform in (0, 0xFFFFFFFF):
+                        continue
+                    et = r.base + st_.ENTITY_TABLE
+                    entity = p.u(et + 8, 'Q') + (transform & 0x1FFF) * p.u(et + 16, 'I')
+                    root = r.resolve(p.u(entity + 0x54, 'I'))
+                    best = None
+                    for off in r.component_offsets(root):
+                        c = root + off
+                        tag = p.u(c, 'I')
+                        if p.u(c + 0x2C, 'I') != transform or r.object(p.u(c + 0x24, 'I')) != c:
+                            continue
+                        v = struct.unpack('<3f', p.read(c + 0x1A0, 12))
+                        # a world position has no coordinate at exactly 0 (local parts and axis vectors do)
+                        if not all(1.0 < abs(x) < 1e5 for x in v):
+                            continue
+                        best = best or tag
+                    if best is not None and best not in st_.BODY_TAGS | st_.TORSO_TAGS:
+                        st_.BODY_TAGS.add(best)
+                        learnt = True
+                        try:
+                            with open(self.BODY_TAGS_FILE, 'a') as w_:
+                                w_.write(f'{best:#010x} learnt {time.strftime("%Y-%m-%d %H:%M")} from squad {h:#010x}/{index}\n')
+                        except OSError:
+                            pass
+                except Exception:  # noqa: BLE001
+                    continue
+        return learnt
+
+    def _ships(self):
+        """squads that are drop ships (named *_cloud in the content export): scenery, never a target."""
+        if not hasattr(self, '_ship_set'):
+            self._ship_set = set()
+            try:
+                import json
+                w = os.environ.get('CB_MAP_KEY', '')
+                f = os.path.join(os.path.dirname(HERE), 'content', 'generated', 'bundles-export', w + '.json')
+                for b in json.load(open(f, encoding='utf-8'))['bundles']:
+                    self._ship_set |= {(b['bundle'], r['typeIndex']) for r in b['rows'] if r['typeId'] == 1 and r['name'].endswith('_cloud')}
+            except (OSError, ValueError, KeyError):
+                pass
+        return self._ship_set
+
     def snapshot(self):
         try:
-            return self.tracker.snapshot()
+            s = self.tracker.snapshot()
         except (OSError, self.Unavailable) as exc:
             return {'unavailable': str(exc)}
+        try:
+            if not getattr(self, '_tags_loaded', False):
+                self._tags_loaded = True
+                self._load_body_tags()
+                s = self.tracker.snapshot()
+            if os.environ.get('CB_LEARN_BODY_TAGS', '1') == '1' and self._learn_body_tags(s):
+                s = self.tracker.snapshot()
+        except Exception:  # noqa: BLE001 - learning is best effort; the reader's own answer stands
+            pass
+        # a target whose body position has a coordinate at exactly 0 is not a place (two learnt Vex tags read
+        # (0,0,0) after reading a real position once); no bot is sent there
+        s['targets'] = [t_ for t_ in s.get('targets', [])
+                        if (t_.get('group'), t_.get('squad')) not in self._ships()
+                        and t_.get('parts') and all(abs(v) > 1e-3 for v in t_['parts'][0]['position'])]
+        return s
 
 
 PKGS = {0xEC: 'race_set_all', 0xEE: 'race_set_all', 0xEF: 'race_set_all', 0xF0: 'race_set_all',

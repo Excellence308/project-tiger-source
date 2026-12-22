@@ -41,6 +41,10 @@ pub trait RewardStore {
     fn class_type(&self, character: CharacterId) -> u32;
     /// The character level (stream C owns its XP; this is read only here).
     fn character_level(&self, character: CharacterId) -> u32;
+    /// The Light from the Guardian's equipped gear, when the store knows it.
+    fn gear_light(&self) -> Option<u32> {
+        None
+    }
 
     fn quantity(&self, owner: Owner, item: u32) -> u32;
     fn set_quantity(&mut self, owner: Owner, item: u32, quantity: u32);

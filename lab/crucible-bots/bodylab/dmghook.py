@@ -64,6 +64,12 @@ class DamageTap:
         off = 0
         for fn, n, ret, prologue, tag in HOOKS:
             orig = self.p.read(self.base + fn, n)
+            if orig[:2] == b'\x48\xB8' and orig[10:12] == b'\xFF\xE0':
+                # the hook of a brain run that was stopped by force is still in: its cave starts with the
+                # same prologue. The original is that prologue and 'call 0x3283F0' (the last 5 bytes before `ret`)
+                old = struct.unpack_from('<Q', orig, 2)[0]
+                if self.p.read(old, len(prologue)) == prologue and len(prologue) + 5 == n:
+                    orig = prologue + b'\xE8' + struct.pack('<i', EVENT_OF - ret)
             if orig[:len(prologue)] != prologue:
                 raise OSError(f'{fn:#x} starts {orig.hex()}, expected {prologue.hex()}')
             cave = _cave(self.data, self.base + EVENT_OF, self.base + ret, prologue, tag)

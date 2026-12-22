@@ -17,6 +17,7 @@
 bool fodder_done = false
 bool intro_done = false
 bool boss_done = false
+object o_crypt_entrance_door
 squad sq_stage1_minigunners
 squad sq_stage1_minigunners_1
 squad sq_stage1_minigunners_2
@@ -259,6 +260,9 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_fodder():
+    # the way into the crypt: stand-in, opened as the phase that walks in starts and never shut
+    o_crypt_entrance_door.create()
+    o_crypt_entrance_door.set_device_position(1)
     sc_fodder.wake()
 
 script sc_fodder():

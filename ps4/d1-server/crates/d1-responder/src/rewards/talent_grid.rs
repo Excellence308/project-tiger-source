@@ -13,7 +13,7 @@ use anyhow::{bail, Result};
 
 use super::placeholders as ph;
 use super::store::{CharacterId, InstanceId, RewardStore};
-use super::tables::{tables, GridDef, ProgressionDef};
+use super::tables::{tables, GridDef, NodeRoll, ProgressionDef};
 use super::Rng;
 
 /// One node's state: the step it rolled (or was given) and whether it is active.
@@ -29,6 +29,9 @@ pub struct GridState {
     pub grid: u32,
     pub xp: u32,
     pub nodes: Vec<NodeState>,
+    /// The element's 8 roll bytes (`+0x7E`).
+    #[serde(default)]
+    pub bytes: [u8; 8],
 }
 
 /// `grid.level`: the level `xp` reaches on `progression`, capped by `max_level` (0: no cap).
@@ -94,17 +97,41 @@ pub enum Blocked {
 }
 
 impl GridState {
-    /// A fresh grid for a new instance: random nodes roll their step (`grid.random_roll`), and
-    /// `autoUnlocks` nodes available at level 0 XP are active.
+    /// A fresh grid for a new instance: random nodes roll their step (`grid.random_roll`), one roll
+    /// per roll byte they share,
+    /// `autoUnlocks` nodes available at level 0 XP are active, and so is a damage node (a weapon
+    /// has its element from the start). Where a grid has two (Murmur), auto-unlock decides; the pick
+    /// below is only for two that do not, and draws from `rng` only then.
     pub fn new(grid: u32, rng: &mut Rng) -> Result<GridState> {
         let g = grid_def(grid)?;
+        let mut bytes = [0u8; 8];
+        let mut rolled = [false; 8];
         let nodes = g
             .nodes
             .iter()
-            .map(|n| NodeState { step: if n.is_random && n.steps > 1 { rng.range(0, u32::from(n.steps) - 1) as u16 } else { 0 }, active: false })
+            .map(|n| {
+                let step = match n.roll {
+                    Some(NodeRoll { byte: Some(b), .. }) => {
+                        let b = usize::from(b);
+                        if !std::mem::replace(&mut rolled[b], true) {
+                            bytes[b] = rng.range(0, 255) as u8;
+                        }
+                        u16::from(bytes[b]) % n.steps
+                    }
+                    Some(NodeRoll { option: true, .. }) => n.steps - 1,
+                    Some(_) => rng.range(0, u32::from(n.steps) - 1) as u16,
+                    None => 0,
+                };
+                NodeState { step, active: false }
+            })
             .collect();
-        let mut s = GridState { grid, xp: 0, nodes };
+        let mut s = GridState { grid, xp: 0, nodes, bytes };
         s.apply_auto_unlocks()?;
+        let damage: Vec<usize> = g.nodes.iter().filter(|n| n.damage).map(|n| usize::from(n.index)).collect();
+        if !damage.is_empty() && !damage.iter().any(|i| s.nodes[*i].active) {
+            let i = if damage.len() > 1 { rng.pick(&damage).copied().unwrap_or(damage[0]) } else { damage[0] };
+            s.nodes[i].active = true;
+        }
         Ok(s)
     }
 
@@ -303,6 +330,45 @@ mod tests {
             }
         }
         assert!(seen.len() > 3, "random steps never varied");
+    }
+
+    /// One draw per roll byte and per multi-step node without one, in node order, and none for a
+    /// damage node, so what a shared `rng` rolls next does not depend on the element.
+    #[test]
+    fn a_damage_node_draws_nothing_extra() {
+        let t = tables();
+        let g = &t.grids[&t.items[&2_203_146_286].talent_grid]; // Event Horizon
+        let (mut rolled, mut counted) = (Rng::new(7), Rng::new(7));
+        GridState::new(g.hash, &mut rolled).unwrap();
+        let mut bytes = std::collections::HashSet::new();
+        for r in g.nodes.iter().filter_map(|n| n.roll) {
+            if r.byte.map_or(!r.option, |b| bytes.insert(b)) {
+                counted.next_u64();
+            }
+        }
+        assert_eq!(rolled.next_u64(), counted.next_u64());
+    }
+
+    #[test]
+    fn nodes_that_share_a_byte_share_its_roll() {
+        let mut grids: Vec<_> = tables().grids.values().collect();
+        grids.sort_by_key(|g| g.hash);
+        let (g, a, b, byte) = grids
+            .iter()
+            .find_map(|g| {
+                g.nodes.iter().enumerate().find_map(|(i, n)| {
+                    let byte = n.roll?.byte?;
+                    let j = g.nodes.iter().skip(i + 1).find(|m| m.roll.is_some_and(|r| r.byte == Some(byte)) && m.steps != n.steps)?;
+                    Some((*g, n, j, usize::from(byte)))
+                })
+            })
+            .expect("a grid with a shared byte");
+        for seed in 0..20 {
+            let s = GridState::new(g.hash, &mut Rng::new(seed)).unwrap();
+            for n in [a, b] {
+                assert_eq!(s.nodes[usize::from(n.index)].step, u16::from(s.bytes[byte]) % n.steps);
+            }
+        }
     }
 
     #[test]

@@ -4,9 +4,9 @@
 # es\act_moon_m3_lowercitadel\act_moon_m3_lowercitadel\enc_lowercitadel_amb1.es
 #
 # The Lower Citadel: the bundle enc_lowercitadel_amb1 (slice set 40). The groups, their tasks and
-# the order are taken from the 56578 reference script's encounter of it (an older build's: 56578
-# has none; every task named is a task of its objective), written here from tables. begin_bubble()
-# is the bubble loading: the dynamic props are created, the wormway Knights go in (no task), the
+# the order are taken from the 56578 reference notes' encounter of it (an older build's: 56578 has
+# none; every task named is a task of its objective), written here from tables. begin_bubble() is
+# the bubble loading: the dynamic props are created, the wormway Knights go in (no task), the
 # strength side's first wave goes in and its second once the first is dead. Each other group goes
 # in a second after its own volume (pt_strike_front, pt_strength_bouncers, pt_wisdom_hall,
 # pt_strength_hall), the wisdom wave's second squad a second after its first is dead. The two
@@ -15,8 +15,9 @@
 # task. The reference writes the name deck for it, which is not one of the objective's nine tasks
 # in this export; the drop takes the task the strength waves and hall are on. begin_citadel() is
 # the arena: the ultra and its minions, the second minions once the first are dead, as the loot
-# objective starts (the reference waits for the loot flag); the objective's clear is the arena's
-# death (ours: the pickup is not seen).
+# objective starts (the reference waits for the loot flag); the objective clears on the pickup of
+# the key, or, as a stand-in (ours: the pickup is not yet seen in game), 30 s after the arena's
+# death.
 
 @activity_bundle("enc_lowercitadel_amb1")
 bool arena_done = false

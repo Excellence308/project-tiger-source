@@ -5,10 +5,13 @@
 #
 # Phase 5, phase_moonbay_tank: the tank. One player objective (kill the tank,
 # kill_tank_generic_objective) with no volume: the tank (squad sq_tank, pilot member
-# sq_tank__pilot) and the tank's drop fall to the party. The doors and the bay volume of the phase
-# and the tank's invulnerability and damage hop-ons are not written.
+# sq_tank__pilot) and the tank's drop fall to the party. The bay's doors are created and opened as
+# the phase starts (stand-in, ours); the bay volume of the phase and the tank's invulnerability
+# and damage hop-ons are not written.
 
 strike_oyster_objective kill_tank_generic_objective
+object bay_entrance_door_object
+object bay_exit_door_object
 encounter_handle bundle_f35bc347
 
 script init(): pass
@@ -16,6 +19,10 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bay_entrance_door_object.create()
+    bay_entrance_door_object.set_device_position(1)
+    bay_exit_door_object.create()
+    bay_exit_door_object.set_device_position(1)
     kill_tank_generic_objective.announce()
     bundle_f35bc347.begin_tank()
     sleep_until(bundle_f35bc347.tank_cleared())

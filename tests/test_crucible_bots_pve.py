@@ -45,6 +45,18 @@ class KindTests(unittest.TestCase):
         self.assertIsNone(self.s.kind_of(''))
 
 
+class WatcherTests(unittest.TestCase):
+    def test_a_newer_watcher_makes_an_older_one_quit(self):
+        m = load('matchbots')
+        with tempfile.TemporaryDirectory() as d:
+            m.WATCHER_FILE = str(Path(d) / 'matchbots.pid')
+            self.assertTrue(m.newest_watcher(), 'no file yet: nobody else is known')
+            self.assertTrue(m.newest_watcher(claim=True))
+            self.assertTrue(m.newest_watcher())
+            Path(m.WATCHER_FILE).write_text('1', encoding='utf-8')
+            self.assertFalse(m.newest_watcher(), 'another process id is the newest')
+
+
 class WalkTests(unittest.TestCase):
     def test_longest_unbroken_stretch_per_world(self):
         r = load('routes')

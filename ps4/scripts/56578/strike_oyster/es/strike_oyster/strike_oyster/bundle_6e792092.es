@@ -66,9 +66,6 @@ strike_oyster_squadwait cw_14
 strike_oyster_squadwait cw_15
 strike_oyster_squadwait cw_16
 
-def arm_squad(sq):
-    pass
-
 # The wait on a squad (ours, see strike_oyster_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
     if sq == sq_gateway_hive_drop:
@@ -174,14 +171,12 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
-        arm_squad(sq)
         carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
-            arm_squad(sq)
             carry_mark(sq)
             sq.place()
 

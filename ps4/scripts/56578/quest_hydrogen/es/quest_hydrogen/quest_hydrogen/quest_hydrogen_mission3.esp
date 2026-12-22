@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_hydrogen\quest_hydrogen\quest_hydrogen_mission3.esp
+#
+# Phase 3, hydrogen_warbase_main_phase: Ours, inferred from the objective and encounter rows.
+# Fight the gatehouse boss and the numbered warbase waves. Reinforcement flights are not scripted.
+
+quest_hydrogen_goto_nav hydrogen_main_warbase_objective
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    hydrogen_main_warbase_objective.announce()
+    sleep_until(hydrogen_main_warbase_objective.reached())
+    hydrogen_main_warbase_objective.finish()

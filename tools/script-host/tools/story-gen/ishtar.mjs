@@ -91,7 +91,7 @@ pf_po_return.finish()`,
       region: "southern_tides",
       short: "the end (inferred: the outro)",
       outro: true,
-      comment: `the end of the mission. The phase row carries no objective and the capture never shows what it does; its place (last) is inferred from its name. The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. The phase row carries no objective and the capture never shows what it does; its place (last) is inferred from its name. The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)  # open value: ours
 set_activity_complete()`,

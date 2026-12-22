@@ -22,8 +22,10 @@ script init(): pass
 script complete(): pass
 
 script main():
+    # stand-in (ours): opens after 60 s anyway; created first, or the position does not open it
     pt_temp_scan_codes01.reset()
-    sleep_until(pt_temp_scan_codes01.is_triggered())
+    sleep_until_timeout(pt_temp_scan_codes01.is_triggered(), 60)
+    o_auto_door02.create()
     o_auto_door02.set_device_position(1)
     pt_dialog_70.reset()
     sleep_until(pt_dialog_70.is_triggered())

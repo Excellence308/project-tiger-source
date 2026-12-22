@@ -168,7 +168,8 @@ fn the_rehearsal_reads_what_the_stop_will_read() {
     assert!(plan.rehearsed_ms >= 0.0);
 
     // And a range that is NOT mapped must fail the rehearsal rather than silently yield zeros.
-    let unmapped = 0x7fff_0000_0000u64;
+    // Below vm.mmap_min_addr, so never mapped; a high address can be, with address randomisation.
+    let unmapped = 0x1000u64;
     assert!(
         proc.read_into(unmapped, &mut scratch[..0x1000]).is_err(),
         "an unmapped read must be an ERROR, never a buffer of zeros"

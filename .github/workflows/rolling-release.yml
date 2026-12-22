@@ -1,11 +1,9 @@
-# Rolling tester releases: when the client side changed, build the Windows tester zip here and publish it as the next
-# patch release (vX.Y.Z -> vX.Y.(Z+1)). The launcher's updater and the VPS-side ops pickup take it from there.
-#   schedule:          every 6 h; builds only when the emulator commit (fork d1) differs from the one in the last release's
-#                      RELEASE.txt, or tools/launcher/, tools/ps4_setup/, linux/, ps4/profiles/, ps4/scripts/ or tools/release/
-#                      changed since the last release's source commit. At most one release per 6 h.
+# Tester releases: build the Windows tester zip here and publish it as the next patch release (vX.Y.Z -> vX.Y.(Z+1)).
+# The launcher's updater and the VPS-side ops pickup take it from there. Started by hand only: nothing reaches players
+# that nobody chose to release (it ran every 6 h until 22 December 2026).
 #   workflow_dispatch: dry_run=true (the default) builds the zip and uploads it as a workflow artifact, publishing nothing,
 #                      whether or not anything changed.
-# The release is a normal one (not draft, not pre-release). Its body first says "rolling-pending"; once the Linux and macOS
+# The release is a normal one (not draft, not pre-release, and not marked "Latest" on GitHub: the site publishes it after its checks, and the launcher follows the site). Its body first says "rolling-pending"; once the Linux and macOS
 # zip workflows have been started it is edited to start with "rolling", the line ops looks for. Releases made with the
 # workflow token do not start other workflows, so linux-release and macos-release are started here by workflow_dispatch.
 # Build-time downloads (the pinned PowerShell and Python zips, whose SHA-256 New-TesterRelease checks; chocolatey packages;
@@ -16,8 +14,6 @@
 # Secrets: none beyond the workflow's own token.
 name: rolling-release
 on:
-  schedule:
-    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       dry_run: { description: "Build only: publish nothing", type: boolean, default: true }
@@ -62,7 +58,6 @@ jobs:
           published="$(jq -r .publishedAt last.json)"
           jq -r .body last.json > last-notes.txt
           : > last-RELEASE.txt
-          min=6; [ "$DRY_RUN" = true ] && min=0
           # Cheap path first: the notes of rolling releases carry both commits. Only an older release makes us read its zip.
           if ! { grep -q '^Source commit (' last-notes.txt && grep -q '^Emulator commit (' last-notes.txt; }; then
             if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ProjectTiger-tester-*.zip' --output last.zip 2>/dev/null; then
@@ -73,7 +68,7 @@ jobs:
             fi
           fi
           python3 -I tools/release/rolling_plan.py plan --last-published "$published" --notes-file last-notes.txt \
-            --release-txt last-RELEASE.txt --emulator-head "$emu" --min-hours "$min" > plan.txt
+            --release-txt last-RELEASE.txt --emulator-head "$emu" --min-hours 0 > plan.txt
           cat plan.txt
           grep -E '^(build|reason|version|tag|range)=' plan.txt >> "$GITHUB_OUTPUT"
           echo "emulator=$emu" >> "$GITHUB_OUTPUT"
@@ -163,7 +158,7 @@ jobs:
               elif [ "$dispatched" != "$GITHUB_SHA" ]; then
                 state=moved
                 finish
-                echo "::error::No release: $GITHUB_REF_NAME moved to $dispatched while CI was being started for $GITHUB_SHA, so the CI run is for another commit. The next scheduled run will pick up the new head."
+                echo "::error::No release: $GITHUB_REF_NAME moved to $dispatched while CI was being started for $GITHUB_SHA, so the CI run is for another commit. Start the release again for the new head."
                 exit 1
               fi
             fi
@@ -230,10 +225,15 @@ jobs:
           foreach ($b in 'd1-responder','d1-activity-host','shadnet-server','d1-oracle','d1-pkg','d1-relay') {
             Copy-Item -LiteralPath "target/release/$b.exe" -Destination ../../ci-servers/
           }
+      # The home screen is the WebView2 UI (tools/launcher/ui, built with npm by build.ps1): without -WebViewUi the
+      # launcher has only the fallback home, which has no Test server choice (#1365; 0.1.33 and 0.1.34 shipped so).
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
       - name: Build the launcher, stamped with the version
         shell: pwsh
         run: |
-          pwsh tools/launcher/build.ps1 -Version $env:VERSION
+          pwsh tools/launcher/build.ps1 -Version $env:VERSION -WebViewUi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item tools/launcher/build/Release/bin/Destiny.exe ci-Destiny.exe
       - name: Fetch the emulator build of that commit
@@ -329,7 +329,7 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS.txt
           gh release create "$TAG" "ProjectTiger-tester-$VERSION.zip" SHA256SUMS.txt --target "$GITHUB_SHA" \
-            --title "$TAG" --notes-file notes.md --latest
+            --title "$TAG" --notes-file notes.md --latest=false
       - name: Start the Linux and macOS zips for the new release
         run: |
           # no macOS emulator build on d1-latest: the macOS zip workflow would only fail, so it is not started and the notes say so

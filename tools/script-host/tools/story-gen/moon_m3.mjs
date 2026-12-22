@@ -90,16 +90,20 @@ pf_objective_goto.finish()`,
       hardWipe: true,
       region: "lowercitadel",
       short: "the ultra trigger, the loot",
-      comment: `the Lower Citadel. Two objectives in the order one run of the live capture shows them, both active in slice 40: the ultra trigger (a volume with its own trigger) and the loot. The loot's own rows (its loot row, its squad binding) are not written and what completes the objective is not observed: ours, it is done once the arena's ultra and its minions are dead (the reference's loot objective is bound to the arena squad and clears on the pickup). The encounter (${LOW}) is woken as the phase starts: the reference loads it with the bubble, and its drops, waves and halls each go in at their own trigger volume, on the tasks the reference names; the arena goes in as the loot objective starts (the reference waits for the loot flag).`,
+      comment: `the Lower Citadel. Two objectives in the order one run of the live capture shows them, both active in slice 40: the ultra trigger (a volume with its own trigger) and the loot. The objective's loot row is enabled as it starts (the Knight's key: what drops is the client's content) and it is done when the pickup is counted, as the reference's loot objective clears on the pickup. The pickup is not yet seen in game: ours, a stand-in, with the arena's ultra and its minions dead and no pickup reported it is done 30 s later. The encounter (${LOW}) is woken as the phase starts: the reference loads it with the bubble, and its drops, waves and halls each go in at their own trigger volume, on the tasks the reference names; the arena goes in as the loot objective starts (the reference waits for the loot flag).`,
       objectives: ["pf_obj_ultra_trigger", "pf_objective_loot"],
       encs: [LOW],
+      loot: ["pf_objective_loot"],
       body: `${LOW}.begin_bubble()
 pf_obj_ultra_trigger.announce()
 sleep_until(pf_obj_ultra_trigger.reached())
 pf_obj_ultra_trigger.finish()
 pf_objective_loot.announce()
+pf_objective_loot._loot.enable()  # before the arena goes in, so the Knight cannot die first
 ${LOW}.begin_citadel()
-sleep_until(${LOW}.arena_cleared())
+sleep_until(pf_objective_loot._loot.get_count() >= 1 or ${LOW}.arena_cleared())
+# Stand-in (ours) until a lab run shows the pickup: with the arena cleared and no pickup reported, the objective finishes after 30 s.
+sleep_until_timeout(pf_objective_loot._loot.get_count() >= 1, 30)
 pf_objective_loot.finish()
 sleep(2)`,
     },
@@ -167,7 +171,7 @@ pf_obj_strength_interact_place._object.set_device_position(1)`,
   encounters: [
     {
       bundle: WIS,
-      header: `The Hall of Wisdom: the bundle ${WIS} (slice set 104). The squads, their tasks and the order are taken from the 56578 reference script's Wisdom encounter (an older build's: 56578 has none; the squads are named alike in this export and every task named is a task of its objective), written here from tables. As the phase starts the landing, hub and bridge squads go in on their tasks and the Nightmask without one. The bridge thrall: once a player reaches pt_spawn_thrall (and not pt_dont_spawn_thrall first), a second later a cutter brings the two thrall squads in on the thrall task, the bridge wizards follow eight seconds after that, each thrall squad is topped up twice as it thins to one, and the cutter leaves. The cutter flies a command script: arrive at the entry path, drop, depart. Not written: the landing and hub thrall and the reactor squads (the reference places none).`,
+      header: `The Hall of Wisdom: the bundle ${WIS} (slice set 104). The squads, their tasks and the order are taken from the 56578 reference notes' Wisdom encounter (an older build's: 56578 has none; the squads are named alike in this export and every task named is a task of its objective), written here from tables. As the phase starts the landing, hub and bridge squads go in on their tasks and the Nightmask without one. The bridge thrall: once a player reaches pt_spawn_thrall (and not pt_dont_spawn_thrall first), a second later a cutter brings the two thrall squads in on the thrall task, the bridge wizards follow eight seconds after that, each thrall squad is topped up twice as it thins to one, and the cutter leaves. The cutter flies a command script: arrive at the entry path, drop, depart. Not written: the landing and hub thrall and the reactor squads (the reference places none).`,
       extraDecls: ["c_command_script __cs"],
       body(e) {
         e.sq(...HALL.map(([n]) => n), "sq_bridge_nightmask", "sq_bridge_thrall", "sq_bridge_thrall_b", "sq_bridge_wizard", "sq_cutter");
@@ -221,7 +225,7 @@ def top_up(sq):
     },
     {
       bundle: LOW,
-      header: `The Lower Citadel: the bundle ${LOW} (slice set 40). The groups, their tasks and the order are taken from the 56578 reference script's encounter of it (an older build's: 56578 has none; every task named is a task of its objective), written here from tables. begin_bubble() is the bubble loading: the dynamic props are created, the wormway Knights go in (no task), the strength side's first wave goes in and its second once the first is dead. Each other group goes in a second after its own volume (${GROUPS.map(([pt]) => pt).join(", ")}), the wisdom wave's second squad a second after its first is dead. The two cutter drops: the wisdom Knights at pt_dropship_wisdom, the strength Knights at pt_dropship_strength once the wisdom Knights are dead. Stand-in (ours): the strength drop's task. The reference writes the name deck for it, which is not one of the objective's nine tasks in this export; the drop takes the task the strength waves and hall are on. begin_citadel() is the arena: the ultra and its minions, the second minions once the first are dead, as the loot objective starts (the reference waits for the loot flag); the objective's clear is the arena's death (ours: the pickup is not seen).`,
+      header: `The Lower Citadel: the bundle ${LOW} (slice set 40). The groups, their tasks and the order are taken from the 56578 reference notes' encounter of it (an older build's: 56578 has none; every task named is a task of its objective), written here from tables. begin_bubble() is the bubble loading: the dynamic props are created, the wormway Knights go in (no task), the strength side's first wave goes in and its second once the first is dead. Each other group goes in a second after its own volume (${GROUPS.map(([pt]) => pt).join(", ")}), the wisdom wave's second squad a second after its first is dead. The two cutter drops: the wisdom Knights at pt_dropship_wisdom, the strength Knights at pt_dropship_strength once the wisdom Knights are dead. Stand-in (ours): the strength drop's task. The reference writes the name deck for it, which is not one of the objective's nine tasks in this export; the drop takes the task the strength waves and hall are on. begin_citadel() is the arena: the ultra and its minions, the second minions once the first are dead, as the loot objective starts (the reference waits for the loot flag); the objective clears on the pickup of the key, or, as a stand-in (ours: the pickup is not yet seen in game), 30 s after the arena's death.`,
       extraDecls: ["c_command_script __cs"],
       body(e) {
         e.bools.push("arena_done = false", "dropped_wisdom = false", "dropped_strength = false");
@@ -292,7 +296,7 @@ def arena_cleared():
       bundle: STR,
       // o_m3_doors is a route door by its row (the rows name no trigger for it): the body below creates it and sets it to 1.
       doors: ["o_m3_doors"],
-      header: `Strength: the bundle ${STR} (slice set 88). The squads, tasks, delays and order are taken from the 56578 reference script's encounter (every task named is a task of obj_strength_m3 in the export), written here from tables. begin_kill() is the bubble: a second on and again a second the console is created, the two guard squads go in on their task and the doors are created and set to 1; the thrall and the entry guards go in a second after pt_intro_thrall, the stairs squads three and six seconds after pt_guard_entry. The reference starts on the bubble volume; the party has crossed it when the kill starts, so this starts at once (ours). The kill is the two guards' deaths or pt_obj (the reference counts eight deaths). begin_interact() is the guards being dead: the volume reset, the console created and, a second on, the doors. begin_defend() is the console used, a table of waits and steps (the cage, the console at 0.3, the spec ops marker, the doors, the squads in waves, the console at 1 at 77 s after the use, the cage going a second later). The reference's cave squads are not placed.`,
+      header: `Strength: the bundle ${STR} (slice set 88). The squads, tasks, delays and order are taken from the 56578 reference notes' encounter (every task named is a task of obj_strength_m3 in the export), written here from tables. begin_kill() is the bubble: a second on and again a second the console is created, the two guard squads go in on their task and the doors are created and set to 1; the thrall and the entry guards go in a second after pt_intro_thrall, the stairs squads three and six seconds after pt_guard_entry. The reference starts on the bubble volume; the party has crossed it when the kill starts, so this starts at once (ours). The kill is the two guards' deaths or pt_obj (the reference counts eight deaths). begin_interact() is the guards being dead: the volume reset, the console created and, a second on, the doors. begin_defend() is the console used, a table of waits and steps (the cage, the console at 0.3, the spec ops marker, the doors, the squads in waves, the console at 1 at 77 s after the use, the cage going a second later). The reference's cave squads are not placed.`,
       body(e) {
         e.bools.push("kill_done = false");
         e.sq(...STR_ALL.map(([n]) => n));

@@ -36,6 +36,151 @@ const SOURCE = (what) => `the ${what} the world table and the row names give (no
 
 const STRIKES = [
   {
+    "world": "quest_hydrogen",
+    "title": "The Prime's Path",
+    "binder": 1200013536,
+    "phaseBundle": "quest_hydrogen",
+    "start": [
+      "0xae6c430f",
+      "hydrogen_gatehouse_goto_phase"
+    ],
+    "startSlice": 112,
+    "phases": [
+      [
+        "hydrogen_gatehouse_goto_phase",
+        "0xae6c430f"
+      ],
+      [
+        "hydrogen_gatehouse_main_phase",
+        "0xae6c430f"
+      ],
+      [
+        "hydrogen_warbase_main_phase",
+        "0xae6c430f"
+      ],
+      [
+        "hydrogen_warbase_boss_phase",
+        "0x5300f932"
+      ]
+    ],
+    "objectives": [
+      "hydrogen_gatehouse_goto_phase.hydrogen_goto_gatehouse_objective",
+      "hydrogen_gatehouse_main_phase.hydrogen_main_gatehouse_objective",
+      "hydrogen_warbase_main_phase.hydrogen_main_warbase_objective",
+      "hydrogen_warbase_boss_phase.hydrogen_boss_warbase_objective"
+    ],
+    "encounters": {
+      "bundle_844f6b71": 2219797361,
+      "bundle_c16fc9ec": 3245328876
+    },
+    "regions": {
+      "0xae6c430f": [
+        112
+      ],
+      "0x5300f932": [
+        224
+      ]
+    },
+    "minMembers": 8
+  },
+  {
+    "world": "quest_oxygen",
+    "title": "A New Den",
+    "binder": 1200013536,
+    "phaseBundle": "quest_oxygen",
+    "start": [
+      "0x2dec5fa8",
+      "oxygen_gatehouse_outer_goto_phase"
+    ],
+    "startSlice": 208,
+    "phases": [
+      [
+        "oxygen_gatehouse_outer_goto_phase",
+        "0x2dec5fa8"
+      ],
+      [
+        "oxygen_gatehouse_outer_main_phase",
+        "0x47b101e0"
+      ],
+      [
+        "oxygen_gatehouse_goto_phase",
+        "0x47b101e0"
+      ],
+      [
+        "oxygen_gatehouse_main_phase",
+        "0xae6c430f"
+      ]
+    ],
+    "objectives": [
+      "oxygen_gatehouse_outer_goto_phase.oxygen_goto_gatehouse_outer_objective",
+      "oxygen_gatehouse_outer_main_phase.oxygen_main_gatehouse_outer_objective",
+      "oxygen_gatehouse_goto_phase.oxygen_goto_gatehouse_objective",
+      "oxygen_gatehouse_main_phase.oxygen_main_gatehouse_objective"
+    ],
+    "encounters": {
+      "bundle_5b08155e": 1527256414,
+      "bundle_844f6b71": 2219797361
+    },
+    "regions": {
+      "0x2dec5fa8": [
+        208
+      ],
+      "0x47b101e0": [
+        80
+      ],
+      "0xae6c430f": [
+        112
+      ]
+    },
+    "minMembers": 8
+  },
+  {
+    "world": "quest_peekaboo",
+    "title": "Blighted Coven",
+    "binder": 1200013536,
+    "phaseBundle": "quest_peekaboo",
+    "start": [
+      "0x6aa103db",
+      "exterior_phase"
+    ],
+    "startSlice": 56,
+    "phases": [
+      [
+        "exterior_phase",
+        "0x6aa103db"
+      ],
+      [
+        "interior_phase",
+        "0x6aa103db"
+      ],
+      [
+        "blackout_phase",
+        "0x6aa103db"
+      ]
+    ],
+    "objectives": [
+      "exterior_phase.destroy_blights_objective",
+      "interior_phase.kill_taken_objective",
+      "blackout_phase.kill_wizards_objective"
+    ],
+    "encounters": {
+      "bundle_feb5625c": 4273300060,
+      "bundle_e4ae268a": 3836618378,
+      "bundle_95839a41": 2508429889
+    },
+    "regions": {
+      "0x6aa103db": [
+        56
+      ]
+    },
+    "minMembers": 8,
+    "bare": [
+      "destroy_blights_objective",
+      "kill_taken_objective",
+      "kill_wizards_objective"
+    ]
+  },
+  {
     world: "quest_rock",
     binder: 0x4786c0e0,
     title: "A March of Fire",
@@ -534,3 +679,18 @@ for (const strike of STRIKES) {
     });
   });
 }
+
+// A wave row the export gives no member has nothing to kill: it is placed, and the wave does not wait for it.
+it("quest waves place their empty rows but do not wait for them", () => {
+  const cases = {
+    "quest_oxygen/es/quest_oxygen/quest_oxygen_wave00.esu": [["primary_squads[0]", "anchor_squads[0]"], ["secondary_squads[0]", "secondary_squads[2]"]],
+    "quest_oxygen/es/quest_oxygen/quest_oxygen_wave01.esu": [["secondary_squads[0]", "anchor_squads[0]"], ["primary_squads[0]", "primary_squads[4]"]],
+    "quest_lithium/es/quest_lithium/quest_lithium_skirmish.esu": [["anchor_squads[0]", "anchor_squads_b[0]"], ["primary_squads[0]", "primary_squads_b[0]"]],
+  };
+  for (const [file, [empty, held]] of Object.entries(cases)) {
+    const [head, dead] = readFileSync(join(SCRIPTS, file), "utf8").split("def dead():");
+    for (const row of [...empty, ...held]) assert.ok(head.includes(`${row}.place()`), `${file}: ${row} placed`);
+    for (const row of empty) assert.ok(!dead.includes(`(${row},`), `${file}: ${row} not waited for`);
+    for (const row of held) assert.ok(dead.includes(`(${row},`), `${file}: ${row} waited for`);
+  }
+});

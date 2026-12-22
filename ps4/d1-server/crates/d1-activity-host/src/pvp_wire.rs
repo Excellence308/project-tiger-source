@@ -33,6 +33,7 @@
 //! | `D1_AH_CRUCIBLE_COLUMNS` | The scoreboard's column table ([`crate::scoreboard_rows::Columns`]) |
 //! | `D1_AH_CRUCIBLE_SCORE_TO_WIN` | The int typed value's tag: send `score_to_win` (needs `D1_RSAT_NATIVE=1`; the client's codec has no int typed value registered) |
 //! | `D1_AH_CRUCIBLE_COUNTDOWN_LIFETIME=0`, `_COUNTDOWN_MS`, `_REMATCH_MS`, `_TRIALS_TICKET` | [`crate::pvp_driver::DriverConfig`] |
+//! | `D1_AH_CRUCIBLE_IS_FFA=1` | A free-for-all launch's activity state sets the client's `is_ffa` option (off by default) |
 //! | `D1_AH_CRUCIBLE_PLAYER_TEAM` | One spawn team (player bundle A `+0x38`) for every player; unset: each player's match team |
 //! | `D1_AH_PLAYLIST_ACTIVITIES` | Comma-separated activity indices (Private Match game types: Control = 401, ...). When the launched activity is one, the global activity state also names it at `+0x682` (entry 0 at `+0x684`), where the client takes the match mode from ([`crate::messages::GlobalActivityState::set_playlist`]). Unset: those bytes stay as they were |
 //! | `D1_AH_WORLD_PERIOD_MS` | (main.rs) Also the rate of the match clock and the timer row; unset: 30 world ticks a second |
@@ -299,6 +300,23 @@ impl CrucibleConn {
 
     pub fn rows(&self) -> &RowTable {
         &self.rows
+    }
+
+    /// The playlist a launch plays, known before its match is joined: the launched hash if it is
+    /// one, else (a Crucible map) the map line's or the configured one.
+    pub fn launch_playlist(&self, launched: Option<u32>, activity_index: u16) -> Option<u32> {
+        let known = |h: &u32| self.config.registry.lock().ok().is_some_and(|r| r.config().data.playlist(*h).is_some());
+        launched.filter(known).or_else(|| {
+            let (_, line) = self.config.activity(activity_index)?;
+            line.and_then(|l| l.playlist).or(self.config.playlist)
+        })
+    }
+
+    /// Whether `playlist_hash` plays a free-for-all mode.
+    pub fn launched_is_ffa(&self, playlist_hash: u32) -> bool {
+        let Ok(r) = self.config.registry.lock() else { return false };
+        let data = &r.config().data;
+        data.playlist(playlist_hash).and_then(|p| data.mode(&p.mode)).is_some_and(|m| m.is_ffa())
     }
 
     /// Every client message, after the instance answered it. `host` is the instance's host id
@@ -902,7 +920,7 @@ mod tests {
                 registry: self.registry.clone(),
                 activities: [(470u16, self.line.clone())].into_iter().collect(),
                 hash_of_index: HashMap::new(),
-                columns: Columns::default(),
+                columns: Columns::crucible(),
                 codec: recording(self.wire.clone(), n),
                 catalog: Arc::new(catalog),
                 tail: None,

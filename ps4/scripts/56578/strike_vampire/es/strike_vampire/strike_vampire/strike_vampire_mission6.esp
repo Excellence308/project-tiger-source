@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission6.esp
+#
+# Phase 6, phase_moonbay_chase: the chase: its squads fight on the way to the depot.
+
+strike_vampire_goto_nav depot_trigger_volume_objective
+object depot_entrance_door_object
+encounter_handle bundle_9f24395b
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    depot_entrance_door_object.create()
+    depot_entrance_door_object.set_device_position(1)
+    depot_trigger_volume_objective.announce()
+    bundle_9f24395b.begin_chase()
+    sleep_until(depot_trigger_volume_objective.reached())
+    depot_trigger_volume_objective.finish()
+    sleep_until(bundle_9f24395b.chase_cleared())

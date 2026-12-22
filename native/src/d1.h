@@ -172,7 +172,6 @@ typedef struct { u32 buttons; u8 lx, ly, rx, ry, l2, r2; } PadState;
 void d1_input_get(PadState* out);
 int d1_input_loop(volatile int* game_running);
 int d1_input_window_pixels(u32* w, u32* h);
-u64 d1_input_scanout_period(void);
 void d1_status_note_file(const char* path);
 const char* d1_status_line(void);
 int d1_thread_count(void);

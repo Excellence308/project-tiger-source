@@ -105,6 +105,10 @@ int main() {
         a = parseClientAction(R"({"type":"home/play","payload":{"mode":"ours","session":"tower"}})");
         EXPECT(a.type == ActionType::Play && a.session.empty());
         EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"x"}})").type == ActionType::Invalid);
+        a = parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"test-together"}})");
+        EXPECT(a.type == ActionType::Play && a.target == "test" && a.session == "test-together" && a.activity == 0);
+        EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"test-this-pc","session":"test-together"}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"test-together","activity":5}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"x"}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"home/play"})").type == ActionType::Invalid);
 
@@ -122,7 +126,18 @@ int main() {
         EXPECT(parseClientAction(R"({"type":"settings/set-language","payload":{"id":99}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"settings/set-language","payload":{"id":"5"}})").type == ActionType::Invalid);
         EXPECT(parseClientAction(R"({"type":"settings/set-language"})").type == ActionType::Invalid);
+        for (const char* t : {"settings", "setup", "report-send", "report-save", "activities", "known-issues"}) {
+            a = parseClientAction(std::string(R"({"type":"home/open","payload":{"target":")") + t + R"("}})");
+            EXPECT(a.type == ActionType::HomeOpen && a.target == t);
+        }
+        EXPECT(parseClientAction(R"({"type":"home/open","payload":{"target":"discord"}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"home/open","payload":{"target":"updates"}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"home/open","payload":{"target":5}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"home/open"})").type == ActionType::Invalid);
         EXPECT(has(encodeInfoMessage({"", "", "", "", false, 17}), R"("language":17)"));
+        const std::string setupInfo = encodeInfoMessage({"", "", "", "", false, 1, "Setup 3 of 5", "Setup needed", "Find the game", "hint", "Our servers only."});
+        EXPECT(has(setupInfo, R"("setup":"Setup 3 of 5")") && has(setupInfo, R"("setupState":"Setup needed")") && has(setupInfo, R"("setupNext":"Find the game")") &&
+               has(setupInfo, R"("setupHint":"hint")") && has(setupInfo, R"("activitiesWhy":"Our servers only.")"));
         a = parseClientAction(R"({"type":"friends/action","payload":{"op":"request","name":"Ada"}})");
         EXPECT(a.type == ActionType::Friends && a.target == "request" && a.name == "Ada");
         EXPECT(parseClientAction(R"({"type":"friends/action","payload":{"op":"refresh"}})").type == ActionType::Friends);

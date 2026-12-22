@@ -5,7 +5,7 @@
 #
 # The launch tubes: in the bundle 0x43f9e8c0 (no name found for it), woken on entering slice 25 in
 # the capture. The gate and the court take their tasks, delays and order from the 56578 reference
-# script of it, written here from tables. begin_gate() is the player back at the gate after the
+# notes of it, written here from tables. begin_gate() is the player back at the gate after the
 # Hive cinematic: the three gate locks are deleted (the doors stand-in has made them with the
 # other gate objects), two seconds on the gate's Knights and first thrall go in on their tasks,
 # two on the thrall is retasked to the loiter task and the other three thralls are set to the

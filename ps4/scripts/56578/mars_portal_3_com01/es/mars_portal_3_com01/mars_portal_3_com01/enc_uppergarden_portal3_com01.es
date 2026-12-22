@@ -132,6 +132,24 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+object o_door_lowergarden
+object o_door_hypogeum
+object o_door_x1
+object o_door_y1
+
+# The way up and on stands open. Stand-in: when the original opened each door is not in the game's data, so all
+# four are opened as this encounter loads and never shut.
+@startup()
+script sc_doors():
+    o_door_lowergarden.create()
+    o_door_lowergarden.set_device_position(1)
+    o_door_hypogeum.create()
+    o_door_hypogeum.set_device_position(1)
+    o_door_x1.create()
+    o_door_x1.set_device_position(1)
+    o_door_y1.create()
+    o_door_y1.set_device_position(1)
+
 def begin_climb():
     sc_climb.wake()
 

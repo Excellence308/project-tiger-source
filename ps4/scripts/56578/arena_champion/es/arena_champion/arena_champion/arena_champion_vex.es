@@ -19,10 +19,12 @@
 @activity_bundle(0xfbc128cc)
 bool r2_twist_flag = false
 object vex_door
+object field_2_door_object
 object teleport_2
 object teleport_3
 object teleport_4
 object teleport_5
+object vex_dome
 static_array<squad, 4> hobgoblin_sniper_squads
 static_array<squad, 6> goblin_squads
 static_array<squad, 4> hobgoblin_squads
@@ -52,6 +54,16 @@ arena_champion_squadwait cw_13
 
 def arm_squad(sq):
     sq.set_objective(main_objective)
+    main_objective.add_squad(sq)
+    order_squad(sq)
+
+# The task of a squad (ours, by its name): without one it stays in the room it is placed in.
+def order_squad(sq):
+    if sq == cloud_center_squad:
+        return
+    if sq == vip_vex_cloud:
+        return
+    sq.set_task("follow_player_task")
 
 # The wait on a squad (ours, see arena_champion_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
@@ -189,8 +201,25 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def r2_door():
-    vex_door.create()
+    field_2_door_object.set_device_position(1)
+    r2_door_pulse.wake()
+
+script r2_door_pulse():  # ours: the faction door 2 s after the door step, open 9 s
+    sleep(2)
     vex_door.set_device_position(1)
+    sleep(9)
+    vex_door.set_device_position(0)
+
+def r2_round_start():
+    field_2_door_object.set_device_position(1)
+
+def r2_round_end():
+    vex_door.set_device_position(1)
+
+def r2_airlock_close():  # ours: the 1.8 s between the two
+    vex_door.set_device_position(0)
+    sleep(1.8)
+    field_2_door_object.set_device_position(0)
 
 def r2_exit():
     teleport_2.create()
@@ -228,8 +257,30 @@ def r2_twist_done():
 
 script r2_twist():
     twist_vip_vex.begin()
-    sleep(5.8)  # open value: ours (the capture shows about 6 s)
     place_group([vip_vex_major, vip_vex_cloud])
+    twist_vip_vex.run(vip_vex_major)
     sleep_until(squads_dead([vip_vex_major, vip_vex_cloud], []))
     twist_vip_vex.finish()
     r2_twist_flag = true
+
+def world_up():
+    if not field_2_door_object.is_alive():
+        field_2_door_object.create()
+    if not vex_door.is_alive():
+        vex_door.create()
+    if not vex_dome.is_alive():
+        vex_dome.create()
+    if not teleport_2.is_alive():
+        teleport_2.create()
+    if not teleport_3.is_alive():
+        teleport_3.create()
+    if not teleport_4.is_alive():
+        teleport_4.create()
+    if not teleport_5.is_alive():
+        teleport_5.create()
+
+def dome_down():
+    vex_dome.set_device_position(0)
+
+def dome_up():
+    vex_dome.set_device_position(1)

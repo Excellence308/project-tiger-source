@@ -9,8 +9,9 @@ use crate::frame::{Frame, MAX_PEER_DATA};
 use crate::mux::{OutQueue, HIGH_WATER};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::task::AbortHandle;
 
@@ -18,6 +19,82 @@ use tokio::task::AbortHandle;
 pub const MAX_PEERS: u8 = 12;
 /// The only UDP ports the games use between themselves.
 pub const PEER_PORTS: [u16; 3] = [2001, 2002, 3074];
+
+/// While a direction keeps dropping, its log line comes at most this often.
+const DROP_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// Seen from one session: frames its game sent to other players, or ones addressed to its game.
+#[derive(Clone, Copy)]
+pub enum Dir {
+    Sent,
+    Received,
+}
+
+#[derive(Default)]
+struct Tally {
+    forwarded: u64,
+    dropped: u64,
+    logged: Option<Instant>,
+}
+
+impl Tally {
+    /// Count one frame; true when a drop line is due: the first drop, then one a minute.
+    fn count(&mut self, dropped: bool, now: Instant) -> bool {
+        if !dropped {
+            self.forwarded += 1;
+            return false;
+        }
+        self.dropped += 1;
+        let due = self.logged.is_none_or(|t| now.duration_since(t) >= DROP_LOG_EVERY);
+        if due {
+            self.logged = Some(now);
+        }
+        due
+    }
+}
+
+/// One session's PEER frame counts, for the log. Kept on its out queue.
+#[derive(Default)]
+pub struct PeerCounts {
+    /// The session's short id and player number; unset when it is in no shared set.
+    who: OnceLock<(String, u8)>,
+    tallies: Mutex<[Tally; 2]>,
+    ended: AtomicBool,
+}
+
+impl PeerCounts {
+    pub fn name(&self, session: &str, player: u8) {
+        let _ = self.who.set((session.to_string(), player));
+    }
+
+    /// Count one frame: forwarded, or dropped for the reason given.
+    pub fn count(&self, dir: Dir, result: Result<(), &'static str>) {
+        let mut g = self.tallies.lock().unwrap();
+        let t = &mut g[dir as usize];
+        if t.count(result.is_err(), Instant::now()) {
+            let (session, player) = self.who.get().map_or(("?", 0), |(s, n)| (s.as_str(), *n));
+            tracing::info!(
+                %session, player, direction = ["sent", "received"][dir as usize], reason = result.err().unwrap_or(""),
+                forwarded = t.forwarded, dropped = t.dropped, "PEER frames dropped"
+            );
+        }
+    }
+
+    /// The session is over: one line per direction, once.
+    pub fn end(&self) {
+        let Some((session, player)) = self.who.get() else { return };
+        if self.ended.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let g = self.tallies.lock().unwrap();
+        for (t, direction) in g.iter().zip(["sent", "received"]) {
+            tracing::info!(
+                %session, player = *player, direction,
+                forwarded = t.forwarded, dropped = t.dropped, "PEER frames at session end"
+            );
+        }
+    }
+}
 
 /// What a session's mux needs to carry PEER frames.
 #[derive(Clone)]
@@ -86,21 +163,27 @@ impl PeerHub {
     /// Forward one datagram from player `from` (the holder of `token`) to player `dst`. The sender's
     /// number on the frame is `from`, whatever the client wrote.
     pub fn route(&self, from: u8, token: u64, dst: u8, sport: u16, port: u16, data: Vec<u8>) {
-        if !PEER_PORTS.contains(&sport)
-            || !PEER_PORTS.contains(&port)
-            || data.len() > MAX_PEER_DATA
-            || dst == from
-            || !(1..=MAX_PEERS).contains(&dst)
-            || !(1..=MAX_PEERS).contains(&from)
-        {
-            return;
-        }
         let g = self.slots.lock().unwrap();
-        if g[from as usize - 1].held.as_ref().map(|h| h.0) != Some(token) {
+        // a stale token has no session left to count against
+        let Some((_, own)) = g.get((from as usize).wrapping_sub(1)).and_then(|s| s.held.as_ref()).filter(|h| h.0 == token) else {
             return;
-        }
-        if let Some((_, q)) = &g[dst as usize - 1].held {
-            if q.queued() <= HIGH_WATER {
+        };
+        let to = if !PEER_PORTS.contains(&sport) || !PEER_PORTS.contains(&port) {
+            Err("port not allowed")
+        } else if data.len() > MAX_PEER_DATA {
+            Err("too big")
+        } else if dst == from || !(1..=MAX_PEERS).contains(&dst) {
+            Err("no such player")
+        } else {
+            g[dst as usize - 1].held.as_ref().map(|h| &h.1).ok_or("player not connected")
+        };
+        match to {
+            Err(why) => own.counts.count(Dir::Sent, Err(why)),
+            Ok(q) if q.queued() > HIGH_WATER => q.counts.count(Dir::Received, Err("over high water")),
+            Ok(q) if q.gone() => q.counts.count(Dir::Received, Err("session closing")),
+            Ok(q) => {
+                own.counts.count(Dir::Sent, Ok(()));
+                q.counts.count(Dir::Received, Ok(()));
                 q.send(&Frame::Peer { peer: from, sport, port, data });
             }
         }
@@ -122,11 +205,15 @@ impl PeerSockets {
     }
 
     /// A datagram from player `from`: send it from the socket standing in for `(from, sport)` to the game.
-    pub fn deliver(&self, from: u8, sport: u16, port: u16, data: &[u8]) {
-        if !PEER_PORTS.contains(&port) || data.len() > MAX_PEER_DATA {
-            return;
+    /// The error is why it was dropped.
+    pub fn deliver(&self, from: u8, sport: u16, port: u16, data: &[u8]) -> Result<(), &'static str> {
+        if !PEER_PORTS.contains(&port) {
+            return Err("port not allowed");
         }
-        let Some(sock) = self.socks.get(&(from, sport)) else { return };
+        if data.len() > MAX_PEER_DATA {
+            return Err("too big");
+        }
+        let Some(sock) = self.socks.get(&(from, sport)) else { return Err("no stand-in socket") };
         let to = SocketAddr::new(self.game_addr().into(), port);
         if sock.try_send_to(data, to).is_err() {
             let (s, d) = (sock.clone(), data.to_vec());
@@ -134,6 +221,7 @@ impl PeerSockets {
                 let _ = s.send_to(&d, to).await;
             });
         }
+        Ok(())
     }
 }
 
@@ -187,6 +275,18 @@ mod tests {
         }
         let (q, _r) = out_queue();
         assert!(hub.join("late", "i", q).is_none());
+    }
+
+    #[test]
+    fn drops_are_all_counted_and_logged_once_a_minute() {
+        let (mut t, start) = (Tally::default(), Instant::now());
+        let at = |s| start + Duration::from_secs(s);
+        assert!(!t.count(false, at(0)));
+        assert!(t.count(true, at(0)), "the first drop");
+        assert!(!t.count(true, at(59)));
+        assert!(t.count(true, at(60)));
+        assert!(!t.count(true, at(61)));
+        assert_eq!((t.forwarded, t.dropped), (1, 4));
     }
 
     #[tokio::test]

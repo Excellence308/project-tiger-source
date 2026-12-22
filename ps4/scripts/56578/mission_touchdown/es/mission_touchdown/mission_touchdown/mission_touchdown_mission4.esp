@@ -7,18 +7,27 @@
 # (breech_d1_squad, both anchors, the first minion; served from the start until slice 8 loads,
 # capture) are placed as the phase starts (ours). Two objectives in the order one run of the live
 # capture shows: investigate_cabal (a volume with its own trigger, active in slice 8) and
-# deploy_link (no trigger of its own). What deploys the link is not observed: the 10 s wait is an
-# open value, a placeholder of ours (the phase's placement object and its filter are not written).
+# deploy_link (no trigger of its own). deploy_link is done when a player has used the phase's
+# deploy_link_placement, or after 90 s (open value: ours; its prompt has not been seen in game),
+# bound to the identifier of the objective's listener (ours: read from the row names); the
+# interact zone is placed with it and removed after. That using the placement is what deploys the
+# link is inferred, ours: the placement rows could also be a timed hold on the zone, which the
+# script host cannot read.
 
 mission_touchdown_goto_nav investigate_cabal
 mission_touchdown_objective_nav deploy_link
 location breech
+object interact_zone
+mission_touchdown_interact deploy_link_placement
 encounter_handle bundle_9e7d3c02
 encounter_handle bundle_0c6ea3a4
 
 script init(): pass
 
 script complete(): pass
+
+def user_import():
+    deploy_link_placement.bind_listener("0xA89C3FE7")
 
 script main():
     investigate_cabal.announce()
@@ -30,6 +39,10 @@ script main():
     investigate_cabal.finish()
     bundle_0c6ea3a4.begin_assault()
     deploy_link.announce()
-    sleep(10)  # open value: ours, nothing observed says what deploys the link
+    interact_zone.create()
+    deploy_link_placement.arm()
+    sleep_until_timeout(deploy_link_placement.used(), 90)  # open value: ours, the prompt has not been seen in game, so the mission goes on
+    deploy_link_placement.disarm()
     deploy_link.finish()
+    interact_zone.delete_object()
     bundle_0c6ea3a4.link_deployed()

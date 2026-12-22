@@ -36,29 +36,29 @@
 # Weekly Nightfall Strike (Strike, world generated)
 26 cosmo_portal_2 0x4786c0e0 @generated start=88 hash=0x115da802 type=0x224e8c03 type2=0x224e8c03 place=0xdf617463
 # Prison of Elders (ARENA, world cross-checked)
-27 arena_champion 0x24c67333 @generated start=8 hash=0xca475a4c type=0x288be48a type2=0x288be48a place=0x95c17d0f
+27 arena_champion 0x24c67333 @generated start=8 hash=0xca475a4c type=0x288be48a type2=0x288be48a place=0x95c17d0f team=0
 # The Forever Eater (ARENA_CHALLENGE, world cross-checked)
-28 arena_champion_l32 0x24c67333 @generated start=8 hash=0x7ba82b47 world=arena_champion type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+28 arena_champion_l32 0x24c67333 @generated start=8 hash=0x7ba82b47 world=arena_champion type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # The Forever Eater (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-29 arena_champion 0x24c67333 @generated start=8 hash=0x7ba82b44 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+29 arena_champion 0x24c67333 @generated start=8 hash=0x7ba82b44 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Broken Legion (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-30 arena_champion 0x24c67333 @generated start=8 hash=0xf32a659d type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+30 arena_champion 0x24c67333 @generated start=8 hash=0xf32a659d type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Broken Legion (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-31 arena_champion 0x24c67333 @generated start=8 hash=0xf32a659e type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+31 arena_champion 0x24c67333 @generated start=8 hash=0xf32a659e type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Machine Wrath (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-32 arena_champion 0x24c67333 @generated start=8 hash=0x4801f56c type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+32 arena_champion 0x24c67333 @generated start=8 hash=0x4801f56c type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Machine Wrath (ARENA_CHALLENGE, world cross-checked)
-33 arena_champion_l34 0x24c67333 @generated start=8 hash=0x4801f56f world=arena_champion type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+33 arena_champion_l34 0x24c67333 @generated start=8 hash=0x4801f56f world=arena_champion type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Cult of the Worm (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-34 arena_champion 0x24c67333 @generated start=8 hash=0xd119cfe9 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+34 arena_champion 0x24c67333 @generated start=8 hash=0xd119cfe9 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Cult of the Worm (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-35 arena_champion 0x24c67333 @generated start=8 hash=0xd119cfea type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+35 arena_champion 0x24c67333 @generated start=8 hash=0xd119cfea type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Urrox's Grudge (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-36 arena_champion 0x24c67333 @generated start=8 hash=0x55ea7c27 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+36 arena_champion 0x24c67333 @generated start=8 hash=0x55ea7c27 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Urrox's Grudge (ARENA_CHALLENGE, world generated; no script of its own: runs the world's default @activity (another level's flow))
-37 arena_champion 0x24c67333 @generated start=8 hash=0x55ea7c24 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+37 arena_champion 0x24c67333 @generated start=8 hash=0x55ea7c24 type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Skolas's Revenge (ARENA_CHALLENGE, world cross-checked)
-38 arena_champion_l35 0x24c67333 @generated start=8 hash=0x8aa7cde7 world=arena_champion type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+38 arena_champion_l35 0x24c67333 @generated start=8 hash=0x8aa7cde7 world=arena_champion type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Weekly Heroic Strike (Strike, world generated)
 41 venus_portal_2 0x4786c0e0 @generated start=24 hash=0x610c8e85 type=0x224e8c03 type2=0x224e8c03 place=0xe6bbd7c8
 # Weekly Heroic Strike (Strike, world generated)
@@ -490,13 +490,13 @@
 # Winter's Run (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
 331 venus_portal_2_redux 0x4786c0e0 @generated start=24 hash=0x8258ae75 type=0xac34f818 type2=0xac34f818 place=0xe6bbd7c8
 # Prison of Elders (ARENA, world generated; no script of its own: runs the world's default @activity (another level's flow))
-335 arena_champion 0x24c67333 @generated start=8 hash=0x5c784b7b type=0x288be48a type2=0x288be48a place=0x95c17d0f
+335 arena_champion 0x24c67333 @generated start=8 hash=0x5c784b7b type=0x288be48a type2=0x288be48a place=0x95c17d0f team=0
 # Prison of Elders: Taken (ARENA, world generated; no script: a start-only stub)
-336 arena_goldfish 0x24c67333 @generated start=8 hash=0x2400935f type=0x288be48a type2=0x288be48a place=0x95c17d0f
+336 arena_goldfish 0x24c67333 @generated start=8 hash=0x2400935f type=0x288be48a type2=0x288be48a place=0x95c17d0f team=0
 # Challenge of the Elders (ARENA_CHALLENGE, world generated; no script: a start-only stub)
-337 arena_angelfish 0x24c67333 @generated start=8 hash=0x8d99aeef type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+337 arena_angelfish 0x24c67333 @generated start=8 hash=0x8d99aeef type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Challenge of the Elders (ARENA_CHALLENGE, world generated; no script: a start-only stub)
-338 arena_angelfish 0x24c67333 @generated start=8 hash=0x833a166f type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f
+338 arena_angelfish 0x24c67333 @generated start=8 hash=0x833a166f type=0xdce0dab4 type2=0xdce0dab4 place=0x95c17d0f team=0
 # Pretender to the Throne (QUEST, world cross-checked; no script: a start-only stub)
 339 mission_rook 0x4786c0e0 @generated start=152 hash=0x25b75587 type=0x6b5d0665 type2=0x6b5d0665 place=0x23938e94
 # Blighted Chalice (ACTIVITY_TYPE_STRIKE, world cross-checked)

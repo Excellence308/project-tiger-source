@@ -4,7 +4,7 @@
 # es\act_moon_m5_strength\act_moon_m5_strength\enc_strength_m5.es
 #
 # Strength: the bundle enc_strength_m5 (slice set 88). The squads, their tasks and the order of
-# the approach are the 56578 reference script's (every task is a task of obj_strength_m5 in the
+# the approach are the 56578 reference notes' (every task is a task of obj_strength_m5 in the
 # export), written here from tables. Entering the bubble: the ledge, the hall and the annex
 # troopers go in on their tasks; a cutter flies in, the cave floor is tasked while it is there and
 # dropped from it, the cutter leaves, and once it is gone the tower and the bridge go in and the

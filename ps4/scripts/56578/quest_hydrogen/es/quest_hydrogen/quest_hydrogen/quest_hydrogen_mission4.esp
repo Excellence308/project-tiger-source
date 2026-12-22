@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_hydrogen\quest_hydrogen\quest_hydrogen_mission4.esp
+#
+# Phase 4, hydrogen_warbase_boss_phase: Ours, inferred from the objective and encounter rows.
+# Fight the gatehouse boss and the numbered warbase waves. Reinforcement flights are not scripted.
+
+quest_hydrogen_objective hydrogen_boss_warbase_objective
+encounter_handle bundle_c16fc9ec
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    hydrogen_boss_warbase_objective.announce()
+    bundle_c16fc9ec.begin_attack()
+    sleep_until(bundle_c16fc9ec.attack_cleared())
+    hydrogen_boss_warbase_objective.finish()
+    sleep(3)  # ours, as in other quests
+    set_activity_complete()

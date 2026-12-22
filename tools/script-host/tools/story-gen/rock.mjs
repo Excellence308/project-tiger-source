@@ -111,7 +111,7 @@ pf_obj_kill_vex.finish()`,
       region: "dig_site",
       short: "scan the Titan, the end (inferred last)",
       outro: true,
-      comment: `scan the dead Titan, the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, pf_obj_scan_titan (an incoming and a completion line, no trigger of its own), done once a player has used the dead Titan's interaction (pf_placement_dead_titan, an object with an interactable; ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `scan the dead Titan, the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, pf_obj_scan_titan (an incoming and a completion line, no trigger of its own), done once a player has used the dead Titan's interaction (pf_placement_dead_titan, an object with an interactable; ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_obj_scan_titan"],
       encs: [DIG],
       body: `pf_obj_scan_titan.announce()

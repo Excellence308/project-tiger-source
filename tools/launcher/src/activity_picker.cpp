@@ -81,7 +81,7 @@ PickerAct drawActivityPicker(PickerState& st, const std::vector<d1l::Activity>& 
     st.scroll = std::clamp(st.scroll, 0.0f, maxScroll);
 
     // --- title
-    drawSpaced(dl, fonts.inter600, 12, ImVec2(side, S(36)), colour::gold, "ON OUR SERVERS", 2.4f);
+    drawSpaced(dl, fonts.inter600, 12, ImVec2(side, S(36)), colour::gold, "ON THE TEST SERVER", 2.4f);
     drawText(dl, fonts.sg700, ds::title, ImVec2(side, S(58)), colour::text, "Missions & strikes");
 
     // --- the list, clipped to its box

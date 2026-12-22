@@ -158,9 +158,9 @@ Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed
    the emulator for you, so the title screen never reaches a host that is not up yet. Leave the launcher open
    while you play. Close the game, then the launcher, when you are done.
 
-   **Missions & strikes** (our servers only; the button of that name in the home screen's row is greyed out with **This PC**, and the
-   command line refuses it there): the button opens a picker, and `Destiny.exe --activity <index>` starts a story mission, strike or
-   raid on our servers like Mission 1, with that activity (the indexes are in `tools/launcher/activities.tsv`).
+   **Missions & strikes** (the Test server's: our servers' shared set has no activity choice; the button of that name in the home screen's row is greyed out with **This PC**, and the
+   command line refuses it there): the button opens a picker, and a pick, or `Destiny.exe --test --activity <index>`, starts a story
+   mission, strike or raid on the Test server like Mission 1, with that activity (the indexes are in `tools/launcher/activities.tsv`).
    This is experimental: in our lab these were played to the end with a helper that does the fights for it, and nobody has
    played them through by hand yet, so tell us how far you get. A bug report names the activity next to the session.
 

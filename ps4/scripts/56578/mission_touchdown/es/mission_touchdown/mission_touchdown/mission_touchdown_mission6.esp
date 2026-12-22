@@ -6,16 +6,15 @@
 # Phase 6, phase_touchdown_outro: the end of the mission. Inferred: the phase row has no objective
 # and no other row; it is placed last (one run of the live capture shows the activity completing
 # after the last objective). The phase waits a short time and completes the activity. The lifetime
-# then ends the game after the results (30 follows the #506 scripts' usage, unverified; the
-# restored scripts were not read for this folder).
+# then ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
-    sleep(18)  # the 56578 reference script's waits before the end (6 s and 12 s)
+    sleep(18)  # the 56578 reference notes' waits before the end (6 s and 12 s)
     set_activity_complete()

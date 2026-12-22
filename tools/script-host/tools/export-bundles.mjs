@@ -108,44 +108,51 @@ export class BundleReader {
     this.problems = [];
   }
 
-  // The extras a row's host definition gives, keyed by row index.
-  extras(bundle) {
+  // Every host tag a bundle's lookups name, with its definition offsets (at least `size` bytes of definition).
+  *hosts(bundle, size = this.g.k_sensor_host_definition_size) {
     const { g, set } = this;
-    const out = new Map();
     for (const lg of bundle.lookup_groups) {
       for (const l of lg.lookups) {
         const ld = set.try_read_tag(l.tag);
         if (!ld) continue;
         const host = set.try_read_tag(g.read_definition(ld, g.s_activity_lookup).host_tag);
         if (!host) continue;
-        const off = g.checked_host_offsets(host, g.k_sensor_host_definition_size);
-        if (!off) continue;
-        const at = host.subarray(off.definition);
-        const head = g.read_definition(at, g.s_sensor_host_definition);
-        if (head.sensor.bundle >>> 0 !== bundle.bundle >>> 0 || out.has(head.sensor.index)) continue;
-        const extra = {};
-        if (head.identifier >>> 0 !== 0x811c9dc5 && head.identifier >>> 0 !== EMPTY) {
-          extra.importIdent = head.identifier >>> 0;
-        }
-        const kind = host.readUInt32LE(off.definition - 4) >>> 0;
-        try {
-          if (kind === DEFINITION.squad) {
-            const d = g.read_definition(at, g.s_squad_sensor_host_definition);
-            const sd = set.try_read_tag(d.squad);
-            if (sd) Object.assign(extra, squadCells(g.read_definition(sd, g.s_squad_definition)));
-          } else if (kind === DEFINITION.objective) {
-            const d = g.read_definition(at, g.s_objective_sensor_host_definition);
-            if (d.tasks.length > 0) extra.tasks = objectiveTasks(d);
-          } else if (kind === DEFINITION.sequence) {
-            const d = g.read_definition(at, g.s_sequence_sensor_host_definition);
-            extra.sequenceHasBlueprint = d.sequence >>> 0 !== EMPTY;
-            extra.sequenceDurationSeconds = d.duration;
-          }
-        } catch (e) {
-          this.problems.push(`bundle ${hex(bundle.bundle)} row ${head.sensor.index}: ${e.message}`);
-        }
-        out.set(head.sensor.index, extra);
+        const off = g.checked_host_offsets(host, size);
+        if (off) yield { host, off };
       }
+    }
+  }
+
+  // The extras a row's host definition gives, keyed by row index.
+  extras(bundle) {
+    const { g, set } = this;
+    const out = new Map();
+    for (const { host, off } of this.hosts(bundle)) {
+      const at = host.subarray(off.definition);
+      const head = g.read_definition(at, g.s_sensor_host_definition);
+      if (head.sensor.bundle >>> 0 !== bundle.bundle >>> 0 || out.has(head.sensor.index)) continue;
+      const extra = {};
+      if (head.identifier >>> 0 !== 0x811c9dc5 && head.identifier >>> 0 !== EMPTY) {
+        extra.importIdent = head.identifier >>> 0;
+      }
+      const kind = host.readUInt32LE(off.definition - 4) >>> 0;
+      try {
+        if (kind === DEFINITION.squad) {
+          const d = g.read_definition(at, g.s_squad_sensor_host_definition);
+          const sd = set.try_read_tag(d.squad);
+          if (sd) Object.assign(extra, squadCells(g.read_definition(sd, g.s_squad_definition)));
+        } else if (kind === DEFINITION.objective) {
+          const d = g.read_definition(at, g.s_objective_sensor_host_definition);
+          if (d.tasks.length > 0) extra.tasks = objectiveTasks(d);
+        } else if (kind === DEFINITION.sequence) {
+          const d = g.read_definition(at, g.s_sequence_sensor_host_definition);
+          extra.sequenceHasBlueprint = d.sequence >>> 0 !== EMPTY;
+          extra.sequenceDurationSeconds = d.duration;
+        }
+      } catch (e) {
+        this.problems.push(`bundle ${hex(bundle.bundle)} row ${head.sensor.index}: ${e.message}`);
+      }
+      out.set(head.sensor.index, extra);
     }
     return out;
   }

@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_traitor\mission_traitor_timed_block.esu
+#
+# One of the platforms over the chasm, as the bundle keeps it (rows <name>.o_block): a placement
+# that holds one object. Our name for the class.
+
+object o_block

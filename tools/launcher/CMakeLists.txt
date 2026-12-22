@@ -90,6 +90,9 @@ if(D1L_WEBVIEW_UI)
     file(TO_CMAKE_PATH "${D1L_UI_DIST}/assets/app.css" D1L_UI_APP_CSS)
     configure_file(src/webview_ui.rc.in "${CMAKE_CURRENT_BINARY_DIR}/webview_ui.rc" @ONLY)
     target_sources(destiny_launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/webview_ui.rc")
+    # The resource compiler's dependency scan misses RCDATA files: without this a rebuilt ui/ kept the old page in the exe.
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/webview_ui.rc" PROPERTIES
+        OBJECT_DEPENDS "${D1L_UI_INDEX};${D1L_UI_APP_JS};${D1L_UI_APP_CSS}")
     target_compile_definitions(destiny_launcher PRIVATE D1L_WEBVIEW_UI)
     target_include_directories(destiny_launcher PRIVATE src "${D1L_WEBVIEW2_SDK}/build/native/include")
     target_link_libraries(destiny_launcher PRIVATE "${D1L_WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib" shlwapi)

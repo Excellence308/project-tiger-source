@@ -8,7 +8,7 @@
 # raises when it arms, and used once a player has used it. Used by the two laser placements
 # (pf_placement_activate_laser and pf_placement_focus_laser). What using it does in the world (a
 # door, a panel, a console) is not written. Our name for the class. The script clears the flag
-# (disarm) once it has seen the use, as the reference scripts' objectives clear theirs, so the
+# (disarm) once it has seen the use, as the objectives in the reference notes clear theirs, so the
 # Ghost's scan ends.
 
 object _object

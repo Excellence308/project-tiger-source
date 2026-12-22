@@ -5,7 +5,7 @@
 #
 # The sunken Vex gate as the valley bundle keeps it (row scp_specops_gate.o_sunken_warpgate). The
 # valley's props put it out at rest (device position 0) as the bundle loads, as the 56578
-# reference script does. Our name for the class.
+# reference notes do. Our name for the class.
 
 object o_sunken_warpgate
 

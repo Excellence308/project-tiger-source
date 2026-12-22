@@ -4,7 +4,7 @@
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission5.esp
 #
 # Phase 5, phase_3_launchtubes: the launch tubes. Two objectives in the order the 56578 reference
-# script has them: pf_gen_obj_find_guardian (done a second after the party reaches the fallen
+# notes have them: pf_gen_obj_find_guardian (done a second after the party reaches the fallen
 # Guardian, pt_guardian_down) and pf_objective_button_false (the button does nothing; the phase
 # ends seven seconds after the press: a second, then the music's switch, then six more; the
 # reference's audio sequences are not written). The encounter bundle bundle_43f9e8c0 wakes on

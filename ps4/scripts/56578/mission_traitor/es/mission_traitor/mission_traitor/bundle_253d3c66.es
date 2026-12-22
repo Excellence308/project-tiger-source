@@ -86,11 +86,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):

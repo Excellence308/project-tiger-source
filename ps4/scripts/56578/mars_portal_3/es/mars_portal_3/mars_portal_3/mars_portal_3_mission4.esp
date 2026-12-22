@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mars_portal_3\mars_portal_3\mars_portal_3_mission4.esp
+#
+# Phase 4, phase_hypogeum: the way into the Hypogeum. Done at the gate's volume or when the
+# entry's squads are dead.
+
+mars_portal_3_goto_nav pf_objective_gate
+encounter_handle enc_hypogeum_portal3
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pf_objective_gate.announce()
+    enc_hypogeum_portal3.begin_entry()
+    sleep_until(pf_objective_gate.reached() or enc_hypogeum_portal3.entry_cleared())
+    pf_objective_gate.finish()

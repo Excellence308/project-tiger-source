@@ -11,7 +11,7 @@ export function readme(w) {
 
 BullShcript source for the strike ${w.title} (world \`${w.world}\`; activity ${w.activity} and the weekly, nightfall and playlist strike activities that name the same world). It is **ours**: written for this
 project ${w.originNote ?? "from the rows of the content export, with no live capture of this strike behind it (there is none)"}. It is not
-Bungie's script and nothing here is copied from the restored scripts. There is no restored script for this world: the
+Bungie's script and nothing here is copied from one. There is no other script for this world: the
 activity host starts it with its own start-only stub (the 'start-only stub; the scripts do not drive the lifetime' path in \`tools/script-host\`). It is the strike's own folder: load it
 with \`D1_SCRIPTS_DIR_FOR=${w.world}=<this folder>\`.
 
@@ -33,7 +33,7 @@ The world's own group (\`${w.binder}\`${w.binderName}) holds the lifetime, the l
 timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
 \`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle
-${w.binder}\`. Nothing about the binder is stored in this repository, and no restored file is needed to
+${w.binder}\`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of \`D1_SCRIPTS_DIR\` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -78,7 +78,7 @@ of it assist waits (20 s each) where a player would be the real wait.
 - 15 s: how long an objective's incoming and completion lines may hold it (\`*_objective*.esu\`, \`*_goto*.esu\`). Open value, placeholder of ours.
 - 30 s: how long a boss's \`is_alive()\` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
 - 3 s: the pause before the last phase completes the activity. Ours.
-- \`end_game(30)\`: follows the restored scripts' usage, unverified (the label of the #506 scripts, e.g. cosmo_portal_2, which this folder follows; the restored scripts were not read for this folder).
+- \`end_game(30)\`: follows the #506 scripts' usage, unverified (e.g. cosmo_portal_2, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - Place triggers and phase ends: a scene script arms its place triggers when it starts, not after the fights before it; a trigger that is only polled and that nothing else resets is armed where its encounter begins; a phase whose only objective ends at its own place trigger ends on that trigger alone (the encounter keeps running on its own thread; the phases are marked in their \`.esp\`). All ours, inferred from the objective ending in a trigger row and from tester runs of 16 Dec (Winter's Run, The Sunless Cell).
 - The order of the squads within a phase and which squads belong to which phase: ours (the rows say neither).
@@ -213,7 +213,7 @@ readme({
   openValues: "- Which variant of each fight a run gets: the refinery's and the blast furnace's squads exist twice (`_althive` for the Hive standing in), with no rule picking one. The plain set is placed, ours.\n",
   notWritten: [
     "The `_althive` variants of the refinery and the blast furnace (including three ogres and their dropships at the blast furnace) and their objective rows (`obj_*_althive`).",
-    "The laser webs, the ghost scan cage, the Hive objects (95 in the refinery, 80 at the blast furnace), bone traps, tendril clouds, the seven seraph turrets and the interact turret, the ammo drops.",
+    "The laser webs, the Hive objects (95 in the refinery, 80 at the blast furnace), bone traps, tendril clouds, the seven seraph turrets and the interact turret, the ammo drops.",
     "The doors (devices) of the refinery and the hangar, the cheese-test monitors and volumes, the servitor's shield and invulnerability hop-ons, the soul effects, the boss teleport points, the kill volumes.",
     "The squad groups (the rows list no children), the AI objectives, the firing areas, the phase's `ap_*` action points, the phase's dialogue triggers (`pt_play_s01_*`, `pt_s01_xx40`) and the dialogue lines `m02_x20` to `m02_x60`.",
     "The countdown's encounter binding of `phase02` (row type 61).",

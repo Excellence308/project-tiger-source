@@ -63,7 +63,7 @@ ITEM_KNOBS = ('D1_FIXTURES', 'D1_ORACLE_WORKDIR', 'D1_TALENT_NODE_TOOL', 'D1_PYT
 class Render(unittest.TestCase):
     def test_the_three_sessions_exist(self):
         found = sorted(p.stem for p in SESSIONS.glob('*.env') if p.stem != 'base')
-        self.assertEqual(found, sorted(SESSION_NAMES + ('together',)))  # together only makes the shared set offered; it renders as orbit
+        self.assertEqual(found, sorted(SESSION_NAMES + ('test-together', 'together')))  # these two only offer the shared sets; they render as orbit
 
     def test_every_session_renders_to_key_value_lines(self):
         for session in SESSION_NAMES:
@@ -289,6 +289,23 @@ class FakeRelease(unittest.TestCase):
         self.assertEqual(out['D1_AH_MISSION_STEPS'], '')
         self.assertEqual(out['D1_AH_SCRIPTS_ASSIST'], '')
         self.assertTrue(out['D1_AH_SCRIPTS_SIDECAR'].startswith(str(self.node)))
+
+    def test_activity_overlay_names_the_ambient_worlds_only_with_their_knob(self):
+        profile = self.cur / 'repo' / 'ps4' / 'profiles' / 'full-game.env'
+        ambient = self.cur / 'repo' / 'ps4' / 'scripts' / '56578' / 'ambient_x'
+        before = profile.read_text(encoding='utf-8')
+        ambient.mkdir()
+        try:
+            _, out = self.overlay('d1-activity-env', '180', str(self.rendered))
+            self.assertNotIn('ambient_x', out['D1_SCRIPTS_DIR_FOR'])
+            profile.write_text(before.replace('[server]\n', '[server]\nD1_AH_PUBLIC_AMBIENT=1\n'), encoding='utf-8')
+            _, out = self.overlay('d1-activity-env', '180', str(self.rendered))
+            dirs = dict(x.split('=', 1) for x in out['D1_SCRIPTS_DIR_FOR'].split(';'))
+            self.assertEqual(sorted(dirs), ['act_b', 'ambient_x'])
+            self.assertTrue(fwd(dirs['ambient_x']).endswith('/ambient_x'))
+        finally:
+            profile.write_text(before, encoding='utf-8')
+            ambient.rmdir()
 
     def test_activity_overlay_refusals(self):
         r, _ = self.overlay('d1-activity-env', '12345', str(self.rendered))

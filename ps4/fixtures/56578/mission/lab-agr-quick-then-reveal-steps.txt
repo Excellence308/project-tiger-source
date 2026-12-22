@@ -8,9 +8,9 @@
 165  0         0x4786c0e0  sensor-clients-cine_reveal-live.txt
 165  60        0x4786c0e0  cine_reveal-phase-1.txt
 165  +1        0x4786c0e0  cine_reveal-play-0.txt
-165  @891|900  0x4786c0e0  cine_reveal-move-26.txt  26
+165  @891,1726|900  0x4786c0e0  cine_reveal-move-26.txt  26
 165  %26|900   0x4786c0e0  cine_reveal-move-26.txt
 165  +4        0x4786c0e0  cine_reveal-move-26.txt  complete=0x6eaf0959:0x648999f4:0x4d78882e:0xdf617463  next=1:0xdf283afb
 165  +0.5      0x4786c0e0  cine_reveal-play-1.txt
-165  @891|900  0x4786c0e0  cine_reveal-done-1.txt
+165  @891,1726|900  0x4786c0e0  cine_reveal-done-1.txt
 165  +1        0x4786c0e0  cine_reveal-end-1.txt

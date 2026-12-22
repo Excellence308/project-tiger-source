@@ -7,6 +7,8 @@
 #    spot never reports it, so the step stood still (hand-played run agr-1, 2026-11-29).
 #  - the Divide gate to Dock 13: the three trigger steps (39, 40, 41) fall back after 120 s instead of 4 h, so a
 #    missed trigger volume cannot hold the mission.
+#  - the outro: registered when the client reports slice 105, at the latest after the 40 s it always waited in a
+#    black screen before (#1419).
 # agr-steps-divide.txt with the Breach served by its own triggers (tools/ps4_setup/d1-breach-waves.py, issue #185):
 # after the rifle, the nine wave triggers are armed and each one places its squads when the client reports it.
 # A Guardian Rises (164), then Fight Through the Wall (objective 14), the Breach Fallen, the Divide (17 on slice 96) and Find the Ship (20, marker 52, on slice 104), driven by the client's incidents (891 = cinematic stopped/skipped), with timeouts
@@ -43,8 +45,6 @@
 164 ^0x992bb471/0x1d/40|120 0x4786c0e0 agr-dock13-obj23-m60-arm41.txt
 164 ^0x992bb471/0x1d/41|120 0x4786c0e0 agr-dock13-assign-1112.draft.txt
 164 !0x062dd95d:5,6,7,8,9,10,11,12|600 0x4786c0e0 agr-outro104-clear26-request105.draft.txt 105
-# Register once the client reports arrival at the requested outro slice.
-# Keep the old cushion as a fallback for clients that omit the arrival report.
 164 %105|40 0x4786c0e0 agr-outro105-register.draft.txt
 164 +3 0x4786c0e0 agr-outro105-play.draft.txt
 164 @891,1726|150 0x4786c0e0 agr-outro105-stop.draft.txt

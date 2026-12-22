@@ -4,8 +4,8 @@
 # es\mission_touchdown\mission_touchdown\bundle_0c6ea3a4.es
 #
 # The assault: the encounter of phase_touchdown_goto_breech and phase_touchdown_secure_breech, in
-# the bundle 0x0c6ea3a4 (no name found for it). Written (the 56578 reference script's values,
-# order and waits): the Cabal and Hive squads of the breech, the assault, the link's flag, the
+# the bundle 0x0c6ea3a4 (no name found for it). Written (the 56578 reference notes' values, order
+# and waits): the Cabal and Hive squads of the breech, the assault, the link's flag, the
 # counterattack with the goliath and the stern door. Not written: the cutters and the goliath's
 # pilots, the kickoff and approach triggers, the dustoff cinematic and the heavy caches. Authored
 # from the row names.
@@ -76,11 +76,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -122,7 +124,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The breech's squads as lanes of beats (see beats.mjs): tasks, gaps and the order are the 56578 reference script's values. ours: every squad is pointed at the
+# The breech's squads as lanes of beats (see beats.mjs): tasks, gaps and the order are the 56578 reference notes' values. ours: every squad is pointed at the
 # assault's objective here, and the cutters' flight, the goliath's own entry and the heavy caches are not written.
 def begin_breech():
     for sq in [cabal_w1s1_squad, cabal_w1s2_squad, cabal_w1s3_squad, cabal_w1s4_squad, cabal_w2s1_squad, cabal_w2s2_squad, cabal_w2s3_squad, cabal_w2s4_squad, hive_intro_squad, hive_w1s1_squad, hive_w1s2_squad, hive_w2s1_squad, hive_w3s2_squad, hive_w3s3_squad, hive_w3s4_squad, goliath_squad]:

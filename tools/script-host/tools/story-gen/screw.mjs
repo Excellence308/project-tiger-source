@@ -67,7 +67,7 @@ screw_phase02_endure_objective.finish()`,
       region: "strength",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row and carries the last number (03). The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row and carries the last number (03). The phase waits a short time and completes the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)  # open value: ours
 set_activity_complete()`,

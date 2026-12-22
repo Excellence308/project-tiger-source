@@ -227,16 +227,20 @@ class MissionBubbleReset(unittest.TestCase):
                 result.append((changed, bap.investment.decode_from(reader, fixture.schema, bap.ROSTER_TYPE)[4]))
             return result
 
-        before = rosters(fixture.run_client(client, 0.2)[1])
-        self.assertTrue(before)
+        pushes = []
+        fixture.poll_until(client, pushes, lambda p: len(rosters(p)) >= 8)  # no reset before the trigger
+        before = rosters(pushes)
         self.assertTrue(all(changed == [0, 14] for changed, _ in before))
         w = bap.investment.BitWriter()
         w.put(1, 3)
         bap.investment.encode_into(w, fixture.schema, bap.OBJECT_ID_TYPE, {0: 0x10, 4: 3, 6: 2})
         client.notify(17, w.data())
-        after = rosters(fixture.run_client(client, 0.3)[1])
-        updated = [roster for changed, roster in after if changed == [0, 3, 14]]
-        self.assertGreaterEqual(len(updated), 2)  # heartbeats keep the new generation
+        def updates(pushes):
+            return [roster for changed, roster in rosters(pushes) if changed == [0, 3, 14]]
+
+        pushes = []
+        fixture.poll_until(client, pushes, lambda p: len(updates(p)) >= 2)  # heartbeats keep the new generation
+        updated = updates(pushes)
         for roster in updated:
             self.assertEqual(roster[0], {0: PEER, 8: 1, 0xA: True})
             self.assertEqual(roster[36], {8: 5, 0xA: False})

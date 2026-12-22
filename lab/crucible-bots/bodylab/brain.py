@@ -613,6 +613,9 @@ class Brain:
         job_ = self.revive_job()
         if job_:
             return job_[1] if math.dist(me[:2], job_[1][:2]) > 0.8 else None
+        if HOLD_JOB.get('spots', {}).get(self.i):
+            sp_ = HOLD_JOB['spots'][self.i]
+            return sp_ if math.dist(me[:2], sp_[:2]) > 1.2 else None      # on the spot: stand (and shoot)
         if STRIKE_ROUTE and USE_JOB.get('bot') == self.i and USE_JOB.get('spot'):
             sp_ = USE_JOB['spot']
             return sp_ if math.dist(me[:2], sp_[:2]) > 1.0 else None      # at the spot: stand and hold
@@ -627,10 +630,22 @@ class Brain:
                 return you[0]
             return None
         best, bd = None, 1e9
+        # with a leash (arenas, raids) a bot hunts only enemies within the leash of you, and with none it comes back
+        # to you - the fight is where you are, as in a strike
+        you_ = None
+        if LEASH_M is not None:
+            try:
+                you_ = actions.pose(self.g, 0)
+            except OSError:
+                you_ = None
         for e in (list(ENEMIES.values()) if PVE else []):
+            if you_ and math.dist(you_[0][:2], e['pos'][:2]) > LEASH_M:
+                continue
             d = math.dist(me[:2], e['pos'][:2])
             if d < bd:
                 best, bd = e['pos'], d
+        if you_ and best is None:
+            return you_[0] if math.dist(me[:2], you_[0][:2]) > 6.0 else None
         if not PVE_ONLY:
             for j in range(12):
                 if j == self.i or team_of(j) == self.team:
@@ -983,6 +998,18 @@ class Brain:
                 if math.dist((nx_, ny_), (ox_, oy_)) > or_ - 0.5:
                     fwd, strafe = toward((ox_, oy_, oz_))
                     fwd, strafe = fwd * 0.5, strafe * 0.5
+        # a bot on a hold (a raid plate) fights from inside its box: back into it when pushed out, no pushes out
+        hs_ = HOLD_JOB.get('spots', {}).get(self.i)
+        if hs_ is not None:
+            # stop as soon as the bot is within 1.2 m of its spot, no strafing on the plate, and a slow approach for the last 3 m
+            d_h = math.dist(me[:2], hs_[:2])
+            slow_ = COACH.habit(self.i, 'slow_m', 3.0) if COACH is not None else 3.0
+            if d_h > 1.2:
+                fwd, strafe = toward(hs_)
+                if d_h < slow_:
+                    fwd, strafe = fwd * 0.4, strafe * 0.4
+            else:
+                fwd, strafe = 0.0, 0.0
         return fwd, strafe
 
     def aim_height(self, dist, now):
@@ -1261,6 +1288,17 @@ class Brain:
         route_free_ = bool(STRIKE_ROUTE) and not script_waiting()
         for eid, e in (list(ENEMIES.items()) if PVE else []):
             if time.time() < self.blocked.get(eid, 0) or time.time() < INVULN.get(eid, 0):
+                continue
+            # a bot on a hold is leashed to its hold, not to you (it defends its plate)
+            anchor_ = HOLD_JOB.get('spots', {}).get(self.i) or POSES.get(0)
+            lim_ = min(LEASH_M, COACH.habit(self.i, 'chase_m', LEASH_M)) if (LEASH_M and COACH is not None) else LEASH_M
+            if LEASH_M and HOLD_JOB.get('spots', {}).get(self.i):
+                # a holding bot does not chase, it shoots from its plate: anything in weapon range is a target;
+                # one the coach sent back to its plate looks only at what is close until it is there
+                lim_ = 15.0 if COACH is not None and COACH.detained(self.i, time.time()) else max(lim_, 60.0)
+            if LEASH_M and anchor_ and math.dist(anchor_[:2], e['pos'][:2]) > lim_ \
+                    and time.time() - max((t_ for t_, _ in self.dmg_taken), default=-99.0) > 5.0:
+                SC['leash_skip'] = SC.get('leash_skip', 0) + 1
                 continue
             d = math.dist(me[:2], e['pos'][:2])
             # on a strike route with no script wait, enemies
@@ -1773,13 +1811,19 @@ class Brain:
                 fwd, strafe = 1.0, strafe * 0.3
         if now < self.unstick_until:
             fwd, strafe = 1.0, 0.0
+        # a bot standing on its plate still had fwd 1.0 here (the hold
+        # zeroes it later), so climb() saw 'pushing and not moving' and jumped over and over, 3-6 m up, all fight long
+        hsp_ = HOLD_JOB.get('spots', {}).get(self.i)
+        on_hold_ = hsp_ is not None and math.dist(me[:2], hsp_[:2]) <= 1.5 and me[2] >= hsp_[2] - 1.5
+        if on_hold_:
+            fwd, strafe = 0.0, 0.0
         flags = 0
         if self.climb(me, now, pushing=fwd > 0.5, in_fight=bool(tgt) and not (tgt and (self.los_seen.get(tgt[0]) or (0, -9))[0] == 0
                                                                             and now - (self.los_seen.get(tgt[0]) or (0, -9))[1] < 0.5)):
             flags |= JUMP
         # 01:58: no random hop with a target in sight (shots in the air are held: 1700-3500 air-held steps per bot)
         seen_now_ = bool(tgt) and not (self.los_seen.get(tgt[0]) or (1, -9))[0] == 0
-        if now < self.jump_until or (not seen_now_ and random.random() < 0.004):      # unstick hop, or the odd human hop
+        if (now < self.jump_until and not on_hold_) or (not seen_now_ and not on_hold_ and random.random() < 0.004):      # unstick hop, or the odd human hop
             flags |= JUMP
             if now >= self.jump_until:
                 self.jump_until = now + 0.25
@@ -1876,8 +1920,23 @@ class Brain:
             if s_ is not None:
                 # the body's own physics part
                 # (squad reader parts[], component +0x1A0, live), torso when there is one
-                t_ = e_.get('pa') or (self.g.p.u(self.g.base + _gt.TRANSFORM_BASE, 'Q') + (e_['th'] & 0x1FFF)
-                                      * self.g.p.u(self.g.base + _gt.TRANSFORM_STRIDE, 'I') + 0xE0)
+                tr_ = (self.g.p.u(self.g.base + _gt.TRANSFORM_BASE, 'Q') + (e_['th'] & 0x1FFF)
+                       * self.g.p.u(self.g.base + _gt.TRANSFORM_STRIDE, 'I') + 0xE0)
+                t_ = e_.get('pa') if e_.get('pa') not in BAD_PA else None
+                if t_:
+                    # a body part that
+                    # does not read as a real point within 6 m of the listed enemy is not aimed at; its transform is
+                    import struct as _st0
+                    try:
+                        pp_ = _st0.unpack('<3f', self.g.p.read(t_, 12))
+                        ok_ = (all(math.isfinite(v) and abs(v) > 1e-3 for v in pp_)
+                               and math.dist(pp_, tgt[1][:3]) < 6.0)
+                    except (OSError, _st0.error):
+                        ok_ = False
+                    if not ok_:
+                        BAD_PA.add(t_); SC['pve_bad_part'] = SC.get('pve_bad_part', 0) + 1
+                        t_ = None
+                t_ = t_ or tr_
                 # where does the aim point lie, relative to the bot?
                 import struct as _st   # step() binds 'struct' locally further down
                 try:
@@ -2054,6 +2113,21 @@ class Brain:
             fw_s = dict(over).get(0x20, 0.0); st_s = dict(over).get(0x24, 0.0)
             seen_s = tgt and not hidden_ and dist < MAX_FIRE_M
             if fw_s >= 0.7 and abs(st_s) < 0.4 and not seen_s and not getattr(self, 'route_hold', False):
+                sprint_ = 1
+                SC['travel_sprint_steps'] = SC.get('travel_sprint_steps', 0) + 1
+        # with no strike route (raids, arenas, following you) a bot
+        # travelling the same way (forward 0.7+, sideways under 0.4) with no target in sight sprints when it is going
+        # somewhere: to its plate (4 m+ away) or back to you (10 m+ away)
+        if STREAMER and not STRIKE_ROUTE and not sprint_ and FOLLOW:
+            fw_s = dict(over).get(0x20, 0.0); st_s = dict(over).get(0x24, 0.0)
+            seen_s = tgt and not hidden_ and dist < MAX_FIRE_M
+            hs_ = HOLD_JOB.get('spots', {}).get(self.i)
+            you_s = POSES.get(0)
+            slow_s = COACH.habit(self.i, 'slow_m', 3.0) if COACH is not None else 3.0
+            sprint_hold_ = (COACH.habit(self.i, 'sprint_hold', 1.0) if COACH is not None else 1.0) >= 0.5
+            going_ = (hs_ is not None and sprint_hold_ and math.dist(me[:2], hs_[:2]) > slow_s + 5.0) or \
+                     (hs_ is None and you_s is not None and math.dist(me[:2], you_s[:2]) > 10.0)
+            if fw_s >= 0.7 and abs(st_s) < 0.4 and not seen_s and going_:
                 sprint_ = 1
                 SC['travel_sprint_steps'] = SC.get('travel_sprint_steps', 0) + 1
         if firing or (tgt and not hidden_ and dist < MAX_FIRE_M and now >= self.react_at):
@@ -2603,6 +2677,8 @@ ROUTE_CUT_M = float(os.environ.get('CB_ROUTE_CUT_M', '2.0'))         # your path
 ROUTE_PURSUIT_MAX = int(os.environ.get('CB_ROUTE_PURSUIT', '5'))      # points ahead a bot on the path aims at, at most
 ROUTE_OFFPATH_M = float(os.environ.get('CB_ROUTE_OFFPATH_M', '6.0'))  # farther than this from its place = off the path
 TEACHER = None                   # teacher.Teacher while a strike route runs (run_team)
+COACH = None                     # coach.Coach with no route of yours (raids, arenas): habits from stars and marks
+HOLD_BOXES = {}                  # hold spot -> its box (the coach judges 'inside')
 _RS = {'n': -1, 'first': None, 's': []}
 
 
@@ -2970,6 +3046,110 @@ def use_interaction(say):
     TAIL_HOLD[0] = time.time() + 15.0
     return True
 
+
+# HOLD jobs: places a script needs occupied (a raid's plates). They are read from content/generated/holds.json,
+# {"world": NAME, "holds": [{"name", "box": [[min x, y, z], [max x, y, z]], "want": bots}]}, which holds.py writes from
+# mod.json's "holds" and the script host's call trace; without the file no bot holds anything. The nearest free
+# bots stand in each box and keep shooting; the client's own player monitor counts them. The brain writes everyone's
+# positions to content/generated/bot-poses.json. A holding bot is never pulled back by the catch-up.
+HOLD_JOB = {'spots': {}, 'sig': None}     # bot index -> (x, y, z) inside its box
+_HD = {'t': 0.0, 'pt': 0.0}
+def _gen_path(name):
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'content', 'generated', name)
+def _in_box(q, box, pad=0.0):
+    mn_, mx_ = box
+    return all(mn_[k] - pad <= q[k] <= mx_[k] + pad for k in range(2)) and mn_[2] - 1.5 <= q[2] <= mx_[2] + 1.5
+HOLD_FLOOR = {}         # box -> (floor z, mesh it was read from)
+
+
+def hold_floor(box):
+    """The height a bot stands at in a hold's box. A box can start metres below the plate, so its bottom is
+    not the floor. The floor is the highest nav-mesh polygon inside the box; without one, 2 m above the bottom."""
+    got_ = HOLD_FLOOR.get(box)
+    if got_ is not None and got_[1] is NAV:
+        return got_[0]
+    (x0, y0, z0), (x1, y1, z1) = box
+    zs_ = [c_[2] for c_ in NAV.nm.cent if x0 <= c_[0] <= x1 and y0 <= c_[1] <= y1 and z0 <= c_[2] <= z1] \
+        if isinstance(NAV, GameNav) else []
+    z_ = max(zs_) if zs_ else min(z0 + 2.0, (z0 + z1) / 2)
+    HOLD_FLOOR[box] = (z_, NAV)
+    return z_
+
+
+def write_poses(now):
+    if now - _HD['pt'] < 0.25:
+        return
+    _HD['pt'] = now
+    try:
+        tmp_ = _gen_path('bot-poses.json.tmp')
+        with open(tmp_, 'w') as w_:
+            json.dump({'t': time.time(), 'world': MAP_KEY,
+                       'poses': {str(i_): [round(v_, 2) for v_ in q_[:3]] for i_, q_ in POSES.items() if q_ and i_ != 0},
+                       'you': [round(v_, 2) for v_ in POSES[0][:3]] if POSES.get(0) else None}, w_)
+        os.replace(tmp_, _gen_path('bot-poses.json'))
+    except OSError:
+        pass
+def hold_update(say, brains, now):
+    if now - _HD['t'] < 0.5:
+        return
+    _HD['t'] = now
+    if 'holds' not in _HD:
+        import holds
+        _HD['holds'] = holds.Holds(MAP_KEY, say, _gen_path('holds.json'))
+    _HD['holds'].tick(now)
+    try:
+        path_ = _gen_path('holds.json')
+        if time.time() - os.path.getmtime(path_) > 3600:
+            raise OSError
+        d_ = json.load(open(path_))
+        holds_ = [h_ for h_ in d_.get('holds', []) if h_.get('world') in (None, MAP_KEY) and h_.get('box')]
+    except (OSError, ValueError):
+        holds_ = []
+    # a bot is kept on its plate while that plate needs
+    # holding, even when its pose is missing for a moment (a respawn, a teleport); before, it lost the plate, the
+    # catch-up put it back beside you and another bot was sent, over and over
+    last_ = HOLD_JOB.setdefault('last_pose', {})
+    for b_ in brains:
+        if POSES.get(b_.i):
+            last_[b_.i] = POSES[b_.i]
+    pos_ = lambda b_: POSES.get(b_.i) or last_.get(b_.i)
+    cand_ = [b_ for b_ in brains if pos_(b_)]
+    you_ = POSES.get(0)
+    old_ = dict(HOLD_JOB['spots'])
+    job_ = {}
+    need_ = []
+    # each hold wants HOLD_WANT bots ("want"), side by
+    # side 1.5 m apart around the box centre; a plate you stand on wants one fewer
+    for h_ in holds_:
+        box_ = (tuple(h_['box'][0]), tuple(h_['box'][1]))
+        want_ = int(h_.get('want', 1)) - (1 if you_ and _in_box(you_, box_) else 0)
+        cx_, cy_ = (box_[0][0] + box_[1][0]) / 2, (box_[0][1] + box_[1][1]) / 2
+        for k_ in range(max(0, want_)):
+            ox_ = 0.0 if want_ == 1 else (-0.75 + 1.5 * k_ / max(1, want_ - 1))
+            need_.append((cx_ + ox_, cy_, hold_floor(box_)))
+            HOLD_BOXES[need_[-1]] = box_
+    taken_ = set()
+    for c_ in need_:                                  # first: a bot already on this plate keeps it
+        for b_ in cand_:
+            if b_.i not in taken_ and old_.get(b_.i) and math.dist(old_[b_.i][:2], c_[:2]) < 0.1:
+                job_[b_.i] = c_; taken_.add(b_.i); break
+    for c_ in need_:                                  # then the nearest free bot
+        if any(math.dist(s_[:2], c_[:2]) < 0.1 for s_ in job_.values()):
+            continue
+        free_ = [b_ for b_ in cand_ if b_.i not in taken_]
+        if not free_:
+            break
+        b_ = min(free_, key=lambda b_: math.dist(pos_(b_)[:2], c_[:2]))
+        job_[b_.i] = c_; taken_.add(b_.i)
+    since_ = HOLD_JOB.setdefault('since', {})
+    for i_ in job_:
+        since_[i_] = now
+    if job_ != old_:
+        if job_:
+            say('holds: ' + ', '.join(f'bot {i_} to {s_[0]:.0f},{s_[1]:.0f}' for i_, s_ in job_.items()) + f' ({len(holds_)} hold(s) up)')
+        elif old_:
+            say('holds: nothing to hold now')
+    HOLD_JOB.update(spots=job_, sig=tuple(sorted(h_['name'] for h_ in holds_)))
 
 USE_JOB = {}                     # a bot doing the armed use (the Ghost deploy) while you play alongside
 
@@ -3465,6 +3645,15 @@ class GameNav:
         self.NoRoute = _nm.NoRoute
         self.c = self.nm.polys
         NAV_CACHE[os.path.normcase(os.path.abspath(path))] = self
+        # 10 m cells holding a polygon centre, with their heights - is a point on this mesh at all?
+        self.cells = {}
+        for c_ in self.nm.cent:
+            self.cells.setdefault((int(c_[0] // 10), int(c_[1] // 10)), []).append(c_[2])
+
+    def covered(self, at, dz=8.0):
+        cx_, cy_ = int(at[0] // 10), int(at[1] // 10)
+        return any(abs(z_ - at[2]) < dz for dx_ in (-1, 0, 1) for dy_ in (-1, 0, 1)
+                   for z_ in self.cells.get((cx_ + dx_, cy_ + dy_), ()))
 
     def path(self, a, b, limit=None):
         # the no-go circles in force (the laser mesh) are blockers for the planner (navmesh BLOCKER_COST)
@@ -3495,6 +3684,58 @@ class GameNav:
 
 
 NAV = None
+# A raid loads each region's nav tags only when you get there, and the
+# mesh kept at the start covers where you began. Off the mesh for 10 s (checked every 5 s), the loaded world is scanned
+# again (navmerge.py: navscan.py, new tiles added to navmesh-<key>.json) and the brains take the bigger mesh.
+NAV_WATCH = {'proc': None, 'last': 0.0, 'far_since': None, 'scans': 0, 'polys': None, 'nogain_at': None, 'scan_at': None}
+
+
+def nav_watch(now, say):
+    global NAV
+    if not isinstance(NAV, GameNav) or MAP_KEY == 'default':
+        return
+    w = NAV_WATCH
+    if w['proc'] is not None:
+        if w['proc'].poll() is None:
+            return
+        rc_, w['proc'] = w['proc'].returncode, None
+        mesh_ = os.path.join(HERE, f'navmesh-{MAP_KEY}.json')
+        try:
+            n0_ = len(NAV.c)
+            NAV_CACHE.pop(os.path.normcase(os.path.abspath(mesh_)), None)
+            NAV = GameNav(mesh_)
+            # a scan that found nothing new is not repeated until you are 80 m from where it ran
+            w['nogain_at'] = w['scan_at'] if len(NAV.c) <= n0_ else None
+            say(f'brains: nav mesh read again after the rescan ({rc_}): {len(NAV.c)} polygons ({len(NAV.c) - n0_:+d})')
+        except Exception as e_:  # noqa: BLE001
+            say(f'brains: nav mesh reload failed ({e_!r}); keeping the old one')
+        return
+    if now - w['last'] < 5.0:
+        return
+    w['last'] = now
+    you_ = POSES.get(0)
+    if not you_:
+        return
+    if NAV.covered(you_):
+        w['far_since'] = None
+        return
+    if w['far_since'] is None:
+        w['far_since'] = now
+        return
+    if now - w['far_since'] < 10.0 or w['scans'] >= 12:
+        return
+    if w['nogain_at'] is not None and math.dist(you_[:2], w['nogain_at'][:2]) < 80.0:
+        return
+    w['scan_at'] = tuple(you_[:3])
+    w['scans'] += 1
+    w['far_since'] = None
+    import subprocess as _sp
+    import sys as _sysn
+    w['proc'] = _sp.Popen([_sysn.executable, os.path.join(HERE, 'navmerge.py'), MAP_KEY], stdout=_sp.DEVNULL,
+                          stderr=_sp.DEVNULL, creationflags=getattr(_sp, 'CREATE_NO_WINDOW', 0))
+    say(f'brains: you are off the nav mesh at {[round(v) for v in you_[:3]]} (a new region): scanning the loaded world again')
+
+
 BRAINS = []
 TRADE = {}             # team -> (enemy who just killed one of its players, time)
 SPAWN_OK = [None]     # 16 Dec 07:00: the spawn check (run_team sets it with smap.valid_fn), for FloorNav.near_spot
@@ -3694,6 +3935,7 @@ MAGNET_P = float(os.environ.get('CB_MAGNET_P', '1.0'))   # share of brain steps 
 GOD_EYE, GOD_AIM_Z, GOD_LEAD, GOD_FWD = [1.6], float(os.environ.get('CB_GOD_AIM_Z', '1.15')), 0.1, 0.0
 GOD_FWD = float(os.environ.get('CB_GOD_FWD', GOD_FWD))   # A/B the eye point ahead of the head
 SELFHIT = []   # self-hit samples (see the damage loop)
+BAD_PA = set()  # body-part addresses that read as no real point (the transform is aimed at instead)
 AIMSELF = []   # (bot, target, bot pos, aim point, target pos, aim-to-bot m) per PvE lock step
 SUPER_BYTE = os.environ.get('CB_SUPER_BYTE', '0') == '1'
 SUPER_TAP = os.environ.get('CB_SUPER_TAP', '1') == '1'   # 16 Dec 02:15: the real super = L1 tap then R1 tap   # 15 Dec 23:30: +0x3A is the Ghost, not the super
@@ -3717,6 +3959,11 @@ MAX_FIRE_M = 60.0
 KNIFE = {'cd': 30.0}       # throwing-knife cooldown estimate (s), learned; brain-memory '_knife'
 TEAM_FOCUS = {}            # team -> {enemy: last time a bot of that team hit it} (team shooting)
 LOS_TURN = [0]             # 17:40: which bot asks for line of sight first this tick
+# An enemy more than LEASH_M from you (player 0) is not a target, unless it hit this bot in the last 5 s. The enemies waiting
+# in the arena's closed spawn rooms were the nearest ones, so the bots walked in and stayed; with the leash they fight
+# near you and, with nothing near, follow you back (FOLLOW). None = no leash (brainsrun leash=N; matchbots: arenas).
+LEASH_M = None
+CATCHUP_M = 35.0   # in an arena, a bot further than this from you for 8 s is put beside you
 OBJECTIVE = None           # (x, y, z, radius): a zone the bots must hold (gauntlet.py hold); None = no objective
 # a mission is a list of steps the team runs in
 # order; mission_update() (run_team, every step) turns the current step into OBJECTIVE and moves on when it is done:
@@ -3819,6 +4066,8 @@ def player_crouched(game, j):
 
 def register_down(i, now, last_pose, poses, bots, say):
     """A bot went down: remember where, and send the nearest living teammate (within REVIVE_REACH) to revive it."""
+    if COACH is not None and now - RUN_T0[0] >= 20.0:      # the coach counts every death (called once per death)
+        COACH.on_death(i, now, last_pose.get(i))
     if not REVIVE_MODE or i in BOT_DOWN or FOLLOW or now - RUN_T0[0] < 20.0:     # not the start-of-run spread (each bot is dropped once)
         return
     p_ = last_pose.get(i)
@@ -3828,7 +4077,8 @@ def register_down(i, now, last_pose, poses, bots, say):
     BOT_REVIVES['downs'] += 1
     busy_ = {d_.get('reviver') for d_ in BOT_DOWN.values()}
     mates_ = [(math.dist(poses[j][:2], p_[:2]), j) for j in bots
-              if j != i and j not in busy_ and poses.get(j) is not None and team_of(j) == team_of(i)]
+              if j != i and j not in busy_ and poses.get(j) is not None and team_of(j) == team_of(i)
+              and not HOLD_JOB.get('spots', {}).get(j)]      # a bot on a plate stays on it
     mates_ = [m_ for m_ in mates_ if m_[0] < REVIVE_REACH]
     if mates_:
         BOT_DOWN[i]['reviver'] = min(mates_)[1]
@@ -4282,6 +4532,18 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         except Exception as e_:  # noqa: BLE001
             TEACHER = None
             say(f'brains: TEACHER did not start: {e_!r}')
+    # with no route of yours the coach watches
+    global COACH
+    COACH = None
+    if not STRIKE_ROUTE and FOLLOW:
+        try:
+            import sys as _sysc
+            import coach as _coach
+            COACH = _coach.Coach(_sysc.modules[__name__], say, memory, MAP_KEY, leash=LEASH_M)
+            say(f'brains: COACH on ({MAP_KEY}): stars and marks become habits per bot; log {COACH.path}')
+        except Exception as e_:  # noqa: BLE001
+            COACH = None
+            say(f'brains: COACH did not start: {e_!r}')
     for b in brains:
         act.set(b.i, [(0x70, 0.0)])
     act.install()
@@ -4355,7 +4617,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     def super_teams(now_):
         if not game_teams:
             return
-        if any(now_ - getattr(b_, 'super_pressed_at', -99.0) < 1.0 for b_ in brains):
+        # a grenade throw opens the same window as a super (its
+        # projectile and its area are objects the throw spawns, built with no team like the tether)
+        if any(now_ - getattr(b_, 'super_pressed_at', -99.0) < 1.0 or now_ - (getattr(b_, 'grenade_until', 0.0) - 0.35) < 1.0
+               for b_ in brains):
             if now_ > st_arr['until']:
                 st_arr['logged'] += 1
             st_arr['until'] = now_ + 10.0
@@ -4662,11 +4927,80 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 bot_use(say, brains, now)
             elif STRIKE_ROUTE and USE_JOB.get('bot') is not None:
                 USE_JOB.update(bot=None, held=0.0)
+            if PVE:
+                try:
+                    write_poses(now)
+                    hold_update(say, brains, now)
+                except Exception as e_:  # noqa: BLE001
+                    say(f'holds: {e_}')
             if STRIKE_ROUTE and script_waiting():
                 stuck_wait_(None)       # also while every bot is hunting (route_goal is only asked when roaming)
             # One bot kept up while another lagged far behind (teacher log: bot 1 at point 336, bot 2 at 164): a bot 40+ points (about
             # 120 m) behind the front that has not seen an enemy for 10 s is put back on your path 3 points behind the
             # front, once per 20 s per bot (bots may cheat; the teacher's put-back only ever returns a bot to its OWN place)
+            # In an arena (LEASH_M set) a bot more than CATCHUP_M from you for 8 s is put beside you (bots may cheat). The live
+            # game teleports players out of the enemy rooms (its hop-ons); ours does not yet, and the rooms' doors close
+            # at the round's end. Once per 15 s per bot; never onto you (2.5 m to the side).
+            if LEASH_M and WITH_YOU[0] and POSES.get(0):
+                you_ = POSES[0]
+                for b_ in brains:
+                    try:
+                        q_ = POSES.get(b_.i)
+                        if not q_ or HOLD_JOB.get('spots', {}).get(b_.i) or now - HOLD_JOB.get('since', {}).get(b_.i, -99.0) < 30.0:
+                            b_.far_since = None
+                            continue                       # a bot holding a plate stays on it
+                        far_ = math.dist(q_[:2], you_[:2]) > CATCHUP_M or abs(q_[2] - you_[2]) > 12.0
+                        if not far_:
+                            b_.far_since = None
+                            continue
+                        if getattr(b_, 'far_since', None) is None:
+                            b_.far_since = now
+                        if now - b_.far_since < 8.0 or now - getattr(b_, 'catchup_at', -99.0) < 15.0:
+                            continue
+                        ang_ = (b_.i * 2.1) % (2 * math.pi)
+                        spot_ = (you_[0] + 2.5 * math.cos(ang_), you_[1] + 2.5 * math.sin(ang_), you_[2])
+                        sp_ = ray_spot(act, spot_) if RAY_SPAWN else None
+                        to_ = sp_ if sp_ is not None else (spot_[0], spot_[1], spot_[2] + 0.5)
+                        import firetest as _ftc
+                        _ftc.teleport(game, b_.i, to_)
+                        b_.catchup_at, b_.far_since = now, None
+                        SC['catchups'] = SC.get('catchups', 0) + 1
+                        if COACH is not None:
+                            COACH.on_catchup(b_.i, now, q_)
+                        say(f'brains: bot {b_.i} was {math.dist(q_[:2], you_[:2]):.0f} m from you: put beside you')
+                    except Exception as e_:  # noqa: BLE001
+                        say(f'brains: catch-up for bot {b_.i} failed: {e_}')
+            # A bot sent to hold a plate is not caught up to you, so one that cannot find its way there
+            # (no nav mesh between two regions' tiles, a ledge it keeps missing) never arrives. 15 m+ from its spot with
+            # no 2 m of progress in 20 s (not fighting near it, not reviving): it is put on its spot (the game's own
+            # floor there when the rays answer). The coach marks it 'stuck'.
+            for b_ in brains:
+                try:
+                    sp_h = HOLD_JOB.get('spots', {}).get(b_.i)
+                    q_ = POSES.get(b_.i)
+                    if not sp_h or not q_ or getattr(b_, 'reviving', False) or \
+                            (sp_h in HOLD_BOXES and q_[2] >= sp_h[2] - 2.0 and _in_box(q_, HOLD_BOXES[sp_h])):   # on its plate
+                        b_.hold_best = None
+                        continue
+                    d_h = math.dist(q_[:2], sp_h[:2])
+                    if getattr(b_, 'hold_spot', None) != sp_h or b_.hold_best is None or d_h < b_.hold_best - 2.0:
+                        b_.hold_spot, b_.hold_best, b_.hold_best_t = sp_h, d_h, now
+                        continue
+                    # or under / over it : 2.5 m of height off counts too
+                    if (d_h < 15.0 and not (d_h > 4.0 or abs(q_[2] - sp_h[2]) > 5.5 or q_[2] < sp_h[2] - 2.0)) \
+                            or now - b_.hold_best_t < 20.0 or now - getattr(b_, 'catchup_at', -99.0) < 15.0:
+                        continue
+                    sp_r = ray_spot(act, sp_h) if RAY_SPAWN else None
+                    to_ = sp_r if sp_r is not None else (sp_h[0], sp_h[1], sp_h[2] + 0.5)
+                    import firetest as _fth
+                    _fth.teleport(game, b_.i, to_)
+                    b_.catchup_at, b_.hold_best, b_.hold_best_t = now, None, now
+                    SC['hold_putbacks'] = SC.get('hold_putbacks', 0) + 1
+                    say(f'brains: bot {b_.i} made no way to its hold for 20 s ({d_h:.0f} m off): put on its spot')
+                    if COACH is not None:
+                        COACH.on_stuck(b_.i, now, q_)
+                except Exception as e_:  # noqa: BLE001
+                    say(f'brains: hold put-back for bot {b_.i} failed: {e_}')
             if STRIKE_ROUTE and TEACHER is not None and getattr(TEACHER, 'putback', None) and TEACHER.putback_on:
                 for b_ in brains:
                     try:
@@ -4752,7 +5086,9 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     if not YOU_DOWN:
                         YOU_DOWN.update(pos=tuple(you_last_[0][:3]), since=now, reviver=None)
                         say(f'brains: you are down at {[round(v, 1) for v in you_last_[0][:3]]}')
-                    live_ = [(math.dist(poses[j][:2], YOU_DOWN['pos'][:2]), j) for j in bots if poses.get(j) is not None]
+                    # a bot holding a plate is the last to leave it for a revive (+60 m in the choice)
+                    live_ = [(math.dist(poses[j][:2], YOU_DOWN['pos'][:2]) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0), j)
+                             for j in bots if poses.get(j) is not None]
                     if live_ and (YOU_DOWN['reviver'] is None or poses.get(YOU_DOWN['reviver']) is None):
                         YOU_DOWN['reviver'] = min(live_)[1]
                         REVIVES['tries'] += 1
@@ -4909,6 +5245,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             ENEMY_KILLS[0] += 1
                             if TEACHER is not None:
                                 TEACHER.on_kill(lh[1], now)
+                            if COACH is not None:
+                                COACH.on_kill(lh[1], now)
             # which enemies the script waits on (targets() prefers them), and which take no damage under fire
             if PVE and STRIKE_ROUTE:
                 try:
@@ -5090,6 +5428,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                                 learner.hit(attacker, crit)
                                 if TEACHER is not None:
                                     TEACHER.on_damage(attacker, dmg_, now)
+                                if COACH is not None and bb:  # your own hits are not a bot's
+                                    COACH.on_damage(attacker, dmg_, now)
                                 continue
                         if attacker is not None and attacker == victim:
                             # 21:58: self-damage (own grenade / splash) per bot, and how long after its last grenade
@@ -5146,6 +5486,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                                 bb.dmg_dealt.append((now, dmg_)); del bb.dmg_dealt[:-50]
                                 if TEACHER is not None:
                                     TEACHER.on_damage(bb.i, dmg_, now)
+                                if COACH is not None:
+                                    COACH.on_damage(bb.i, dmg_, now)
                                 if getattr(bb, '_tgt_dist', None) is not None:
                                     WAIM.setdefault(f'{band_of(bb._tgt_dist)}:{getattr(bb, "aim_z_now", LAB_CHEST):.2f}', [0, 0.0])[1] += dmg_
                             if bb.target is not None and getattr(bb, '_tgt_dist', None) is not None and dmg_ > 0:
@@ -5451,6 +5793,19 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     ray_tick(act, brains, dict(POSES), now)
                 except Exception:  # noqa: BLE001
                     RAY_STATS['ray_fail'] += 1
+            try:
+                nav_watch(now, say)
+            except Exception as e_:  # noqa: BLE001
+                SC['nav_watch_errors'] = SC.get('nav_watch_errors', 0) + 1
+                if SC['nav_watch_errors'] <= 3:
+                    say(f'brains: nav watch error: {e_!r}')
+            if COACH is not None:
+                try:
+                    COACH.tick(brains, dict(POSES), now)
+                except Exception as e_:  # noqa: BLE001
+                    SC['coach_errors'] = SC.get('coach_errors', 0) + 1
+                    if SC['coach_errors'] <= 3:
+                        say(f'brains: COACH error: {e_!r}')
             if TEACHER is not None:
                 try:
                     TEACHER.tick(brains, dict(POSES), now)
@@ -5598,6 +5953,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             f'rejoins {SC.get("route_rejoin", 0)}, places found again {SC.get("route_relocs", 0)}, no AI-mesh route '
             f'{SC.get("nav_noroute", 0)}, hidden enemies not hunted {SC.get("route_hidden_skip", 0)}, laser-mesh guard '
             f'{SC.get("hazard_guard", 0)} steps')
+        for l_ in (COACH.report() if COACH is not None else []):
+            say(l_)
         if TEACHER is not None:
             for l_ in TEACHER.report():
                 say(l_)

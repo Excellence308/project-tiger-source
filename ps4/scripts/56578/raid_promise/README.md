@@ -5,8 +5,8 @@
 BullShcript source for the Wrath of the Machine raid (world `raid_promise`; activities 380, 381, 622
 and 626). It is **ours**: written for this project from the rows of the content export and the
 community's description of the raid (Destinypedia: Wrath of the Machine and Aksis pages, read 4 Dec 2026;
-D1 parts only; the Aksis page's timers are uncited). It is not Bungie's script and nothing here is copied
-from the restored scripts (there is none for this world; where the scripting API allows one shape, such as
+D1 parts only; the Aksis page's timers are uncited). It is not Bungie's script and nothing here is copied from one
+(there is none for this world; where the scripting API allows one shape, such as
 an objective's incoming, active and complete, or the mission skeleton, the code has that shape in our own
 order). It is the raid's own folder: load it with `D1_SCRIPTS_DIR_FOR=raid_promise=<this folder>`.
 
@@ -33,7 +33,7 @@ script host writes the binder in memory from the rows (`synthesiseLifetimeBinder
 ## Provenance of each thing
 
 Labels: **row** = a row of the 56578 content export (local only); **community** = Destinypedia, D1
-parts, unverified; **restored** = follows the restored scripts' usage, unverified; **ours** = an
+parts, unverified; **restored** = follows the #506 scripts' usage, unverified; **ours** = an
 arrangement we chose; **inferred** = a reading of ours with the way to confirm it; **open value** = a
 number nothing gives us.
 
@@ -56,7 +56,7 @@ number nothing gives us.
 | Aksis: three rounds, one pillar after each, the fourth pillar at about five percent health | ours; the 5 percent is community, uncited |
 | Safe-house force fields stand until the monitors light | inferred from the names |
 | Hard wipe armed in the boss phases (foundry, nest boss, horizon, guard boss) | ours: retail's flag is unknown |
-| `end_game(30)` | restored: follows the restored scripts' usage, unverified |
+| `end_game(30)` | restored: follows the #506 scripts' usage, unverified |
 | the 15 s limit on each objective line (`raid_promise_objective.esu`) | open value: a placeholder of ours |
 
 ## Phase to encounter mapping

@@ -35,6 +35,30 @@ function finalNames(world) {
 const skip = !findBullshcript() ? "no built BullShcript checkout (set D1_BULLSHCRIPT_DIR)" : !bundlesPathFor("mission_traitor", process.env) ? "no content export (set D1_BUNDLES_DIR)" : false;
 if (skip) console.log(`# squad_wait_worlds skipped: ${skip}`);
 
+// Text only, no export needed. A placement that is not marked never starts its wait's clock, so after a wipe the wait can hang or be
+// skipped: every generated script with a wait clock marks each placement of a waited squad, once.
+describe("every placement of a waited squad is marked", () => {
+  it("in every script folder", () => {
+    const problems = [];
+    let checked = 0;
+    for (const f of readdirSync(SCRIPTS, { recursive: true })) {
+      if (!/\.es$/.test(String(f))) continue;
+      const lines = readFileSync(join(SCRIPTS, String(f)), "utf8").replace(/\r/g, "").split("\n");
+      const waited = new Set(lines.flatMap((l) => [...l.matchAll(/\bcw_\d+\.observe\(([\w[\]]+),/g)].map((m) => m[1])));
+      if (!waited.size) continue;
+      lines.forEach((line, i) => {
+        const ref = /^\s+([\w[\]]+)\.place\(\)$/.exec(line)?.[1];
+        if (!ref || (ref !== "sq" && !waited.has(ref))) return;
+        checked += 1;
+        const mark = `carry_mark(${ref})`;
+        if (lines[i - 1].trim() !== mark || lines[i - 2].trim() === mark) problems.push(`${f}:${i + 1} ${ref}`);
+      });
+    }
+    assert.ok(checked > 100, `many placements checked (${checked})`);
+    assert.deepEqual(problems, []);
+  });
+});
+
 // opts.kinds: the assist's kinds (never "squad"); opts.fire: [[seconds, row name]] triggers the "client" sends; opts.health: [[seconds, row name, fraction]] the client's reading of an actor's health; opts.report: { squad name: [count at placement,
 // then [after s, count] ...] }; opts.flowAny: names to leave out, then the first other squad placed is reported alive and falls 30 s later (the game's
 // reports reach the host); opts.stop: stop once the mission completes
@@ -141,6 +165,29 @@ describe("squad waits on the content export, no counts from the client (offline,
     // once the client reports it alive and then down to 0, the mission ends
     const done = await replay("mission_traitor", 3400, { flowAny: ["sq_boss"], report: { sq_boss: [1, [30, 0]] }, health: [[2000, "sq_boss__ultra_captain", 0.04]], untilComplete: true });
     assert.ok(done.complete !== undefined, "the mission completes once the boss's health read under 5 % and it was reported alive and fell");
+  });
+
+  it("Queen's Ransom captures a standing boss only below five percent when enabled", async () => {
+    const old = process.env.D1_SCRIPTS_SKOLAS_CAPTURE;
+    try {
+      const opts = { flowAny: ["sq_boss"], report: { sq_boss: [1] }, untilComplete: true,
+        health: [[500, "sq_boss__ultra_captain", 0.05], [600, "sq_boss__ultra_captain", 0.04]] };
+      delete process.env.D1_SCRIPTS_SKOLAS_CAPTURE;
+      assert.equal((await replay("mission_traitor", 700, opts)).complete, undefined);
+      process.env.D1_SCRIPTS_SKOLAS_CAPTURE = "1";
+      const r = await replay("mission_traitor", 700, opts);
+      assert.ok(r.placedAt.get("sq_boss") < 500);
+      const starts = lines(r, /boss_capture_performance t40#91 performance 0xef912b79/);
+      assert.equal(starts.length, 1);
+      assert.ok(starts[0].t >= 600 && starts[0].t < 601);
+      const cue = lines(r, /boss_capture_performance t40#91 cue 0xb6622307/);
+      assert.equal(cue.length, 1);
+      assert.ok(Math.abs(cue[0].t - starts[0].t - 21) < 0.5);
+      assert.ok(r.complete > cue[0].t);
+    } finally {
+      if (old === undefined) delete process.env.D1_SCRIPTS_SKOLAS_CAPTURE;
+      else process.env.D1_SCRIPTS_SKOLAS_CAPTURE = old;
+    }
   });
 
   it("Ishtar Collective (act_venus_m02_southern_tides): the dropships are not waited on, the unreported squads are carried on, then the mission completes; a reported squad holds it", async () => {

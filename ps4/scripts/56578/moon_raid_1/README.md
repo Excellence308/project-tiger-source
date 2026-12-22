@@ -5,7 +5,7 @@
 BullShcript source for the Crota's End raid (world `moon_raid_1`; activities 15, 16, 620 and 624). It
 is **ours**: written for this project from the rows of the content export, the order of the
 encounters in a live capture and the community's description of the raid. It is not Bungie's script
-and nothing here is copied from the restored scripts (there is none for this world). It is the
+and nothing here is copied from one (there is none for this world). It is the
 raid's own folder: load it with `D1_SCRIPTS_DIR_FOR=moon_raid_1=<this folder>`.
 
 Offline results only: the replay below is a unit test on the content export, with no emulator, no
@@ -53,7 +53,7 @@ sets, group hashes and trigger names only); **community** = D1 community knowled
 | Abyss darkness and bridge, Bridge sword bearer and Gatekeeper, Ir Yut's death song, Crota's chalice, shield and Oversoul | community, unverified; only the pieces that have rows are written |
 | Hard wipe armed in the council and finale phases | ours: retail's flag is unknown; the capture wiped once in the finale hall |
 | Enrage length 600 s (`enrage_seconds` in `raid1_lens_finale.es`) | stand-in: no row has it, and no source is known. Not Bungie's value |
-| `end_game(30)` | follows the restored scripts' usage, unverified |
+| `end_game(30)` | follows the #506 scripts' usage, unverified |
 | the 15 s limit on each objective line (`moon_raid_1_objective.esu`) | open value: a placeholder of ours |
 
 ## Phase to encounter mapping

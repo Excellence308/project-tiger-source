@@ -853,7 +853,7 @@ def client_buckets(names, manifest):
             if line.startswith("#") or line.startswith("vendor"):
                 continue
             p = line.rstrip("\n").split("\t")
-            if len(p) != 7:
+            if len(p) < 7:
                 continue
             try:
                 by_content[int(p[3])] = int(p[4], 16)
@@ -1904,7 +1904,7 @@ def choose_talent(slot, node):
         raise Refused(f"{d.get('name') or 'this item'} has no perks to choose")
     if not 0 <= node < 36:
         raise Refused("no such perk")
-    if el[0x5A + node] == 1:
+    if el[0x5A + node] != 0:
         return {"ok": True, "message": "already active"}
     backup_store("pre-talent")
     r = control(f"talent {inst:#x} {node}")

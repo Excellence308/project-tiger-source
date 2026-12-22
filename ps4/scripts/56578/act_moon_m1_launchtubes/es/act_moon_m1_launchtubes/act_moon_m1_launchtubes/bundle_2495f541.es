@@ -5,7 +5,7 @@
 #
 # The accelerator: in the bundle 0x2495f541 (no name found for it), active in slice 8 in the
 # capture. The squads' tasks, the two dropships, the order and the delays are taken from the 56578
-# reference script of it, written here from tables. begin_accel() is the bundle loading: every
+# reference notes of it, written here from tables. begin_accel() is the bundle loading: every
 # squad is set to its objective (the pike squads to the patrol objectives), the invisible devices
 # are created and the true-start and patrol threads start. begin_false_start() is the first press
 # of the button: six seconds on the room's audio plays, seven more and the Fallen of the room come

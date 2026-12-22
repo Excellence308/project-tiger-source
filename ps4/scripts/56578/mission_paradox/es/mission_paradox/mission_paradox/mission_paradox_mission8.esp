@@ -7,14 +7,14 @@
 # other row, and nothing observable says what it does; it is placed last of the 259 path (the
 # throne phases belong to the secret variant). The phase waits a short time and completes the
 # activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage,
-# unverified; the restored scripts were not read for this folder).
+# unverified).
 
 
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     sleep(3)  # open value: ours

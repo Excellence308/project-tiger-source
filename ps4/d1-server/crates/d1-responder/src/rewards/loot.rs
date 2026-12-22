@@ -21,18 +21,19 @@
 //!   the equipped grids; the rest (reputation and display-only lines) returned in
 //!   [`RewardGrant::for_progression`] for stream C;
 //! - a `(Weekly Bonus Remaining: N)` marker in the list limits those rewards to N a week
-//!   (`loot.weekly_bonus`);
+//!   (`loot.weekly_bonus`), and with it a Treasure of Ages line is paid as the item itself;
 //! - with [`ActivityOutcome::community_page`], the community guide's Legendary Mark grants and
 //!   limits for that activity instead of the list's marks (`loot.mark_limits`);
 //! - with [`ActivityOutcome::roll_engrams`], end-of-activity engrams at PLACEHOLDER chances
-//!   (`loot.drop_chance`). Their Light is rolled when they are decrypted
-//!   ([`super::engrams::decrypt`]).
+//!   (`loot.drop_chance`): up to level [`LOW_LEVEL_MAX`] only Uncommon (the original also dropped Common, which
+//!   no Cryptarch sale we have opens), above it only Rare and higher, none of those whose gear all states a required level above the Guardian's.
+//!   Their Light is rolled when they are decrypted ([`super::engrams::decrypt`]).
 
 use anyhow::{bail, Result};
-use d1_loadout::model::Slot;
+use d1_loadout::model::{Slot, Tier};
 
 use super::currencies::{self, Granted, Source, LEGENDARY_MARKS};
-use super::engrams::engram_for;
+use super::engrams::{candidate_pool, engram_for};
 use super::item_instance::ItemInstance;
 use super::placeholders as ph;
 use super::store::{CharacterId, InstanceId, Owner, Period, RewardStore};
@@ -40,8 +41,13 @@ use super::tables::tables;
 use super::talent_grid::share_xp;
 use super::{seed_from_env, Rng};
 
+/// The last level before Rare and better engrams drop (community: Destinypedia "Engram").
+pub const LOW_LEVEL_MAX: u32 = 15;
+
 /// The reward display item "Experience" (its value is XP).
 pub const EXPERIENCE: u32 = 3_006_793_116;
+/// Treasure of Ages: a reward line that names the stackable item itself, not a display stand-in.
+pub const TREASURE_OF_AGES: u32 = 2_807_593_482;
 /// The `character_level` progression.
 pub const CHARACTER_LEVEL: u32 = 1_716_568_313;
 
@@ -98,12 +104,27 @@ pub fn tutorial_special_weapon(class_type: u32) -> Option<u32> {
     }
 }
 
+/// The item level a tutorial grant takes from `D1_STARTER_ITEM_LEVEL` (`knob`): below level 40 only.
+pub(crate) fn tutorial_starter_level(item_hash: u32, character_level: u32, knob: Option<i32>) -> Option<i32> {
+    knob.filter(|_| character_level < 40 && (0..3).any(|class| tutorial_special_weapon(class) == Some(item_hash)))
+}
+
 /// F49: one named item, at the item's own lowest Light (`ItemInstance::roll` clamps), as the live
 /// host's push answered the client's `tutorial_weapon_special` (live capture, 685 s).
 pub fn grant_item(store: &mut dyn RewardStore, character: CharacterId, item_hash: u32, seed: Option<u64>) -> Result<RewardGrant> {
     let seed = seed.unwrap_or_else(|| super::seed_from_env(store.now()));
     let id = store.new_instance_id();
-    store.put_item(character, ItemInstance::roll(id, item_hash, 0, &mut Rng::new(seed))?);
+    let mut item = ItemInstance::roll(id, item_hash, 0, &mut Rng::new(seed))?;
+    let level = store.character_level(character);
+    if let Some(starter) = tutorial_starter_level(item_hash, level, crate::content::starter_item_level()) {
+        // The Light whose element level is the starter level.
+        item.primary = crate::content::level_primary(starter).unwrap_or(item.primary);
+    } else if crate::content::drop_light_enabled() {
+        if let Some(content) = crate::content::item_index(item_hash) {
+            item.primary = crate::content::band_drop_light(content, item.primary, level, || store.gear_light());
+        }
+    }
+    store.put_item(character, item);
     Ok(RewardGrant { character, seed, items: vec![id], rules: vec!["item.named"], ..Default::default() })
 }
 
@@ -157,7 +178,10 @@ pub fn grant_activity_rewards(store: &mut dyn RewardStore, character: CharacterI
             }
             continue;
         }
-        match t.reward_display.get(display) {
+        // #1285: only as part of a weekly bonus. Lists without the marker name it too, and would
+        // pay it on every clear.
+        let treasure = (*display == TREASURE_OF_AGES && bonus_limit.is_some()).then_some(display);
+        match t.reward_display.get(display).or(treasure) {
             Some(item) if *value > 0 => {
                 note(&mut g.rules, "loot.display_map");
                 if *item == LEGENDARY_MARKS && !community.is_empty() {
@@ -200,12 +224,25 @@ pub fn grant_activity_rewards(store: &mut dyn RewardStore, character: CharacterI
     if outcome.roll_engrams {
         note(&mut g.rules, "loot.drop_chance");
         let slots = [Slot::Primary, Slot::Special, Slot::Heavy, Slot::Head, Slot::Arms, Slot::Chest, Slot::Legs, Slot::ClassItem];
-        for (tier, chance) in ph::ACTIVITY_ENGRAM_PER_MILLE {
+        let level = store.character_level(character);
+        // #1395: the level split (Destinypedia "Engram", see `loot.drop_chance`).
+        let low = level <= LOW_LEVEL_MAX;
+        let rolls: &[(Tier, u32)] =
+            if low { &[(Tier::Uncommon, ph::LOW_LEVEL_ENGRAM_PER_MILLE)] } else { ph::ACTIVITY_ENGRAM_PER_MILLE };
+        for (tier, chance) in rolls {
             if !rng.chance(*chance) {
                 continue;
             }
             let slot = *rng.pick(&slots).expect("slots");
             let Some(engram) = engram_for(*tier, slot.bucket_hash()) else { continue };
+            // #1395: checked after the draws, so a level that passes rolls what it always did.
+            if !low {
+                let (pool, _) = candidate_pool(*tier, slot.bucket_hash(), store.class_type(character));
+                // No pool, or no stated level (the Rare engrams), holds nothing back.
+                if pool.iter().map(|h| t.items[h].required_level).filter(|n| *n > 0).min().is_some_and(|n| n > level) {
+                    continue;
+                }
+            }
             let id = store.new_instance_id();
             store.put_item(character, ItemInstance::roll(id, engram, 0, &mut rng)?);
             g.items.push(id);
@@ -218,6 +255,7 @@ pub fn grant_activity_rewards(store: &mut dyn RewardStore, character: CharacterI
 mod tests {
     use super::*;
     use crate::rewards::store::MemoryStore;
+    use d1_loadout::model::Tier;
 
     const ACCOUNT: u64 = 0xD100_0000_0000_0001;
     const CHARACTER: u64 = 0xD100_0000_0000_0101;
@@ -234,6 +272,15 @@ mod tests {
         let mut v: Vec<_> = tables().activities.values().filter(|a| a.rewards.iter().any(|(h, v)| *h == display && *v > 0)).map(|a| a.hash).collect();
         v.sort();
         v[0]
+    }
+
+    #[test]
+    fn the_starter_level_is_for_tutorial_grants_below_40() {
+        let tutorial = tutorial_special_weapon(1).unwrap();
+        assert_eq!(tutorial_starter_level(tutorial, 3, Some(1)), Some(1));
+        assert_eq!(tutorial_starter_level(tutorial, 40, Some(1)), None);
+        assert_eq!(tutorial_starter_level(tutorial, 3, None), None);
+        assert_eq!(tutorial_starter_level(crate::rewards::ARCADIA_CLASS_JUMPSHIP, 3, Some(1)), None);
     }
 
     #[test]
@@ -316,6 +363,24 @@ mod tests {
     }
 
     #[test]
+    fn the_first_weekly_story_clear_pays_marks_and_a_treasure_of_ages() {
+        // #1285: the Earth and Moon weekly story playlist.
+        let mut s = store();
+        let done = ActivityOutcome { completed: true, seed: Some(1), ..Default::default() };
+        let held = |s: &MemoryStore| (s.quantity(Owner::Account(ACCOUNT), LEGENDARY_MARKS), s.quantity(Owner::Character(CHARACTER), TREASURE_OF_AGES));
+        grant_activity_rewards(&mut s, CHARACTER, 24_471_899, &done).unwrap();
+        assert_eq!(held(&s), (20, 1));
+        let g = grant_activity_rewards(&mut s, CHARACTER, 24_471_899, &done).unwrap();
+        assert!(g.currencies.is_empty());
+        assert_eq!(held(&s), (20, 1));
+        // A list with no weekly marker does not pay one.
+        grant_activity_rewards(&mut s, CHARACTER, 468_325_937, &done).unwrap();
+        assert_eq!(held(&s).1, 1);
+        // The client has a place for it, so the adapter delivers it rather than keeping it.
+        assert!(crate::content::item_index(TREASURE_OF_AGES).and_then(crate::content::bucket_of).is_some());
+    }
+
+    #[test]
     fn community_mark_limits_apply_per_period() {
         let mut s = store();
         let a = activity_with(3_510_203_897);
@@ -351,5 +416,44 @@ mod tests {
             }
         }
         assert!(any > 0 && differs, "drops never varied between players");
+    }
+
+    #[test]
+    fn engram_tiers_follow_the_guardians_level() {
+        // #1395
+        let a = activity_with(3_510_203_897);
+        let slots = [Slot::Primary, Slot::Special, Slot::Heavy, Slot::Head, Slot::Arms, Slot::Chest, Slot::Legs, Slot::ClassItem];
+        let (mut low, mut high) = (Vec::new(), Vec::new());
+        for seed in 0..512 {
+            let drops = |level: u32| {
+                let mut s = MemoryStore::with_character(ACCOUNT, CHARACTER, 0, level);
+                let o = ActivityOutcome { completed: true, roll_engrams: true, seed: Some(seed), ..Default::default() };
+                let g = grant_activity_rewards(&mut s, CHARACTER, a, &o).unwrap();
+                g.items.iter().map(|id| s.item(*id).unwrap().item_hash).collect::<Vec<_>>()
+            };
+            // The draws from before the level rule.
+            let mut rng = Rng::new(seed ^ u64::from(a) ^ CHARACTER.rotate_left(17));
+            let mut ungated = Vec::new();
+            for (tier, chance) in ph::ACTIVITY_ENGRAM_PER_MILLE {
+                if !rng.chance(*chance) {
+                    continue;
+                }
+                let slot = *rng.pick(&slots).unwrap();
+                if let Some(engram) = engram_for(*tier, slot.bucket_hash()) {
+                    ItemInstance::roll(1, engram, 0, &mut rng).unwrap();
+                    ungated.push(engram);
+                }
+            }
+            assert_eq!(drops(40), ungated, "seed {seed}");
+            for level in [1, 15] {
+                let d = drops(level);
+                assert!(d.len() <= 1, "seed {seed}");
+                low.extend(d);
+            }
+            high.extend(drops(16));
+        }
+        let tier = |h: &u32| tables().items[h].tier;
+        assert!(!low.is_empty() && low.iter().all(|h| matches!(tier(h), Tier::Common | Tier::Uncommon)));
+        assert!(!high.is_empty() && high.iter().all(|h| !matches!(tier(h), Tier::Common | Tier::Uncommon)));
     }
 }

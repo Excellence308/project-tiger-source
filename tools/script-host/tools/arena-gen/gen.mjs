@@ -11,8 +11,10 @@ import { buildLevel } from "./build.mjs";
 import { writeReadme } from "./readme.mjs";
 import { OUT, write } from "../strike-gen/lib.mjs";
 import { WORLD } from "./build.mjs";
+import { applySteps } from "./steps.mjs";
 
 const stats = LEVELS.map(buildLevel);
+for (const l of LEVELS.filter((x) => x.played)) applySteps(`${OUT}/${WORLD}/es/${l.dest}`);
 writeReadme(LEVELS);
 // The activity table (tools/ps4_setup/d1-scripts-table.py) names each level's own @activity for its row, so the host starts the
 // level the player picked: the activity hash is the row's, from the content's activity definitions.

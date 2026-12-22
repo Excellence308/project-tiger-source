@@ -9,8 +9,7 @@
 # rocketyard bundle's Fallen squads, the Vandals, the three Fallen groups, the reinforcements and
 # the ambush Vandals, are dead, each group once the one before is dead; ours). The activity is
 # completed once they are dead: the phase waits a short time and completes the activity, and the
-# lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified;
-# the restored scripts were not read for this folder).
+# lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 mission_beagle_objective obj_sensor_grid
 mission_beagle_objective obj_clear_out_hostiles
@@ -19,7 +18,7 @@ encounter_handle bundle_9cf102d4
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     obj_sensor_grid.announce()

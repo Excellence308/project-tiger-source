@@ -4,7 +4,7 @@
 # es\act_moon_m3_lowercitadel\act_moon_m3_lowercitadel\enc_strength_m3.es
 #
 # Strength: the bundle enc_strength_m3 (slice set 88). The squads, tasks, delays and order are
-# taken from the 56578 reference script's encounter (every task named is a task of obj_strength_m3
+# taken from the 56578 reference notes' encounter (every task named is a task of obj_strength_m3
 # in the export), written here from tables. begin_kill() is the bubble: a second on and again a
 # second the console is created, the two guard squads go in on their task and the doors are
 # created and set to 1; the thrall and the entry guards go in a second after pt_intro_thrall, the

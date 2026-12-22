@@ -4,7 +4,7 @@
 # es\act_moon_m3_lowercitadel\act_moon_m3_lowercitadel\enc_wisdom_amb1.es
 #
 # The Hall of Wisdom: the bundle enc_wisdom_amb1 (slice set 104). The squads, their tasks and the
-# order are taken from the 56578 reference script's Wisdom encounter (an older build's: 56578 has
+# order are taken from the 56578 reference notes' Wisdom encounter (an older build's: 56578 has
 # none; the squads are named alike in this export and every task named is a task of its
 # objective), written here from tables. As the phase starts the landing, hub and bridge squads go
 # in on their tasks and the Nightmask without one. The bridge thrall: once a player reaches

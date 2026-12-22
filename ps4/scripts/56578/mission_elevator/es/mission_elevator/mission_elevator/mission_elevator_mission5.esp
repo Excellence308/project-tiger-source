@@ -9,14 +9,14 @@
 # not written): its wait is an open value of ours. The phase then waits a short time and completes
 # the activity (in that run the credits cinematic, activity 229, follows as a separate activity:
 # not part of this script). The lifetime then ends the game after the results (30 follows the #506
-# scripts' usage, unverified; the restored scripts were not read for this folder).
+# scripts' usage, unverified).
 
 mission_elevator_objective_nav pf_objective_button_loot
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     pf_objective_button_loot.announce()

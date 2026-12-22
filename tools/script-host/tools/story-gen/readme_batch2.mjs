@@ -16,7 +16,7 @@ function readme(m) {
 
 BullShcript source for the story mission ${title} (world \`${world}\`; activity ${activity} and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with \`D1_SCRIPTS_DIR_FOR=${world}=<this folder>\`. It is written the way the strikes were (#506,
 \`tools/script-host/tools/strike-gen\`) and the way Shrine of Oryx and The Archive were (#515); the generator is \`tools/script-host/tools/story-gen\` (\`${m.spec}\`).
 
@@ -35,7 +35,7 @@ ${m.encLayout}| \`es/${world}/*.esu\` | small classes for rows that come in grou
 
 The world's own group (\`0x4786c0e0\`, 21 rows: the lifetime, its timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
-\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No restored file is needed to load this folder.
+\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -212,19 +212,19 @@ const DREAD = {
   phases: [
     ["1", "`phase_touchdown_cinematic_landing`", "`shroud` (129, the start)", "none", "none", "ready, then the landing cinematic until it is done (inferred first)"],
     ["2", "`phase_touchdown_infiltrate_shroud`", "`shroud`", "goto_core, find_path, goto_core, goto_core_fallback", "`bundle_9405a5b0`, `bundle_9e35e180`", "find_path at its trigger, goto_core again, a wait (open value), the fallback at its trigger"],
-    ["3", "`phase_touchdown_disable_core`", "`core` (72)", "goto_core, goto_core_fallback, disable_shroud", "`bundle_45de78dc`", "the view trigger (a wait of 60 s first, open value), the fallback, then the three node capture triggers (inferred)"],
-    ["4", "`phase_touchdown_goto_breech`", "`breech` (8)", "investigate_cabal, deploy_link", "`bundle_9e7d3c02`", "investigate at its trigger, a 10 s wait (open value)"],
+    ["3", "`phase_touchdown_disable_core`", "`core` (72)", "goto_core, goto_core_fallback, disable_shroud", "`bundle_45de78dc`", "the view trigger (a wait of 60 s first, open value), the fallback, then the three node capture triggers, armed together (inferred), each node's shell removed once reached"],
+    ["4", "`phase_touchdown_goto_breech`", "`breech` (8)", "investigate_cabal, deploy_link", "`bundle_9e7d3c02`", "investigate at its trigger, deploy_link once the deploy link placement is used (inferred) or after 90 s"],
     ["5", "`phase_touchdown_secure_breech`", "`breech` (8)", "eliminate_cabal", "`bundle_0c6ea3a4`", "the ten Cabal squads, done once they are dead (ours)"],
     ["6", "`phase_touchdown_outro`", "`breech` (8)", "none", "none", "a 3 s wait (ours), then `set_activity_complete()` and the lifetime's `end_game(30)` (inferred last)"],
   ],
   regionNote: "Regions: the first two phases play in `shroud`, the disable-core phase in `core` (72) and the last three in `breech` (8).",
-  replay: "`phase_touchdown_cinematic_landing` begins at 0 s, `phase_touchdown_infiltrate_shroud` 21, `phase_touchdown_disable_core` 130, `phase_touchdown_goto_breech` 238, `phase_touchdown_secure_breech` 273, `phase_touchdown_outro` 296, `activity_complete` at about 300 s with 7 assists",
-  members: 73,
-  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference script (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 60 s: how long a main objective is held before its fallback follows (infiltrate and disable-core phases). Open value, ours.\n- 10 s: how long the deploy-link objective waits: nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes. Ours.\n",
-  openList: "Open: what completes the disable and deploy objectives and which squads eliminate_cabal counts; the dustoff cinematic (\`lz_dustoff_cinematic\`) of the secure phase.",
+  replay: "`phase_touchdown_cinematic_landing` begins at 0 s, `phase_touchdown_infiltrate_shroud` 21, `phase_touchdown_disable_core` 90, `phase_touchdown_goto_breech` 252, `phase_touchdown_secure_breech` 369, `phase_touchdown_outro` 440, `activity_complete` at about 458 s with 16 assists",
+  members: 122,
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 60 s: how long a main objective is held before its fallback follows (infiltrate and disable-core phases). Open value, ours.\n- 18 s and 47 s: how long after the passage and breech nodes are reached their shells go (the wall's goes at once): the 56578 reference notes' holds.\n- 90 s: how long the deploy link placement is waited on before the mission goes on (ours).\n- 3 s: the wait before the activity completes. Ours.\n",
+  openList: "Open: what completes the disable objective, whether the deploy link is a use or a timed hold, what opens the doors of the Dreadnaught's slices and which squads eliminate_cabal counts; the dustoff cinematic (\`lz_dustoff_cinematic\`) of the secure phase.",
   notWritten: [
     "The mission's dialogue (the ghost dialogue sequences) and the objectives' own incoming and completion lines beyond waiting on them; the secure phase's dustoff cinematic.",
-    "The infiltrate phase's other triggers and volumes (platforms, caves, exploring, the ghost prompt), the disable-core phase's devices, ghost links, turret squads, shells, stun hop-on and filter, look triggers and loot, the breech phases' interact zone, placement object and caches, and every nav point.",
+    "The infiltrate phase's other triggers and volumes (platforms, caves, exploring, the ghost prompt), the disable-core phase's devices, ghost links, turret squads, stun hop-on and filter, look triggers and loot, the breech phases' caches, every nav point and every door.",
     "The rest of the five scripted encounter bundles (the courtyard's mezzanine, shard and blight squads, the breech defence's gateway, passage, wall and transept squads, the assault's Hive squads, cutters and goliath), the squadless bundles and the other slice bundles.",
     "Checkpoints and rewards: not in the rows.",
   ],

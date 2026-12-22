@@ -6,7 +6,7 @@
 # Phase 9, phase_launchtubes_complete: the end. One objective, pf_objective_button_ghost (no
 # trigger of its own; its phase-side object is not written): an interaction (the phase's
 # pf_placement_button_ghost: an object with an interactable), done once used (ours). The mission
-# then ends as the 56578 reference script has it: the activity completes on the pickup and the
+# then ends as the 56578 reference notes have it: the activity completes on the pickup and the
 # lifetime ends the game 30 s after the results (the value the #506 scripts use).
 
 act_moon_m1_launchtubes_objective_nav pf_objective_button_ghost
@@ -15,7 +15,7 @@ act_moon_m1_launchtubes_interact pf_placement_button_ghost
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     pf_objective_button_ghost.announce()

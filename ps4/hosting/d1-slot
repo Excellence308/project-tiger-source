@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # d1-slot start|stop [--dry-run] - the relay's --launch-cmd / --stop-cmd.
 # Reads the relay's D1R_* environment, checks every value, writes <D1H_ENV_DIR>/<slot>.env and starts or stops that
-# slot's set (d1-set-run). Returns at once: the relay itself waits for D1R_LAB_ADDR:443 (ready) up to its --ready-timeout.
+# slot's set (d1-set-run). start then returns when D1R_LAB_ADDR:443 accepts (exit 0) or the set has ended (exit 1); a set
+# still starting after 280 s is left alone (exit 0), for the relay's --ready-timeout to judge.
 #
 # Two ways to supervise a set (D1H_SUPERVISOR, see d1h-common.sh):
 #   systemd  d1set@<slot>.service (the hosted server: own cgroup, memory and CPU limits, servers as D1H_SRV_USER).
@@ -70,7 +71,7 @@ if [[ $action == stop ]]; then
 fi
 
 [[ ${D1R_TESTER:-} =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || die "D1R_TESTER missing or invalid"
-[[ ${D1R_SESSION:-} =~ ^[a-z0-9]{1,16}$ ]] || die "D1R_SESSION missing or invalid"
+[[ ${D1R_SESSION:-} =~ ^([a-z0-9]{1,16}|test-together)$ ]] || die "D1R_SESSION missing or invalid"
 [[ $D1R_SESSION != base && -f $SESSIONS_DIR/$D1R_SESSION.env ]] || die "session '$D1R_SESSION' is not offered on this host"   # base.env is the shared template, not a session
 # A session still in its check carries a <name>.lab-only marker: only dev keys (D1H_DEV_TESTERS) may start it (exit 3,
 # the relay reports "launch command exited with exit status: 3"). Removing the marker opens it to every tester.
@@ -79,6 +80,11 @@ if [[ -e $SESSIONS_DIR/$D1R_SESSION.lab-only ]] && ! d1h_is_dev "$D1R_TESTER"; t
   exit 3
 fi
 # A tier=public key (a keyless Our servers player) may start orbit or together only, and no chosen activity. Missing = tester.
+# test-together is for tester keys only: nothing but D1R_TIER=tester starts it, a missing tier included.
+if [[ $D1R_SESSION == test-together && ${D1R_TIER:-} != tester ]]; then
+  echo "d1-slot: test-together is for testers only; refused ${D1R_TESTER}" >&2
+  exit 3
+fi
 D1R_TIER=${D1R_TIER:-tester}
 [[ $D1R_TIER == tester || $D1R_TIER == public ]] || die "D1R_TIER must be tester or public"
 if [[ $D1R_TIER == public ]] && { [[ $D1R_SESSION != orbit && $D1R_SESSION != together ]] || [[ -n ${D1R_ACTIVITY:-} ]]; }; then
@@ -111,6 +117,7 @@ rest=${D1R_LOG_DIR:-}; rest=${rest#"$LOG_ROOT/$D1R_TESTER/"}
 [[ ${D1R_LOG_DIR:-} == "$LOG_ROOT/$D1R_TESTER/"* && $rest =~ ^[A-Za-z0-9_-]{1,64}$ ]] || die "D1R_LOG_DIR must be $LOG_ROOT/<tester>/<session id>"
 
 # One start or stop of a slot at a time: the busy checks and the start below run under the slot's lock.
+D1H_LOCKD=   # d1h_lock sets it when it uses a mkdir lock; never take it from the environment
 if [[ $dry != 1 ]]; then mkdir -p "$ENV_DIR"; chmod 755 "$ENV_DIR"; d1h_lock "$ENV_DIR/$slot" || exit 2; fi
 # One set per tester: refuse if another running slot already serves this tester.
 for f in "$ENV_DIR"/*.env; do
@@ -136,6 +143,10 @@ if [[ $dry == 1 ]]; then
   exit 0
 fi
 
+# The set is ready when this port answers, so nothing else may be answering on it before the set starts.
+port=443; [[ ${D1H_TEST:-} == 1 ]] && port=${D1H_READY_PORT:-$port}
+(exec 3<>"/dev/tcp/$D1R_LAB_ADDR/$port") 2>/dev/null && die "another program already answers on port $port of slot $slot"
+
 d1h_mkdir 700 "$D1H_SRV_GROUP" "$D1R_STORE_DIR"
 d1h_mkdir 2750 "${D1H_REPORT_GROUP:-$D1H_SRV_GROUP}" "$LOG_ROOT/$D1R_TESTER"
 d1h_mkdir 2750 "${D1H_REPORT_GROUP:-$D1H_SRV_GROUP}" "$D1R_LOG_DIR"
@@ -148,7 +159,7 @@ mv "$ENV_DIR/$slot.env.tmp" "$ENV_DIR/$slot.env"
 
 # Playing together: who each player is and where their own Guardian is kept (names are the relay's: account name, else tester id).
 # Read only by this set; their own stores are only read. Accounts made while it runs get theirs at its next start.
-if [[ $D1R_SESSION == together ]]; then
+if [[ $D1R_SESSION == together || $D1R_SESSION == test-together ]]; then
   python3 -I "$D1H_SLOTS_DIR/d1-together-players" "$STORE_ROOT" "${D1H_KEYS_FILE:-$STORE_ROOT/../keys.json}" > "$ENV_DIR/$slot.players.tmp"
   [[ $EUID -eq 0 ]] && chgrp "$D1H_SRV_GROUP" "$ENV_DIR/$slot.players.tmp"
   chmod 640 "$ENV_DIR/$slot.players.tmp"
@@ -157,7 +168,7 @@ fi
 if [[ $sup == systemd ]]; then
   # Activity sets (strikes, raids: a script sidecar beside the activity host) get 6G; the rest keep the unit's 4G/5G.
   # --runtime: set on every start, gone at reboot, so a slot never keeps the last set's limit.
-  if [[ $D1R_SESSION == together ]]; then   # every player of the shared set is in this one
+  if [[ $D1R_SESSION == together || $D1R_SESSION == test-together ]]; then   # every player of the shared set is in this one
     systemctl set-property --runtime "d1set@$slot.service" MemoryHigh=6G MemoryMax=7G
   elif [[ -n $D1R_ACTIVITY ]]; then
     systemctl set-property --runtime "d1set@$slot.service" MemoryHigh=5G MemoryMax=6G
@@ -180,5 +191,29 @@ else
     trap "rm -f \"$pf\"" EXIT
     trap "exit 143" TERM INT
     "$@"' _ "$ENV_DIR/$slot.pid" "$(d1h_set_runner)" "$slot" </dev/null >/dev/null 2>&1 9>&- &
+  set_pid=$!
   for _ in $(seq 1 20); do [[ -s $ENV_DIR/$slot.pid ]] && break; sleep 0.1; done
 fi
+
+# Wait until the set answers or ends, so one that dies at once fails the start now and not at the relay's
+# --ready-timeout. The lock goes first: a stop must not wait for this.
+exec 9>&-
+if [[ -n $D1H_LOCKD ]]; then rm -rf "$D1H_LOCKD"; trap - EXIT; fi
+SECONDS=0; bound=280   # the relay's --ready-timeout is 300
+if [[ ${D1H_TEST:-} == 1 ]]; then bound=${D1H_START_WAIT:-$bound}; fi
+set_ended() {
+  if [[ $sup == systemd ]]; then
+    # "activating" is still starting, and so is "inactive" while the --no-block start job is queued.
+    local s; s=$(systemctl show -p ActiveState -p Job "d1set@$slot.service" 2>/dev/null) || return 1
+    grep -qE '^ActiveState=(failed|inactive)$' <<<"$s" && ! grep -qE '^Job=[1-9]' <<<"$s"
+  else
+    ! kill -0 "$set_pid" 2>/dev/null   # not the pid file: a slow machine may not have written it yet
+  fi
+}
+while (( SECONDS < bound )); do
+  # Another program may hold the port: an answer counts only while the set itself runs.
+  (exec 3<>"/dev/tcp/$D1R_LAB_ADDR/$port") 2>/dev/null && ! set_ended && exit 0
+  if set_ended; then echo "d1-slot: the set in slot $slot ended before it answered on port $port" >&2; exit 1; fi
+  sleep 1
+done
+exit 0

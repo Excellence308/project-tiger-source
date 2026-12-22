@@ -3,26 +3,57 @@
 #
 # es\arena_champion\arena_champion_destroy.esu
 #
-# The destroy twist as the faction bundles keep it (rows <instance>._player_objective,
-# ._incoming_sequence, ._completion_sequence and ._objects[0..5]; the instance is hive_destroy,
-# vex_destroy_objects_twist, cabal_destroy_objects_twist, fallen_destroy_objects). Its six objects
-# stand and the party must destroy them; the objective ends when they are gone. Ours, a stand-in:
-# the wait for the objects ends on its own after 120 s (an open value), because nothing in the
-# captures or the rows says what the original waits on and an object's death is not always
-# reported. The wipe hop-on is not written. Our name for the class.
+# The destroy twist (rows <instance>._player_objective, ._incoming_sequence, ._completion_sequence, ._objects[0..5]): two passes of three objects, one at a time; each pass counts its own objective. Our name for the class.
 
 player_objective _player_objective
 sequence _incoming_sequence
 sequence _completion_sequence
 static_array<object, 6> _objects
+bool run_done = false
 
-def begin():
-    for o in _objects:
-        o.create()
+def _one(o):
+    o.create()
+    sleep_until_timeout(o.is_alive(), 15)  # ours: an object made again keeps its last "fallen" report until the client reports it
+    sleep_until(not o.is_alive())
+    sleep(2.9)
+    o.delete_object()
+
+def _pass(i0, i1, i2):
     _incoming_sequence.start()
     _player_objective.set_incoming()
-    sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value: ours
+    sleep(3.8)
     _player_objective.set_active()
+    _player_objective.progress_activate(0, 3)
+    _one(_objects[i0])
+    _player_objective.progress_update(1)
+    sleep(7.6)  # ours
+    _one(_objects[i1])
+    _player_objective.progress_update(2)
+    sleep(7.6)  # ours
+    _one(_objects[i2])
+    _player_objective.progress_update(3)
+    _player_objective.set_complete()
+    _completion_sequence.start()
+    sleep_until_timeout(_completion_sequence.is_done(), 15)  # ours
+    _player_objective.clear()
+
+# one limit for the whole twist: without the arena assist no report of a destroyed object comes
+def begin():
+    run_done = false
+    sc_run.wake()
+    sleep_until_timeout(run_done, 120)  # open value: ours
+    sc_run.kill()
+    if not run_done:
+        for o in _objects:
+            o.delete_object()
+        _player_objective.set_complete()
+        _player_objective.clear()
+
+script sc_run():
+    _pass(2, 0, 4)  # ours: which objects, in this order
+    sleep(8.2)
+    _pass(0, 3, 1)  # ours, as above
+    run_done = true
 
 def gone():
     for o in _objects:
@@ -31,7 +62,4 @@ def gone():
     return true
 
 def finish():
-    _player_objective.set_complete()
-    _completion_sequence.start()
-    sleep_until_timeout(_completion_sequence.is_done(), 15)  # open value: ours
-    _player_objective.clear()
+    pass  # each pass completes its own objective

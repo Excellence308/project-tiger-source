@@ -19,7 +19,7 @@ act_mars_m07_lowergarden_squadwait _w3
 act_mars_m07_lowergarden_squadwait _w4
 act_mars_m07_lowergarden_squadwait _w5
 
-# every squad is pointed at the pattern's objective and its task as the 56578 reference script does (the hydra, the 0xB4009D19 member's squad, then four minotaur squads); with no task a squad stands at its spawn
+# every squad is pointed at the pattern's objective and its task as the 56578 reference notes do (the hydra, the 0xB4009D19 member's squad, then four minotaur squads); with no task a squad stands at its spawn
 def place_all():
     _squad[0].set_objective(_objective)
     _squad[0].set_task("hydra")

@@ -7,14 +7,14 @@
 # mini-boss with its backup, the squads one run of the live capture shows activate on the entry to
 # 72, in that order, and the bubble trigger (declared and not waited on). The exit squads, the
 # doors, the dynamics, the wave announcement sequences and nav points are not written. Each group
-# is placed once the one before is dead (ours). Written besides (the 56578 reference script's
-# values and order): the side doors (mc_door_left and mc_door_right) and the invisible ambush
-# device start at device position 0; the side doors and the device go to 1 and two more doors
-# (mc_door_a, mc_door_b) are created as the first wave is placed; the side doors go back to 0 as
-# the second is placed; the ambush door goes to 1 0.7 s after the door button is used (the
-# reference does it as the mini-boss is placed after the button) and the two extra doors are
-# deleted. The mini-boss's eye cage (o_minoeye_cage) and the warbase's cable, laser and eye key
-# animation are cosmetic and not written.
+# is placed once the one before is dead (ours). Written besides (the 56578 reference notes' values
+# and order): the side doors (mc_door_left and mc_door_right) and the invisible ambush device
+# start at device position 0; the side doors and the device go to 1 and two more doors (mc_door_a,
+# mc_door_b) are created as the first wave is placed; the side doors go back to 0 as the second is
+# placed; the ambush door goes to 1 0.7 s after the door button is used (the reference does it as
+# the mini-boss is placed after the button) and the two extra doors are deleted. The mini-boss's
+# eye cage (o_minoeye_cage) and the warbase's cable, laser and eye key animation are cosmetic and
+# not written.
 
 @activity_bundle("enc_gatehouse_m05")
 bool waves_done = false
@@ -102,11 +102,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -165,7 +167,7 @@ def begin_waves():
     lane_waves.wake()
 
 # Three waves as a lane of beats (see beats.mjs): each is placed once the one before is down, with the side doors and the gaps between them (the 56578
-# reference script's tasks, values and order). The first squad of the first two waves is told to press on once it is down to one member.
+# reference notes' tasks, values and order). The first squad of the first two waves is told to press on once it is down to one member.
 script lane_waves():
     sq_wave_1_a.set_task("0xD15FEA85")
     carry_mark(sq_wave_1_a)

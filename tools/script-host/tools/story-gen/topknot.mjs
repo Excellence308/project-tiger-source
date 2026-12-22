@@ -32,6 +32,22 @@ const CLASSES = [
   [`${W}_patrol1_ship`, patrolClass("patrol1_ship", 1, true, "def place_squad():\n    _squad[0].place()\n\ndef place_dropship():\n    _dropship_squad.place()")],
   [`${W}_patrol3`, patrolClass("patrol3", 3, false, "def place_one(i):\n    _squad[i].place()")],
   [`${W}_patrol4`, patrolClass("patrol4", 4, false, "def place_all():\n    for sq in _squad:\n        sq.place()")],
+  [`${W}_gateway`, `${HDR.trim()}
+#
+# es\\${W}\\${W}_gateway.esu
+#
+${comment("The wall gateway prefab as the bundle keeps it (rows <name>.gateway_object and .startup_fx_object). That the object stands from the start of the assault, and that activating it creates the effect and sets the object's device position to 1, is read from the row names; the value is ours (the sibling missions' open). The prefab's device row (gateway_device) is not written, as nothing is sent for one; nor are its two push objects. Our name for the class.")}
+
+object gateway_object
+object startup_fx_object
+
+def place():
+    gateway_object.create()
+
+def activate():
+    startup_fx_object.create()
+    gateway_object.set_device_position(1)
+`],
   [`${W}_cutscene`, CUTSCENE_CLASS(W)],
 ];
 
@@ -60,6 +76,8 @@ export const spec = {
   phaseBundle: W,
   start: ["breech", "phase_topknot_goto_wall"],
   pad: 34,
+  generic: true, // the gateway's device position must not switch off the squad arming and door stand-ins of every bundle
+  binds: { 1: [["gateway_activate_trigger", "gateway_activate_volume"]] },
   extraClasses: CLASSES,
   encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The patrol bundle (0x4e8d6ed0) is a public-style set of patrol encounters that one run of the live capture serves on the mission host; it is written as that run shows it. The other slice bundles (0xabd45f37, 0x41b37e9c, 0x92fe2532, 0x50e92c05, 0x6c4aec54 and the rest) are not written.`,
   rootComment: `Regicide (world ${W}; activity 273 and the activities that name the same world). The root starts nothing of its own: it declares the ten phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the outro phase (phase_topknot_cri_outro) is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics (but the outro's) and checkpoints are not written.`,
@@ -83,14 +101,17 @@ goto_volume_wall.finish()`,
       name: "phase_topknot_assault_wall",
       region: "wall",
       short: "assault the wall, enter the gateway",
-      comment: `the wall. Two objectives in the order one run of the live capture shows them, both active in slice 152: assault_gateway (no trigger of its own) and enter_gateway (a volume with its own trigger; done when the party is in the volume is inferred from the row names). The wall's bundle (${WALL}, served on the entry to slice 152) places its squads in the eight steps that run shows them change (Cabal and Hive minions and anchor, three more Hive minions, then the Taken minion, anchor, turrets and summoner), each once the one before is dead (ours: that the steps are sequential is not observed), as the first objective starts; it is done once the last is dead (ours). The phase's rapture hop-on (no verb writes it) and filter, the wall monitor, the gateway trigger and look trigger and the gateway prefab are not written.`,
+      comment: `the wall. Two objectives in the order one run of the live capture shows them, both active in slice 152: assault_gateway (no trigger of its own) and enter_gateway (a volume with its own trigger; done when the party is in the volume is inferred from the row names). The wall's bundle (${WALL}, served on the entry to slice 152) places its squads in the eight steps that run shows them change (Cabal and Hive minions and anchor, three more Hive minions, then the Taken minion, anchor, turrets and summoner), each once the one before is dead (ours: that the steps are sequential is not observed), as the first objective starts; it is done once the last is dead (ours). The wall's gateway prefab stands as the assault starts. Once the first objective is done, the second waits for the gateway trigger (gateway_activate_trigger, with its volume gateway_activate_volume) and then activates the prefab (ours: read from the row names; the live capture shows neither). The enter volume also ends that wait, so a party that crossed the trigger too early is not stuck. The phase's gateway look trigger and point (no verb reads a look trigger), rapture hop-on and filter (what turning the hop-on on would do is not known) and the wall monitor are not written.`,
       objectives: ["assault_gateway", "enter_gateway"],
+      decls: [["trigger_volume", "gateway_activate_volume"], ["player_trigger", "gateway_activate_trigger"]],
       encs: [WALL],
       body: `assault_gateway.announce()
 ${WALL}.begin_assault()
 sleep_until(${WALL}.assault_cleared())
 assault_gateway.finish()
 enter_gateway.announce()
+sleep_until(gateway_activate_trigger.is_triggered() or enter_gateway.reached())  # ours: inferred from the row names
+${WALL}.activate_gateway()
 sleep_until(enter_gateway.reached())
 enter_gateway.finish()`,
     },
@@ -185,7 +206,7 @@ closing_stage.finish()`,
       region: "orb",
       short: "the outro cinematic (inferred last)",
       outro: true,
-      comment: `the end of the mission. One run of the live capture shows a cinematic after the completion; which cinematic it is is not observed, so that this phase is that one is inferred from its name and its cinematic row (pf_190_swd) and it is scripted last. The activity is completed as the phase starts (that run shows the completion before the cinematic), then the cinematic plays. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). What the cinematic shows is not written; playback is never on the wire.`,
+      comment: `the end of the mission. One run of the live capture shows a cinematic after the completion; which cinematic it is is not observed, so that this phase is that one is inferred from its name and its cinematic row (pf_190_swd) and it is scripted last. The activity is completed as the phase starts (that run shows the completion before the cinematic), then the cinematic plays. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). What the cinematic shows is not written; playback is never on the wire.`,
       objectives: [],
       instances: [[`${W}_cutscene`, "pf_190_swd"]],
       body: `set_activity_complete()
@@ -219,11 +240,16 @@ sleep_until(pf_190_swd.done())`,
     {
       bundle: WALL,
       id: 0x71a2d9c5,
-      header: `The wall: the bundle 0x71a2d9c5 (slice set 152; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 152, in eight steps in that order (the Cabal minion, the two Hive minions and anchor together; then one Hive minion at a time; then the Taken minion and anchor, the first turret and summoner, the second minion and the second turret). Not written: the second Cabal anchor, the fifth Hive minion, the Taken major, the second anchor and summoner, the blight spawners, the gateway prefab, the gateway device, the approach triggers and the assault objective: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The wall: the bundle 0x71a2d9c5 (slice set 152; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 152, in eight steps in that order (the Cabal minion, the two Hive minions and anchor together; then one Hive minion at a time; then the Taken minion and anchor, the first turret and summoner, the second minion and the second turret). Not written: the second Cabal anchor, the fifth Hive minion, the Taken major, the second anchor and summoner, the blight spawners, the gateway prefab's device row and push objects, the approach triggers and the assault objective: one run of the live capture does not show them change and what places them is not in the rows. The gateway prefab is written although that run does not show it change (ours).`,
+      extraDecls: [`${W}_gateway wall_gateway`],
       body(e) {
         e.bools.push("assault_done = false");
         return `def begin_assault():
+    wall_gateway.place()
     sc_assault.wake()
+
+def activate_gateway():
+    wall_gateway.activate()
 
 # The squads in the eight steps one run of the live capture shows them change; the placement and the wait between steps are ours, the order is capture.
 script sc_assault():

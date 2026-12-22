@@ -3,9 +3,15 @@
 #
 # es\strike_starfish\strike_starfish\strike_starfish_mission3.esp
 #
-# Phase 3, phase02: the refinery's alarm. The alarm line (m02_alarm) plays, the player objective
-# po_repel_fallen01 shows and the objective's kill squads come: three Fallen rounds with a captain
-# major, then the Hive and the suppressors. The objective's encounter binding row (a countdown)
+# Phase 3, phase02: the refinery's Ghost scan and alarm. Order as the sibling Devils' Lair
+# refinery runs it (order only): the scan objective (obj_s1_phase02_m1) is shown, the Ghost scans
+# at the console (sp_placement_array, an interactable placement in the refinery bundle, usable by
+# players holding the flag of its import identifier) and only once it is used do the alarm line
+# (m02_alarm), the player objective po_repel_fallen01 and the kill squads come: three Fallen
+# rounds with a captain major, then the Hive and the suppressors. Before this the waves started at
+# once and the console was never placed, so the scan could not be done. Stand-in (ours, open
+# value): if no use of the console is reported within 180 s the waves start anyway, so a use the
+# game does not report cannot hold the strike. The objective's encounter binding row (a countdown)
 # and the five dialogue lines (m02_x20 to m02_x60) are not used.
 
 strike_starfish_objective_nav obj_s1_phase02_m1
@@ -26,10 +32,14 @@ def done(o):
     o.clear()
 
 script main():
+    obj_s1_phase02_m1.announce()
+    enc_refinery_starfish.arm_scan()
+    sleep_until_timeout(enc_refinery_starfish.scan_used(), 180)  # open value: ours
+    enc_refinery_starfish.start_scan()
+    obj_s1_phase02_m1.finish()
     m02_alarm.start()
     show(po_repel_fallen01)
-    obj_s1_phase02_m1.announce()
     enc_refinery_starfish.begin_objective()
     sleep_until(enc_refinery_starfish.objective_cleared())
+    enc_refinery_starfish.end_scan()
     done(po_repel_fallen01)
-    obj_s1_phase02_m1.finish()

@@ -85,11 +85,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -131,7 +133,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The base as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; its lures, strobes, elevator cinematic, portal
+# The base as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its lures, strobes, elevator cinematic, portal
 # performances and Taken effect are not written).
 def begin_base():
     for sq in [init_psion_squad01, init_psion_squad02, init_psion_squad03, init_psion_squad04, taken_knight_squad, door_phalanx_squad, hall_cabal_squad, hall_psion_squad, cabal_playfight_squad, hall_phalanx_squad01, hall_phalanx_squad02, hall_phalanx_squad03, hall_anchor_squad01, hall_anchor_squad02, hall_anchor_phalanx_squad01]:

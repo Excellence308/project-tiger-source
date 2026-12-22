@@ -1156,13 +1156,7 @@ async fn deliver_pushes(
             // Optional item in the same delta: `<file>.item` (a client-encoded
             // family-4/3 inventory element) and `<file>.soid` (its instance
             // SOID, hex), e.g. a mission reward the new profile owns or equips.
-            let item = (|| {
-                let element = std::fs::read(path.with_extension("item")).ok()?;
-                let text = std::fs::read_to_string(path.with_extension("soid")).ok()?;
-                let soid = u64::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()?;
-                let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.sent"));
-                Some((soid, element))
-            })();
+            let item = take_push_item(&path);
             let b = match &item {
                 Some((soid, element)) => d1_bap::loot::item_grant_delta(
                     acct, version, *soid, element, Some((prof_soid, &payload))),
@@ -2890,8 +2884,10 @@ fn le64(b: &[u8], at: usize) -> u64 {
 /// The inspect character object: the peer view's `[0, 0x30)` (soid, identity, customization), its stat
 /// block and trailer re-laid at the offsets the inspect object carries them, then the two item lists
 /// derived from the equipment block and the stat table's unused keys set to `0xFF`. None unless `peer`
-/// is the 2,632-byte peer view.
-fn inspect_character_image(peer: &[u8]) -> Option<Vec<u8>> {
+/// is the 2,632-byte peer view. A slot whose soid `sent` rejects, or that repeats an earlier slot's soid,
+/// is written empty (soid 0, empty index) in the equipment block and both lists, so the character never
+/// names an item the answer does not carry.
+fn inspect_character_image(peer: &[u8], sent: &dyn Fn(u64) -> bool) -> Option<Vec<u8>> {
     if peer.len() != INSPECT_PEER_BLOCK + INSPECT_BLOCK + INSPECT_TRAILER
         || INSPECT_CHAR_BLOCK + INSPECT_BLOCK + INSPECT_TRAILER != INSPECT_CHAR.1
     {
@@ -2907,12 +2903,17 @@ fn inspect_character_image(peer: &[u8]) -> Option<Vec<u8>> {
         }
     }
     let mut held = 0u32;
+    let mut kept: Vec<u64> = Vec::new();
     for i in 0..INSPECT_SLOTS {
         let eq = INSPECT_EQUIP + i * 64;
         let (soid, index) = (le64(&o, eq), u16::from_le_bytes([o[eq + 8], o[eq + 9]]));
         let slot = INSPECT_SLOT_LIST + 8 + i * 32;
         o[slot..slot + 2].copy_from_slice(&INSPECT_EMPTY_INDEX.to_le_bytes());
-        if soid != 0 && index != INSPECT_EMPTY_INDEX {
+        if soid != 0 && (index == INSPECT_EMPTY_INDEX || !sent(soid) || kept.contains(&soid)) {
+            o[eq..eq + 8].fill(0);
+            o[eq + 8..eq + 10].copy_from_slice(&INSPECT_EMPTY_INDEX.to_le_bytes());
+        } else if soid != 0 {
+            kept.push(soid);
             o[slot..slot + 2].copy_from_slice(&index.to_le_bytes());
             o[slot + 8..slot + 16].copy_from_slice(&soid.to_le_bytes());
             o[INSPECT_SOIDS + i * 8..INSPECT_SOIDS + i * 8 + 8].copy_from_slice(&soid.to_le_bytes());
@@ -2942,6 +2943,20 @@ fn inspect_summary(chr: &[u8], items: usize) -> String {
     )
 }
 
+/// The stored elements an inspect may send: an empty one fails the client's whole answer (pony, #1371), so it
+/// is dropped here and its slot is blanked like any other unsent item.
+fn inspect_sendable(stored: Vec<(u64, Vec<u8>)>) -> Vec<(u64, Vec<u8>)> {
+    stored
+        .into_iter()
+        .filter(|(soid, e)| {
+            if e.is_empty() {
+                warn!("      ⛔ INSPECT: stored item {soid:#018x} is empty; not sent, its slot is blanked");
+            }
+            !e.is_empty()
+        })
+        .collect()
+}
+
 /// The family-1 answer for the player whose account is `root`: the root object, the character, then
 /// one 1/3 object per equipped item the player's store holds. None (logged) when that player is not
 /// signed on or has no peer card.
@@ -2953,17 +2968,40 @@ fn inspect_character_body(root: u64) -> Option<Vec<u8>> {
     let cards = players::run_as(Some(owner), player_store::roster_cards)?;
     let (_, card) = cards.iter().find(|(n, _)| n.starts_with("f0t1-"))?;
     let peer = vendor::decode_object("", "0x808017FD", card, "inspect-peer").ok()?;
-    let mut chr = inspect_character_image(&peer)?;
-    // The screen looks the character up under the id the roster names it by: the profile id (`0x9A6063`).
-    chr[..8].copy_from_slice(&owner.profile.to_le_bytes());
+    let all = inspect_character_image(&peer, &|_| true)?;
     let stored: Vec<(u64, Vec<u8>)> = players::run_as(Some(owner), || {
         player_store::view(|s| s.chr().items.iter().map(|i| (i.soid, i.element.clone())).collect())
     })
+    .map(inspect_sendable)
     .unwrap_or_default();
-    // An equipped soid with no stored item is skipped.
-    let elements: Vec<(u64, Vec<u8>)> = inspect_equipped(&chr)
-        .into_iter()
-        .filter_map(|soid| stored.iter().find(|(k, _)| *k == soid).map(|(k, e)| (*k, rewards::item_instance::served_with_grid(e.clone()))))
+    // An equipped soid with no stored item is not sent, and the image does not name it either.
+    let equipped = inspect_equipped(&all);
+    let mut chr = inspect_character_image(&peer, &|soid| stored.iter().any(|(k, _)| *k == soid))?;
+    // The screen looks the character up under the id the roster names it by: the profile id (`0x9A6063`).
+    chr[..8].copy_from_slice(&owner.profile.to_le_bytes());
+    let kept = inspect_equipped(&chr);
+    let mut left = kept.clone();
+    let blanked: Vec<u64> = equipped
+        .iter()
+        .copied()
+        .filter(|s| match left.iter().position(|k| k == s) {
+            Some(p) => {
+                left.remove(p);
+                false
+            }
+            None => true,
+        })
+        .collect();
+    let elements: Vec<(u64, Vec<u8>)> = kept
+        .iter()
+        .filter_map(|soid| stored.iter().find(|(k, _)| k == soid).map(|(k, e)| (*k, rewards::item_instance::served_with_grid(e.clone()))))
+        .collect();
+    let sent_list: Vec<String> = kept
+        .iter()
+        .map(|soid| {
+            let index = (0..INSPECT_SLOTS).map(|i| INSPECT_SLOT_LIST + 8 + i * 32).find(|&at| le64(&chr, at + 8) == *soid).map(|at| u16::from_le_bytes([chr[at], chr[at + 1]]));
+            format!("{soid:#018x}:{index:#06x?}")
+        })
         .collect();
     let mut top = vec![0u8; INSPECT_ROOT.1];
     top[..8].copy_from_slice(&root.to_le_bytes());
@@ -2974,7 +3012,12 @@ fn inspect_character_body(root: u64) -> Option<Vec<u8>> {
         (INSPECT_CHAR.2, owner.profile, wire(INSPECT_CHAR, &chr)?),
     ];
     items.extend(elements.into_iter().map(|(soid, e)| (d1_bap::INVENTORY_INSTANCE_TYPE, soid, e)));
-    warn!("      ⭐ FAMILY {INSPECT_FAMILY} INSPECT BODY: root {root:#018x}, {}", inspect_summary(&chr, items.len() - 2));
+    warn!(
+        "      ⭐ FAMILY {INSPECT_FAMILY} INSPECT BODY: root {root:#018x}, {}, equipped {}, blanked {} {blanked:#x?}, sent items (soid:index) {sent_list:?}",
+        inspect_summary(&chr, items.len() - 2),
+        equipped.len(),
+        blanked.len()
+    );
     Some(family_body(INSPECT_FAMILY, root, &items))
 }
 
@@ -3207,6 +3250,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_ACCOUNT_FILE", "<unset>", "oracle-encoded account object, served with D1_PROFILE_FILE (e.g. currencies in field [6])"),
     ("D1_PUSH_ON_IDLE", "1", "Deliver profile/account/loadout pushes as soon as the connection is idle (0 = wait for the 5 s echo)"),
     ("D1_QUEST_STARTER", "<unset>", "1 = a new Guardian holds their class's starter quest at step 0 (Escape the Cosmodrome) from the first sign-on (our stand-in for the original's grant), and A Guardian Rises' completion swaps it for step 1; needs D1_STORE=1"),
+    ("D1_QUEST_VALUES", "<unset>", "1 = 503 and 205 carry the step of every quest the played character holds, so a vendor offers that step's turn-in, and that 904 swaps in the next step; needs D1_STORE=1 and D1_SOCIAL=1"),
     ("D1_ITEM_LOCK", "1", "Keep an item lock (406) in the store; 0 = accept it without keeping it (the lock is lost)"),
     ("D1_ORACLE_SERVE", "1", "Run one d1-oracle process for every codec call instead of one per call (0 = one per call)"),
     ("D1_ORACLE_WORKDIR", "<unset>", "Working folder for the d1-oracle calls a live equip makes (art arrangement, default dyes, weapon stats)"),
@@ -3254,7 +3298,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_ITEM_SOID_BASE", "0xD100000000000301", "first item instance SOID"),
     ("D1_CREATED_FIXTURES", "<unset>", "Folder with inventory-tutorial, profile-tutorial-t.bin and rosters-f0-tutorial: what a Guardian made through character creation starts from, in any session. Unset = the session's own D1_INVENTORY, D1_PROFILE_FILE and D1_ROSTER_DIR"),
     ("D1_SUBCLASS_LEVELS", "<unset>", "1 = a created Guardian's subclass starts at XP 0 with only its base nodes (no ability icons), and the equipped subclass earns the XP the Guardian earns, so the grenade (level 2), jump (3), Super (4) and melee (5) are chosen on the subclass screen as they unlock; and the level-15 subclass flag (2480) is served from level 15. Needs the player store, D1_STARTING_KIT and D1_TALENT_NODE_TOOL"),
-    ("D1_ITEM_GRIDS_ON_SERVE", "0", "1 = served fixture items whose element says talent grid 0xFFFF but whose definition has a grid are served with it (grid index, ordinal, XP 0, auto-unlock nodes active). Offline only: node-state bytes decoded from the client's readers, never seen served"),
+    ("D1_ITEM_GRIDS_ON_SERVE", "0", "1 = weapons and armour held without their talent grid (bought before vendors gave one) are served and saved with it (grid index, ordinal, XP 0, auto-unlock nodes active); those held with a grid get the unlit perks they come with and a damage node. Served in lab runs lg1 and lg2; node-state bytes decoded from the client's readers, their effect not checked in game"),
     ("D1_PROGRESSIONS", "<unset>", "family 2 elements - where LEVEL and LIGHT live"),
     ("D1_PROGRESSION_ROOT", "<unset>", "family 2 root payload"),
     ("D1_PROGRESSION_KEY_BASE", "0xD100000000000401", "fallback progression key"),
@@ -3262,7 +3306,7 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_RSAT_NATIVE", "1", "the client's codec in process (d1-rsat) for profile and item objects; 0 = a d1-oracle start per call (2.2 s each)"),
     ("D1_LOOT_GRANT", "<unset>", "NONCE=SOID:FILE[|PROFILE][;…] - the item a claimed world drop delivers"),
     ("D1_ITEMS_MATCH_PROFILE", "on", "0 = off - at sign-on, each profile-slot instance's item element names the slot's item (else the client won't equip it); missing ones are built from D1_VENDOR_ITEM_TEMPLATE"),
-    ("D1_SIGNON_LOADOUT_REPAIR", "on", "0 = off - when the store opens (once per responder start; every sign-in on the hosted server), a held-but-unequipped ship and primary weapon are equipped (profile and in-world loadout), the in-world loadout is made to follow the profile's ship and primary, and a character that finished A Guardian Rises with no ship gets the Arcadia once (with D1_MISSION1_SHIP_GRANT=1); needs D1_VENDOR_SALES. On by design: it repairs saved records"),
+    ("D1_SIGNON_LOADOUT_REPAIR", "on", "0 = off - when the store opens (once per responder start; every sign-in on the hosted server), a held-but-unequipped ship and primary weapon are equipped (profile and in-world loadout), the in-world loadout is made to follow the profile's ship, primary and armour (a stored peer card of another class first gets the Guardian's own look, and the subclass follows too), and a character that finished A Guardian Rises with no ship gets the Arcadia once (with D1_MISSION1_SHIP_GRANT=1); needs D1_VENDOR_SALES. On by design: it repairs saved records"),
     ("D1_LOOT_GRANT_AT_SIGNIN", "<unset>", "🧪 NONCE - that D1_LOOT_GRANT entry's item is in the inventory from sign-in (lab, F53)"),
     ("D1_LOOT_GRANT_ROSTER", "<unset>", "roster fixtures served after a loot grant"),
     ("D1_PROFILE_PUSH_FILE", "<unset>", "on-demand family-4 profile delta: write this file (plus optional .item/.soid) to push it"),
@@ -3286,17 +3330,20 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_MM_CONFIG_FILE", "<unset>", "MP(H): the kind-4 matchmaking configurations (ps4/fixtures/56578/matchmaking/configurations.json)"),
     ("D1_MM_MIN_PLAYERS", "<unset>", "MP(H) test servers: lets a matchmade activity start with fewer players (the client's min player count, 1..16, never raised); not the original's value"),
     ("D1_MM_START_WAIT_S", "<unset>", "MP(H) test servers: lets a matchmade activity start with fewer players (the client's lockdown wait in seconds, 0..600); not the original's value"),
+    ("D1_MM_WAIT_FOR_LOADING", "<unset>", "MP(H): 1 = a player going to a social space that another player is still loading waits up to 60 s for it instead of starting their own; not the original's value"),
     ("D1_MP_ACCOUNTS", "<unset>", "MP(H): explicit online id -> account SOID bindings, <online id>=<soid>,..."),
+    ("D1_MP_ONE_PLAYER", "0", "MP(H): 1 = this server has one player: whatever online id signs on is the store's own player (private hosted sets)"),
     ("D1_MP_FIRETEAM_CAP", "3", "MP(H): the fireteam cap with no activity selected"),
     ("D1_MP_FRIENDS", "<unset>", "MP(H): TSV of accepted friend pairs (name<TAB>name) the in-game roster lists; unset = every player of the set"),
     ("D1_MP_RECONNECT_GRACE_MS", "120000", "MP(H): how long a disconnected member keeps their fireteam slot"),
     ("D1_AH_ACTIVITY_FRAMEWORK", "<unset>", "stream O2 (with D1_MP=1): the activity framework folder (or 1); its matchmaking-playlists.tsv feeds the matchmaker's playlists"),
     ("D1_AH_PUBLIC_INSTANCES_FILE", "<unset>", "stream O2 (with D1_MP=1): the activity host's public-instance snapshot; slot-1 bubble searches place a fireteam there and hold its slots (public_feed.rs)"),
     ("D1_COMPLETION_FROM_TABLE", "<unset>", "1 = a completed activity also writes its own completion byte from the activity table, so the Director unlocks its destinations (#1067)"),
-    ("D1_DROP_LIGHT", "<unset>", "1 = an item the server creates (purchase, Cryptarch decode, reward grant) carries the Light it was given as its level (#1070)"),
+    ("D1_STARTER_ITEM_LEVEL", "<unset>", "1..40 = a created Guardian's weapons, armour, Ghost and artifact get this item level (+0x18, curve offset 0), and so do the tutorial rifle and special weapon below level 40; unset, 0 or anything else = the item template's 40 (#1432)"),
+    ("D1_DROP_LIGHT", "<unset>", "1 = an item the server creates (purchase, Cryptarch decode, reward grant) carries the Light it was given as its level (#1070); below character level 40 it also keeps decrypts, purchases and named grants in the item's own band (#1432)"),
     ("D1_DECODE_AT_GUARDIAN_LIGHT", "<unset>", "1 = the Cryptarch decodes an engram at or above the Guardian's Light from the equipped gear (needs D1_LIGHT_FROM_GEAR=1 and the player store), up to the tier's cap (Rare 365, Legendary 390, Exotic 400); unset = the best Light held in the bucket (the stand-in)"),
-    ("D1_ENGRAM_SOURCES", "<unset>", "1 = a Cryptarch decode gives only items sharing a manifest sourceHash with the engram (an engram with none: items with a source some engram has, or none; so no raid-only item), and the item is served with its talent grid (auto-unlocked nodes; random-node steps stay open). Empty pool: the old pool. Off: any equippable item of the slot, tier and class, no grid."),
-    ("D1_STACK_ITEM_USE", "<unset>", "1 = a 402 on a stack item (no instance) takes one from that stack and pushes the change: a consumable's use, e.g. Heavy Ammo Synthesis (needs the player store). Unset = as before (answered, nothing changes)"),
+    ("D1_ENGRAM_SOURCES", "<unset>", "1 = a Cryptarch decode gives only items sharing a manifest sourceHash with the engram (an engram with none: items with a source some engram has, or none; so no raid-only item), and a decoded, bought or given weapon or armour piece is served with its talent grid (auto-unlocked nodes; random-node steps stay open). Empty pool: the old pool. Off: any equippable item of the slot, tier and class, no grid."),
+    ("D1_STACK_ITEM_USE", "<unset>", "1 = a 402 on a stack item (no instance) that is an ammo synthesis or an inventory package takes one from that stack (a package also gives its guaranteed contents) and pushes the change; other consumables are left alone (needs the player store). Unset = as before (answered, nothing changes)"),
     ("D1_VENDOR_SALES", "<unset>", "vendor-sales.tsv (d1-oracle vendor-sales write): apply 901 purchases and push the account and profile"),
     ("D1_VENDOR_PROFILE_OBJ", "<unset>", "the served profile as a decoded C object (purchases add items to it)"),
     ("D1_VENDOR_ITEM_TEMPLATE", "<unset>", "a decoded 0x80801732 item element, the template for bought instances"),
@@ -3309,8 +3356,9 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_STORE_PLAYER", "local", "💾 the player name the identity is filed under (the first player gets the D1_*_SOID knobs)"),
     ("D1_STORE_SAVE_SECS", "300", "💾 the periodic save (important events save at once)"),
     ("D1_CREATE_IF_NEW", "<unset>", "💾 with D1_STORE=1 and a non-zero D1_CHARACTER_SOID: creation is offered only while the record has no created Guardian; the 501 returns D1_CHARACTER_SOID and marks it created (saved at once); later sign-ons serve it and never offer creation or rewrite its creation record. Unset, empty and 0 are off. D1_STORE_CONTROL `start-over` removes the characters so creation is offered again"),
-    ("D1_STORE_CONTROL", "<unset>", "💾 a command file the store polls: activity N | xp N | complete N | checkpoint N STEP | checkpoint N - | lockout N ENCOUNTER week=W | grant CHARACTER HASH OUTCOME (D1_REWARDS=1) | handoff CHARACTER N | completed CHARACTER HASH [aside] | started CHARACTER HASH | ended CHARACTER HASH | reputation NAME N | give ITEM_HASH [QTY] (an item into the inventory at no cost, delivered as a purchase is; needs D1_VENDOR_SALES) | start-over (D1_CREATE_IF_NEW: remove every character, offer creation again) | unlock +N -N; the store writes <file>.state.json back"),
+    ("D1_STORE_CONTROL", "<unset>", "💾 a command file the store polls: activity N | xp N | complete N | checkpoint N STEP | checkpoint N - | lockout N ENCOUNTER week=W | grant CHARACTER HASH OUTCOME (D1_REWARDS=1) | handoff CHARACTER N | completed CHARACTER HASH [aside] | started CHARACTER HASH | ended CHARACTER HASH | reputation NAME N | give ITEM_HASH [QTY] (an item into the inventory at no cost, delivered as a purchase is; needs D1_VENDOR_SALES) | objective ITEM_HASH SLOT VALUE (a held bounty's or quest step's count, pushed with its item) | start-over (D1_CREATE_IF_NEW: remove every character, offer creation again) | unlock +N -N; the store writes <file>.state.json back"),
     ("D1_KILL_XP", "<unset>", "XP per enemy kill, pushed at once to the character and its equipped items (grid.xp_share): the activity host writes a `kill CHARACTER [count=N]` line for each kill report of a PvE client (needs D1_REWARDS, D1_STORE, D1_STORE_CONTROL), the store pays N x this. Unset, empty or 0 = off; above 10000 is refused. 20 is a stand-in (kill.xp): the commonest amount of six live captures"),
+    ("D1_BOUNTY_COUNTS", "0", "1 = a finished Crucible match counts on the held bounties that ask for it (#1228: wins for Live Fire Exercise and Making an Impact, Trials matches for Trial Run); needs D1_STORE=1 and D1_REWARDS=1; Private Matches count too"),
     ("D1_REFUND_WINDOW", "<1800; with D1_STORE=1 the manifest's>", "seconds a refundable vendor purchase stays refundable (the length only: with D1_STORE=1 the manifest says which, Eververse/Silver Dust items, 900 by default; with it off every purchase; the same with D1_SOCIAL on and off)"),
     ("D1_REFUND_POLICIES", "<repo table>", "override ps4/fixtures/56578/progression/refund-policies.tsv (which vendors refund, and for how long)"),
     ("D1_PROGRESSION_CURVES", "<repo table>", "override ps4/fixtures/56578/progression/progression-curves.tsv (XP and rank curves)"),
@@ -3411,7 +3459,8 @@ fn served_503_body() -> Vec<u8> {
         return raw;
     }
     if let Some((b503, _)) = unlock_flag_override() {
-        return splice_503_soid(b503, env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001));
+        let b503 = splice_503_soid(b503, env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001));
+        return with_quest_values(b503, d1_bap::with_unlock_values_503);
     }
     // `D1_503_FIELDS="0:64,0xD1..:64"` - comma-separated `value:bits`, each emitted as
     // `present=1 || value`. Lets us bisect which fields the action graph needs without
@@ -3434,10 +3483,25 @@ fn served_503_body() -> Vec<u8> {
         return d1_bap::investment_503_fields(&fields);
     }
     // ⭐ THE DEFAULT: ten unlock flags at value 2, with the run's own account SOID spliced in.
-    d1_bap::with_unlock_clock_503(
+    let b503 = d1_bap::with_unlock_clock_503(
         &d1_bap::investment_503_unlocks_raw_for(env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001)),
         unlock_clock(),
-    )
+    );
+    with_quest_values(b503, d1_bap::with_unlock_values_503)
+}
+
+/// `D1_QUEST_VALUES`: the playing character's quest progress, last (the splice follows the flags).
+fn with_quest_values(body: Vec<u8>, splice: fn(&[u8], &[(u16, u32)]) -> Option<Vec<u8>>) -> Vec<u8> {
+    let values = investment::starter_quest::unlock_values();
+    if values.is_empty() {
+        return body;
+    }
+    let Some(out) = splice(&body, &values) else {
+        warn!("      ⛔ D1_QUEST_VALUES: {values:?} could not be added - served without");
+        return body;
+    };
+    warn!("      ⭐ D1_QUEST_VALUES: serving unlock values {values:?}");
+    out
 }
 
 /// The 205 response body this responder actually sends. Same contract as [`served_503_body`].
@@ -3448,9 +3512,10 @@ fn served_205_body() -> Vec<u8> {
         return raw;
     }
     if let Some((_, b205)) = unlock_flag_override() {
-        return b205;
+        return with_quest_values(b205, d1_bap::with_unlock_values_205);
     }
-    d1_bap::with_unlock_clock_205(d1_bap::investment_205_unlocks_body(), unlock_clock())
+    let b205 = d1_bap::with_unlock_clock_205(d1_bap::investment_205_unlocks_body(), unlock_clock());
+    with_quest_values(b205, d1_bap::with_unlock_values_205)
 }
 
 /// `D1_UNLOCK_CLOCK`: unset, empty or `0` = off; `now` = the Unix seconds (UTC) read once at the first serve and frozen for the process, so 503 and 205 never straddle a second; a long-running responder needs a restart to advance it;
@@ -6002,7 +6067,7 @@ async fn main() -> Result<()> {
                                                                         // F43: with the store on, the pickup applied to the character's
                                                                         // current profile, not the fixture's.
                                                                         let profile = profile.as_deref().and_then(player_store::loot_grant_profile).or_else(|| profile.map(player_store::profile_without_override));
-                                                                        let element = rewards::item_instance::served_with_grid(element);
+                                                                        let element = player_store::pickup_at_starter_level(rewards::item_instance::served_with_grid(element));
                                                                         let version = family4_version.unwrap_or(0).wrapping_add(1);
                                                                         let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
                                                                         let prof_soid = env_soid("D1_PROFILE_SOID", 0xD100_0000_0000_0201);
@@ -6394,8 +6459,47 @@ impl Drop for SaveOnClose {
     }
 }
 
+/// The item beside a profile push (`<push>.item`, a client-encoded family-4/3 element, and
+/// `<push>.soid`, its instance SOID in hex), taken for delivery: renamed to `.item.sent`. An empty
+/// element is never delivered or stored, since the client cannot build the item: it is set aside
+/// as `.item.empty` and the profile goes alone.
+fn take_push_item(path: &std::path::Path) -> Option<(u64, Vec<u8>)> {
+    let element = std::fs::read(path.with_extension("item")).ok()?;
+    if element.is_empty() {
+        let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.empty"));
+        warn!("      ⛔ profile push: the item beside it is empty; the profile goes alone");
+        return None;
+    }
+    let text = std::fs::read_to_string(path.with_extension("soid")).ok()?;
+    let soid = u64::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()?;
+    // Taken before it is checked: the writer waits one second for the file to go, and decoding can take longer.
+    let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.sent"));
+    // Another instance's element never goes out, or into the store, under this key.
+    if !player_store::element_fits(soid, &element, player_store::element_instance) {
+        let _ = std::fs::rename(path.with_extension("item.sent"), path.with_extension("item.mismatch"));
+        warn!("      ⛔ profile push: the item beside it is not {soid:#x}'s element; the profile goes alone");
+        return None;
+    }
+    Some((soid, element))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_push_item_is_set_aside_and_a_full_one_is_taken() {
+        let dir = std::env::temp_dir().join(format!("d1-push-item-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let push = dir.join("profile-push.bin");
+        std::fs::write(push.with_extension("soid"), "0xd100000000010018").unwrap();
+        std::fs::write(push.with_extension("item"), b"").unwrap();
+        assert_eq!(super::take_push_item(&push), None, "an empty element goes nowhere");
+        assert!(push.with_extension("item.empty").exists() && !push.with_extension("item").exists());
+        std::fs::write(push.with_extension("item"), [1u8, 2, 3]).unwrap();
+        assert_eq!(super::take_push_item(&push), Some((0xd100_0000_0001_0018, vec![1, 2, 3])));
+        assert!(push.with_extension("item.sent").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
     /// The version numbering across one connection, as the responder drives it: a profile delta
     /// that goes out between the baseline and the availability ping must not be repeated by it.
@@ -7319,11 +7423,11 @@ mod character_lifecycle_dispatch_tests {
     #[test]
     fn inspect_character_keeps_the_peer_blocks_where_the_client_reads_them() {
         let peer: Vec<u8> = (0..2632u32).map(|i| (i % 251) as u8 | 1).collect();
-        let o = inspect_character_image(&peer).expect("peer view");
+        let o = inspect_character_image(&peer, &|_| true).expect("peer view");
         assert_eq!(o.len(), 5496);
         assert_eq!(o[..0x30], peer[..0x30]);
         assert_eq!(o[0xB60..0x1578], peer[0x30..]);
-        assert!(inspect_character_image(&peer[1..]).is_none());
+        assert!(inspect_character_image(&peer[1..], &|_| true).is_none());
         // two equipped items: the lists follow the equipment block, the rest stay empty
         let mut peer = vec![0u8; 2632];
         for i in 0..INSPECT_SLOTS {
@@ -7335,7 +7439,7 @@ mod character_lifecycle_dispatch_tests {
             peer[eq..eq + 8].copy_from_slice(&soid.to_le_bytes());
             peer[eq + 8..eq + 10].copy_from_slice(&index.to_le_bytes());
         }
-        let o = inspect_character_image(&peer).unwrap();
+        let o = inspect_character_image(&peer, &|_| true).unwrap();
         assert_eq!(u32::from_le_bytes(o[0x828..0x82C].try_into().unwrap()), 2);
         assert_eq!(inspect_equipped(&o), [0xD100_0000_0000_0A01, 0xD100_0000_0000_0A02]);
         assert_eq!(u16::from_le_bytes(o[0x830..0x832].try_into().unwrap()), 0xFFFF, "empty slot is 0xFFFF");
@@ -7343,6 +7447,81 @@ mod character_lifecycle_dispatch_tests {
         assert_eq!(u16::from_le_bytes(o[s3..s3 + 2].try_into().unwrap()), 7);
         assert_eq!(le64(&o, s3 + 8), 0xD100_0000_0000_0A01);
         assert!(o[INSPECT_STATS..INSPECT_STATS + 128].chunks(8).all(|e| e[0] == 0xFF), "unused stat keys are 0xFF");
+    }
+
+    #[test]
+    fn inspect_image_never_names_an_item_it_does_not_send() {
+        let (a, b, c) = (0xD100_0000_0000_0A01u64, 0xD100_0000_0000_0A02u64, 0xD100_0000_0000_0A03u64);
+        let mut peer = vec![0u8; 2632];
+        for i in 0..INSPECT_SLOTS {
+            let eq = 0x30 + 0x1E8 + i * 64;
+            peer[eq + 8..eq + 10].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        }
+        // slot 1: stored a; slot 4: not stored b; slot 6: duplicate of a; slot 9: stored c
+        for (i, soid, index) in [(1usize, a, 7u16), (4, b, 8), (6, a, 9), (9, c, 10)] {
+            let eq = 0x30 + 0x1E8 + i * 64;
+            peer[eq..eq + 8].copy_from_slice(&soid.to_le_bytes());
+            peer[eq + 8..eq + 10].copy_from_slice(&index.to_le_bytes());
+        }
+        let stored = [a, c];
+        let o = inspect_character_image(&peer, &|s| stored.contains(&s)).unwrap();
+        assert_eq!(inspect_equipped(&o), [a, c]);
+        assert_eq!(u32::from_le_bytes(o[0x828..0x82C].try_into().unwrap()), 2);
+        for i in 0..INSPECT_SLOTS {
+            let slot = INSPECT_SLOT_LIST + 8 + i * 32;
+            let eq = INSPECT_EQUIP + i * 64;
+            let (sid, idx) = (le64(&o, slot + 8), u16::from_le_bytes([o[slot], o[slot + 1]]));
+            assert!(sid == 0 || stored.contains(&sid), "slot {i} names an unsent soid");
+            assert!(le64(&o, INSPECT_SOIDS + i * 8) == sid, "lists agree at {i}");
+            assert!(le64(&o, eq) == sid, "equipment block agrees at {i}");
+            if sid == 0 {
+                assert_eq!(idx, INSPECT_EMPTY_INDEX, "slot {i} is empty");
+                assert_eq!(u16::from_le_bytes([o[eq + 8], o[eq + 9]]), INSPECT_EMPTY_INDEX);
+            }
+        }
+        assert_eq!(le64(&o, INSPECT_SOIDS + 4 * 8), 0, "unstored slot blanked");
+        assert_eq!(le64(&o, INSPECT_SOIDS + 6 * 8), 0, "duplicate slot blanked");
+        assert_eq!(le64(&o, INSPECT_SOIDS + 8), a, "first slot kept");
+    }
+
+    #[test]
+    fn inspect_image_blanks_a_slot_with_a_soid_and_the_empty_index() {
+        let a = 0xD100_0000_0000_0A01u64;
+        let mut peer = vec![0u8; 2632];
+        for i in 0..INSPECT_SLOTS {
+            let eq = 0x30 + 0x1E8 + i * 64;
+            peer[eq + 8..eq + 10].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        }
+        let eq = 0x30 + 0x1E8 + 3 * 64;
+        peer[eq..eq + 8].copy_from_slice(&a.to_le_bytes());
+        let o = inspect_character_image(&peer, &|_| true).unwrap();
+        assert!(inspect_equipped(&o).is_empty());
+        assert_eq!(le64(&o, INSPECT_EQUIP + 3 * 64), 0, "the equipment block does not name it");
+        assert_eq!(le64(&o, INSPECT_SOIDS + 3 * 8), 0);
+        assert_eq!(le64(&o, INSPECT_SLOT_LIST + 8 + 3 * 32 + 8), 0);
+    }
+
+    #[test]
+    fn inspect_skips_an_empty_stored_element_and_blanks_its_slot() {
+        let (a, b) = (0xD100_0000_0000_0A01u64, 0xD100_0000_0000_0A02u64);
+        let stored = inspect_sendable(vec![(a, vec![1]), (b, vec![])]);
+        assert_eq!(stored, vec![(a, vec![1])]);
+        let mut peer = vec![0u8; 2632];
+        for i in 0..INSPECT_SLOTS {
+            let eq = 0x30 + 0x1E8 + i * 64;
+            peer[eq + 8..eq + 10].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        }
+        for (i, soid, index) in [(1usize, a, 7u16), (2, b, 8)] {
+            let eq = 0x30 + 0x1E8 + i * 64;
+            peer[eq..eq + 8].copy_from_slice(&soid.to_le_bytes());
+            peer[eq + 8..eq + 10].copy_from_slice(&index.to_le_bytes());
+        }
+        let o = inspect_character_image(&peer, &|s| stored.iter().any(|(k, _)| *k == s)).unwrap();
+        assert_eq!(inspect_equipped(&o), [a]);
+        let slot = INSPECT_SLOT_LIST + 8 + 2 * 32;
+        assert_eq!(u16::from_le_bytes([o[slot], o[slot + 1]]), INSPECT_EMPTY_INDEX);
+        assert_eq!(le64(&o, INSPECT_SOIDS + 2 * 8), 0);
+        assert_eq!(le64(&o, INSPECT_EQUIP + 2 * 64), 0);
     }
 
     #[test]
@@ -7372,7 +7551,7 @@ mod character_lifecycle_dispatch_tests {
         for i in 0..INSPECT_SLOTS {
             peer[eq + i * 64 + 8..eq + i * 64 + 10].copy_from_slice(&(if i == 0 { 5u16 } else { 0xFFFF }).to_le_bytes());
         }
-        let chr = inspect_character_image(&peer).unwrap();
+        let chr = inspect_character_image(&peer, &|_| true).unwrap();
         let mut top = vec![0u8; INSPECT_ROOT.1];
         top[..8].copy_from_slice(&0xD100_0000_0000_0001u64.to_le_bytes());
         top[8..16].copy_from_slice(&0xD100_0000_0000_0101u64.to_le_bytes());

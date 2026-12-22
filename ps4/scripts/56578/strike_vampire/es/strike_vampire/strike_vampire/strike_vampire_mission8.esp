@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission8.esp
+#
+# Phase 8, phase_moonbay_end: the end of the strike. The bay's last dregs fight; the strike is
+# complete when they are down or after 60 s (ours).
+
+encounter_handle bundle_9f24395b
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    bundle_9f24395b.begin_end()
+    sleep_until_timeout(bundle_9f24395b.end_cleared(), 60)  # open value: ours
+    sleep(3)
+    set_activity_complete()

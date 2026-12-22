@@ -157,8 +157,8 @@ class MacOsHostedScriptTests(unittest.TestCase):
     def test_hosted_is_a_subcommand_with_orbit_default(self):
         self.assertRegex(self.sh, r'hosted\) cmd_hosted "\$\{2:-orbit\}" "\$\{3:-\}"')
         self.assertRegex(self.sh, r'prepare\) cmd_prepare "\$\{2:-\}"')
-        self.assertIn("hosted plays orbit, mission1 or tower", self.sh)
-        self.assertIn("d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower]", self.sh)
+        self.assertIn("hosted plays orbit, mission1, tower, together or test-together", self.sh)
+        self.assertIn("d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower|together|test-together]", self.sh)
 
     def test_relay_address_never_reaches_a_trace_or_a_file(self):
         # xtrace off and inherited tracing scrubbed before anything else runs, as in the Linux script
@@ -222,6 +222,10 @@ class MacOsHostedScriptTests(unittest.TestCase):
         self.assertIn('sudo ifconfig lo0 alias "$LAB_IP"', up)
         self.assertIn('sudo ifconfig lo0 alias "$CONTAINED_HOST"', up)
         self.assertIn('sudo ifconfig lo0 -alias "$CONTAINED_HOST"', down)
+        # the other players of the shared set, one address each
+        self.assertIn("PEER_HOSTS=(127.78.0.{1..12})", self.sh)
+        self.assertIn('sudo ifconfig lo0 alias "$a"', up)
+        self.assertIn('sudo ifconfig lo0 -alias "$a"', down)
         hosted = _func(self.sh, "cmd_hosted")
         # a missing alias is a clear die naming net-up, before anything binds
         self.assertRegex(hosted, r'has_contained \|\| die "[^"]*run d1-mac\.sh net-up"')
@@ -245,12 +249,14 @@ class MacOsHostedScriptTests(unittest.TestCase):
         emu = _func(self.sh, "start_emulator_hosted")
         self.assertIn('export D1_NET_CONTAINED="$CONTAINED_HOST" D1_NET_HOSTS="$D1_SRC/tools/ps4_setup/d1-hosts.txt"', emu)
         self.assertIn("unset D1_NET_CONTAINED D1_NET_HOSTS D1_NET_LOW_PORT_OFFSET", emu)
-        self.assertIn("grep -v '^D1_PLAYER_NAME='", emu)
+        self.assertIn("grep -Ev '^(D1_PLAYER_NAME|D1_NET_SELF)='", emu)
         self.assertIn("set_npid", emu)
         self.assertIn("update_users_json", _func(self.sh, "set_npid"))
         self.assertIn("update_users_json", _func(self.sh, "cmd_config"))
         self.assertIn("shadnet_npid=npid", _func(self.sh, "update_users_json"))
-        self.assertIn("A-Za-z0-9_-]{3,16}", _func(self.sh, "set_npid"))
+        npid = _func(self.sh, "set_npid")   # 3 to 16 characters; a shared-set name from the relay may be shorter, as on Linux
+        self.assertIn('local min=3; [[ -n "${D1_NET_SELF:-}" ]] && min=1', npid)
+        self.assertIn("A-Za-z0-9_-]{$min,16}", npid)
         # the profile hosted uses is the launcher's session base, as on Linux
         self.assertIn('"$D1_SRC/tools/launcher/session-base.env" "$out/profile"', _func(self.sh, "cmd_hosted"))
 
@@ -291,7 +297,7 @@ class MacOsHostedScriptTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith("D1_")}
             env.update(HOME=str(home), D1_GAME=str(home / "g"), D1_SRC=str(home / "s"), D1_EMU=str(home / "e"),
                        D1_DATA=str(home / "d"), D1_LAUNCHER_RELAY_URL=secret)
-            for args, expect in ((["hosted", "bogus"], "hosted plays orbit, mission1 or tower"),
+            for args, expect in ((["hosted", "bogus"], "hosted plays orbit, mission1, tower, together or test-together"),
                                  (["hosted", "orbit", "5"], "goes only with: hosted mission1 INDEX"),
                                  (["hosted", "mission1", "0"], "goes only with: hosted mission1 INDEX"),
                                  (["hosted", "tower", "7"], "goes only with: hosted mission1 INDEX")):
@@ -301,3 +307,31 @@ class MacOsHostedScriptTests(unittest.TestCase):
                 self.assertIn(expect, r.stderr, (args, r.stderr))
                 for stream in (r.stdout, r.stderr):
                     self.assertNotIn("sentinel", stream)
+
+
+@unittest.skipUnless(find_bash(), "no bash to run d1-linux.sh / d1-mac.sh")
+class SettingsBeatTheProfileTests(unittest.TestCase):
+    """apply_emu_env, run for real: the player's Settings win over the profile's values on every emulator start."""
+
+    def _run(self, script: Path, settings: dict) -> dict:
+        profile = ("D1_FPS=60", "D1_PC_LAYOUT=1", "D1_MOUSE_CURSOR=1", "D1_MOUSE_BUTTONS=1", "D1_MOUSE_LOOK=1",
+                   "D1_PAD_KEEP_KEYBOARD=1", "D1_DRAW_FAST=1")
+        code = "set -u\n" + _func(script.read_text(encoding="utf-8"), "apply_emu_env") + "\n}\napply_emu_env emulator.env\nenv\n"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("D1_")}
+        env.update(settings)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "emulator.env").write_bytes("".join(line + "\n" for line in profile).encode())
+            out = subprocess.run([find_bash(), "-c", code], cwd=tmp, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return dict(line.split("=", 1) for line in out.stdout.splitlines() if line.startswith("D1_"))
+
+    def test_the_settings_win(self):
+        for script, starts in ((LINUX_SH, 1), (MAC_SH, 2)):
+            with self.subTest(script=script.name):
+                self.assertEqual(script.read_text(encoding="utf-8").count('      apply_emu_env "'), starts)
+                got = self._run(script, {"D1_FPS": "0", "D1_PC_LAYOUT": "0"})
+                self.assertEqual((got["D1_FPS"], got["D1_PC_LAYOUT"], got["D1_DRAW_FAST"]), ("0", "0", "1"))
+                for gone in ("D1_MOUSE_CURSOR", "D1_MOUSE_BUTTONS", "D1_MOUSE_LOOK", "D1_PAD_KEEP_KEYBOARD"):
+                    self.assertNotIn(gone, got)
+                got = self._run(script, {})
+                self.assertEqual((got["D1_FPS"], got["D1_PC_LAYOUT"], got["D1_MOUSE_LOOK"]), ("60", "1", "1"))

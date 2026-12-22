@@ -122,11 +122,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -168,7 +170,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The office and the atrium as lanes of beats (see beats.mjs): the squads, tasks, triggers and gaps are the values of the reference script of the 2014 build (v41375, not
+# The office and the atrium as lanes of beats (see beats.mjs): the squads, tasks, triggers and gaps are the values of the reference notes of the 2014 build (v41375, not
 # 56578: that build's folder holds only its header; the task hashes are rows of this build's objectives). The doors of the lift shafts and the portal start
 # open or shut by the table below, the first two office squads are out at once, the others at their triggers.
 def begin_office():

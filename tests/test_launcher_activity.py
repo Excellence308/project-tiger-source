@@ -53,7 +53,7 @@ class ActivitiesFile(unittest.TestCase):
 
     def test_rows_are_valid_and_unique(self):
         table = rows()[1:]
-        self.assertEqual(len(table), 58)   # 58 is the current table's row count: change it with the table (612 Ritual of Sacrifice dropped: cut content)
+        self.assertEqual(len(table), 59)   # 59 is the current table's row count: change it with the table (612 Ritual of Sacrifice dropped: cut content)
         self.assertEqual(len([r for r in table if r[1] == 'story']), 46)   # every story mission players had (45 story worlds minus 612, cut content)
         seen = set()
         for index, kind, name, identifier, unlock, lab in table:
@@ -65,7 +65,7 @@ class ActivitiesFile(unittest.TestCase):
             self.assertTrue(unlock == '-' or re.fullmatch(r'\d+(,\d+)*', unlock), unlock)
             self.assertIn(lab, LABS)
             if lab != 'whole-assisted':
-                self.assertEqual((kind, unlock), ('story', '-'), r'only story rows are untested, and their flags are not known yet')
+                self.assertIn((kind, unlock), {('story', '-'), ('raid', '-')}, 'the flags of an untested row are not known yet')
         for kind in KINDS:
             self.assertTrue([r for r in table if r[1] == kind], kind)
 
@@ -205,7 +205,7 @@ class LinuxLauncher(unittest.TestCase):
         table = {r[0]: r for r in rows()[1:]}
         self.assertEqual(table['164'][5], 'whole-assisted')
         self.assertEqual(table['387'][5], 'untested-stand-in-start')
-        self.assertEqual(len([r for r in table.values() if r[5] == 'untested']), 22)
+        self.assertEqual(len([r for r in table.values() if r[5] == 'untested']), 23)
         self.assertEqual(len([r for r in table.values() if r[5] == 'untested-stand-in-start']), 6)
         self.assertNotIn('612', table)   # Ritual of Sacrifice: cut from the game, stand-in start only
 
@@ -216,7 +216,7 @@ class LauncherSource(unittest.TestCase):
     def test_the_flag_the_tile_and_the_request(self):
         main = (LAUNCHER / 'src' / 'destiny_main.cpp').read_text(encoding='utf-8')
         self.assertIn('L"--activity"', main)
-        self.assertIn('start(d1l::Session::Mission1, pick.index)', main)
+        self.assertIn('startTest(d1l::Session::Mission1, pick.index)', main)
         home = (LAUNCHER / 'src' / 'home_ui.cpp').read_text(encoding='utf-8')
         # the home screen has Play only (the picker stays for the command line): no shortcut tiles, Play follows the first-playthrough rule
         self.assertNotIn('Jump straight in', home)

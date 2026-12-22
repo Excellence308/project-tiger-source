@@ -3,7 +3,7 @@
 #
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission2.esp
 #
-# Phase 2, phase_1_accelerator: the accelerator, in the order the 56578 reference script has it.
+# Phase 2, phase_1_accelerator: the accelerator, in the order the 56578 reference notes have it.
 # The explore objective (pf_gen_obj_explore) comes up two seconds after the party reaches the
 # objective volume (pt_accel_obj) and is done a second after it enters the accelerator
 # (pt_accel_enter); then the button objective (pf_objective_button_a). The first press is a false

@@ -20,4 +20,4 @@ script main():
     enc_plains_m01.begin_base()
     sleep_until(enc_plains_m01.plains_cleared())
     sp_objective_kill.finish()
-    sleep(6)  # the 56578 reference script's wait after the kill
+    sleep(6)  # the 56578 reference notes' wait after the kill

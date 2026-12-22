@@ -212,10 +212,18 @@ describe("the Vault of Glass replay on the content export", { skip: skipReplay }
     const ready = messages.find((m) => m.type === "ready");
     assert.deepEqual(ready.unresolved, [], "every member binds to a row of the content");
 
+    // The assist releases a wait on a plate but cannot keep standing on it, so the plates are reported held.
+    const PLATES = [62, 63, 64];
+    const opening = 0x726e51de;
+    let altars = false;
     let completeAt;
     for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
       const out = session.handle({ now: tick, type: "tick" });
       take(out);
+      if (!altars && out.some((m) => m.changes?.some((c) => c.item?.bundle === opening && c.item.typeIndex === 28))) {
+        altars = true;
+        for (const index of PLATES) take(session.handle({ bundle: opening, count: 1, type: "player_monitor", type_index: index }));
+      }
       if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
         completeAt = session.runtime.now;
       }
@@ -240,5 +248,65 @@ describe("the Vault of Glass replay on the content export", { skip: skipReplay }
       assists.length,
       "every assist is logged"
     );
+  });
+
+  it("fills the sync while the three plates are held, runs it back while one is lost, then fires and opens the gate", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesFile);
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
+    const session = await ActivitySession.create({
+      activity: "venus_raid_1", bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts,
+    });
+    const opening = bundles.bundles.find((b) => b.bundle === 0x726e51de);
+    const row = (name, typeId) => opening.rows.find((r) => r.name === name && r.typeId === typeId).typeIndex;
+    const last = new Map();
+    const seen = [];
+    let now = 0;
+    const take = (out) => {
+      for (const c of out.flatMap((m) => m.changes ?? [])) {
+        if (c.kind !== "object" || c.item.bundle !== opening.bundle) continue;
+        last.set(c.item.typeIndex, c.state);
+        seen.push([now, c.item.typeIndex, c.state]);
+      }
+    };
+    take(session.handle({ type: "start" }));
+    take(session.handle({ key: "0", type: "player_spawned" }));
+    const stand = (plate, count) =>
+      take(session.handle({ bundle: opening.bundle, count, type: "player_monitor", type_index: row(`${plate}_switch_pillar.pm_volume`, 28) }));
+    const run = (seconds) => {
+      for (const end = now + seconds * session.tickHz; now < end; ) take(session.handle({ now: ++now, type: "tick" }));
+    };
+    const altar = row("left_switch_pillar.o_altar", 4);
+    const tower = row("venus_raid_warp_ruins_tower.o_tower", 4);
+    const laser = row("venus_raid_warp_ruins_tower.o_laser", 4);
+    const gate = row("vex_infinity_portal_gate", 4);
+
+    run(10);
+    assert.equal(last.get(tower).device?.position, 1, "the tower comes on");
+    assert.equal(last.get(altar).device, undefined, "no plate is lit");
+    stand("left", 1);
+    stand("right", 1);
+    run(5);
+    assert.ok(Math.abs(last.get(altar).device.position - 0.1) < 1e-6, "a plate lights when the party stands on it");
+    assert.equal(last.get(altar).objectTimer.running.rate, 7);
+    assert.equal(last.get(tower).objectTimer?.active ?? false, false, "two plates do not start the sync");
+    stand("center", 1);
+    run(40);
+    assert.equal(last.get(tower).objectTimer.running.rate, 1, "all three fill it");
+    stand("left", 0);
+    run(20);
+    assert.equal(last.get(tower).objectTimer.running.rate, -1, "one lost runs it back");
+    assert.equal(last.get(altar).device.position, 0, "the plate left is nobody's");
+    assert.ok(last.get(tower).objectTimer.running.seconds < 90, "from where it stood");
+    stand("left", 1);
+    run(15);
+    assert.equal(last.get(altar).objectTimer.running.rate, 1, "taking it back is slower");
+    assert.equal(last.get(tower).objectTimer.running.rate, 1);
+    assert.equal(last.has(gate), false, "the gate waits");
+    run(130);
+    assert.equal(last.get(laser).device?.position, 1, "the laser fires");
+    assert.equal(last.get(gate).present, true);
+    assert.equal(last.get(gate).device?.position, 1, "the gate is opened, not only made");
+    assert.ok(seen.findIndex(([, i, s]) => i === laser && s.device) < seen.findIndex(([, i]) => i === gate), "the laser first");
   });
 });

@@ -50,7 +50,7 @@ sleep_until(bookend_154_cop_cinematic.done())`,
       objectives: [GOTO],
       encs: [STRONGHOLD],
       body: `${STRONGHOLD}.begin_stronghold()
-sleep(2)  # the 56578 reference script: 1 s, the takeoff, 1 s, then the objective
+sleep(2)  # the 56578 reference notes: 1 s, the takeoff, 1 s, then the objective
 ${GOTO}.announce()
 sleep_until(${GOTO}.reached())
 sleep(3)
@@ -97,7 +97,7 @@ ${KILL}.finish()`,
       encs: [BASE],
       body: `sleep(0.4)
 ${BASE}.open_hall()
-sleep(11.6)  # 0.9 s, then 8.7 s of dialogue, then 2 s: the 56578 reference script
+sleep(11.6)  # 0.9 s, then 8.7 s of dialogue, then 2 s: the 56578 reference notes
 ${AIR}.announce()
 sleep_until(${AIR}.reached())
 sleep(3)
@@ -126,7 +126,7 @@ ${AIRFIELD}.ship_arrived()`,
       region: "airfield",
       short: "the outro cinematic (inferred last)",
       outro: true,
-      comment: `the end of the mission. One run of the live capture shows the activity complete once the exfil is done and one cinematic playing after it (in slice 1, the airfield's second slice); which cinematic it is is not observed, so that this phase is that one is inferred from its name and the type-60 order, and it is scripted last. The activity is completed as the phase starts (that run shows the completion before the cinematic), then the fade-out sequence plays (its order against the cinematic is inferred from the names), then the cinematic bookend_159_sep_exit_cinematic. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). What the cinematic shows is not written; playback is never on the wire.`,
+      comment: `the end of the mission. One run of the live capture shows the activity complete once the exfil is done and one cinematic playing after it (in slice 1, the airfield's second slice); which cinematic it is is not observed, so that this phase is that one is inferred from its name and the type-60 order, and it is scripted last. The activity is completed as the phase starts (that run shows the completion before the cinematic), then the fade-out sequence plays (its order against the cinematic is inferred from the names), then the cinematic bookend_159_sep_exit_cinematic. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). What the cinematic shows is not written; playback is never on the wire.`,
       objectives: [],
       instances: [[`${W}_cutscene`, "bookend_159_sep_exit_cinematic"]],
       body: `sleep(3.9)
@@ -148,7 +148,7 @@ sleep_until(bookend_159_sep_exit_cinematic.done())`,
         e.trig("flyover_trigger:flyover_volume", "mid_anchor_trigger:mid_anchor_volume", "buzzby_trigger:buzzby_volume", "pt_cabal_crawler3:tv_cabal_crawler3");
         return `${PRELUDE}
 
-# The stronghold as lanes of beats (see beats.mjs; the 56578 reference script's triggers, tasks and gaps): the strobe light and the takeoff pad stand at the
+# The stronghold as lanes of beats (see beats.mjs; the 56578 reference notes' triggers, tasks and gaps): the strobe light and the takeoff pad stand at the
 # start, the two squads come at the flyover trigger, the pad and the strobe change at the mid anchor trigger, and the buzzby ship comes and goes.
 def begin_stronghold():
     back_anchor_squad.set_objective(mission_darksnow_impactsite_objective)
@@ -182,7 +182,7 @@ ${lane(e, "lane_buzzby", [["trig", "buzzby_trigger"], 1.5, ["prop", "buzzby_obje
         const T = (task, ...ns) => ns.map((n) => [n, task]);
         return `${PRELUDE}
 
-# The base as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; its lures, strobes, elevator cinematic, portal
+# The base as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its lures, strobes, elevator cinematic, portal
 # performances and Taken effect are not written).
 def begin_base():
     for sq in ${e.list([...psions, "taken_knight_squad", ...hall])}:
@@ -240,7 +240,7 @@ ${lane(e, "lane_hall_a", [
         const T = (task, ...ns) => ns.map((n) => [n, task]);
         return `${PRELUDE}
 
-# The airfield as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; its Taken effect, blights, schism objects and carrier
+# The airfield as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; its Taken effect, blights, schism objects and carrier
 # panels are not written). The elevator squads come at the elevator blight's trigger 4.6 s in (ours: the carrier panel's own trigger is a prefab row).
 def begin_airfield():
     for sq in ${e.list(ALL)}:

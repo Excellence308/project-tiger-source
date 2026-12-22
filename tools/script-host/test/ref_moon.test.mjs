@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The Moon story missions follow the 56578 reference script (and, where 56578 has none, the older build's): the squads of The World's
+// The Moon story missions follow the 56578 reference notes (and, where 56578 has none, the older build's): the squads of The World's
 // Grave (act_moon_m3_lowercitadel) and Chamber of Night (act_moon_m5_strength) are placed on the tasks the reference names, in its
 // order and with its waits, the Strength console follows the reference's scan timeline and the cutters drop their squads. Text checks
 // always run; the replays need the private content export (D1_BUNDLES_DIR) and skip without it. Offline: synthetic assisted squads and

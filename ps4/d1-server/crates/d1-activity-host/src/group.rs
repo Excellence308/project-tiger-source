@@ -168,6 +168,9 @@ pub struct InstanceGroup {
     next_join: u64,
     /// The activity its startup request launched and the one named beside it.
     launched: Option<(u16, u16)>,
+    /// The cinematic activity played here and the last of its scene steps a member finished or
+    /// skipped: that scene is over for every member.
+    cinematic_over: Option<(u32, usize)>,
 }
 
 impl InstanceGroup {
@@ -487,7 +490,27 @@ impl GroupLink {
 
     /// What the startup request for `host` launched: an activity and the map named beside it.
     pub fn launch(&self, host: u64, activity: u16, map: u16) {
-        self.lock().groups.entry(host).or_default().launched = Some((activity, map));
+        let mut groups = self.lock();
+        let g = groups.groups.entry(host).or_default();
+        g.launched = Some((activity, map));
+        g.cinematic_over = None;
+    }
+
+    /// This member finished or skipped the scene that step `step` of the cinematic `activity` waits for.
+    pub fn end_cinematic(&self, activity: u32, step: usize) {
+        let Some(host) = self.host else { return };
+        if let Some(g) = self.lock().groups.get_mut(&host) {
+            if !matches!(g.cinematic_over, Some((a, s)) if a == activity && s >= step) {
+                g.cinematic_over = Some((activity, step));
+            }
+        }
+    }
+
+    /// Whether a member finished or skipped that scene, or a later one.
+    pub fn cinematic_over(&self, activity: u32, step: usize) -> bool {
+        self.host.is_some_and(|h| {
+            self.lock().get(h).and_then(|g| g.cinematic_over).is_some_and(|(a, s)| a == activity && s >= step)
+        })
     }
 
     /// The activity the startup request for `host` launched.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 # d1-together-players STORE_ROOT KEYS_FILE: "player name<TAB>store folder" for every tester key whose store exists (the
-# responder's D1_STORE_IMPORT in the shared "together" set). d1-slot writes it at the set's start.
+# responder's D1_STORE_IMPORT in the shared "together" and "test-together" sets). d1-slot writes it at the set's start.
 # The name is the relay's player name: the account's name, else the tester id, at most 16 characters.
 import json, os, sys
 root, keys = sys.argv[1], sys.argv[2]

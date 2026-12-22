@@ -211,6 +211,14 @@ class DryRun(unittest.TestCase):
         self.assertTrue(m['dryRun'])
         self.assertEqual(len(m['chain']), 2)
 
+    def test_a_new_player_store_folder_is_not_a_missing_input(self):
+        # The Test server on This PC names its own folder; the responder makes it at the first sign-on.
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder, missing in ((Path(tmp) / 'new', False), (Path(tmp) / 'no-parent' / 'new', True)):
+                out = self.run_dry('-Name', 'dry-store', '-Set', f'server:D1_STORE_DIR={folder}')
+                self.assertEqual('missing player store folder' in out, missing, out[-1500:])
+                self.assertNotIn('missing D1_STORE_DIR', out)
+
     def test_baseline_profile(self):
         m = self.manifest('-Profile', 'baseline')
         knobs = {k['key']: k for k in m['knobs']}

@@ -5,16 +5,21 @@
 #
 # Phase 6, phase_tower_outro: the end of the mission. Inferred: the phase row has no objective and
 # no other row, and nothing observable says what it does; it is placed last because its name says
-# so. It waits a few seconds and completes the activity. The lifetime then ends the game after the
-# results (30 follows the #506 scripts' usage, unverified).
+# so. With capture enabled the tower dialogue runs before the four-second wait and completion
+# (56578 timing). The lifetime then ends the game after the results (30 follows the #506 scripts'
+# usage, unverified).
 
-
+sequence tower_done_dialog
+encounter_handle bundle_8a595800
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
+    if bundle_8a595800.uses_capture():
+        tower_done_dialog.start()
+        sleep_until(tower_done_dialog.is_done())
     sleep(4)
     set_activity_complete()

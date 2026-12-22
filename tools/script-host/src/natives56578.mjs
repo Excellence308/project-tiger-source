@@ -83,6 +83,10 @@ export function installNatives56578(bs, log) {
         return answer;
       });
     }
+    // #1290 Queen's Ransom can capture the captain while his squad still stands.
+    if (!bs.nativeRegistry.lookup("capture_enabled")) {
+      bs.nativeRegistry.verb("capture_enabled", () => process.env.D1_SCRIPTS_SKOLAS_CAPTURE === "1");
+    }
     // held_down(seconds): the client reported the squad alive and then reported its count at 0, and that has held for `seconds`
     // (a count above 0 since then ends it; a new placement of the squad drops it). The host measures it from the client's own reports.
     if (!bs.nativeRegistry.lookup("held_down")) {
@@ -103,6 +107,17 @@ export function installNatives56578(bs, log) {
       bs.nativeRegistry.verb("reports_flowing", (self) => {
         if (self.row?.typeId !== self.types.Squad) return false;
         return waitStateByWriter.get(self.writer)?.flow.on === true;
+      });
+    }
+    // was_entered(): a player monitor the client has reported anyone in since the mission started (a hard wipe forgets it).
+    // test_any_inside() is who is in it now, so a wait armed after the party ran through would never end.
+    if (!bs.nativeRegistry.lookup("was_entered")) {
+      bs.nativeRegistry.verb("was_entered", (self) => {
+        if (self.row?.typeId !== self.types.PlayerMonitor) return false;
+        const key = bs.api.itemKey(self.row.bundle, self.row.typeIndex);
+        const answer = waitStateByWriter.get(self.writer)?.entered.has(key) === true;
+        self.writer.notePoll(`${key}:was_entered`, `monitor ${key}:was_entered() -> ${answer}`);
+        return answer;
       });
     }
     for (const [verb, { answer, why }] of Object.entries(STUB_VERBS)) {

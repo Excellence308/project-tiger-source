@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
+import { className } from "../strike-gen/carry.mjs";
 import { HDR, comment } from "../strike-gen/lib.mjs";
 import { CAPTURE_IDENTITY } from "./batch11_common.mjs";
 import { buildBatch11, sections } from "./batch14_common.mjs";
@@ -12,25 +13,39 @@ const MESA = "bundle_75bb76f0";
 const START = "0x6d64aa42";
 
 // A prefab of the quest encounter as the bundle keeps it: rows <name>.<array>[i], squads. Our name for the class. place_all() places every
-// squad; dead() is true once none of them has a body left.
-const wave = (suffix, arrays) => {
+// squad; dead() waits on each through the world's shared wait (carry.mjs), so a squad the client never reports cannot hold the mission.
+// empty: the rows the export gives no member archetype. They are placed but not waited for, as carry.mjs does (nothing to kill).
+export const questWave = (W, suffix, arrays, empty = []) => {
   const names = Object.keys(arrays);
-  return [`${W}_${suffix}`, `${HDR.trim()}
+  const name = `${W}_${suffix}`;
+  const refs = names.flatMap((n) => Array.from({ length: arrays[n] }, (_, i) => `${n}[${i}]`));
+  const live = refs.filter((r) => !empty.includes(r));
+  return [name, `${HDR.trim()}
 #
-# es\\${W}\\${W}_${suffix}.esu
+# es\\${W}\\${name}.esu
 #
 ${comment(`A quest encounter prefab as the bundle keeps it (rows <name>.${names.map((n) => `${n}[i]`).join(", <name>.")}): squads of the wave. The script places them and waits for them; the prefab's spawner squads, dropships, firing areas and objective are not written. Our name for the class.`)}
 
 ${names.map((n) => `static_array<squad, ${arrays[n]}> ${n}`).join("\n")}
+${live.map((_, k) => `${className(W)} cw_${k}`).join("\n")}
 
 def place_all():
-${names.map((n) => `    for sq in ${n}:\n        sq.place()`).join("\n")}
+${refs.map((r) => `${live.includes(r) ? `    cw_${live.indexOf(r)}.mark()\n` : ""}    ${r}.place()`).join("\n")}
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+${live.map((r, k) => `        cw_${k}.observe(${r}, "${name}.${r}", false, "")`).join("\n")}
 
 def dead():
-${names.map((n) => `    for sq in ${n}:\n        if sq.alive_count() > 0:\n            return false`).join("\n")}
-    return true
+    ok = true
+${live.map((r, k) => `    if not cw_${k}.gone(${r}, "${name}.${r}", false, ""):\n        ok = false`).join("\n")}
+    return ok
 `];
 };
+
+const wave = (suffix, arrays) => questWave(W, suffix, arrays, ["anchor_squads[0]", "anchor_squads_b[0]"]);  // no member in the export
 
 export const spec = {
   world: W,
@@ -73,7 +88,7 @@ lithium_goto_mesa_objective.finish()`,
       region: "mesa",
       short: "the mesa fight and the boss, the end (inferred last)",
       outro: true,
-      comment: `the fight on the mesa and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, lithium_main_mesa_objective (an incoming and a completion line, no trigger of its own). The mesa bundle (${MESA}, slice set 112) places the four waves of the quest encounter (wave00, wave01, skirmish00, wave02), each once the one before is dead, and then the boss sq_spider_boss (ours: the names; which actor is the boss of the mission is not in our data). The boss is placed once the phase's boss trigger (pt_boss_trig_phase, bound to tv_boss_trig_phase) has fired or the waves are dead, whichever is first (ours: so the phase cannot stall on a trigger that never fires). The objective is done when the boss is dead. The phase's monitor pm_mesa, its location, its action point and the door lock (pt_lock_door, mesa_prox_door) are not written. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the fight on the mesa and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, lithium_main_mesa_objective (an incoming and a completion line, no trigger of its own). The mesa bundle (${MESA}, slice set 112) places the four waves of the quest encounter (wave00, wave01, skirmish00, wave02), each once the one before is dead, and then the boss sq_spider_boss (ours: the names; which actor is the boss of the mission is not in our data). The boss is placed once the phase's boss trigger (pt_boss_trig_phase, bound to tv_boss_trig_phase) has fired or the waves are dead, whichever is first (ours: so the phase cannot stall on a trigger that never fires). The objective is done when the boss is dead. The phase's monitor pm_mesa, its location, its action point and the door lock (pt_lock_door, mesa_prox_door) are not written. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["lithium_main_mesa_objective"],
       trigs: ["pt_boss_trig_phase"],
       encs: [MESA],

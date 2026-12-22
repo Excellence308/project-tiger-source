@@ -43,14 +43,33 @@ N+1, or the last airlock before the treasure room) replays round N in full, beca
 ## Ours (stand-ins), all open values
 
 Every wait threshold and offset (`build.mjs`, `OURS`); the airlock wait; the end of the treasure room; wave 2 and 3 gating (wave 2 with the
-twist, wave 3 after the twist and wave 2); the destroy twist's 120 s limit and the defend twist's 60 s hold with its points 10 s apart; the vip
-twist's target a; a boss round's twist starting once its adds are down; the exit teleports (`teleport_2..5`) made when a round is cleared;
-the door's moment; which squads are in the last fight and the boss add counts.
+twist, wave 3 after the twist and wave 2); the vip twist's target c; a boss round's twist starting once its adds are down; which squads are
+in the last fight and the boss add counts; the orders of a squad (`build.mjs`, `squadTask`: the task of its faction's `main_objective` its name
+says, `boss_task` or `snipers`, else `follow_player_task`; without one a squad stands in the room it is placed in). From `steps.mjs` (level 28 only, the one level played): the doors' moments and how long a faction door stays
+open; a boss round's adds killed as its boss falls; the defend twist's mines and the destroy twist's objects one at a time, the gaps
+between them and which destroy objects come in which order; and, with the script host's arena assist (`D1_AH_SCRIPTS_ARENA_ASSIST=1`), the
+countdown length of a mine or object, the pairing of a disarm or destruction with the oldest one up, and when an objective's follow task
+counts up and a squad is switched to it.
+
+## The doors, the twists and the arena assist
+
+Level 28 only (the one level played; the other levels keep the builder's own doors, intro and twists). `steps.mjs` writes,
+from the captures' order and timing: every faction's field door, door, dome and exit teleports stand closed from the start
+of the rounds; a round's field door opens with `seq_round_N`, its faction door opens briefly at the door step and again before
+`seq_round_end`, and both close once the airlock objective is done; a boss round's dome goes to 0 at its start and to 1 with
+`seq_<faction>_boss`. A boss round goes on when its boss falls, killing its adds. The defend twist shows one mine at a time and the
+destroy twist two passes of three objects, one at a time; each waits for its object to fall, and each twist has one limit for all of it (ours). The vip twist gives the VIP the
+twist's AI objective and one of its tasks (ours). The treasure room's floor door opens 3.6 s after the room's objective.
+
+A mine's disarm or an object's destruction reaches the script only as the object no longer alive. The client sends incidents for them
+(`capture`, `destructible_kill`) but no row: the script host's arena assist (`src/arena_assist.mjs`, off unless
+`D1_AH_SCRIPTS_ARENA_ASSIST=1`) makes that link, and gives the objects their countdown and the follow tasks their counts. Without it a
+twist ends at its limit.
 
 ## Not written
 
 The hop-ons (`ho_teleport_*`, `ho_*area`), the performances and the bosses' machine cues (`boss_machine`, `valik_machine`, `skolas_machine`,
-`qodron_machine`: no name to cue is in the data), the mines, field doors and blocks, the warden's gift, the AI objectives, nav points and firing
+`qodron_machine`: no name to cue is in the data), the door blocks (`o_door_block*`), the warden's gift, the nav points and firing
 areas of the vip twist, squad groups, the skulls (`script_skulls`), the step-start incidents 3715 to 3719 and the lifetime value 9 between rounds
 (client and host details), and the airlock's nav point.
 
@@ -66,7 +85,7 @@ results only: nothing here says how the arena plays in game.
 
 (The wait class is `<destination>_squadwait.esu` in each folder.)
 
-**Ours, a stand-in: the original script's wait on a squad the client never senses is not in our data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `arena_champion_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `arena_champion_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
 - A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
 - A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `arena_champion: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
 - Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).

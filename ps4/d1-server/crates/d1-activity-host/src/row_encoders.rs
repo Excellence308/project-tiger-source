@@ -31,6 +31,7 @@
 //! | sequence (5) | `0x808029A1` | start (+0, i32), step (+4, u8), target ref (+0x18) | 56578 apply `0x40CE50`/evaluator `0x40D000` (native, breach-sequences 31 Oct); the reference's move to +0x18 (final-build note); TU0 SequenceAuth [3] is the target |
 //! | actor (2) | `0x80800868` | generation (+0); when named: `dispose` (+4: erase 0, kill 1, keep -1), `enabled` (+6), `placement` (+0x50 a control path, +0x58 a marker); command script (+0xB0: cookie, pc, count, 64-byte atoms at +0xC0: snap_to, move_to, face, sleep, set_channel, scripted_sequence) | d1-member-states.py's image, native-tested (the Breach entrances play, 1 Nov); orders and placement: build 56578 0x1bcd60, 0x1684a0, native-tested (a dropship flight, 18 Dec) |
 //! | passenger (37) | `0x80802213` | generation (+0), passenger (+4, a named member; none = the drop) | build 56578 0x408830 / 0x408b80, native-tested (18 Dec) |
+//! | loot (35) | `0x80802317` | enabled (+0), name ref none (+4), epoch (+12, +1 per reset) | the descriptor; the content decides what drops; not yet seen in game |
 //! | machine (40) | `0x80800556` | the performance: cue (+0), override (+4, empty), generation (+8) | 56578 apply `0x287230` and updater `0x21e730`; JOIN111's dispatch (ghost-light note) |
 //! | trigger group (30) | `0x8080040E` | state (+8, i8 2-bit, bias 1: -1..2) | the descriptor: the only field with BullShcript's range (-1 until written); the volume ref at +0 is kept |
 //! | timer (17), hard-wipe globals (34), object filter (33) | | nothing | layout from the descriptor ([`ROW_LAYOUTS`]), meaning open: refused |
@@ -203,9 +204,40 @@ pub const KIND_PLAYER_OBJECTIVE: u8 = 32;
 /// The passenger seat row, kind 37 (build 56578). Its A (`0x80802213`, 12 bytes) is `+0` a generation
 /// (i32, 31 bits) and `+4` the passenger's reference; its B (`0x8080228D`) has the same layout.
 pub const KIND_PASSENGER: u8 = 37;
+/// An objective task row (type 36, BullShcript's objective_task): one 31-bit counter at +0, which
+/// a script counts up (a follow-the-player task counts its rounds). #1341. Sources:
+/// - the layout `(0, 261)` and the size: build 56578's descriptor (`ps4/fixtures/56578/rtti/`
+///   `schemas.tsv`: `0x808015f1`, 4 bytes, one field; `fields.tsv`: +0, kind 261, 31 bits);
+/// - the pairing of type 36 with `0x808015F1`: the private live Prison of Elders level 28 capture
+///   (Xbox 360 build 51539). Each faction's `main_objective__follow_player_task` row (type 36)
+///   went out as bodies that the client's codec decodes with this tag to exactly its 32 bits, reading
+///   0, then 1, 2, 3 during the rounds. Our reading: other 4-byte tags also decode those bodies, and
+///   the client's own type-to-tag table has not been read for type 36.
+pub const KIND_OBJECTIVE_TASK: u8 = 36;
+pub const TAG_OBJECTIVE_TASK: u32 = 0x8080_15F1;
 pub const TAG_PASSENGER: u32 = 0x8080_2213;
 
+/// The loot row, kind 35: A `0x80802317` (16 bytes: bool enabled, name ref, i32 epoch); no B.
+pub const KIND_LOOT: u8 = 35;
+pub const TAG_LOOT: u32 = 0x8080_2317;
+
 pub const NONE_HASH: u32 = 0x811C_9DC5;
+
+/// `D1_AH_SCRIPTS_SQUAD_KILL_EPOCH` (only `1` is on, #1342): a squad's `killed` (BullShcript's
+/// `squad.kill()` count) goes out as its kill epoch at +0x75; off, the field keeps the base image's value.
+pub fn kill_epoch_knob() -> bool {
+    std::env::var("D1_AH_SCRIPTS_SQUAD_KILL_EPOCH").is_ok_and(|v| v.trim() == "1")
+}
+
+/// A squad's kill epoch byte at +0x75 for BullShcript's `killed` count (#1342); `None` before any kill.
+/// The field: build 56578's descriptor (`fields.tsv`, squad `0x8080071E` field 16: +0x75, an i8 of
+/// 3 bits with a bias of one, so -1..6). Its meaning is our reading of the private live Prison of
+/// Elders level 28 capture (Xbox 360 build 51539): as the Cabal boss died, the round's eleven add
+/// squads each went out once with +0x75 from 2 to 3, the roster at 0 bodies and +0x74 at -1. The
+/// count wraps within 1..6 (ours) so each kill is a change; not yet seen in game on 56578.
+pub fn kill_epoch_byte(killed: i64) -> Option<u8> {
+    (killed > 0).then(|| ((killed - 1) % 6 + 1) as u8)
+}
 
 /// The type-12 player bundle's A value (`0x808022A5`, 0x78 bytes; B `0x80802C30` has the same
 /// layout). The client links its player to the bundle whose A `+0x40` equals the player's key,
@@ -271,6 +303,122 @@ pub const DEVICE_ARMED: [(i32, i32, f32); 3] = [(0, 0, 1.0), (0, 0, 0.0), (1, 0,
 /// `0x80802140` of an object's command list, 20 bytes: `+0` i8 mode (1 = enabled for the filter's
 /// players, 2 = disabled), `+4` the filter row's reference, `+0xC` i32, `+0x10` bool.
 pub const TAG_INTERACTABLE_COMMAND: u32 = 0x8080_2140;
+/// An object's timer command (#1343): the clock a timed object (a mine to disarm, a sync plate) shows.
+/// Layout from build 56578's descriptor (`schemas.tsv` / `fields.tsv`): `0x808027E9`, 36 bytes, is
+/// a bool (active) at +0, the timer struct `0x80800AB3` at +4 and a bool at +0x20; `0x80800AB3`, 28 bytes,
+/// is a bool (running), five i32 (min, max, offset, base, start tick) and an f32 (rate). The client shows
+/// `offset + (now - start) x rate` clamped to min..max (56578 `0x52D2D0`), the struct the timer row and the
+/// player objective carry too. It rides as one typed value in the object's command list (count at +0x20,
+/// the value at +0x30, its payload at +0x40; see [`set_device_command`]). Field order and use: this
+/// build's own codec, run on the payloads of a private live capture (Xbox 360 build 51539, the type tag
+/// supplied by us), reads (0, max, offset, max - offset, start, rate) from them; an earlier reading by hand
+/// took each int's presence bit for part of its value. Only behind `D1_AH_SCRIPTS_OBJECT_COUNTDOWN`
+/// ([`object_countdown_knob`]).
+pub const TAG_COUNTDOWN_COMMAND: u32 = 0x8080_27E9;
+
+/// `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` (only `1` is on, #1343): an object's `countdown` state goes out as
+/// its countdown command; off, the state is ignored and the object goes out as before.
+pub fn object_countdown_knob() -> bool {
+    std::env::var("D1_AH_SCRIPTS_OBJECT_COUNTDOWN").is_ok_and(|v| v.trim() == "1")
+}
+
+/// `D1_AH_SCRIPTS_LOOT_ROWS` (only `1` is on, #806): a script's loot row goes to the client; off, it is refused
+/// as before the row was known.
+pub fn loot_rows_knob() -> bool {
+    std::env::var("D1_AH_SCRIPTS_LOOT_ROWS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// An object timer's fields, in udt 5 stamp ticks (`script_bridge::TICK_HZ`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectTimer {
+    pub active: bool,
+    pub running: bool,
+    /// The whole length; the minimum is 0.
+    pub max: u32,
+    /// The time gone by at `start`.
+    pub offset: u32,
+    pub start: u32,
+    /// 1 counts on, -1 back, 0 stands still.
+    pub rate: f32,
+}
+
+/// Write an object timer's 36-byte `0x808027E9` payload at `at` (see [`TAG_COUNTDOWN_COMMAND`]).
+fn put_timer_payload(image: &mut [u8], at: usize, t: ObjectTimer) {
+    let offset = t.offset.min(t.max);
+    image[at] = u8::from(t.active);
+    image[at + 4] = u8::from(t.running);
+    put_u32(image, at + 0x0C, t.max);
+    put_u32(image, at + 0x10, offset);
+    put_u32(image, at + 0x14, t.max - offset);
+    put_u32(image, at + 0x18, t.start);
+    image[at + 0x1C..at + 0x20].copy_from_slice(&t.rate.to_le_bytes());
+}
+
+/// Write an object's countdown (#1343, [`TAG_COUNTDOWN_COMMAND`]) into its image as its only command:
+/// (0, max, 0, max, start, 1.0) running, (0, max, elapsed, left, stop, 0.0) once `stopped` after
+/// `elapsed` seconds.
+pub fn set_countdown_command(image: &mut [u8], seconds: f64, start: u32, stopped: Option<f64>) {
+    if image.len() < 0x64 {
+        return;
+    }
+    let ticks = |s: f64| (s * f64::from(crate::script_bridge::TICK_HZ)).round().max(0.0) as u32;
+    let max = ticks(seconds);
+    let gone = stopped.map_or(0, |s| ticks(s).min(max));
+    let end = 0x70.min(image.len());
+    image[0x30..end].fill(0);
+    put_u32(image, 0x20, 1);
+    put_u32(image, 0x30, TAG_COUNTDOWN_COMMAND);
+    let rate = if stopped.is_some() { 0.0 } else { 1.0 };
+    put_timer_payload(image, 0x40, ObjectTimer { active: true, running: true, max, offset: gone, start: start + gone, rate });
+}
+
+/// Put an object timer (`0x808027E9`) in an image's command list: in the place of the one it holds, else after
+/// the commands already in it (the device, an interactable placement). False when the list is full or the image
+/// too short.
+pub fn push_timer_command(image: &mut [u8], t: ObjectTimer) -> bool {
+    let n = (u32_at(image, COMMAND_COUNT).unwrap_or(0) as usize).min(COMMAND_CAPACITY);
+    // A row is built on the one the client holds, and that one may carry the object's timer already.
+    let held = (0..n).find(|i| u32_at(image, COMMAND_FIRST + i * COMMAND_STRIDE) == Some(TAG_COUNTDOWN_COMMAND));
+    let slot = held.unwrap_or(n);
+    let at = COMMAND_FIRST + slot * COMMAND_STRIDE;
+    if slot >= COMMAND_CAPACITY || image.len() < at + 0x10 + 36 {
+        return false;
+    }
+    put_u32(image, COMMAND_COUNT, n.max(slot + 1) as u32);
+    let end = (at + COMMAND_STRIDE).min(image.len());
+    image[at..end].fill(0);
+    put_u32(image, at, TAG_COUNTDOWN_COMMAND);
+    put_timer_payload(image, at + 0x10, t);
+    true
+}
+
+/// An object's timer as the client is to hold it, from the script runner's `objectTimer` state
+/// (`{active, running?: {seconds, rate, startedAt}}`, `seconds` the time left at `startedAt`). The state
+/// does not carry the timer's whole length, so that is the most time left seen since it was activated
+/// (`prev`): a script activates a timer at its full length. A stopped timer keeps what it showed.
+fn object_timer(state: &Value, prev: Option<ObjectTimer>, stamp: u32) -> ObjectTimer {
+    let idle = ObjectTimer { active: false, running: false, max: 0, offset: 0, start: 0, rate: 0.0 };
+    if !state.get("active").and_then(Value::as_bool).unwrap_or(false) {
+        return idle;
+    }
+    let prev = prev.filter(|p| p.active);
+    if let Some(r) = state.get("running").filter(|r| !r.is_null()) {
+        let left = (r.get("seconds").and_then(Value::as_f64).unwrap_or(0.0) * f64::from(crate::script_bridge::TICK_HZ)).round().max(0.0) as u32;
+        let max = prev.map_or(left, |p| p.max.max(left));
+        let start = r.get("startedAt").and_then(Value::as_u64).map_or(stamp, |t| t as u32);
+        let rate = r.get("rate").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+        return ObjectTimer { active: true, running: true, max, offset: max - left, start, rate };
+    }
+    match prev {
+        Some(p) if p.running => {
+            let shown = f64::from(p.offset) + f64::from(stamp.saturating_sub(p.start)) * f64::from(p.rate);
+            ObjectTimer { running: false, offset: shown.clamp(0.0, f64::from(p.max)) as u32, start: stamp, rate: 0.0, ..p }
+        }
+        Some(p) => p,
+        None => ObjectTimer { active: true, ..idle },
+    }
+}
+
 /// A predicate of an object filter: the players holding an activity flag. 8 bytes: `+0` i8 value,
 /// `+4` the flag's raw u32 name hash.
 pub const TAG_FLAG_PREDICATE: u32 = 0x8080_0952;
@@ -279,6 +427,7 @@ pub const TAG_FLAG_PREDICATE: u32 = 0x8080_0952;
 const COMMAND_COUNT: usize = 0x20;
 const COMMAND_FIRST: usize = 0x30;
 const COMMAND_STRIDE: usize = 0x40;
+const COMMAND_CAPACITY: usize = 3;
 /// An object filter image's predicate list (`0x808042E0`): the count at `+0`, then up to eight
 /// typed values of 0x30 bytes from `+0x10` (tag at `+0`, payload at `+0x10`).
 const FILTER_FIRST: usize = 0x10;
@@ -387,6 +536,10 @@ pub const ROW_LAYOUTS: &[RowLayout] = &[
     ("actor", KIND_ACTOR, TAG_ACTOR, 2312, &[(0, 261), (4, 3), (5, 3), (6, 2), (8, 257), (44, 257), (176, 257), (2240, 257)]),
     // +0 the optional performance (0x80800538: cue u32, override u32, generation i32), +0xC cues.
     ("machine", KIND_MACHINE, TAG_MACHINE, 48, &[(0, 257), (12, 257)]),
+    // +0 i32 (31 bits): the task's counter (56578 descriptor; the type 36 pairing: KIND_OBJECTIVE_TASK, #1341).
+    ("objectiveTask", KIND_OBJECTIVE_TASK, TAG_OBJECTIVE_TASK, 4, &[(0, 261)]),
+    // +0 bool enabled, +4 a name ref, +12 i32 epoch.
+    ("loot", KIND_LOOT, TAG_LOOT, 16, &[(0, 2), (4, 1), (12, 5)]),
     // +0 the volume (a name ref), +8 the state.
     ("triggerGroup", KIND_TRIGGER_GROUP, TAG_TRIGGER_GROUP, 12, &[(0, 1), (8, 3)]),
     // +0 a timer struct (0x80800ab3: bool, five i32, f32), +0x1C bool, +0x20 i32.
@@ -580,6 +733,8 @@ pub struct RowEncoders {
     objective_incoming_mode: u8,
     /// `D1_AH_SCRIPTS_INTERACTABLE=1`: interactable placements and their filters are encoded.
     interactable: bool,
+    /// [`loot_rows_knob`].
+    pub(crate) loot_rows: bool,
     /// `D1_AH_OBJECTIVE_NO_NAV=1`: objectives go out without their nav point (the null reference, as an objective with no
     /// navPoints does). An objective naming a nav point is followed within about a second by the client's crash at
     /// eboot+0x3458d3 (a slice-set registry slot with handle -1) on three Venus missions (#805); with no nav point it is not.
@@ -598,6 +753,8 @@ pub struct RowEncoders {
     filter_flags: HashMap<RowKey, Vec<u32>>,
     placements: HashMap<RowKey, RowKey>,
     placements_logged: HashSet<(RowKey, RowKey)>,
+    /// Each object's timer as last sent, with the incarnation it belongs to (`objectTimer`).
+    object_timers: HashMap<RowKey, (u32, ObjectTimer)>,
     unencoded: HashSet<(String, String)>,
 }
 
@@ -619,6 +776,7 @@ impl RowEncoders {
             scoreboard_columns: Vec::new(),
             objective_incoming_mode: objective_incoming_mode_from(std::env::var("D1_AH_OBJECTIVE_INCOMING_MODE").ok().as_deref()),
             interactable: std::env::var("D1_AH_SCRIPTS_INTERACTABLE").is_ok_and(|v| v.trim() == "1"),
+            loot_rows: loot_rows_knob(),
             objective_no_nav: std::env::var("D1_AH_OBJECTIVE_NO_NAV").is_ok_and(|v| v.trim() == "1"),
             no_nav_all: std::env::var("D1_AH_OBJECTIVE_NO_NAV").is_ok_and(|v| v.trim() == "1"),
             no_nav_activities: activity_list(std::env::var("D1_AH_OBJECTIVE_NO_NAV_ACTIVITIES").ok().as_deref()),
@@ -626,6 +784,7 @@ impl RowEncoders {
             filter_flags: HashMap::new(),
             placements: HashMap::new(),
             placements_logged: HashSet::new(),
+            object_timers: HashMap::new(),
             unencoded: HashSet::new(),
         }
     }
@@ -689,6 +848,7 @@ impl RowEncoders {
         self.filter_flags.clear();
         self.placements.clear();
         self.placements_logged.clear();
+        self.object_timers.clear();
     }
 
     /// The cinematic rows last encoded as playing.
@@ -781,7 +941,7 @@ impl RowEncoders {
                 if let Some(e) = expect(KIND_SQUAD) {
                     return e;
                 }
-                self.note_fields(kind, state, &["wave", "bodies", "objective", "roster", "task", "taskInfluencer", "temperaments", "placedAt"]);
+                self.note_fields(kind, state, &["wave", "bodies", "objective", "roster", "task", "taskInfluencer", "temperaments", "placedAt", "killed"]);
                 let wave = state.get("wave").and_then(Value::as_u64).unwrap_or(0);
                 let roster: Option<Vec<i64>> = state
                     .get("roster")
@@ -829,6 +989,12 @@ impl RowEncoders {
                 let num = |k: &str| state.get(k).and_then(Value::as_i64);
                 put_u32(&mut image, 0x68, num("taskInfluencer").unwrap_or(-1) as i32 as u32);
                 put_u32(&mut image, 0x6C, num("task").unwrap_or(-1) as i32 as u32);
+                // #1342, behind D1_AH_SCRIPTS_SQUAD_KILL_EPOCH: the kill epoch at +0x75 (see [`kill_epoch_byte`]).
+                if let Some(k) = num("killed").filter(|_| kill_epoch_knob()) {
+                    if let Some(b) = kill_epoch_byte(k) {
+                        image[0x75] = b;
+                    }
+                }
                 // Temperaments: +0x10 the count, +0x14 the hashes (squad 6's 0x8AEFBA13 live, the
                 // script's activate_temperament("0x8AEFBA13")).
                 let temperaments: Vec<u32> = state
@@ -940,7 +1106,7 @@ impl RowEncoders {
                 if let Some(e) = expect(KIND_OBJECT) {
                     return e;
                 }
-                let known: &[&str] = if self.interactable { &["incarnation", "present", "device", "interactable"] } else { &["incarnation", "present", "device"] };
+                let known: &[&str] = if self.interactable { &["incarnation", "present", "device", "interactable", "countdown", "objectTimer"] } else { &["incarnation", "present", "device", "countdown", "objectTimer"] };
                 self.note_fields(kind, state, known);
                 // D1_AH_SCRIPTS_INTERACTABLE: the placement's mission-interactable command, from
                 // the script's own set_enabled_player_filter / set_disabled_player_filter.
@@ -962,6 +1128,13 @@ impl RowEncoders {
                 let incarnation = state.get("incarnation").and_then(Value::as_u64).unwrap_or(1) as u32;
                 put_u32(&mut image, 0, incarnation.max(1));
                 image[8] = u8::from(state.get("present").and_then(Value::as_bool).unwrap_or(false));
+                // The object's own timer (`objective_timer` in the scripts), behind the countdown knob.
+                let timer = state.get("objectTimer").filter(|t| !t.is_null() && object_countdown_knob()).map(|t| {
+                    let prev = self.object_timers.get(&key).filter(|(i, _)| *i == incarnation).map(|(_, t)| *t);
+                    let t = object_timer(t, prev, ctx.stamp_tick);
+                    self.object_timers.insert(key, (incarnation, t));
+                    t
+                });
                 // F41: a device's position. The step schedule's activation of the Breach props
                 // (agr-b-activate-c.txt, from the 01.24 reference, JOIN210: the command that opens the
                 // grey barrier) is `+4` = 1 and one command in the block at `+0x20`: count 1 at
@@ -1000,7 +1173,13 @@ impl RowEncoders {
                         channels[2] = (revision as i32, 0, position as f32);
                         set_device_command(&mut image, channels);
                     }
-                } else if object_empty_command() && image.len() >= 0x34 && u32_at(&image, 0x20) == Some(0) {
+                } else if let Some((cd, seconds)) = state.get("countdown").filter(|c| !c.is_null() && object_countdown_knob()).and_then(|c| c.get("seconds").and_then(Value::as_f64).map(|s| (c, s))) {
+                    // A countdown (#1343, TAG_COUNTDOWN_COMMAND): one command, 0x808027E9 at +0x30, its payload at
+                    // +0x40 (set_countdown_command), in the host's udt 5 stamp ticks (script_bridge::TICK_HZ).
+                    let start = cd.get("startTick").and_then(Value::as_u64).map_or(ctx.stamp_tick, |t| t as u32);
+                    let stopped = cd.get("stopped").filter(|s| !s.is_null()).map(|s| s.get("elapsed").and_then(Value::as_f64).unwrap_or(0.0));
+                    set_countdown_command(&mut image, seconds, start, stopped);
+                } else if timer.is_none() && object_empty_command() && image.len() >= 0x34 && u32_at(&image, 0x20) == Some(0) {
                     // F52 (A/B, D1_AH_OBJECT_EMPTY_COMMAND=1): every Breach object the live host sent
                     // (the seven tripwires among them, 581 s) had one command of no type: count 1
                     // at +0x20, tag 0xFFFFFFFF at +0x30. Ours had none, and the tripwires drew no
@@ -1008,6 +1187,11 @@ impl RowEncoders {
                     // inferred, so this stays a lab experiment until a run shows the beams.
                     put_u32(&mut image, 0x20, 1);
                     put_u32(&mut image, 0x30, u32::MAX);
+                }
+                if let Some(t) = timer {
+                    if !push_timer_command(&mut image, t) {
+                        self.not_encoded(kind, "objectTimer (the command list is full)");
+                    }
                 }
                 with_a(TAG_OBJECT, image)
             }
@@ -1137,7 +1321,14 @@ impl RowEncoders {
                 match state.get("performance").filter(|p| !p.is_null()) {
                     Some(p) => {
                         put_u32(&mut image, 0, p.get("name").and_then(Value::as_u64).unwrap_or(u64::from(NONE_HASH)) as u32);
-                        put_u32(&mut image, 4, NONE_HASH);
+                        // +4: the performance's override hash, when the script names one; the none hash otherwise
+                        // (#1340). Layout from build 56578's descriptor (performance 0x80800538 inside the machine
+                        // value 0x80800556: +0 cue, +4 override, +8 generation; the initial state reads
+                        // none/none/0). The value comes from the script, never from here: in the private live
+                        // Prison of Elders captures (Xbox 360 build 51539; levels 28, 32 and 34) every boss
+                        // machine's performance went out as {cue, 0x9CD3EB24, 1} in the tick its boss was placed,
+                        // read by hand with that layout. A test target only.
+                        put_u32(&mut image, 4, p.get("override").and_then(Value::as_u64).map_or(NONE_HASH, |o| o as u32));
                         put_u32(&mut image, 8, p.get("generation").and_then(Value::as_u64).unwrap_or(0) as u32);
                     }
                     None => {
@@ -1206,6 +1397,17 @@ impl RowEncoders {
             "timer" | "objectFilter" => Encoded::Unsupported(format!(
                 "{kind}: the 56578 layout is known (row_encoders::ROW_LAYOUTS) but not which field the script's state is"
             )),
+            "objectiveTask" => {
+                if let Some(e) = expect(KIND_OBJECTIVE_TASK) {
+                    return e;
+                }
+                self.note_fields(kind, state, &["count"]);
+                let n = state.get("count").and_then(Value::as_u64).unwrap_or(0).min(0x7FFF_FFFF) as u32;
+                let mut image = base_a(TAG_OBJECTIVE_TASK).unwrap_or_else(|| vec![0; 4]);
+                image.resize(4, 0);
+                put_u32(&mut image, 0, n);
+                with_a(TAG_OBJECTIVE_TASK, image)
+            }
             "passenger" => {
                 if let Some(e) = expect(KIND_PASSENGER) {
                     return e;
@@ -1221,6 +1423,17 @@ impl RowEncoders {
                 put_u32(&mut image, 0, generation as u32);
                 put_ref(&mut image, 4, state.get("passenger").filter(|p| !p.is_null()).and_then(map));
                 with_a(TAG_PASSENGER, image)
+            }
+            "loot" if self.loot_rows => {
+                if let Some(e) = expect(KIND_LOOT) {
+                    return e;
+                }
+                self.note_fields(kind, state, &["enabled", "epoch"]);
+                let mut image = vec![0u8; 16];
+                image[0] = u8::from(state.get("enabled").and_then(Value::as_bool).unwrap_or(false));
+                put_ref(&mut image, 4, None);
+                put_u32(&mut image, 12, state.get("epoch").and_then(Value::as_i64).unwrap_or(0) as u32);
+                with_a(TAG_LOOT, image)
             }
             other => Encoded::Unsupported(format!("no 56578 field map for {other} rows yet")),
         }
@@ -1427,6 +1640,52 @@ fn object_default() -> Vec<u8> {
 }
 
 #[cfg(test)]
+mod object_timer_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_timer_fills_drains_and_stops_where_it_stands() {
+        let run = |left: f64, rate: f64, at: u32| json!({"active": true, "running": {"seconds": left, "rate": rate, "startedAt": at}});
+        // Test lengths: a 20 s timer started at tick 100, turned back after 5 s, stopped 2 s later.
+        let a = object_timer(&run(20.0, 1.0, 100), None, 100);
+        assert_eq!(a, ObjectTimer { active: true, running: true, max: 200, offset: 0, start: 100, rate: 1.0 });
+        let b = object_timer(&run(15.0, -1.0, 150), Some(a), 150);
+        assert_eq!((b.max, b.offset, b.start, b.rate), (200, 50, 150, -1.0));
+        let c = object_timer(&json!({"active": true}), Some(b), 170);
+        assert_eq!(c, ObjectTimer { active: true, running: false, max: 200, offset: 30, start: 170, rate: 0.0 });
+        assert_eq!(object_timer(&json!({"active": true}), Some(c), 400), c, "a stopped timer stays put");
+        assert!(!object_timer(&json!({"active": false}), Some(c), 400).active);
+        // A new, shorter timer after the old one was cleared takes its own length.
+        let off = object_timer(&json!({"active": false}), Some(c), 400);
+        assert_eq!(object_timer(&run(3.0, 1.0, 500), Some(off), 500).max, 30);
+    }
+
+    #[test]
+    fn a_timer_rides_beside_the_device_command() {
+        let mut image = object_default();
+        assert!(set_device_command(&mut image, DEVICE_ARMED));
+        let device = image[0x30..0x70].to_vec();
+        let t = ObjectTimer { active: true, running: true, max: 200, offset: 50, start: 150, rate: -1.0 };
+        assert!(push_timer_command(&mut image, t));
+        assert_eq!(u32_at(&image, COMMAND_COUNT), Some(2));
+        assert_eq!(&image[0x30..0x70], &device[..], "the device command is untouched");
+        assert_eq!(u32_at(&image, 0x70), Some(TAG_COUNTDOWN_COMMAND));
+        assert_eq!((image[0x80], image[0x84]), (1, 1));
+        let ints: Vec<u32> = (0..5).filter_map(|k| u32_at(&image, 0x88 + 4 * k)).collect();
+        assert_eq!(ints, [0, 200, 50, 150, 150], "min, max, offset, base, start");
+        assert_eq!(&image[0x9C..0xA0], &(-1.0f32).to_le_bytes());
+        // The next one takes its place: a row is built on the one the client holds.
+        assert!(push_timer_command(&mut image, ObjectTimer { offset: 80, start: 200, ..t }));
+        assert_eq!((u32_at(&image, COMMAND_COUNT), u32_at(&image, 0x90)), (Some(2), Some(80)));
+        put_u32(&mut image, COMMAND_COUNT, 3);
+        put_u32(&mut image, 0x70, u32::MAX);
+        put_u32(&mut image, 0xB0, u32::MAX);
+        assert!(!push_timer_command(&mut image, t), "three commands is the list");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     fn hex_str(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -1557,6 +1816,14 @@ mod tests {
         // F46: BullShcript's place() leaves wave 0: the hangar's sq_m0_fallen_init_b as the offline
         // replay emits it, and as the live host sent squad 6 at 866 s (+0x10 one temperament
         // 0x8AEFBA13, cells [1], generation 1, influencer 2 at +0x68, task 1 at +0x6C).
+        // #1342: the kill epoch byte, and the encoder leaves +0x75 alone with the knob off.
+        assert_eq!((kill_epoch_byte(0), kill_epoch_byte(2), kill_epoch_byte(6), kill_epoch_byte(7)), (None, Some(2), Some(6), Some(1)));
+        if !kill_epoch_knob() {
+            let mut squad = |state| e.encode(RowKey { group: 0x062D_D95D, kind: 1, index: 6 }, "squad", &state, None, CTX, &map);
+            let plain = squad(json!({"carried": false, "wave": 0, "bodies": 1, "placedAt": 1}));
+            let killed = squad(json!({"carried": false, "wave": 0, "bodies": 1, "placedAt": 1, "killed": 2}));
+            assert_eq!(image(&killed)[0x75], image(&plain)[0x75], "off: what existing activities send is unchanged");
+        }
         let init_b = e.encode(RowKey { group: 0x062D_D95D, kind: 1, index: 6 }, "squad", &json!({"carried": false, "wave": 0,
             "bodies": 1, "roster": [1], "temperaments": [2330966547u32], "task": 1, "taskInfluencer": 2, "placedAt": 1}), None, CTX, &map);
         let i = image(&init_b);
@@ -1587,6 +1854,23 @@ mod tests {
             &image(&ob)[0x20..0x64],
             &hex("010000000000000000000000000000009a27808000000000000000000000000000000000000000000000803f00000000000000000000000001000000000000000000803f")
         );
+        // #1343: off, a countdown state changes nothing; on, a countdown of 30 s (a test length) from stamp
+        // tick 200: count 1, the command 0x808027E9, the timer (0, 300, 0, 300, 200, 1.0); stopped 12 s in:
+        // (0, 300, 120, 180, 320, 0.0).
+        let plain = e.encode(RowKey { group: 1, kind: 4, index: 4 }, "object", &json!({"incarnation": 1, "present": true}), None, CTX, &no_map);
+        let with = e.encode(RowKey { group: 1, kind: 4, index: 4 }, "object", &json!({"incarnation": 1, "present": true, "countdown": {"seconds": 30}}), None, CTX, &no_map);
+        if !object_countdown_knob() {
+            assert_eq!(image(&with), image(&plain), "off: what existing activities send is unchanged");
+        }
+        let mut i = image(&plain).to_vec();
+        i.resize(i.len().max(0x70), 0);
+        set_countdown_command(&mut i, 30.0, 200, None);
+        assert_eq!((u32_at(&i, 0x20), u32_at(&i, 0x30), i[0x40], i[0x44]), (Some(1), Some(TAG_COUNTDOWN_COMMAND), 1, 1));
+        assert_eq!((u32_at(&i, 0x48), u32_at(&i, 0x4C), u32_at(&i, 0x50), u32_at(&i, 0x54), u32_at(&i, 0x58)), (Some(0), Some(300), Some(0), Some(300), Some(200)));
+        assert_eq!(&i[0x5C..0x60], &1.0f32.to_le_bytes());
+        set_countdown_command(&mut i, 30.0, 200, Some(12.0));
+        assert_eq!((u32_at(&i, 0x50), u32_at(&i, 0x54), u32_at(&i, 0x58)), (Some(120), Some(180), Some(320)));
+        assert_eq!(&i[0x5C..0x60], &0.0f32.to_le_bytes());
         let plain = e.encode(RowKey { group: 1, kind: 4, index: 3 }, "object", &json!({"incarnation": 1, "present": true}), None, CTX, &no_map);
         assert_eq!(&image(&plain)[0..0x0C], &hex("010000000000000001000000"), "no device, +4 stays 0");
 
@@ -1720,6 +2004,19 @@ mod tests {
     }
 
     #[test]
+    fn a_loot_row_is_enabled_the_none_reference_and_an_epoch() {
+        let mut e = RowEncoders::new();
+        let key = RowKey { group: 1, kind: KIND_LOOT, index: 9 };
+        assert!(matches!(e.encode(key, "loot", &json!({"enabled": true}), None, CTX, &no_map), Encoded::Unsupported(_)), "off");
+        e.loot_rows = true;
+        for (enabled, epoch) in [(true, 0u8), (false, 0), (false, 1)] {
+            let got = e.encode(key, "loot", &json!({"enabled": enabled, "epoch": epoch}), None, CTX, &no_map);
+            let want = [u8::from(enabled), 0, 0, 0, 0xC5, 0x9D, 0x1C, 0x81, 0xFF, 0, 0xFF, 0xFF, epoch, 0, 0, 0];
+            assert_eq!(image(&got), want);
+        }
+    }
+
+    #[test]
     fn kinds_without_a_known_meaning_are_refused_not_guessed() {
         let mut e = RowEncoders::new();
         for (kind, id) in [("timer", 17), ("objectFilter", 33), ("health", 19)] {
@@ -1823,7 +2120,13 @@ mod tests {
         assert_eq!(&image(&perf)[0..12], [0x71, 0x6A, 0x1D, 0x9B, 0xC5, 0x9D, 0x1C, 0x81, 1, 0, 0, 0], "JOIN111's image");
         let none = e.encode(m, "machine", &json!({"cues": []}), None, CTX, &map);
         assert_eq!(u32_at(image(&none), 0), Some(NONE_HASH));
+        // Test target from the private live PoE captures (#1340): a boss machine's {cue, override, generation}.
+        let over = e.encode(m, "machine", &json!({"cues": [], "performance": {"generation": 1, "name": 0x7CDB_CF94u64, "override": 0x9CD3_EB24u64}}), None, CTX, &map);
+        assert_eq!((u32_at(image(&over), 0), u32_at(image(&over), 4), u32_at(image(&over), 8)), (Some(0x7CDB_CF94), Some(0x9CD3_EB24), Some(1)), "a named override");
 
+        let ot = RowKey { group: 1, kind: 36, index: 7 };
+        assert_eq!(image(&e.encode(ot, "objectiveTask", &json!({"count": 3}), None, CTX, &map)), [3, 0, 0, 0], "the counter at +0");
+        assert!(matches!(e.encode(RowKey { kind: 35, ..ot }, "objectiveTask", &json!({"count": 1}), None, CTX, &map), Encoded::Unsupported(_)));
         let tg = RowKey { group: 1, kind: 30, index: 3 };
         assert_eq!(image(&e.encode(tg, "triggerGroup", &json!({"state": -1}), None, CTX, &map))[8], 0xFF);
         assert_eq!(image(&e.encode(tg, "triggerGroup", &json!({"state": 2}), None, CTX, &map))[8], 2);
@@ -1866,6 +2169,7 @@ mod tests {
             return;
         }
         let mut e = RowEncoders::new();
+        e.loot_rows = true;
         let cases: Vec<(u32, RowKey, &str, Value, Vec<usize>)> = vec![
             (TAG_SEQUENCE, RowKey { group: 1, kind: 5, index: 0 }, "sequence",
                 json!({"playing": {"id": 1, "startedAt": 305}, "target": {"bundle": 0x062D, "typeId": 4, "typeIndex": 9}}), vec![0, 4, 0x18, 0x1C, 0x1E]),
@@ -1875,6 +2179,7 @@ mod tests {
             (TAG_MACHINE, RowKey { group: 1, kind: 40, index: 0 }, "machine",
                 json!({"performance": {"generation": 1, "name": 0x9B1D_6A71u64}}), vec![0, 4, 8]),
             (TAG_TRIGGER_GROUP, RowKey { group: 1, kind: 30, index: 0 }, "triggerGroup", json!({"state": 2}), vec![0, 4, 8]),
+            (TAG_LOOT, RowKey { group: 1, kind: KIND_LOOT, index: 0 }, "loot", json!({"enabled": true, "epoch": 1}), vec![0, 4, 8, 10, 12]),
         ];
         for (tag, key, kind, state, offsets) in cases {
             let img = image(&e.encode(key, kind, &state, None, CTX, &map)).to_vec();

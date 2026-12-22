@@ -151,7 +151,7 @@ mutt_tomb_escape_objective.finish()`,
       region: "tomb",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission (inferred last: its name says end). The phase holds only a cinematic, black_screen_cinematic. The activity is completed as the phase starts and the cinematic then plays (the order the earlier outro phases use; ours), and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). What the cinematic shows is not written.`,
+      comment: `the end of the mission (inferred last: its name says end). The phase holds only a cinematic, black_screen_cinematic. The activity is completed as the phase starts and the cinematic then plays (the order the earlier outro phases use; ours), and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified). What the cinematic shows is not written.`,
       objectives: [],
       decls: [["cinematic", "black_screen_cinematic"]],
       body: `set_activity_complete()

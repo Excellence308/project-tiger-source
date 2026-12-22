@@ -573,10 +573,12 @@ void workCheck(JobState& j) {
     std::string out;
     DWORD code = 1;
     const d1l::Command cmd = d1l::setupCheckCommand(narrow(j.pwsh), narrow(script));
-    const bool finished = d1lw::runCapture(widen(cmd.line()), j.root, 240000, out, code, checkJob());
+    // 15 min: the first check reads a sample of every game package (d1-pkg verify --sample), which on a cold hard disk took
+    // over 4 min in the lab; the pass is remembered, so later checks take seconds (#1363).
+    const bool finished = d1lw::runCapture(widen(cmd.line()), j.root, 900000, out, code, checkJob());
     out = utf8Output(out);
     if (!finished) {
-        j.note = L"The checks did not finish in four minutes.\n" + widen(d1l::lastLines(out, 8));
+        j.note = L"The checks did not finish in fifteen minutes.\n" + widen(d1l::lastLines(out, 8));
         j.problem = Summary::Problem::TimedOut;
         recordLast(j);
         return;

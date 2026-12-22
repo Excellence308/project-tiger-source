@@ -65,7 +65,7 @@ sp_objective_kill.finish()`,
       region: "rasputin",
       short: "the end (inferred)",
       outro: true,
-      comment: `the end of the mission. Inferred: the bundle has this fourth phase row with a goto objective (sp_objective_goto_terminal, trigger pt_end) that the capture NEVER shows; the activity completes after the boss phase in that run with no such objective. The script therefore announces no objective here: the phase starts after the boss, waits a short time and completes the activity. Whether the objective exists in play, and what it needs, is open. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the bundle has this fourth phase row with a goto objective (sp_objective_goto_terminal, trigger pt_end) that the capture NEVER shows; the activity completes after the boss phase in that run with no such objective. The script therefore announces no objective here: the phase starts after the boss, waits a short time and completes the activity. Whether the objective exists in play, and what it needs, is open. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)  # ours
 set_activity_complete()`,

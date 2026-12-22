@@ -33,21 +33,6 @@ static inline unsigned pacer_budget(DisplayPacer* p, int cap, uint64_t start, fl
     return (unsigned)duration - elapsed - PACER_SPIN_US;
 }
 
-// A normal window is composited, so it needs no direct-scanout throttle.
-// On focus loss async flips can stop. Allow a refresh for the pending
-// flip to latch and another for the compositor to retire it.
-static inline uint64_t scanout_period_ns(double hz, int fullscreen, int focused) {
-    if (!fullscreen || !(hz >= 1.0)) return 0;
-    return (uint64_t)((focused ? 1e9 : 2e9) / hz + 0.5);
-}
-
-// Never catch up after a missed flip. A fresh interval starts at the
-// previous successful present return, including any driver backpressure.
-static inline uint64_t scanout_delay(uint64_t now, uint64_t last, uint64_t period) {
-    if (!last || now < last || now - last >= period) return 0;
-    return period - (now - last);
-}
-
 // Single VideoOut consumer. All timestamps here use CLOCK_MONOTONIC ns.
 enum {
     PACE_OFF, PACE_RESET, PACE_UNTAGGED, PACE_BUSY, PACE_BACKOFF,

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A flow table for the Venus mission encounters: each encounter is a list of lanes (one thread each), a lane is a list of steps, and
 // this file renders the table into scripts. The values in a table (task hashes, gaps, which trigger or kill a step waits on) are the
-// ones the 56578 reference script gives; the names, the lane split and the wording are ours.
+// ones the 56578 reference notes give; the names, the lane split and the wording are ours.
 import { fnv1 } from "../strike-gen/h.mjs";
 
 const hex = (h) => `0x${(h >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;

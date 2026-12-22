@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The project's own scripts for four Destiny 1 strikes (ps4/scripts/56578/cosmo_portal_2,
+// The project's own scripts for five Destiny 1 strikes (ps4/scripts/56578/cosmo_portal_1, cosmo_portal_2,
 // mars_portal_1, mars_portal_2, venus_portal_2): each compiles on its own, its bundle
 // names are the ones the content's group ids are the FNV-1 of, and, against the private
 // content export, it runs offline from phase 0 to activity_complete with the lab assist
@@ -31,6 +31,25 @@ const SCRIPTS = resolve(HERE, "../../../ps4/scripts/56578");
 // file name of each is its bundle name) and the slice set each region name must be.
 const STRIKES = [
   {
+    world: "cosmo_portal_1",
+    title: "The Devils' Lair",
+    phaseBundle: "cosmo_portal1_activity",
+    start: ["rocketyard", "phase00"],
+    phases: [
+      ["phase00", "rocketyard"],
+      ["phase01", "refinery"],
+      ["phase02", "refinery"],
+      ["phase03", "refinery"],
+      ["phase04", "blast"],
+      ["phase05", "ship"],
+      ["phase06", "ship"],
+      ["phase07", "ship"],
+    ],
+    encounters: { enc_refinery_portal1: 0x4c63792c, enc_blast_portal1: 0x634863c2, enc_ship_portal1: 0xfe8501fa },
+    regions: { rocketyard: 160, refinery: 152, blast: 16, ship: 168 },
+    minMembers: 80,
+  },
+  {
     world: "cosmo_portal_2",
     title: "The Will of Crota",
     phaseBundle: "cosmo_portal2_activity",
@@ -48,6 +67,28 @@ const STRIKES = [
     encounters: { enc_dome_c_portal2: 0x5485bb38, enc_dome_hive_portal2: 0x74d68dd5 },
     regions: { dry_sea: 88, dome_c: 72, dome_hive: 80 },
     minMembers: 100,
+    // every door on the way has to be opened by the time the strike completes
+    doors: ["o_auto_door02", "o_basement_door01", "o_dome_hive_gate01", "o_arena_door01", "o_arena_door02"],
+  },
+  {
+    world: "moon_portal_2",
+    title: "The Summoning Pits",
+    phaseBundle: "moon_portal_2",
+    start: ["hellmouth"],  // the party spawns there; no phase plays in it
+    phases: [
+      ["phase00", "0x447E4EB5"],
+      ["phase01", "0x447E4EB5"],
+      ["phase02", "0x447E4EB5"],
+      ["phase03", "lowercitadel"],
+      ["phase04", "0xF25CEA8D"],
+      ["phase05", "0xF25CEA8D"],
+    ],
+    encounters: { enc_uppercitadel_portal2: 0xc592553b, enc_wormway_portal2: 0x7ae7a451 },
+    regions: { hellmouth: 16, lowercitadel: 40 },
+    minMembers: 60,
+    // the gate locks and the hall exit must be open by the end; the chamber has an object of the same name, so the
+    // exit is named with its row (object 4 of the hall bundle)
+    doors: ["o_gate_lock01", "o_gate_lock02", "o_gate_lock03", "o_door_dummy t4#4"],
   },
   {
     world: "mars_portal_1",
@@ -110,6 +151,60 @@ const STRIKES = [
     },
     regions: { baby_shat: 24, dock: 48, technogod: 176 },
     minMembers: 100,
+  },
+  {
+    world: "strike_vampire",
+    title: "The Shadow Thief",
+    phaseBundle: "strike_vampire",
+    start: ["launchtubes", "phase_launchtubes_main"],
+    phases: [
+      ["phase_launchtubes_main", "launchtubes"],
+      ["phase_moonthrone_main", "moonthrone"],
+      ...["eye", "pretank", "tank", "chase", "boss", "end"].map((n) => [`phase_moonbay_${n}`, "moonbay"]),
+    ],
+    encounters: { bundle_d733da5c: 0xd733da5c, bundle_b4046ff3: 0xb4046ff3, bundle_9f24395b: 0x9f24395b },
+    unnamed: true,  // no name was found for these bundles: each file is named for its group id
+    binder: "0xf29221f5",
+    regions: { launchtubes: 24, moonthrone: 64, moonbay: 56 },
+    minMembers: 100,
+    doors: ["o_gate_intro", "o_gate_exit", "o_gate_exit_ketch", "bay_exit_door_object", "depot_entrance_door_object", "o_side_door"],
+  },
+  {
+    world: "mars_portal_3",
+    title: "The Undying Mind",
+    phaseBundle: "mars_portal3_activity",
+    start: ["lowergarden", "phase_lowergarden"],
+    phases: [
+      ["phase_lowergarden", "lowergarden"],
+      ["phase_uppergarden", "uppergarden"],
+      ["phase_upper_uppergarden", "uppergarden"],
+      ["phase_hypogeum", "hypogeum"],
+      ["phase_boss", "hypogeum"],
+      ["phase_end", "hypogeum"],
+    ],
+    encounters: { enc_lowergarden_portal3: 0x4cdabefe, enc_uppergarden_portal3: 0x66dc83e1, enc_hypogeum_portal3: 0x8ea7860a },
+    binder: "0xf29221f5",
+    regions: { lowergarden: 104, uppergarden: 200, hypogeum: 88 },
+    minMembers: 90,
+    doors: ["o_lowergarden_door", "o_door_lowergarden", "o_door_hypogeum", "o_door_x1", "o_door_x2", "o_door_y1", "o_door_y2"],
+  },
+  {
+    world: "venus_portal_1",
+    title: "The Nexus",
+    phaseBundle: "strike_1_activity",
+    start: ["0x1AD5E415", "engineering_phase"],
+    phases: [
+      ["engineering_phase", "0x1AD5E415"],
+      ["engineering_trans_phase", "engineering"],
+      ["dig_site_phase", "dig_site"],
+      ["ruins_phase", "vex_ruins"],
+      ["end_phase", "vex_ruins"],
+    ],
+    encounters: { enc_dig_site_strike1: 0x5de7d8e2, enc_engineering_strike1: 0x97438d09, enc_ruins_strike1: 0x9cf47ad5 },
+    binder: "0xf29221f5",
+    regions: { dig_site: 40, engineering: 56, vex_ruins: 216 },
+    minMembers: 80,
+    doors: ["o_portal_end_door", "strike_door_device"],
   },
 ];
 
@@ -228,7 +323,7 @@ for (const strike of STRIKES) {
       const errors = [...scripts.errorsByPath].flatMap(([path, list]) => list.map((e) => `${path}:${e}`));
       assert.deepEqual(errors, []);
       for (const [name, group] of Object.entries(strike.encounters)) {
-        assert.equal(bs.api.fnv1(name) >>> 0, group, `${name} is fnv1 of its bundle's group id`);
+        if (!strike.unnamed) assert.equal(bs.api.fnv1(name) >>> 0, group, `${name} is fnv1 of its bundle's group id`);
         assert.ok(existsSync(join(FOLDER, `es/${world}/${world}/${name}.es`)), `${name}.es is the encounter's script`);
       }
     });
@@ -252,7 +347,7 @@ for (const strike of STRIKES) {
         assert.equal(hashOf.get(bs.api.fnv1(name) >>> 0), set, `${name} is the region of slice set ${set}`);
       }
       const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
-      assert.deepEqual(synth.notes, ["synthesised a lifetime binder for bundle 0x4786c0e0"], "only the world's group needs one");
+      assert.deepEqual(synth.notes, [`synthesised a lifetime binder for bundle ${strike.binder ?? "0x4786c0e0"}`], "only the world's group needs one");
       const session = await ActivitySession.create({
         activity: world,
         assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: ASSIST_SECONDS },
@@ -298,6 +393,9 @@ for (const strike of STRIKES) {
 
       const logs = messages.filter((m) => m.type === "log").map((m) => m.text);
       assert.deepEqual(logs.filter((t) => /thread \S+ failed|is not a row/.test(t)), [], "no script thread failed and no member is an inert handle");
+      for (const door of strike.doors ?? []) {
+        assert.ok(logs.some((t) => t.includes(door) && t.includes("device position 1")), `${door} is opened`);
+      }
       const assists = session.assistList();
       assert.ok(assists.length > 0, "the lab assist released the player-only waits");
       assert.equal(

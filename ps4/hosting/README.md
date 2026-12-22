@@ -28,7 +28,9 @@ the end lists what that means.
                                d1-slot start           checks every D1R_* value (slot, tester, session, addresses,
                                   │                    store and log folders, activity, account), writes
                                   │                    <env dir>/<slot>.env, then starts the set under one of
-                                  │                    systemd (d1set@<slot>.service) or a process group + pid file
+                                  │                    systemd (d1set@<slot>.service) or a process group + pid file;
+                                  │                    returns when :443 accepts or the set has ended
+                                  │                    (a failed start, at once), at the latest after 280 s
                                   ▼
                                d1-set-run <slot>       one set, every time:
                                   │                      1. a self-signed certificate for the sign-on names
@@ -237,7 +239,7 @@ Files in `D1H_FLAGS_DIR` (the scripts' own folder on the hosted server; `<home>/
 | Flag | Effect |
 |---|---|
 | `store-lab.on` | the player store exists: mission1 sets for every key (saved Guardians), every session for dev keys |
-| `pick-orbit.on` | a Missions and Strikes pick by a Guardian who has finished A Guardian Rises starts in orbit, and the player picks missions in the Director one after another (the raids, Echo Chamber and King of the Mountain, which the map does not offer, stay one-mission picks); use it with `store-saved-orbit.on`. A new Guardian plays A Guardian Rises first |
+| `pick-orbit.on` | the Tower session is an Orbit set (`store-saved-orbit.on` counts, not `store-saved-tower.on`); a Missions and Strikes pick by a Guardian who has finished A Guardian Rises starts in orbit, and the player picks missions in the Director one after another (the raids, Echo Chamber and King of the Mountain, which the map does not offer, stay one-mission picks); use it with `store-saved-orbit.on`. A new Guardian plays A Guardian Rises first |
 | `store-saved-orbit.on`, `store-saved-tower.on` | orbit or tower sets of a tester whose store shows A Guardian Rises completed keep the saved Guardian (no creation there) |
 | `new-guardian-orbit.on` | an orbit set of a saved Guardian can also make a new one, who plays A Guardian Rises first; a mission1 set without a pick starts there too. `new-guardian-orbit-lab.on`: dev keys only |
 | `store-pick.on` | the store stays on in sets that play a picked activity (otherwise they run on the shared fixture Guardian, armed from sign-in) |
@@ -275,6 +277,12 @@ runs it as an orbit set with its own store (`D1H_STORE_ROOT/together`), the shar
 per-client identity mode with invitations pushed to the games. At each start `d1-slot` lists every key's player name and store
 folder (`d1-together-players`, from the relay's `keys.json`; `D1H_KEYS_FILE` if it is not `<D1H_STORE_ROOT>/../keys.json`) and the
 set imports a copy of each Guardian; their own stores are only read. Accounts made while it runs join at its next start.
+
+`test-together` (`sessions/test-together.env`) is the same thing for the Test servers: a second set with its own players,
+store (`D1H_STORE_ROOT/test-together`) and logs, for tester keys only (`d1-slot` and `d1-set-run` refuse any other tier).
+It ignores `together-fresh.on` and `together-new.on`: each player starts from a copy of their own Test server Guardian,
+and makes a new one when they have none. Like `together` it takes one slot and runs no item manager, which edits one
+store per set and could not keep players out of each other's Guardians. `D1R_PAUSE_FILE` holds off starts of it too.
 
 ## Settings
 
@@ -373,6 +381,9 @@ Host-side scripts of the hosted server, kept here so the host can deploy this fo
 
 - `d1-autodeploy`: every few minutes, builds the newest green commit on `main`, stages it, runs a headless canary, syncs
   `sessions/*.env`, flips `current`, then watches the next three sets and rolls back on a panic.
-  `/etc/d1-autodeploy.mode` is `dry`, `live` or `off`.
+  `/etc/d1-autodeploy.mode` is `dry`, `live` or `off`. While `/etc/d1-autodeploy.scripts-sync` exists it also installs
+  the commit's slot scripts, `activities.allow` and the friends-sync and retention units (without it, the deploy feed
+  only lists what differs). It replaces `d1-autodeploy`, `d1-deploy` and `d1-rollback` themselves only if that file
+  has a line `self`.
 - `d1-deploy`: the same build and publish by hand, for one commit (`--dry-run` only resolves it).
 - `d1-rollback`: points `current` at the previous release (or the one named); running sets are untouched.

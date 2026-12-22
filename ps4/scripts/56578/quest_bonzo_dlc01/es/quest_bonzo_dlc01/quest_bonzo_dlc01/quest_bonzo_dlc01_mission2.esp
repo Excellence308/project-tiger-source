@@ -13,8 +13,8 @@
 # the order one run of the live capture shows them change (the knight boss, the hall thrall and
 # the shooters, the lake thrall, the two boomers). The mission completes once the fight is done:
 # the phase waits a short time and completes the activity, and the lifetime then ends the game
-# after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not
-# read for this folder). The phase's monitor and volume and its action point are not written.
+# after the results (30 follows the #506 scripts' usage, unverified). The phase's monitor and
+# volume and its action point are not written.
 
 player_objective po_approach
 player_objective po_fight
@@ -25,7 +25,7 @@ player_trigger pt_grotto bind(tv_grotto)
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 def show(o):
     o.set_incoming()

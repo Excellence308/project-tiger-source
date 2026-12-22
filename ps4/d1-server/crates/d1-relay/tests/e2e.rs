@@ -909,13 +909,53 @@ async fn public_rig() -> Rig {
 #[tokio::test(flavor = "multi_thread")]
 async fn public_key_is_refused_outside_orbit_and_together() {
     let r = public_rig().await;
-    for session in ["mission1", "tower"] {
+    for session in ["mission1", "tower", "test-together"] {
         let (mut s, mut st) = raw_connect(&r.url).await;
         let a = raw_hello_as(&mut s, &mut st, KEY, session).await;
         assert_eq!((a["ok"].clone(), a["error"].clone()), (false.into(), "not available on Our servers".into()), "{session}");
     }
     let (mut s, mut st) = raw_connect(&r.url).await;
     assert_eq!(raw_hello(&mut s, &mut st, KEY).await["ok"], true, "orbit is allowed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_file_holds_off_our_servers_only() {
+    let p = std::env::temp_dir().join(format!("d1relay-pause-{}", std::process::id()));
+    std::fs::write(&p, "").unwrap();
+    let keys = write_keys(&[(KEY, "alice")]);
+    std::fs::write(
+        &keys,
+        format!(
+            r#"{{"keys":[{{"key_sha256":"{}","tester":"alice"}},{{"key_sha256":"{}","tester":"bob","tier":"public"}}]}}"#,
+            sha256_hex(KEY),
+            sha256_hex("public-key")
+        ),
+    )
+    .unwrap();
+    let sets = Sets::Static { slot: 1, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(TARGET_LOOP), port_offset: 0 } };
+    let state = ServerState::new(KeyStore::open(keys).unwrap(), Arc::new(Allowlist::standard()), sets, ServerLimits::default());
+    let state = Arc::new(state.with_pause_file(p.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, state, std::future::pending::<()>()).await;
+    });
+    let start = |key: &'static str, session: &'static str| {
+        let url = url.clone();
+        async move {
+            let (mut s, mut st) = raw_connect(&url).await;
+            raw_hello_as(&mut s, &mut st, key, session).await
+        }
+    };
+    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    assert_eq!(start(KEY, "together").await["error"], "server full");
+    assert_eq!(start(KEY, "orbit").await["ok"], true, "a tester's own set still starts");
+    std::fs::write(&p, "carol\nalice\n").unwrap();
+    assert_eq!(start(KEY, "together").await["ok"], true, "a tester named in the file gets in");
+    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(start("public-key", "orbit").await["ok"], true);
+    assert_eq!(start(KEY, "together").await["ok"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -944,6 +984,43 @@ async fn unknown_session_is_refused() {
         let (mut sink, mut stream) = raw_connect(&r.url).await;
         assert_eq!(raw_hello_as(&mut sink, &mut stream, KEY, good).await["ok"], true, "{good}");
     }
+}
+
+/// Another program answers on the set's port, and the launch command refuses the start a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_another_program_is_not_a_ready_set() {
+    let (ready_l, ready_port) = tcp_listener(TARGET_LAB).await;
+    tokio::spawn(async move {
+        loop {
+            let _ = ready_l.accept().await;
+        }
+    });
+    let launch = if cfg!(windows) { "ping -n 2 127.0.0.1 >nul & exit 2" } else { "sleep 0.7; exit 2" };
+    let mgr = Manager::new(SetConfig {
+        launch_cmd: Some(launch.into()),
+        store_root: std::env::temp_dir().join("d1relay-store-held"),
+        log_root: std::env::temp_dir().join("d1relay-log-held"),
+        ready_timeout: Duration::from_secs(10),
+        lab_template: TARGET_LAB.into(),
+        loop_template: TARGET_LOOP.into(),
+        ready_port,
+        exposure: None,
+        ..SetConfig::default()
+    })
+    .unwrap();
+    let state = Arc::new(ServerState::new(
+        KeyStore::open(write_keys(&[("key-a", "alice")])).unwrap(),
+        Arc::new(Allowlist::standard()),
+        Sets::Managed(mgr),
+        ServerLimits::default(),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, state, std::future::pending::<()>()).await;
+    });
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    assert_eq!(raw_hello_as(&mut sink, &mut stream, "key-a", "orbit").await["ok"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1166,7 +1243,8 @@ fn hook_lines(log: &std::path::Path) -> Vec<String> {
 
 async fn wait_for_lines(log: &std::path::Path, n: usize) -> Vec<String> {
     let mut v = Vec::new();
-    for _ in 0..50 {
+    // up to 30 s: a slow CI machine takes seconds to run a hook
+    for _ in 0..300 {
         v = hook_lines(log);
         if v.len() >= n {
             break;
@@ -1537,6 +1615,9 @@ async fn a_dropped_admin_request_still_ends_the_tester() {
     let m = managed_with(Duration::from_secs(20), ready.port, host.port, NEVER, "admindrop").await;
     let (_s1, mut r1, a) = hello_ok(&m.url, "orbit").await;
     assert_eq!(a["ok"], true);
+    // the hello can be answered before the start hook has written its line (the ready port is
+    // already up), and the end kills a hook that is still running: wait for the line
+    assert_eq!(wait_for_lines(&m.log, 1).await, ["start-orbit-1"]);
     // the caller gives up right after sending: nobody reads the answer
     let mut s = TcpStream::connect(m.admin).await.unwrap();
     let body = r#"{"tester":"alice"}"#;
@@ -1998,9 +2079,23 @@ async fn mapped(tag: &str) -> (Managed, std::path::PathBuf) {
     (m, dir)
 }
 
+/// A session's map entry. The relay can write the file a moment after it answers the hello (a
+/// slow runner shows it), so the read waits up to 5 s for a complete file.
 fn map_entry(dir: &std::path::Path, session: &str) -> serde_json::Value {
-    let text = std::fs::read_to_string(dir.join(session)).unwrap_or_else(|e| panic!("no map file for {session}: {e}"));
-    serde_json::from_str(&text).unwrap()
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let read = std::fs::read_to_string(dir.join(session));
+        if let Ok(v) = read.as_deref().map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(t).map_err(|e| e.to_string())) {
+            return v;
+        }
+        if std::time::Instant::now() >= deadline {
+            match read {
+                Ok(text) => panic!("map file for {session} is not JSON: {text}"),
+                Err(e) => panic!("no map file for {session}: {e}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn sid(ack: &serde_json::Value) -> String {
@@ -3127,4 +3222,50 @@ async fn peer_numbers_senders_and_drops_on_the_wire() {
     let (mut sa2, mut ra2) = raw_connect(&r.url).await;
     let a2 = raw_hello_full(&mut sa2, &mut ra2, KEY, "together", "ia").await;
     assert_eq!(a2["peer"], 1);
+}
+
+/// A server with these keys in front of one static set.
+async fn serve_static(keys: std::path::PathBuf) -> String {
+    let sets = Sets::Static { slot: 1, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(TARGET_LOOP), port_offset: 0 } };
+    let state = ServerState::new(KeyStore::open(keys).unwrap(), Arc::new(Allowlist::standard()), sets, ServerLimits::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, Arc::new(state), std::future::pending::<()>()).await;
+    });
+    url
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_two_shared_sets_keep_their_players_apart() {
+    // two testers: one key holds two sessions at most
+    let url = serve_static(write_keys(&[(KEY, "alice"), ("key-b", "bob")])).await;
+    let (mut sa, mut ra) = raw_connect(&url).await;
+    let a = raw_hello_full(&mut sa, &mut ra, KEY, "together", "ia").await;
+    let (mut sb, mut rb) = raw_connect(&url).await;
+    let b = raw_hello_full(&mut sb, &mut rb, KEY, "test-together", "ib").await;
+    let (mut sc, mut rc) = raw_connect(&url).await;
+    let c = raw_hello_full(&mut sc, &mut rc, "key-b", "test-together", "ic").await;
+    // each set numbers its own players
+    assert_eq!((a["peer"].clone(), b["peer"].clone(), c["peer"].clone()), (1.into(), 1.into(), 2.into()), "{a} {b} {c}");
+    // player 1 of `together` addresses number 2, which only the other set has: nothing arrives
+    raw_peer(&mut sa, 2, 2001, 2001, b"other set").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    raw_peer(&mut sb, 2, 2001, 2001, b"own set").await;
+    assert_eq!(raw_frame(&mut rc).await, Frame::Peer { peer: 1, sport: 2001, port: 2001, data: b"own set".to_vec() });
+    // and the other set's datagram does not turn up later either
+    let late = tokio::time::timeout(Duration::from_millis(300), raw_frame(&mut rc)).await;
+    assert!(late.is_err(), "a datagram crossed sets: {late:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tester_named_like_a_shared_set_is_refused() {
+    let keys = write_keys(&[("key-t", "together"), ("key-tt", "test-together")]);
+    let url = serve_static(keys).await;
+    for key in ["key-t", "key-tt"] {
+        for session in ["orbit", "together", "test-together"] {
+            let (mut s, mut st) = raw_connect(&url).await;
+            assert_eq!(raw_hello_as(&mut s, &mut st, key, session).await["error"], "unknown key", "{key} {session}");
+        }
+    }
 }

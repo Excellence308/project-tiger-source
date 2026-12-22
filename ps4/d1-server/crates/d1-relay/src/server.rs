@@ -9,7 +9,8 @@ use crate::peer::PeerHub;
 use crate::ports::Allowlist;
 use crate::sets::{SessionEnder, Sets};
 use crate::ws::{
-    pump, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS, SHARED_SESSION, SUBPROTOCOL,
+    pump, shared_set, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS,
+    SHARED_SESSION, SUBPROTOCOL, TEST_SHARED_SESSION,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, State};
@@ -59,6 +60,8 @@ pub struct ServerState {
     sessions: Arc<Registry>,
     /// Player numbers of the shared `together` set.
     peers: Arc<PeerHub>,
+    /// Those of the Test servers' `test-together` set: a hub of its own, so no datagram crosses sets.
+    test_peers: Arc<PeerHub>,
     shutdown: watch::Sender<bool>,
     active: AtomicUsize,
     /// Folder for the session map files (`--session-map`); nothing is written when unset.
@@ -68,6 +71,9 @@ pub struct ServerState {
     /// The port OPEN_ITEMS streams connect to on each session's own loopback address
     /// (`--items-port`); None leaves the feature off and the Ack silent about it.
     items_port: Option<u16>,
+    /// While this file exists, starts on Our servers are held off (`D1R_PAUSE_FILE`): maintenance.
+    /// A tester named in it, one a line, still gets in, to check the new version.
+    pause_file: Option<std::path::PathBuf>,
 }
 
 /// Parse an activities file: one activity per line, the first whitespace-separated field the decimal
@@ -168,6 +174,12 @@ impl ServerState {
         Ok(self)
     }
 
+    /// Hold off starts on Our servers while `path` exists (looked at on every start).
+    pub fn with_pause_file(mut self, path: std::path::PathBuf) -> Self {
+        self.pause_file = Some(path);
+        self
+    }
+
     /// Carry OPEN_ITEMS streams to this port of the session's own set (and say so in the Ack).
     pub fn with_items_port(mut self, port: u16) -> Self {
         self.items_port = Some(port);
@@ -185,9 +197,23 @@ impl ServerState {
         line.push('\n');
         let tmp = dir.join(format!(".{session}.tmp"));
         let dest = dir.join(session);
+        // On Windows the rename can fail for a moment while another process (a virus scanner, an indexer) still
+        // holds the new file, so a failed attempt is tried again until the timeout.
         let write = async {
-            tokio::fs::write(&tmp, line.as_bytes()).await?;
-            tokio::fs::rename(&tmp, &dest).await
+            loop {
+                let r = async {
+                    tokio::fs::write(&tmp, line.as_bytes()).await?;
+                    tokio::fs::rename(&tmp, &dest).await
+                }
+                .await;
+                match r {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
         };
         let r = match tokio::time::timeout(SESSION_MAP_TIMEOUT, write).await {
             Ok(r) => r,
@@ -211,10 +237,12 @@ impl ServerState {
             limits,
             sessions,
             peers: PeerHub::new(),
+            test_peers: PeerHub::new(),
             shutdown: watch::channel(false).0,
             active: AtomicUsize::new(0),
             session_map: None,
             activities: None,
+            pause_file: None,
             items_port: None,
         }
     }
@@ -240,7 +268,8 @@ struct Entry {
     id: u64,
     install: String,
     /// In the shared set: ended with it, not with the tester's own set.
-    shared: bool,
+    /// The shared set this session plays in.
+    shared: Option<&'static str>,
     kill: Option<oneshot::Sender<End>>,
     /// Resolves once the session is fully gone (set released, entry removed).
     done: Option<oneshot::Receiver<()>>,
@@ -283,7 +312,7 @@ impl Registry {
         self: &Arc<Self>,
         tester: &str,
         install: &str,
-        shared: bool,
+        shared: Option<&'static str>,
         public: bool,
     ) -> Option<(SessionToken, oneshot::Receiver<End>)> {
         let mut g = self.live.lock().unwrap();
@@ -336,13 +365,13 @@ impl Registry {
 }
 
 impl SessionEnder for Registry {
-    /// `SHARED_SESSION` as the tester means every session in the shared set (whoever's it is).
+    /// A shared set's name as the tester means every session in that set (whoever's it is).
     fn end(&self, tester: &str, why: End) -> Vec<u64> {
         let mut g = self.live.lock().unwrap();
         let mut ids = Vec::new();
-        let shared = tester == SHARED_SESSION;
-        for (_, v) in g.iter_mut().filter(|(t, _)| shared || t.as_str() == tester) {
-            for e in v.iter_mut().filter(|e| !shared || e.shared) {
+        let set = shared_set(tester);
+        for (_, v) in g.iter_mut().filter(|(t, _)| set.is_some() || t.as_str() == tester) {
+            for e in v.iter_mut().filter(|e| set.is_none() || e.shared == set) {
                 ids.push(e.id);
                 if let Some(k) = e.kill.take() {
                     let _ = k.send(why.clone());
@@ -354,7 +383,7 @@ impl SessionEnder for Registry {
 
     fn live(&self, tester: &str, ids: &[u64]) -> usize {
         let g = self.live.lock().unwrap();
-        let shared = tester == SHARED_SESSION;
+        let shared = shared_set(tester).is_some();
         g.iter()
             .filter(|(t, _)| shared || t.as_str() == tester)
             .flat_map(|(_, v)| v.iter())
@@ -672,6 +701,7 @@ mod tier_tests {
         for (sess, act, refused) in [
             ("orbit", None, false),
             ("together", None, false),
+            ("test-together", None, true),
             ("mission1", None, true),
             ("tower", None, true),
             ("orbit", Some(164), true),
@@ -686,11 +716,23 @@ mod tier_tests {
     #[test]
     fn public_key_holds_one_session_a_tester_keeps_the_cap() {
         let r = Arc::new(Registry::new(2));
-        let _a = r.register("pub", "i1", false, true).unwrap();
-        assert!(r.register("pub", "i2", false, true).is_none(), "second public session");
-        let _b = r.register("tst", "i1", false, false).unwrap();
-        let _c = r.register("tst", "i2", false, false).unwrap();
-        assert!(r.register("tst", "i3", false, false).is_none(), "tester cap unchanged");
+        let _a = r.register("pub", "i1", None, true).unwrap();
+        assert!(r.register("pub", "i2", None, true).is_none(), "second public session");
+        let _b = r.register("tst", "i1", None, false).unwrap();
+        let _c = r.register("tst", "i2", None, false).unwrap();
+        assert!(r.register("tst", "i3", None, false).is_none(), "tester cap unchanged");
+    }
+
+    #[test]
+    fn ending_one_shared_set_leaves_the_other_and_own_sessions() {
+        let r = Arc::new(Registry::new(3));
+        let _own = r.register("a", "i1", None, false).unwrap();
+        let _ours = r.register("a", "i2", shared_set("together"), false).unwrap();
+        let _test = r.register("a", "i3", shared_set("test-together"), false).unwrap();
+        let test = r.end("test-together", End::Staff);
+        let ours = r.end("together", End::Staff);
+        assert_eq!((test.len(), ours.len()), (1, 1));
+        assert_ne!(test, ours);
     }
 }
 
@@ -721,16 +763,21 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
         return refuse(&mut sink, "unknown key").await;
     };
     let (tester, account, public) = (hit.tester, hit.account, hit.public);
-    // the shared set is named by this; a tester of that name would share it with everyone
-    if tester == SHARED_SESSION {
+    // a shared set is named by this; a tester of that name would share it with everyone
+    if shared_set(&tester).is_some() {
         return refuse(&mut sink, "unknown key").await;
     }
-    let shared = hello.session == SHARED_SESSION;
+    let shared = shared_set(&hello.session);
     if !SESSIONS.contains(&hello.session.as_str()) {
         return refuse(&mut sink, "unknown session").await;
     }
     if not_on_our_servers(public, &hello.session, hello.activity) {
         return refuse(&mut sink, "not available on Our servers").await;
+    }
+    // "server full" because every launcher already waits and tries again on it.
+    if (public || shared.is_some()) && s.pause_file.as_ref().is_some_and(|p| paused(p, &tester)) {
+        tracing::info!(%tester, %install, "handshake refused: paused for maintenance");
+        return refuse(&mut sink, "server full").await;
     }
     if let Some(a) = hello.activity {
         if hello.session != "mission1" {
@@ -751,16 +798,20 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
     let session_id = new_session_id();
     let (out, out_rx) = out_queue();
     // A number in the shared set, before its (maybe slow) start; kept until the session is gone.
-    let seat = if shared {
-        match s.peers.join(&tester, &hello.install_id, out.clone()) {
+    let seat = if let Some(set) = shared {
+        let hub = if set == TEST_SHARED_SESSION { &s.test_peers } else { &s.peers };
+        match hub.join(&tester, &hello.install_id, out.clone()) {
             Some(seat) => Some(seat),
             None => return refuse(&mut sink, "server full").await,
         }
     } else {
         None
     };
-    // The shared set belongs to everyone: one set, whoever is in it, with no account or activity.
-    let (set_tester, set_account) = if shared { (SHARED_SESSION, None) } else { (tester.as_str(), account.as_ref()) };
+    // A shared set belongs to everyone: one set, whoever is in it, with no account or activity.
+    let (set_tester, set_account) = match shared {
+        Some(set) => (set, None),
+        None => (tester.as_str(), account.as_ref()),
+    };
     // Detached, so a shutdown cannot abandon a half-started set.
     let lease = match s
         .sets
@@ -809,4 +860,9 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
     lease.finish().await;
     drop(seat); // the number is free before a waiting reconnect proceeds
     drop(token);
+}
+
+/// Whether the pause file holds `tester` off. A file that is there but cannot be read holds everyone off.
+fn paused(file: &std::path::Path, tester: &str) -> bool {
+    file.exists() && !std::fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l.trim() == tester))
 }

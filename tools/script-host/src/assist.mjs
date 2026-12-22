@@ -14,7 +14,7 @@
 //                 kill listener's get_count() reads; a named squad member's is_alive() and
 //                 get_health_fraction() (a fraction, tried as 0, 0.25, 0.5, 0.75, 1)
 //   trigger       PlayerTrigger.is_triggered(), a trigger/volume's test_any_inside() /
-//                 any_objects_are_inside(), a PlayerMonitor's get_count()
+//                 was_entered() / any_objects_are_inside(), a PlayerMonitor's get_count()
 //   interactable  Object.is_active() / get_active() (an interactable used since clear(); get_active
 //                 also on the encounter_binding of a countdown_objective), and the use count of
 //                 an interactable_incident_listener bound by import_only_bind (no incident
@@ -119,6 +119,7 @@ export function classifyRead(self, method) {
       return typeId === types.Actor || typeId === types.Health ? { kind: "squad", count: "fraction" } : undefined;
     case "is_triggered":
     case "test_any_inside":
+    case "was_entered":
     case "any_objects_are_inside":
       return { kind: "trigger", count: false };
     case "is_complete":

@@ -19,7 +19,7 @@ import { CallTrace, callTraceEnv } from "./call_trace.mjs";
 import { loadBullshcript } from "./bullshcript.mjs";
 import { IncidentTable } from "./incidents.mjs";
 import { defaultObjectiveEnv } from "./default_objective.mjs";
-import { defaultTaskEnv } from "./default_task.mjs";
+import { defaultTaskEnv, nearestOrdersEnv, readOrders } from "./default_task.mjs";
 import { killsFromAliveEnv, killsGateEnv } from "./kills_from_alive.mjs";
 import { earlyTriggersEnv } from "./early_triggers.mjs";
 import { guessAreaBundles, ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "./scripts.mjs";
@@ -126,6 +126,13 @@ export class Sidecar {
     // LAB ONLY: D1_AH_SCRIPTS_ASSIST=SECONDS (empty = off); see assist.mjs.
     const { assist, problems } = assistFromEnv(env);
     for (const text of problems) this.error(text);
+    let nearestOrders;
+    const table = nearestOrdersEnv(env);
+    try {
+      nearestOrders = table && readOrders(table);
+    } catch (error) {
+      this.error(`D1_SCRIPTS_NEAREST_ORDERS: ${error.message}`);
+    }
     this.session = await ActivitySession.create({
       activity: msg.activity,
       assist,
@@ -133,6 +140,7 @@ export class Sidecar {
       bundles,
       defaultObjective: defaultObjectiveEnv(env),
       defaultTask: defaultTaskEnv(env),
+      nearestOrders,
       emit: (m) => this.send(m),
       extraBundles,
       incidents,

@@ -9,7 +9,7 @@
 
 object o_sunken_warpgate
 
-# the valley's props stand at load, the gate shut (the 56578 reference script's valley props)
+# the valley's props stand at load, the gate shut (the 56578 reference notes' valley props)
 def stand():
     o_sunken_warpgate.create()
     o_sunken_warpgate.set_device_position(0)

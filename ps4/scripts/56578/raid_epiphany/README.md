@@ -7,7 +7,7 @@ A project-authored BullShcript script for Destiny 1's King's Fall raid (activiti
 
 ## Provenance
 
-- **Not Bungie's script.** No restored script for this raid exists in Fukugen Daihon, and no restored
+- **Not Bungie's script.** No reference notes for this raid exist in Fukugen Daihon, and no
   file is copied here; where the scripting API allows only one shape (an objective's incoming, active,
   complete), the code has that shape in our own order. This one was written for this project from two inputs: the **row names of the game's
   own content** (the 56578 activity-bundle export, local only, never in this repository) and the
@@ -18,8 +18,8 @@ A project-authored BullShcript script for Destiny 1's King's Fall raid (activiti
   set_active, set_complete, clear; start, is_done) in our own order. How long a line may hold the
   objective is unknown: its 15 s limit is our placeholder, marked as an open value.
 - **The shared `story_common` binder is not in this folder.** The bundle's lifetime rows need it and it
-  is functionally the restored scripts' binder (the rows dictate it), so this repository does not carry
-  it: the loader takes it from the local restored-scripts folder (`D1_SCRIPTS_DIR`). Nothing from that
+  is functionally the reference notes' binder (the rows dictate it), so this repository does not carry
+  it: the loader takes it from the local shared-scripts folder (`D1_SCRIPTS_DIR`). Nothing from that
   folder is in this repository.
 - **Offline, and one whole run in game with the lab assist.** It compiles, and it replays from phase 0 to
   `activity_complete` in the sidecar against the content export with the lab assist releasing player-only
@@ -111,7 +111,7 @@ All carry `community (Destinypedia), unverified` in the script:
   cycle uses is our guess (it wraps to the first, whose squads are brought back with `respawn()`, which
   BullShcript's NATIVES.md describes as bringing a squad back up to the number placed, never placed
   twice). The aura knight likewise is placed once and respawned.
-- Test budgets (assist 20 s, 3600 s limit) are ours. `end_game(30)` follows the restored scripts' usage
+- Test budgets (assist 20 s, 3600 s limit) are ours. `end_game(30)` follows the #506 scripts' usage
   (unverified). Neither is a content or community value.
 - Armed hard wipes (Warpriest, Golgoroth, Daughters, Oryx) are our guess; retail's flags are unknown.
 - The order of squads within a round and which wave answers which round are ours, not data.
@@ -147,12 +147,12 @@ All carry `community (Destinypedia), unverified` in the script:
 `scripts.mjs` takes a folder with `es/<destination>/...` under it; this folder is such a folder
 (destination `raid_epiphany`). The encounter and mission files sit one level below the root
 (`es/raid_epiphany/raid_epiphany/`) on purpose: the root and the shared helper archetypes (`*.esu`)
-are in `es/raid_epiphany/`, the encounters and phases in the activity folder, as the restored scripts
+are in `es/raid_epiphany/`, the encounters and phases in the activity folder, as the reference notes
 lay out a world and an activity. The folder has no `story_common` binder: when an activity loads from a
 `D1_SCRIPTS_DIR_FOR` folder and `D1_SCRIPTS_DIR` is set, the loader also takes the shared files this
 folder lacks (`bs/activities/common/`, `es/utility_scripts/`) from `D1_SCRIPTS_DIR`, this folder winning
 on a conflict, and logs which came from where. **`D1_SCRIPTS_DIR` is therefore required**, pointing at
-the local restored-scripts folder.
+the local shared-scripts folder.
 
 ```sh
 D1_SCRIPTS_DIR=<fukugen 56578 folder> \

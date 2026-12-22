@@ -26,6 +26,7 @@
 //   Destiny.exe --tower              start at once: the Tower, by the story's own door
 //   Destiny.exe --activity <index>   the Mission 1 session with that story mission, strike or raid (our servers only; tools/launcher/activities.tsv);
 //                                    alone it starts at once, with --mission1 it is the same
+//   Destiny.exe --test --orbit       with a session or --activity: start it on the Test server instead of our servers
 //   Destiny.exe --dry-run [session]  print the commands each session would run; start nothing
 #include <windows.h>
 #include <shellapi.h>
@@ -107,6 +108,7 @@ constexpr UINT kMsgChecked = WM_APP + 1;  // the file check finished
 constexpr UINT kMsgRelay = WM_APP + 2;    // the request for the servers' address finished (wParam: which request)
 constexpr UINT kMsgFriends = WM_APP + 4;  // a friends request of the web home finished (friendsReply())
 constexpr UINT kMsgAccount = WM_APP + 3;  // the request for the account (GET, or the PUT of the Guardian dialog) finished (wParam: which, lParam: 1 for a PUT)
+constexpr UINT kMsgLanguages = WM_APP + 5;  // the scan of the game's packages finished (languagesReply)
 
 // Waiting: the servers said "full" (exit 75) or "new key" (exit 76): a countdown, then the script is started again.
 enum class Phase { Choose, Checking, Starting, Playing, Waiting, Updating };
@@ -166,6 +168,8 @@ struct App {
     // The hosted servers. The address lives in memory only: never shown, logged, stored, put in a report or in this process' environment.
     bool hosted = false;           // this start plays on the hosted servers
     bool testRequested = false;    // the web home chose "Test server": the next start() is a test start
+    bool togetherRequested = false;  // and its "Play together": the next start() is the Test servers' shared set
+    bool testTogether = false;       // this start is that set (-Session test-together)
     bool testPlay = false;         // this start plays on the test server (launcher.env D1_TEST_RELAY_URL), its own session choices, no shared set
     bool localPlay = false;        // ... on the player's own local relay (launcher.env D1_LOCAL_RELAY_URL): reports of it are marked and never uploaded
     int itemsPort = 0;             // the local port chosen for the item manager of this hosted start (d1items::hostedBegin); 0: none
@@ -227,6 +231,8 @@ struct App {
         bool set = false;
         d1l::Session session = d1l::Session::Orbit;
         int activity = 0;
+        bool test = false;  // the Play was for the Test server
+        bool together = false;  // and for its shared set
     } playAfterTerms;
     bool withdrawAsked = false;  // the Withdraw confirm is on screen (button 3 withdraws)
     d1ui::TermsAct termsAct = d1ui::TermsAct::None;  // what the last frame's terms screen asked for (run after the frame)
@@ -434,7 +440,7 @@ bool playTogetherNow() {
 d1l::Command commandFor(d1l::Session s, bool dryRun) {
     const std::wstring settings = !app.remoteSettings.empty() && exists(app.remoteSettings) ? app.remoteSettings : settingsFile();
     return d1l::sessionCommand(s, narrow(app.pwsh.empty() ? L"pwsh.exe" : app.pwsh), narrow(app.root + kScriptRel), nowName(),
-                               exists(settings) ? narrow(settings) : std::string(), dryRun, app.activity, termsInForce(), app.itemsPort, playTogetherNow());
+                               exists(settings) ? narrow(settings) : std::string(), dryRun, app.activity, termsInForce(), app.itemsPort, playTogetherNow(), app.testTogether);
 }
 
 struct ProcessEntry {
@@ -1125,8 +1131,10 @@ void chooseGameRunner(const std::wstring& root) {
     if (!d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).native) return;
     const std::wstring dir = root + L"\\bin\\native";
     if (!app.hosted || !exists(dir + L"\\shadPS4.exe") || !exists(dir + L"\\SDL3.dll")) {
-        const std::wstring why = app.hosted ? L"this install has no native files (bin\\native)" : L"it needs Our servers or the Test server";
+        const bool files = exists(dir + L"\\shadPS4.exe") && exists(dir + L"\\SDL3.dll");
+        const std::wstring why = files ? L"it needs Our servers or the Test server" : L"this install has no native files (bin\\native)";
         logEvent(L"Run without the emulator: not used, " + why + L"; Play uses the emulator");
+        if (!files) return;  // Settings doesn't show the option without the files, so it can't be turned off there: nothing to warn about
         app.gameWarning = L"Run without the emulator is on, but " + why + L". Playing with the emulator.";
         return;
     }
@@ -1443,7 +1451,7 @@ void launch() {
     prepareClientKnobs();  // a few seconds at most; never stops the start
     // Our servers: a free local port for the item manager (the relay client listens on it once the server offers items; the game is told the same
     // address). No port found: no item manager this session, nothing else changes.
-    app.itemsPort = app.hosted ? d1items::hostedBegin() : (d1items::hostedEnd(), 0);
+    app.itemsPort = app.hosted && !app.testTogether ? d1items::hostedBegin() : (d1items::hostedEnd(), 0);  // a shared set of testers has none
     const d1l::Command cmd = commandFor(app.session, false);
     std::wstring wide = widen(cmd.line());
 
@@ -1535,7 +1543,9 @@ void beginChecks(d1l::Session s);
 void start(d1l::Session s, int activity = 0) {
     if (app.phase != Phase::Choose || app.checking.load()) return;
     if (termsUndecided()) {  // no answer to the tester terms yet (also for a --orbit / --mission1 / --tower start): ask first, then this Play goes ahead
-        app.playAfterTerms = {true, s, activity};
+        app.playAfterTerms = {true, s, activity, app.testRequested, app.togetherRequested};
+        app.testRequested = false;
+        app.togetherRequested = false;
         app.termsGate = true;
         app.termsView = {};
         logEvent(L"Play pressed: the tester terms are shown first");
@@ -1552,6 +1562,8 @@ void start(d1l::Session s, int activity = 0) {
     app.localPlay = false;
     app.testPlay = app.testRequested;
     app.testRequested = false;
+    app.testTogether = app.testPlay && app.togetherRequested;  // without hosted servers a test start is refused below, never played alone
+    app.togetherRequested = false;
     if (app.testPlay && !app.hosted && d1_hosted::servers(true) == d1l::Servers::Hosted) {  // the hosted test server is not available here: never a silent fall back to This PC
         app.testPlay = false;
         app.hosted = false;
@@ -1596,7 +1608,7 @@ void start(d1l::Session s, int activity = 0) {
     app.testerId.clear();  // a new Play: the id of an earlier one does not carry over
     app.autoReportSent = false;
     d1_upload::setTesterId(std::string());  // nor into a report about this Play when it fails before launch (This PC, or a refused hosted start)
-    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.hosted ? L", our servers" : L", This PC"));
+    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.testPlay ? (app.hosted ? L", the Test server" : L", This PC (test)") : app.hosted ? L", our servers" : L", This PC"));
     d1l::LocalRelay local;  // D1_LOCAL_RELAY_URL: Play goes to the tester's own relay, no request to the website for an address
     if (app.hosted) {
         if (!app.testPlay) local = d1_hosted::localRelay();
@@ -1634,6 +1646,12 @@ void start(d1l::Session s, int activity = 0) {
     beginChecks(s);
 }
 
+void startTest(d1l::Session s, int activity = 0) {
+    app.testRequested = true;
+    start(s, activity);
+    app.testRequested = false;
+}
+
 // Asks for the relay address, off the UI thread. A Cancel makes this request's answer count for nothing (the generation moves on).
 void requestAddress() {
     // The test server: launcher.env D1_TEST_RELAY_URL when set (no request to the website; the answer is posted as if it had
@@ -1667,7 +1685,7 @@ void requestAddress() {
     }
     app.relayStage = true;
     app.phase = Phase::Checking;
-    logEvent(L"address request started (our servers)");
+    logEvent(app.testPlay ? L"address request started (the Test server)" : L"address request started (our servers)");
     showChoice(false);
     setStatus(L"Connecting to our servers\x2026", describe(app.session));
     const unsigned gen = ++app.relayGen;
@@ -1723,12 +1741,8 @@ void accountRequest(bool put, std::string name, std::string start) {
 
 void requestAddress();
 
-// Before the address: who is this? On the hosted servers the Play first asks for the account; a failed answer never blocks the Play.
+// Before the address: who is this? On the hosted servers (Our servers and the Test server) the Play first asks for the account; a failed answer never blocks the Play.
 void requestAccount() {
-    if (app.testPlay) {  // the test server has its own Guardian, kept by its server: no account request to the website
-        requestAddress();
-        return;
-    }
     if (d1_hosted::loadKey().empty()) {  // requestAddress opens the key box
         requestAddress();
         return;
@@ -2262,6 +2276,26 @@ void tick() {
         const std::string emulatorLog = d1_report::emulatorLogForFailure(runFolder, app.root, (GetTickCount64() - app.startedAt) / 1000 + 5);
         const std::string why = d1l::fatalExplanation(emulatorLog, true);
         if (why.empty()) {
+            // The run's script stopped it at the session's time limit (lab and scripted runs; launcher sessions have none): say so.
+            d1l::EmulatorExit exitLog;
+            for (const wchar_t* sub : {L"", L"\\boot"}) {
+                if (runFolder.empty()) break;
+                const std::string text = readFile(runFolder + sub + L"\\emulator-exit.log");
+                if (text.empty()) continue;
+                exitLog = d1l::parseEmulatorExitLog(text);
+                break;
+            }
+            if (d1l::endedAtTimeLimit(exitLog)) {
+                logEvent(L"the session reached its time limit and the script stopped the game");
+                setOutcome(L"the session reached its time limit");
+                app.gameSeen = false;
+                app.phase = Phase::Choose;
+                d1ui::gfxShowWindow(app.window);
+                showChoice(true);
+                setStatus(kChoosePrompt);
+                showKeyOrInfoDialog("Your session ended", "The session reached its time limit, so the game was closed.", false);
+                return;
+            }
             // No specific line explains it. A non-zero exit code of the emulator (a normal close gives 0) still means it ended on its own.
             const d1l::SessionFacts& facts = d1_report::sessionFacts();
             const std::string unexpected = d1l::unexpectedCloseText(facts.emulatorExitKnown, facts.emulatorExitCode, facts.secondsUntilEnd, d1l::fatalExplanation(emulatorLog));
@@ -2330,6 +2364,59 @@ d1l::UpdateSnapshot webUpdateSnapshot() {
     return d1l::snapshotFromUpdate(phase, step, state.done, state.total, state.target, state.failure);
 }
 
+// The next Setup step the home asks for before Play (the ImGui home's stepPending); None when Play can go ahead.
+d1l::NextStep webPendingStep() {
+    if (!d1l_wizard::testerMode()) return d1l::NextStep::None;
+    const d1l_wizard::Summary s = d1l_wizard::summary();
+    const bool pending = s.state == d1l_wizard::Summary::State::Needed && s.next != d1l::NextStep::Play && s.next != d1l::NextStep::Unknown &&
+                         s.next != d1l::NextStep::None && s.next != d1l::NextStep::FixRelease;
+    return pending ? s.next : d1l::NextStep::None;
+}
+
+// "" when Missions & strikes can be opened (a tester release on Our servers, as for the ImGui home's button), else the reason the page shows.
+std::string webActivitiesWhy() {
+    if (d1l_wizard::testerMode() && d1_hosted::servers(true) == d1l::Servers::Hosted) return "";
+    return "Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid.";
+}
+
+std::mutex languagesLock;
+d1l::LanguageScan languagesReply;   // the worker thread's answer (languagesLock)
+d1l::LanguageScan languageScan;     // UI thread only, as the next two
+bool languageBusy = false;
+ULONGLONG languageChecked = 0;
+constexpr ULONGLONG kLanguageCheckMs = 10000;
+
+// The game languages this copy has, from the last scan; nullopt (all offered) while unknown. No file is touched here: at most every
+// kLanguageCheckMs a worker thread looks at the game folder (it may be a network share that does not answer), scans it when it changed,
+// and posts kMsgLanguages.
+d1l::GameLanguages gameLanguages() {
+    const ULONGLONG now = GetTickCount64();
+    if (!languageBusy && (!languageChecked || now - languageChecked >= kLanguageCheckMs)) {
+        languageBusy = true;
+        languageChecked = now;
+        const HWND window = app.window;
+        try {
+            std::thread([window, last = languageScan] {
+                d1l::LanguageScan found = last;
+                try {
+                    std::wstring game = d1lw::envVar(L"D1_GAME");  // as D1Paths.ps1: the variable, then paths.json
+                    if (game.empty()) game = d1_report::gameFolderFromPathsJson();
+                    found = d1l::scanGameLanguages(game, last, [](const std::filesystem::path& p) -> unsigned long { return GetFileAttributesW(p.c_str()); });
+                } catch (...) {  // the folder could not be looked at: keep the last answer
+                }
+                {
+                    std::lock_guard<std::mutex> g(languagesLock);
+                    languagesReply = std::move(found);
+                }
+                PostMessageW(window, kMsgLanguages, 0, 0);
+            }).detach();
+        } catch (...) {
+            languageBusy = false;
+        }
+    }
+    return languageScan.languages;
+}
+
 // The home's info panels. Only the notice has an endpoint today (/api/notice); the rest stays "" (shown as not available).
 d1l::InfoSnapshot webInfo() {
     d1l::InfoSnapshot info;
@@ -2342,6 +2429,26 @@ d1l::InfoSnapshot webInfo() {
     const d1l::LauncherSettings saved = d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile())));
     info.teleport = saved.teleport;
     info.language = saved.language >= 0 ? saved.language : 1;
+    info.activitiesWhy = webActivitiesWhy();
+    info.languages = gameLanguages();
+    if (d1l_wizard::testerMode()) {  // the Setup button and the next step, worded as the ImGui home words them
+        const d1l_wizard::Summary s = d1l_wizard::summary();
+        info.setup = "Setup";
+        info.setupState = s.problem == d1l_wizard::Summary::Problem::TimedOut ? "Setup not checked (timed out)"
+                          : s.problem == d1l_wizard::Summary::Problem::ScriptMissing ? "Setup script missing"
+                                                                                      : "Setup not checked";
+        if (s.state == d1l_wizard::Summary::State::Complete) info.setupState = s.hosted ? "Ready: our servers" : "Setup complete";
+        else if (s.state == d1l_wizard::Summary::State::Needed) info.setupState = "Setup needed";
+        else if (s.state == d1l_wizard::Summary::State::Checking) info.setupState = "Checking setup...";
+        if (s.problem == d1l_wizard::Summary::Problem::None && s.state != d1l_wizard::Summary::State::Unknown &&
+            s.state != d1l_wizard::Summary::State::Checking) {
+            info.setup += " " + std::to_string(s.passed) + " of " + std::to_string(s.total);
+        }
+        if (const d1l::NextStep step = webPendingStep(); step != d1l::NextStep::None) {
+            info.setupNext = d1l::nextStepLabel(step);
+            info.setupHint = d1l::nextStepHint(step);
+        }
+    }
     if (const d1l::Notice n = noticeBoard().get(); n.present && !noticeOff() && localView().state == d1l::LocalRelay::State::Off) {
         info.news = d1l::noticeBannerText(n, unixNow(), localTimeText(n.start));
     }
@@ -2430,11 +2537,41 @@ void webUiMessage(const std::string& json) {
             invalidate();
         }
         break;
+    case d1l::ActionType::HomeOpen: {  // the old home's buttons: each sets the same HomeAct the ImGui button did (run after the frame)
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        const std::string& t = action.target;
+        const bool tester = d1l_wizard::testerMode();
+        d1ui::HomeAct act;
+        if (t == "settings") act.kind = d1ui::HomeKind::OpenSettings;
+        else if (t == "known-issues") act.kind = d1ui::HomeKind::KnownIssues;
+        else if (!tester) break;  // Setup and the reports are a tester release's buttons
+        else if (t == "setup") act.kind = d1ui::HomeKind::OpenSetup;
+        else if (t == "report-send") act.kind = d1ui::HomeKind::SendReport;
+        else if (t == "report-save") act.kind = d1ui::HomeKind::BugReport;
+        else if (t == "activities") {  // test-only, and on Our servers only, as the ImGui home's button is (the page shows why when it is off: info.activitiesWhy)
+            if (!webActivitiesWhy().empty()) {
+                logEvent(L"Web UI refused a test-only action: Missions & strikes needs the Test server on Our servers");
+                break;
+            }
+            act.kind = d1ui::HomeKind::PickActivity;
+        }
+        app.pending = act;
+        invalidate();
+        break;
+    }
     case d1l::ActionType::Friends:
         friendsRequest(action.target, action.name);
         break;
     case d1l::ActionType::Play: {
         if (app.phase != Phase::Choose || !webHomeShown()) break;
+        if (const d1l::NextStep step = webPendingStep(); step != d1l::NextStep::None) {  // a pending Setup step runs first, as on the ImGui home
+            d1ui::HomeAct act;
+            act.kind = d1ui::HomeKind::OpenSetup;
+            act.step = step;
+            app.pending = act;
+            invalidate();
+            break;
+        }
         // Our servers and This PC are one Play button: Orbit (hosted, that is the shared set; the game's own menus route from there). The test
         // server keeps the three sessions and an activity.
         std::string error;
@@ -2450,12 +2587,13 @@ void webUiMessage(const std::string& json) {
             app.testRequested = true;
             if (action.session == "mission1") session = d1l::Session::Mission1;
             if (action.session == "tower") session = d1l::Session::Tower;
+            app.togetherRequested = action.session == "test-together";  // an Orbit start of the Test servers' shared set
         }
         const int activity = testTarget && session == d1l::Session::Mission1 ? action.activity : 0;
         app.session = session;
         app.activity = activity;
         // "Start the item manager with the launcher" (Settings) applies to a Test server Play only: the item manager is a Test server feature.
-        if (testTarget && d1l::startItemsWithLauncher(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).startItems,
+        if (testTarget && !app.togetherRequested && d1l::startItemsWithLauncher(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).startItems,
                                                       d1items::button(action.target == "test", true))) {
             logEvent(d1items::autoStart() ? L"item manager: started with the Test server Play (Settings)"
                                           : L"item manager: could not start with the Test server Play (the bundled Python did not run)");
@@ -2463,6 +2601,7 @@ void webUiMessage(const std::string& json) {
         syncWebHome();  // hides the home: the Play's own screens are the ImGui ones
         start(session, activity);
         app.testRequested = false;
+        app.togetherRequested = false;
         syncWebHome();
         break;
     }
@@ -2480,7 +2619,7 @@ bool webHomeShown() { return app.webUi && app.webUi->isVisible() && app.phase ==
 void syncWebHome() {
     if (app.webHomeFailed || app.phase == Phase::Updating) return;
     const bool want = app.phase == Phase::Choose && !app.termsGate && !app.termsReadOnly && !d1ui::modalOpen() && !d1_upload::isOpen() &&
-                      !d1l_wizard::isOpen() && !d1l_settings::isOpen() && !d1l_account::isOpen();
+                      !d1l_wizard::isOpen() && !d1l_settings::isOpen() && !d1l_account::isOpen() && !app.pickerOpen;
     if (want && !app.webUi) {
         app.webUi = std::make_unique<d1ui::WebViewHost>();
         if (!app.webUi->create(app.window, GetModuleHandleW(nullptr), webUiMessage)) {
@@ -2657,14 +2796,19 @@ void renderFrame() {
             else app.reportNote.clear();
         }
         model.notice = noticeBannerNow();
-        app.pending = d1ui::drawHome(app.home, model, size, io.DeltaTime, animating);
+        const d1ui::HomeAct drawn = d1ui::drawHome(app.home, model, size, io.DeltaTime, animating);
+        bool webCovers = false;
+#ifdef D1L_WEBVIEW_UI
+        webCovers = webHomeShown();  // the web home covers this one: its own click (webUiMessage) set app.pending, and this frame must not wipe it
+#endif
+        if (!webCovers) app.pending = drawn;
     } else {
         // Tester mode, while a session runs: "Save bug report" next to Cancel. It only writes the zip (the session goes on).
         bool saveReport = false;
         const bool offerReport = d1l_wizard::testerMode() && app.phase == Phase::Starting;
         const bool endable = app.phase == Phase::Playing;  // every route: the launcher stays on the taskbar while the game runs
         if (d1ui::drawProgress(narrow(app.statusLine), narrow(app.detailLine), size, offerReport ? &saveReport : nullptr, endable ? "End session" : "Cancel",
-                                noticeBannerNow(), app.phase == Phase::Playing && app.hosted && app.testPlay)) {
+                                noticeBannerNow(), app.phase == Phase::Playing && app.hosted && app.testPlay && !app.testTogether)) {
             if (endable) {
                 app.endSessionAsked = true;  // done after the frame: it stops processes and changes the screen
             } else {
@@ -2749,6 +2893,8 @@ void runPending() {
             if (app.playAfterTerms.set) {  // the Play that asked: either answer lets it go ahead
                 const App::PlayAfterTerms go = app.playAfterTerms;
                 app.playAfterTerms = {};
+                app.testRequested = go.test;
+                app.togetherRequested = go.together;
                 start(go.session, go.activity);
             }
         }
@@ -2825,7 +2971,7 @@ void runPending() {
         app.pickerOpen = false;
         if (pick.kind == d1ui::PickerKind::Play) {
             logEvent(L"Missions & strikes: Play pressed, activity " + std::to_wstring(pick.index));
-            start(d1l::Session::Mission1, pick.index);
+            startTest(d1l::Session::Mission1, pick.index);  // Our servers' shared set has no activity choice (the list is offered there only)
         }
         invalidate();
         return;
@@ -2837,7 +2983,10 @@ void runPending() {
         app.picker.scroll = 0.0f;
         app.picker.reveal = true;
         break;
-    case d1ui::HomeKind::Play: start(act.session); break;
+    case d1ui::HomeKind::Play:
+        app.togetherRequested = act.together;
+        act.test ? startTest(act.session) : start(act.session);
+        break;
     case d1ui::HomeKind::OpenSetup: d1l_wizard::open(app.window, app.root, app.pwsh, false, act.step); break;
     case d1ui::HomeKind::BugReport: d1l_wizard::bugReport(app.window, app.root); break;
     case d1ui::HomeKind::SendReport: d1l_wizard::sendReport(app.window, app.root, "bug"); break;
@@ -2888,6 +3037,12 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             message.swap(friendsReply);
         }
         if (app.webUi && !message.empty()) app.webUi->postMessageJson(message);
+        return 0;
+    }
+    case kMsgLanguages: {  // syncWebHome() sends the page the list
+        std::lock_guard<std::mutex> g(languagesLock);
+        languageScan = std::move(languagesReply);
+        languageBusy = false;
         return 0;
     }
 #endif
@@ -3168,6 +3323,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (cliActivity > 0 && picked.empty()) { picked.push_back(d1l::Session::Mission1); autostart = kIdMission; }  // --activity alone: Mission 1 with it
     if (badActivityArg) {
         emit("usage: Destiny.exe --activity <index> [--mission1]   (the index is a positive number from tools/launcher/activities.tsv)\n");
+        return 2;
+    }
+    if (app.testRequested && !autostart) {
+        emit("usage: Destiny.exe --test --orbit|--mission1|--tower|--activity <index>   (starts that session on the Test server)\n");
         return 2;
     }
     app.activity = cliActivity;  // a --dry-run shows the start with it; a real start sets it again in start()

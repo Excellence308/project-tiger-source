@@ -19,7 +19,6 @@
 #include "d1.h"
 #include "settings.h"
 #include "ui.h"
-#include "d1pacer.h"
 
 // PS4 pad button bits
 #define B_L3 0x2
@@ -92,47 +91,6 @@ static bool (*pSDL_GetWindowSize)(void*, int*, int*);
 static int local_url_port(const char* e);
 static bool (*pSDL_OpenURL)(const char*);
 static int fullscreen;
-#ifdef __linux__
-// SDL3 is loaded dynamically. Read the public SDL_DisplayMode prefix on
-// the SDL thread and publish only the period to the VideoOut thread.
-typedef struct {
-    u32 display_id, format;
-    int w, h;
-    float density, refresh_rate;
-} DisplayModePrefix;
-static u64 (*pSDL_GetWindowFlags)(void*);
-static u32 (*pSDL_GetDisplayForWindow)(void*);
-static const void* (*pSDL_GetCurrentDisplayMode)(u32);
-static u64 scanout_period;
-u64 d1_input_scanout_period(void) { return __atomic_load_n(&scanout_period, __ATOMIC_RELAXED); }
-
-static void update_scanout_period(int starting_fullscreen) {
-    if (!pSDL_GetWindowFlags || !pSDL_GetDisplayForWindow || !pSDL_GetCurrentDisplayMode) return;
-    // Query actual window state: a compositor shortcut can change it
-    // independently of our F11 request. SDL3 flags are part of its ABI.
-    const u64 flags = pSDL_GetWindowFlags(window);
-    // On Wayland the first buffer commit can precede the fullscreen
-    // configure. Use the request for that one commit, then follow SDL.
-    int full = starting_fullscreen || (flags & 0x1), focused = !!(flags & 0x200);
-    if (!full) {
-        if (d1_input_scanout_period()) {
-            __atomic_store_n(&scanout_period, 0, __ATOMIC_RELAXED);
-            d1_log("[input] Wayland scanout pacing off (windowed)");
-        }
-        return;
-    }
-    u32 id = pSDL_GetDisplayForWindow(window);
-    const void* mode = id ? pSDL_GetCurrentDisplayMode(id) : NULL;
-    DisplayModePrefix m;
-    if (!mode) return;
-    memcpy(&m, mode, sizeof m);
-    u64 ns = scanout_period_ns(m.refresh_rate, full, focused);
-    if (ns == d1_input_scanout_period()) return;
-    __atomic_store_n(&scanout_period, ns, __ATOMIC_RELAXED);
-    d1_log("[input] Wayland scanout pacing: %s fullscreen, %.3f Hz output, %lu ns fallback for >2 images",
-           focused ? "focused" : "unfocused", m.refresh_rate, ns);
-}
-#endif
 // The window's size in pixels (the swapchain follows it; Wayland leaves it to the application)
 int d1_input_window_pixels(u32* w, u32* h) {
     int iw = 0, ih = 0;
@@ -401,11 +359,6 @@ static void items_open(void) {
 static void handle_event(const u8* ev) {
     u32 type = *(const u32*)ev;
     float f0, f1, f2, f3;
-#ifdef __linux__
-    // Window resize, display, focus and fullscreen events. SDL has already
-    // updated its window flags when delivering these on the event thread.
-    if (type >= 0x202 && type <= 0x218) update_scanout_period(0);
-#endif
     switch (type) {
     case 0x300: {  // key down
         u32 sc = *(const u32*)(ev + 24);
@@ -573,13 +526,6 @@ int d1_input_loop(volatile int* game_running) {
             sync_fullscreen = sync_window(window);
             if (!sync_fullscreen) d1_log("[input] fullscreen sync: %s", pSDL_GetError());
         }
-        const char* pace = getenv("D1_SCANOUT_PACE");
-        if (pace && !strcmp(pace, "1")) {
-            pSDL_GetWindowFlags = dlsym(sdl, "SDL_GetWindowFlags");
-            pSDL_GetDisplayForWindow = dlsym(sdl, "SDL_GetDisplayForWindow");
-            pSDL_GetCurrentDisplayMode = dlsym(sdl, "SDL_GetCurrentDisplayMode");
-            update_scanout_period(want_fs);
-        }
         // Request relative mode before mapping. SDL applies it only while
         // focused, avoiding a visible cursor on the first fullscreen frame.
         if (want_fs && g_set.mouse && !d1_ui_open() && pSDL_SetWindowRelativeMouseMode(window, true))
@@ -685,9 +631,6 @@ shown:
         }
         if (now - last_title_ms >= 1000) {
             last_title_ms = now;
-#ifdef __linux__
-            update_scanout_period(0);  // Follow output moves and refresh changes.
-#endif
             pSDL_SetWindowTitle(window, d1_status_line());
         }
         if (!pSDL_WaitEventTimeout) usleep(1000);

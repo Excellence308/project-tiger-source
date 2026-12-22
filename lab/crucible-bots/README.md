@@ -142,9 +142,21 @@ in PvE worlds) and `"team_gap": true` (memory writes: the team byte, every 0.25 
 
 `matchbots.py` can also fill matchmade playlists and PvE activities. `session.py` reads which activity the client launched
 (the run folder's `launched-activity.txt`, else the activity host's own log line) and what kind it is (the world
-table's activity types, then the world's name). In a strike, Nightfall or raid the bots play on your team and follow a
-route from `routes.py`: `routes.json` beside it (`{"<world>": "RUN[:T0:T1][+...]"}`, by hand), else the longest walk in
+table's activity types, then the world's name). In a raid or an arena the bots play on your team and stay with you: no route,
+and they fight within `raid_leash_m` (40) or `arena_leash_m` (30) metres of you (mod.json; `"raid_route": true` gives a raid
+its route back). One watcher runs at a time: a newer `matchbots.py` makes an older one quit. In a strike or Nightfall the
+bots play on your team and follow a route from `routes.py`: `routes.json` beside it (`{"<world>": "RUN[:T0:T1][+...]"}`, by hand), else the longest walk in
 that world among your own recordings (`training/runs/*/track.csv`). Recordings and routes stay on your own PC.
+With a leash, a bot more than 35 m from you for 8 s is put beside you. The bots also learn which body part a hit lands on
+and keep that in `lab/body-tags.txt` on your PC (`CB_LEARN_BODY_TAGS=0` turns it off). Plates are read from the script
+host's call trace, which stops after 4000 calls: later in a long raid the bots no longer see a plate change.
+
+In a raid the bots can also hold places for you, such as the three plates of the Vault of Glass opening (`holds.py`;
+mod.json `holds` names the rows). It needs two things, and without them no bot holds anything:
+
+- `D1_SCRIPTS_TRACE_CALLS=1` in the servers' environment before the session starts: the script host then logs which
+  objects the script puts in the world, and a plate is held while its own object is there.
+- The volumes' boxes from your own packages: `python3 tools/ps4_setup/d1-mission-objects.py venus_raid_1`.
 
 A two-team playlist started with one player stops at team selection (the activity host logs "1 players is outside
 the 2 to 12 range"); `matchbots.py` then holds the player's team byte at 0 through the project's `d1-teams.py` layout
@@ -203,6 +215,9 @@ a row says otherwise.
 | `bodylab/matchbots.py`, `bodylab/pmmap.py` | Private Match companion: game type → bot count; the lobby's map and limits |
 | `bodylab/session.py`, `bodylab/routes.py` | The live session, the launched activity and its kind; a strike's route from your recordings |
 | `bodylab/teacher.py`, `bodylab/routesim.py` | Watches the bots on a route (put-back of a bot far behind); offline route simulator |
+| `bodylab/coach.py` | With no route (raids, arenas): stars and marks per bot change its habits (how early it slows near a place to hold, how far it hunts from you), kept per world |
+| `bodylab/holds.py` | Which places of a raid want holding now (mod.json `holds`), from the script host's call trace and your own volume tables |
+| `bodylab/navmerge.py` | Scans the loaded world's nav mesh again when you are off the kept one (a raid's next region) and adds the new tiles |
 | `bodylab/bodylab.py` | Command console (`--do "cmd;cmd"`): `bots N`, `localize`, `brains SECS` and probes |
 | `bodylab/phantom.py` | Add, dress and spawn bot players |
 | `bodylab/actions.py` | The action-override cave |

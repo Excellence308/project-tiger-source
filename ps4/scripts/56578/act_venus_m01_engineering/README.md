@@ -26,7 +26,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (`0x4786c0e0`, 21 rows: the lifetime, its timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
-`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No restored file is needed to load this folder.
+`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -110,8 +110,8 @@ The test also checks that every declared member (60 of them) is a row of its bun
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 There is no boss gate in the entrance.
-- Squad tasks, their triggers and the gaps between steps follow the 56578 reference script (values and order only; the code and words are ours). The two 20 s waits on a trigger are the reference's; no other wait on a trigger, a health reading or a line is capped. Not seen in game yet.
-- 54 s and 40 s: how long the Ghost's scan runs after a sensor terminal is used, the 56578 reference script's timing (one reference). Stand-in: that the scan follows the use, and whether the player must stay for it, are not observed; each wait starts after the objective's incoming line has finished (up to 15 s), so completion is a little later than in the reference. An optional reminder line before the second sensor and a closing line are not rows of this bundle and are not written.
+- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). The two 20 s waits on a trigger are the reference's; no other wait on a trigger, a health reading or a line is capped. Not seen in game yet.
+- 54 s and 40 s: how long the Ghost's scan runs after a sensor terminal is used, the 56578 reference notes' timing (one reference). Stand-in: that the scan follows the use, and whether the player must stay for it, are not observed; each wait starts after the objective's incoming line has finished (up to 15 s), so completion is a little later than in the reference. An optional reminder line before the second sensor and a closing line are not rows of this bundle and are not written.
 - The Vex block is done by a player using the conflux (the reference completes it on the block's interactable); the marching squads no longer end it. Ours: the interaction is the activity-flag filter form (an object, a filter and an interactable).
 - 3 s: the wait before the activity completes. Open value, ours.
 - Ours, inferred from names and the prompt without a model. Create `o_vex_block_network_a` when arming the block. The dummy placement and mapping of captured squads to waves are also ours.

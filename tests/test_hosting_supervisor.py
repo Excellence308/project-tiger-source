@@ -11,9 +11,11 @@ import re
 import shlex
 from pathlib import Path
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -321,6 +323,14 @@ class SlotChildEnvironment(unittest.TestCase):
         self.assertEqual(lost('systemd', '', 'D1H_ROOT')[0], False)
 
 
+def reserved_port(case):
+    # #1425 Reserve a closed port throughout the wait. A wildcard HTTPS listener cannot answer it.
+    sock = socket.socket()
+    case.addCleanup(sock.close)
+    sock.bind(('127.77.2.2', 0))
+    return str(sock.getsockname()[1])
+
+
 @needs_linux
 class ProcessSupervisor(unittest.TestCase):
     def setUp(self):
@@ -343,6 +353,8 @@ class ProcessSupervisor(unittest.TestCase):
             'D1R_LOG_DIR': f'{self.root}/logs/talice/s1', 'D1H_STORE_ROOT': f'{self.root}/store',
             'D1H_LOG_ROOT': f'{self.root}/logs', 'D1H_ENV_DIR': str(self.envdir), 'D1H_ENV_FILE': str(self.settings),
             'D1H_SUPERVISOR': 'process', 'D1H_SET_RUN_BIN': str(self.standin), 'D1H_TEST': '1',
+            'D1H_READY_PORT': reserved_port(self),
+            'D1H_START_WAIT': '0',   # the stand-in never listens; the tests of the wait set their own
             'D1_STORE': '1', 'D1_RELAY_KEY': 'not-for-the-servers',
         }
         self.addCleanup(self.stop)
@@ -379,6 +391,55 @@ class ProcessSupervisor(unittest.TestCase):
         self.assertTrue(wait_for(lambda: not alive(int(pid))), 'the set is gone')
         self.assertFalse(self.pidfile.exists())
         self.assertFalse((self.envdir / '2.env').exists())
+
+    def test_a_set_that_dies_at_once_fails_the_start(self):
+        self.standin.write_text('#!/bin/bash\nexit 1\n', encoding='utf-8')
+        began = time.time()
+        r = self.slot('start', D1H_START_WAIT='60')
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertLess(time.time() - began, 20)
+        self.assertIn('ended before it answered', r.stderr)
+
+    def test_a_slow_set_is_left_running(self):
+        r = self.slot('start', D1H_START_WAIT='3')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(alive(int(self.pidfile.read_text(encoding='utf-8').split()[0])))
+
+    def test_start_returns_as_soon_as_the_set_answers(self):
+        with socket.socket() as s:
+            s.bind(('127.77.2.2', 0))
+            # answers only once the set runs: its pid file is there
+            answer = threading.Thread(target=lambda: wait_for(self.pidfile.exists) and s.listen(), daemon=True)
+            answer.start()
+            began = time.time()
+            r = self.slot('start', D1H_START_WAIT='60', D1H_READY_PORT=str(s.getsockname()[1]))
+            answer.join(20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.time() - began, 20)
+
+    def test_a_port_another_program_holds_refuses_the_start(self):
+        with socket.socket() as s:
+            s.bind(('127.77.2.2', 0))
+            s.listen()
+            r = self.slot('start', D1H_START_WAIT='60', D1H_READY_PORT=str(s.getsockname()[1]))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('another program already answers', r.stderr)
+        self.assertFalse(self.pidfile.exists())
+        self.assertFalse((self.envdir / '2.env').exists())
+
+    def test_a_stop_is_not_blocked_by_a_waiting_start(self):
+        for mode in ('', 'mkdir'):
+            with self.subTest(mode or 'flock'):
+                extra = {'D1H_LOCK_MODE': mode, 'D1H_LOCK_WAIT': '5'}
+                e = {k: v for k, v in os.environ.items() if not k.startswith(('D1H_', 'D1R_', 'D1_'))}
+                e.update(self.env, D1H_START_WAIT='60', **extra)
+                start = subprocess.Popen([BASH, './d1-slot', 'start'], cwd=HOSTING, stderr=subprocess.PIPE, text=True, env=e)
+                self.addCleanup(start.kill)
+                self.assertTrue(wait_for(self.pidfile.exists))
+                r = self.slot('stop', **extra)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                _, err = start.communicate(timeout=30)
+                self.assertEqual(start.returncode, 1, err)
 
     def test_the_runner_stand_in_counts_only_with_d1h_test(self):
         r = sh('-c', '. ./d1h-common.sh; d1h_set_runner', env={**self.env})
@@ -504,6 +565,38 @@ FULL_GAME = ('[launch]\nD1_AH_SCRIPTS=0\n[server]\nD1_AH_SCRIPTS=1\nD1_AH_SCRIPT
              'D1_AH_PUBLIC_HOST=1\nD1_AH_WORLDS=${FIXTURES}/worlds\n')
 
 
+@needs_linux
+class SystemdStartWait(unittest.TestCase):
+    """d1-slot start under systemd, with a stand-in systemctl that answers `show` from a file."""
+
+    def start(self, show, wait):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / 'show').write_text(show, encoding='utf-8')
+            fake = root / 'systemctl'
+            fake.write_text('#!/bin/bash\ncase $1 in show) cat "$(dirname "$0")/show";; is-active) exit 3;; esac\n',
+                            encoding='utf-8')
+            os.chmod(fake, 0o755)
+            (root / 'hosting.env').write_text('', encoding='utf-8')
+            os.chmod(root / 'hosting.env', 0o600)
+            return sh('./d1-slot', 'start', env={
+                'PATH': f'{t}:{os.environ["PATH"]}', 'D1R_SLOT': '2', 'D1R_TESTER': 'talice', 'D1R_SESSION': 'orbit',
+                'D1R_LAB_ADDR': '127.77.2.2', 'D1R_LOOP_ADDR': '127.77.2.1', 'D1R_STORE_DIR': f'{t}/store/talice',
+                'D1R_LOG_DIR': f'{t}/logs/talice/s1', 'D1H_STORE_ROOT': f'{t}/store', 'D1H_LOG_ROOT': f'{t}/logs',
+                'D1H_ENV_DIR': f'{t}/set-env', 'D1H_ENV_FILE': f'{t}/hosting.env', 'D1H_SUPERVISOR': 'systemd',
+                'D1H_TEST': '1', 'D1H_READY_PORT': reserved_port(self), 'D1H_START_WAIT': str(wait)})
+
+    def test_only_a_failed_or_inactive_unit_without_a_queued_job_has_ended(self):
+        for show in ('ActiveState=failed\n', 'ActiveState=inactive\nJob=\n'):
+            with self.subTest(show):
+                r = self.start(show, 60)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn('ended before it answered', r.stderr)
+        for show in ('ActiveState=activating\n', 'ActiveState=inactive\nJob=812\n', 'ActiveState=active\n', ''):
+            with self.subTest(show):
+                self.assertEqual(self.start(show, 2).returncode, 0)
+
+
 @needs_bash
 @needs_python3
 class SetRunDryRun(unittest.TestCase):
@@ -566,11 +659,39 @@ class SetRunDryRun(unittest.TestCase):
         text = (logs / 'server-environment.txt').read_text(encoding='utf-8')
         return dict(l.split('=', 1) for l in text.splitlines()), (logs / 'set.log').read_text(encoding='utf-8'), r.stdout
 
+    def test_together_imports_each_players_guardian_unless_fresh(self):
+        env, _, _ = self.run_set('together')
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '0')   # or everyone would share one account
+        self.assertTrue(env['D1_STORE_IMPORT'].endswith('1.players.tsv'), env['D1_STORE_IMPORT'])
+        env, _, _ = self.run_set('together', flags=['together-fresh.on'])
+        self.assertEqual(env['D1_STORE_IMPORT'], '')   # Our servers' own Guardians: no copy of the Test server's
+
+    def test_test_together_is_the_shared_set_with_testers_own_guardians_and_no_item_manager(self):
+        ours, _, _ = self.run_set('together')
+        flags = ['together-fresh.on', 'items.on', 'store-lab.on']
+        env, log, out = self.run_set('test-together', tester='test-together', tier='tester', flags=flags)
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '0')
+        self.assertEqual(env['D1_STORE_DIR'], self.store.as_posix())   # the relay's own folder for this set
+        self.assertTrue(env['D1_STORE_IMPORT'].endswith('1.players.tsv'), env['D1_STORE_IMPORT'])   # not about together-fresh
+        self.assertEqual((env['D1_CREATE_IF_NEW'], env['D1_CHARACTER_SELECT']), ('1', '1'))
+        self.assertIn('test-together: the shared set', log)
+        self.assertNotIn('item-manager:', out)
+        # together-new.on is Our servers' flag: test-together has it either way, and is otherwise the same server set
+        new, _, _ = self.run_set('together', flags=['together-new.on'])
+        same = lambda e: {k: v.replace('test-together', 'talice') for k, v in e.items() if '/logs/' not in v}
+        self.assertEqual(same(env), same(new))
+        self.assertNotIn('D1_CREATE_IF_NEW', ours)   # and together without its flag is as before
+        for tier in ('public', None):
+            with self.subTest(tier=tier):
+                err, _ = self.run_set('test-together', tester='test-together', tier=tier, refused=True)
+                self.assertIn('may not start', err)
+
     def test_mission1_with_the_store_flag_gets_the_full_store(self):
         env, log, out = self.run_set('mission1', flags=['store-lab.on'])
         self.assertEqual(env['D1_STORE'], '1')
         self.assertEqual(env['D1_CREATE_IF_NEW'], '1')
         self.assertEqual(env['D1_STORE_PLAYER'], 'talice')
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '1')   # their save whatever name their game reports
         self.assertIn('store: on dir=', log)
         self.assertIn('would start:', out)
         self.assertNotIn('leak-from-your-shell', (self.t / 'logs' / 'talice' / 's1' / 'server-environment.txt').read_text(encoding='utf-8'))
@@ -617,6 +738,7 @@ class SetRunDryRun(unittest.TestCase):
     def test_a_picked_mission_runs_store_off_and_armed_from_sign_in(self):
         self.completed(True)
         env, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on'])
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '1')   # no store here, but the pick's Guardian is prepared for one account
         self.assertEqual(env['D1_AH_ACTIVITY_REMAP'], '164:168')
         self.assertNotIn('D1_STORE', env)
         self.assertEqual(env['D1_LOOT_GRANT_AT_SIGNIN'], '0x827dbaf0')
@@ -670,6 +792,16 @@ class SetRunDryRun(unittest.TestCase):
         self.assertNotIn('starts in orbit', self.run_set('mission1', activity='12', flags=flags)[1])   # a raid: not on the map
         self.completed(False)   # a new Guardian: A Guardian Rises first
         self.assertNotIn('starts in orbit', self.run_set('mission1', activity='168', flags=flags)[1])
+
+    def test_a_tower_set_starts_in_orbit_with_the_saved_guardian(self):
+        flags = ['store-lab.on', 'store-saved-orbit.on', 'pick-orbit.on', 'new-guardian-orbit.on']
+        self.completed(True)
+        env, log, _ = self.run_set('tower', flags=flags)
+        self.assertIn('tower: this set starts in orbit', log)
+        self.assertIn('orbit: script overlay', log)
+        self.assertEqual(env['D1_STORE'], '1')
+        self.completed(False)   # a new Guardian: A Guardian Rises first
+        self.assertIn('plays A Guardian Rises first', self.run_set('tower', flags=flags)[1])
 
     def test_an_orbit_set_can_make_a_new_guardian(self):
         saved = ['store-lab.on', 'store-saved-orbit.on', 'pick-orbit.on']

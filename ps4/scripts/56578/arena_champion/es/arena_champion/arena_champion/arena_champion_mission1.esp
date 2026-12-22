@@ -4,9 +4,11 @@
 # es\arena_champion\arena_champion\arena_champion_mission1.esp
 #
 # Phase 1, phase_prison_intro: the start of Prison of Elders (level 28; the captures' level 28).
-# Once the party is ready the activity goes live and the intro cinematic plays (the phase holds
-# only that cinematic and its group row). It is done once every player has watched or skipped it;
-# the lab assist releases it.
+# Once the party is ready the intro cinematic plays (the phase holds only that cinematic and its
+# group row), still in pregame, before the party spawns: going active first spawns the party, the
+# cinematic then fades the screen out and nothing in this one-area world lifts the fade. The next
+# phase goes active. It is done once every player has watched or skipped it (or after 180 s,
+# ours); the lab assist releases it.
 
 arena_champion_cutscene intro
 
@@ -17,6 +19,5 @@ script complete(): pass
 
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
-    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     intro.play()
-    sleep_until(intro.done())
+    sleep_until_timeout(intro.done(), 180)  # open value: ours, for a client that never reports it done

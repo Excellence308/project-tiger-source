@@ -26,7 +26,8 @@ dev=0; d1h_is_dev "$D1R_TESTER" && dev=1
 rm -rf "$RUN"; mkdir -p "$RUN/staging" "$LOGS/uploads" "$LOGS/character-transcripts"
 
 log(){ printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOGS/set.log"; }
-D1R_TIER=${D1R_TIER:-tester}
+# test-together is for tester keys only, so there a missing tier is refused like any other.
+if [[ $D1R_SESSION == test-together ]]; then D1R_TIER=${D1R_TIER:-unknown}; else D1R_TIER=${D1R_TIER:-tester}; fi
 log "start slot=$slot tester=$D1R_TESTER tier=$D1R_TIER session=$D1R_SESSION release=$(basename "$(readlink -f "$CUR")")"
 # A tier=public set (a keyless Our servers player) is orbit or together only and never takes a chosen activity, so no pick
 # applies to it. d1-slot refuses the same; this guards a hand-written env file. An orbit start may still become mission1
@@ -80,9 +81,19 @@ if [[ $D1R_SESSION == mission1 && $labdirect == 0 ]] && d1h_flag_lab pick-orbit 
   log "pick ${D1R_ACTIVITY:-none}: saved Guardian, so this set starts in orbit (the Director picks the mission)"
   D1R_SESSION=orbit; D1R_ACTIVITY=
 fi
+# The Tower set has none of orbit's cutscene steps, so a saved Guardian who flew from it to the Tower met a black screen:
+# with pick-orbit it is an orbit set too, and the Tower is picked on the Director.
+if [[ $D1R_SESSION == tower ]] && d1h_flag_lab pick-orbit; then
+  log "tower: this set starts in orbit (the Director flies to the Tower)"
+  D1R_SESSION=orbit
+fi
 # Playing together: one orbit set for everybody who picks the relay's `together` session. Its store is its own
 # (D1H_STORE_ROOT/together); each player starts there from a copy of their own Guardian (D1_STORE_IMPORT, the list d1-slot writes).
-together=0; [[ $D1R_SESSION == together ]] && { together=1; D1R_SESSION=orbit; }
+# `test-together` is the Test servers' own such set (store D1H_STORE_ROOT/test-together): the same path, except that the
+# together-*.on flags are not about it and a player with no Guardian of their own always makes one.
+together=0; testset=0
+[[ $D1R_SESSION == test-together ]] && testset=1
+[[ $D1R_SESSION == together || $testset == 1 ]] && { together=1; D1R_SESSION=orbit; }
 # The reverse: an orbit set whose player has no Guardian that finished A Guardian Rises (no store yet, no character, or
 # the prologue not done) plays it first, as a plain mission1 set (creation, then A Guardian Rises), never the shared
 # fixture Guardian in orbit.
@@ -319,24 +330,33 @@ if [[ ${pickstoreoff:-} == 1 ]] && ! d1h_flag pick-arm.off; then
     fi
   fi
 fi
+if [[ $together != 1 ]]; then
+  # One tester's own set, with a store or without: the prepared Guardian is theirs whatever name their game reports.
+  echo D1_MP_ONE_PLAYER=1 > "$RUN/one-player.env"
+  merge_env "$RUN/one-player.env"
+fi
 if [[ $together == 1 ]]; then
   # The set's own player name comes first in the store and takes the fixtures' identity; nobody signs in with it.
   printf '%s\n' D1_STORE=1 "D1_STORE_DIR=$D1R_STORE_DIR" D1_STORE_PLAYER=together-host "D1_STORE_CONTROL=$RUN/store-control.txt" \
-    "D1_STORE_IMPORT=$D1H_ENV_DIR/$slot.players.tsv" D1_MP=1 D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 \
+    "D1_STORE_IMPORT=$D1H_ENV_DIR/$slot.players.tsv" D1_MP=1 D1_MP_ONE_PLAYER=0 D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 \
     D1_SOCIAL=1 D1_SOCIAL_STOCK=0 "D1_SHADNET_PUSH=$D1R_LOOP_ADDR:31316" D1_MM_MIN_PLAYERS= D1_MM_START_WAIT_S= > "$RUN/together.env"
   # friends.on: the roster lists each player's friends (the website's list, written by d1-friends-sync), not everyone. Off
   # until players can add friends from the launcher, or every roster would be empty.
   if d1h_flag friends.on && [[ -f $D1H_PRIVATE/friends.tsv ]]; then printf '%s\n' "D1_MP_FRIENDS=$D1H_PRIVATE/friends.tsv" >> "$RUN/together.env"; fi
+  # together-fresh.on: Our servers keep their own Guardians, so a new player starts with a new Guardian here instead of
+  # a copy of the one their key's own store has (that one is the Test server's, with its test gear).
+  if [[ $testset == 0 ]] && d1h_flag together-fresh.on; then printf '%s\n' "D1_STORE_IMPORT=" >> "$RUN/together.env"; fi
   merge_env "$RUN/together.env"
-  log "together: the shared set, store=$D1R_STORE_DIR"
+  name=together; [[ $testset == 1 ]] && name=test-together
+  log "$name: the shared set, store=$D1R_STORE_DIR"
   # #1255 together-new.on: Our servers are only the shared set, so a player with no Guardian yet makes one here and plays
   # A Guardian Rises first, as an orbit set with new-guardian-orbit.on does; a returning player stops at character select.
-  if d1h_flag together-new.on; then
+  if [[ $testset == 1 ]] || d1h_flag together-new.on; then
     printf '%s\n' D1_CREATE_IF_NEW=1 D1_CHARACTER_SELECT=1 > "$RUN/together-new.env"
     merge_env "$RUN/together-new.env"
     new_guardian_env
     CHARSEL=1
-    log "together: a new Guardian can be made here and plays A Guardian Rises first"
+    log "$name: a new Guardian can be made here and plays A Guardian Rises first"
   fi
 fi
 # Dev override (dev keys only, D1H_DEV_ENV_FILE): D1_* lines in that file replace (or add) those keys in the rendered

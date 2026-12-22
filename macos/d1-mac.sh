@@ -8,13 +8,14 @@
 #   hosted    the game plays on our servers through d1-relay and your tester key (hosted)
 #
 #   d1-mac.sh prepare [hosted]  plain ELF + served manifest from your dump (once); "prepare hosted" writes only the client patch
-#   d1-mac.sh net-up     lo0 aliases 10.77.0.2 (the lab address) and 127.77.0.2 (the contained network's host side) + hosts
+#   d1-mac.sh net-up     lo0 aliases 10.77.0.2 (the lab address), 127.77.0.2 (the contained network's host side) and 127.78.0.1-12
+#                        (the other players in the shared set) + hosts
 #                        redirects (sudo, once per boot of the Mac; needs brew install socat)
 #   d1-mac.sh net-down   undo net-up (sudo)
 #   d1-mac.sh config     emulator config.json + users.json: local shadNet on (backs both up first)
 #   d1-mac.sh run [orbit|mission1|PROFILE]  servers + activity host + emulator, as the launcher's Orbit
 #                        (default) or Mission 1 (A Guardian Rises) tile; Ctrl-C or closing the game stops all
-#   d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower]  the same on our servers: d1-relay + emulator, no local servers
+#   d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower|together|test-together]  the same on our servers: d1-relay + emulator, no local servers
 #   d1-mac.sh tune fast [WxH]  speed settings in config.json: asynchronous, quieter logging and a lower
 #                        internal resolution (default 1280x720); tune default puts them back; tune show
 #   d1-mac.sh perfcheck  while the game runs (second Terminal tab): where the time goes, saved to the run folder
@@ -32,7 +33,7 @@
 #
 # Settings come from the environment or ~/.config/d1reimagined/mac.env (KEY=VALUE lines):
 #   D1_GAME     the base dump folder (holds eboot.bin, sce_sys, packages)
-#   D1_UPDATE   the update folder (default: $D1_GAME-UPDATE)
+#   D1_UPDATE   the update folder (default: $D1_GAME-UPDATE, or $D1_GAME-patch when only that is there)
 #   D1_SRC      the project-tiger-source checkout
 #   D1_EMU      the folder holding the built shadps4 (build-d1)
 #   D1_DATA     where generated files and run folders go (default ~/Library/Application Support/D1Reimagined)
@@ -67,6 +68,8 @@ CONF_DIR="$HOME/.config/d1reimagined"
 CONF="$CONF_DIR/mac.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
 D1_DATA="${D1_DATA:-$HOME/Library/Application Support/D1Reimagined}"
+D1_GAME="${D1_GAME:-}"; [[ "$D1_GAME" == /*[^/]/ ]] && D1_GAME="${D1_GAME%/}"
+if [[ -z "${D1_UPDATE:-}" && ! -d "${D1_GAME:-}-UPDATE" && -d "${D1_GAME:-}-patch" ]]; then D1_UPDATE="$D1_GAME-patch"; fi
 D1_UPDATE="${D1_UPDATE:-${D1_GAME:-}-UPDATE}"
 EMU_USER="$HOME/Library/Application Support/shadPS4"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -95,10 +98,20 @@ MANIFEST_PIN=50f2b13866773d7143f65218c3205179147406ac3d32d50c536028d9de515bb0
 
 has_lab() { [[ "$(ifconfig lo0)" == *"inet $LAB_IP "* ]]; }
 has_contained() { [[ "$(ifconfig lo0)" == *"inet $CONTAINED_HOST "* ]]; }
+# The shared set: d1-relay stands in for each other player at 127.78.0.<1-12>.
+PEER_HOSTS=(127.78.0.{1..12})
+has_ip() { [[ "$(ifconfig lo0)" == *"inet $1 "* ]]; }
+# This start's own address in the shared set ($1 = 10.78.0.N): the emulator binds every guest socket to 127.78.0.N.
+need_own_address() {
+    local a="127.78.0.${1##*.}"
+    has_ip "$a" || die "$a is not on lo0 (your address in the shared set): run d1-mac.sh net-up, then start again"
+}
 has_hosts() { [[ "$(cat /etc/hosts)" == *"$BEGIN"* ]]; }
 # A port is up when a TCP connect to it succeeds (macOS nc: -z scan only, -G connect timeout).
 port_up() { nc -z -G 2 "$1" "$2" >/dev/null 2>&1; }
 say() { printf '%s\n' "$*"; }
+# sudo through an askpass helper when one is given (the launcher sets SUDO_ASKPASS), plain sudo in a terminal.
+sudo() { if [[ -n "${SUDO_ASKPASS:-}" ]]; then command sudo -A "$@"; else command sudo "$@"; fi; }
 die() { printf 'd1-mac: %s\n' "$*" >&2; exit 1; }
 need() { [[ -n "${!1:-}" ]] || die "set $1 (environment or $CONF)"; }
 bin_dir() { echo "${D1_SERVER_BIN:-$D1_SRC/ps4/d1-server/target/release}"; }
@@ -153,6 +166,7 @@ cmd_net_up() {
     need D1_SRC
     has_lab || sudo ifconfig lo0 alias "$LAB_IP" netmask 255.255.255.255
     has_contained || sudo ifconfig lo0 alias "$CONTAINED_HOST" netmask 255.255.255.255
+    local a; for a in "${PEER_HOSTS[@]}"; do has_ip "$a" || sudo ifconfig lo0 alias "$a" netmask 255.255.255.255; done
     write_hosts "$LAB_IP"
     pf_off   # an earlier version used pf for port 80; pf drops the lab address's traffic, so it is removed
     command -v socat >/dev/null || say "NOTE: install socat for the port 80/443 relays: brew install socat"
@@ -163,6 +177,7 @@ cmd_net_down() {
     need D1_SRC
     ! has_lab || sudo ifconfig lo0 -alias "$LAB_IP"
     ! has_contained || sudo ifconfig lo0 -alias "$CONTAINED_HOST"
+    local a; for a in "${PEER_HOSTS[@]}"; do ! has_ip "$a" || sudo ifconfig lo0 -alias "$a"; done
     write_hosts ""
     pf_off
     say "ok: lab and contained addresses and redirects removed"
@@ -263,6 +278,22 @@ PY
         say "ok: users.json user 1000 signs in to the local shadNet"
     fi
     say "backups: $EMU_USER/*.d1-backup-$stamp"
+}
+
+# The profile's emulator knobs ($1). The launcher's Settings are already in the environment and win over them (an empty one is skipped).
+apply_emu_env() {
+    local n kv k v chosen=()
+    for n in D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR D1_MOUSE_LOOK_SENS D1_MOUSE_ADS_SENS \
+             D1_MOUSE_INVERT_Y D1_KBM_PROMPTS D1_PC_LAYOUT D1_MOUSE_LOOK D1_MOUSE_BUTTONS D1_MOUSE_CURSOR D1_PAD_KEEP_KEYBOARD D1_TELEPORT; do
+        [[ -n "${!n:-}" ]] && chosen+=("$n=${!n}")
+    done
+    while IFS= read -r kv; do
+        [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
+        if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
+    done < "$1"
+    for kv in ${chosen[@]+"${chosen[@]}"}; do export "$kv"; done
+    # The PC layout off takes its mouse layers with it, as on Windows (the profile turns them on).
+    [[ "${D1_PC_LAYOUT:-}" != 0 ]] || unset D1_MOUSE_CURSOR D1_MOUSE_BUTTONS D1_MOUSE_LOOK D1_PAD_KEEP_KEYBOARD D1_KBM_PROMPTS
 }
 
 cmd_run() {
@@ -417,10 +448,7 @@ EOF
     apply_language
 
     ( cd "$D1_EMU"
-      while IFS= read -r kv; do
-          [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
-          if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
-      done < "$out/profile/emulator.env"
+      apply_emu_env "$out/profile/emulator.env"
       # macOS: read gamepads as HID devices (needs Terminal in Input Monitoring); Apple's Game Controller
       # framework registered an Xbox Elite Series 2 but passed none of its input. Override with SDL_JOYSTICK_MFI=1.
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"
@@ -554,7 +582,9 @@ fetch_relay_url() { # $1 = the key file
 # the local shadNet); the name is never printed.
 set_npid() {
     local npid=D1Guardian
-    [[ "${D1_PLAYER_NAME:-}" =~ ^[A-Za-z0-9_-]{3,16}$ ]] && npid="$D1_PLAYER_NAME"
+    # a name from the relay seat (D1_NET_SELF set) is used as it is, even when it has 1 or 2 characters
+    local min=3; [[ -n "${D1_NET_SELF:-}" ]] && min=1
+    [[ "${D1_PLAYER_NAME:-}" =~ ^[A-Za-z0-9_-]{$min,16}$ ]] && npid="$D1_PLAYER_NAME"
     update_users_json "$npid" >/dev/null || say "note: the Guardian name could not be set in users.json"
 }
 
@@ -570,12 +600,27 @@ hosted_cleanup() { # stops what hosted started, by exact PID; the root relays by
     [[ -z "$out" ]] || say "run folder: $out"
 }
 
-cmd_hosted() { # $1 = orbit | mission1 | tower, $2 = an activity index (mission1 only)
+# Play together: the relay says which address and Guardian name this tester has in the shared set, in one line before `ready`:
+# "d1-relay: peer address=10.78.0.<1-12> player=<NAME>". Prints "ADDRESS NAME", or nothing when the line is missing or not that shape
+# (an older relay says none; the address and the name are never taken from anything looser).
+relay_peer_now() { # $1 = the run folder
+    local l
+    l="$(cat "$1/relay.log" "$1/relay.err.log" 2>/dev/null | grep -E '^d1-relay: peer address=' | head -n 1 || true)"
+    l="${l%$'\r'}"; l="${l%"${l##*[![:space:]]}"}"
+    [[ "$l" =~ ^d1-relay:\ peer\ address=(10\.78\.0\.([1-9]|1[0-2]))\ player=([A-Za-z0-9_-]{1,16})$ ]] || return 0
+    printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"
+}
+TOGETHER_UNSUPPORTED="Our servers can't do Play together yet. Try again later."
+# Play together, on Our servers' set or the Test servers' own.
+shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
+
+cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = an activity index (mission1 only)
     set +x
     need D1_GAME; need D1_SRC; need D1_EMU
     local session="${1:-orbit}" activity="${2:-}" bin; bin="$(bin_dir)"
     # tower: on our servers the Tower is Mission 1's own start; the hosted set plays it and goes on to the Tower (relay --session tower).
-    case "$session" in orbit|mission1|tower) ;; *) die "hosted plays orbit, mission1 or tower" ;; esac
+    # together: what the launcher's Play starts, an Orbit session in the shared server set (the relay's --session together).
+    case "$session" in orbit|mission1|tower|together|test-together) ;; *) die "hosted plays orbit, mission1, tower, together or test-together" ;; esac
     if [[ -n "$activity" ]]; then
         [[ "$session" == mission1 && "$activity" =~ ^[0-9]+$ ]] && (( activity >= 1 && activity <= 65535 )) ||
             die "an activity index (1-65535, tools/launcher/activities.tsv) goes only with: hosted mission1 INDEX"
@@ -596,7 +641,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower, $2 = an activity index (mission1
     if [[ -z "$_d1_relay_url" ]]; then _d1_relay_url="$(fetch_relay_url "$keyfile")"; fi
     [[ -n "$_d1_relay_url" ]] || die "no relay address: add D1_RELAY_URL=... to $CONF_DIR/launcher.env, or set D1_LAUNCHER_RELAY_URL for one run"
     # Nothing else may carry the address, the key or an ambient D1_SERVERS/D1_RELAY_* setting on to the emulator.
-    unset D1_LAUNCHER_RELAY_URL D1_RELAY_URL D1_RELAY_KEY D1_SERVERS
+    unset D1_LAUNCHER_RELAY_URL D1_RELAY_URL D1_RELAY_KEY D1_SERVERS D1_NET_SELF
     local v; for v in $(compgen -e | grep '^D1_RELAY_' || true); do unset "$v"; done
 
     # The install id: one lowercase UUIDv4 line, made once and kept. The release: RELEASE.txt's first line, when there is one.
@@ -670,6 +715,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower, $2 = an activity index (mission1
             case "$bad" in
                 *"refused: server full"*) say "Hosted servers: $bad"; say "All places are taken: wait a while and start again."; exit 75 ;;
                 *"refused: unknown key"*) say "Hosted servers: $bad"; say "Check your tester key with /tester-key in our Discord."; exit 76 ;;
+                *"refused: unknown session"*) ! shared_session "$session" || die "$TOGETHER_UNSUPPORTED"; die "Hosted servers: $bad" ;;
                 *"cannot bind"*) die "Hosted servers: $bad (is the address on lo0? run d1-mac.sh net-up)" ;;
                 *) die "Hosted servers: $bad (the relay's own lines are in $out/relay.log and relay.err.log; they may name our servers, so do not post them as they are)" ;;
             esac
@@ -677,6 +723,13 @@ cmd_hosted() { # $1 = orbit | mission1 | tower, $2 = an activity index (mission1
         sleep 1; t=$((t + 1))
     done
     [[ -n "$line" ]] || die "Hosted servers: d1-relay was not ready after ${t}s"
+    if shared_session "$session"; then
+        # The relay named this tester's address and Guardian name in the shared set before `ready`; none (an older relay) stops the start.
+        local peer; peer="$(relay_peer_now "$out")"
+        [[ -n "$peer" ]] || die "$TOGETHER_UNSUPPORTED"
+        need_own_address "${peer%% *}"
+        export D1_NET_SELF="${peer%% *}" D1_PLAYER_NAME="${peer#* }"    # the game's address there; the name it signs in as (set_npid)
+    fi
     say "relay ready (${line#d1-relay: ready }; network: $NET). Starting the game; press X at the title."
     start_emulator_hosted "$out" "$out/profile/emulator.env"
     if [[ "$NET" == contained ]]; then confirm_contained "$out"; fi
@@ -717,11 +770,7 @@ start_emulator_hosted() {
     touch "$run/emu-started"
     apply_language
     ( cd "$D1_EMU"
-      local kv k v
-      while IFS= read -r kv; do
-          [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
-          if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
-      done < "$envfile"
+      apply_emu_env "$envfile"
       [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"   # see run: gamepads as HID devices
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
@@ -734,7 +783,7 @@ start_emulator_hosted() {
       else
           unset D1_NET_CONTAINED D1_NET_HOSTS D1_NET_LOW_PORT_OFFSET
       fi
-      env | grep -E '^(D1_|VK_|SDL_)' | grep -v '^D1_PLAYER_NAME=' | sort > "$run/emulator-environment.txt"
+      env | grep -E '^(D1_|VK_|SDL_)' | grep -Ev '^(D1_PLAYER_NAME|D1_NET_SELF)=' | sort > "$run/emulator-environment.txt"
       exec ./shadps4 --show-fps -p "$PATCH" -g "$D1_GAME/eboot.bin" ) \
         >"$run/emulator.log" 2>&1 &
     EMU_PID=$!

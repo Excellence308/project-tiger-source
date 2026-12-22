@@ -8,9 +8,10 @@
 # order (the Cabal minion, the two Hive minions and anchor together; then one Hive minion at a
 # time; then the Taken minion and anchor, the first turret and summoner, the second minion and the
 # second turret). Not written: the second Cabal anchor, the fifth Hive minion, the Taken major,
-# the second anchor and summoner, the blight spawners, the gateway prefab, the gateway device, the
-# approach triggers and the assault objective: one run of the live capture does not show them
-# change and what places them is not in the rows.
+# the second anchor and summoner, the blight spawners, the gateway prefab's device row and push
+# objects, the approach triggers and the assault objective: one run of the live capture does not
+# show them change and what places them is not in the rows. The gateway prefab is written although
+# that run does not show it change (ours).
 
 @activity_bundle(0x71a2d9c5)
 bool assault_done = false
@@ -27,6 +28,7 @@ squad taken_turret1_squad
 squad taken_summon1_squad
 squad taken_minion2_squad
 squad taken_turret2_squad
+mission_topknot_gateway wall_gateway
 mission_topknot_squadwait cw_0
 mission_topknot_squadwait cw_1
 mission_topknot_squadwait cw_2
@@ -171,7 +173,11 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_assault():
+    wall_gateway.place()
     sc_assault.wake()
+
+def activate_gateway():
+    wall_gateway.activate()
 
 # The squads in the eight steps one run of the live capture shows them change; the placement and the wait between steps are ours, the order is capture.
 script sc_assault():

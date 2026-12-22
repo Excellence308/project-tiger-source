@@ -8,14 +8,14 @@
 # order and value: wait until a player is in the trigger volume on the upper floor's far side
 # (pt_upper_rush02_spawn, a row of the Hive bundle, declared by the encounter), wait 1.7 s and
 # complete the activity. The lifetime then ends the game after the results (30 follows the #506
-# scripts' usage, unverified; the restored scripts were not read for this folder).
+# scripts' usage, unverified).
 
 encounter_handle enc_dome_a_m1
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     sleep_until(enc_dome_a_m1.far_side_reached())

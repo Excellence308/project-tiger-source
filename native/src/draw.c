@@ -2332,7 +2332,7 @@ int d1_draw_ce_dump(u64 addr, const void* src, u64 len) {
 // rectangle) inside the command buffer itself; the CPU reuses that memory as soon as the
 // submission is done, often before our batch has run on the GPU. Buffers there are copied when
 // the draw is recorded.
-#define NSTREAMS 256
+#define NSTREAMS 1024
 static struct { u64 a, b; } g_streams[NSTREAMS];
 static int g_stream_next, g_shit;  // g_shit: the stream that matched last
 static u64 g_slo = ~0ull, g_shi;  // bounds of all streams: most addresses fail this at once

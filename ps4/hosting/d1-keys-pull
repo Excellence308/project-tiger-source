@@ -24,6 +24,9 @@ def entry(k):
     if (isinstance(acc, str) and re.fullmatch(r'a[0-9a-f]{12}', acc) and isinstance(name, str)
             and re.fullmatch(r'[A-Za-z0-9_-]{3,16}', name) and start in ('fresh', 'geared')):
         e.update(account=acc, name=name, start=start)
+    # As sent, even when unknown: the relay reads a missing tier as a tester's and skips one it does not know.
+    if 'tier' in k:
+        e['tier'] = k['tier']
     return e
 text = json.dumps({'keys': [entry(k) for k in keys]}, indent=1) + '\n'
 # For the dashboard: only the number of active keys and when it was last pulled (no hashes, no tester ids).

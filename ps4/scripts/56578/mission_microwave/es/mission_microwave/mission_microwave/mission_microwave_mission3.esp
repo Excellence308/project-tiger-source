@@ -10,8 +10,7 @@
 # (bundle_6bb0c6e1) boss fight is run (the mines, vents, darkness pools and shade spawner, the
 # boss with its minions and the three waves); the objective is done once the boss squad is dead
 # (ours). The activity is then completed, and the lifetime ends the game after the results (30
-# follows the #506 scripts' usage, unverified; the restored scripts were not read for this
-# folder). The quarantine and dummy volumes are not written.
+# follows the #506 scripts' usage, unverified). The quarantine and dummy volumes are not written.
 
 object lure_object
 trigger_volume lure_volume
@@ -22,7 +21,7 @@ encounter_handle bundle_6bb0c6e1
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     kill_shade_objective.announce()

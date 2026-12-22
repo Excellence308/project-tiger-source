@@ -326,7 +326,7 @@ def ascent_music_on():
     },
     {
       bundle: ENT,
-// The task each squad is sent to (hashes from the 56578 reference script; a cloud's own task is "mid", the FNV-1 of the name).
+// The task each squad is sent to (hashes from the 56578 reference notes; a cloud's own task is "mid", the FNV-1 of the name).
       tasks: {
         sq_cloud01: "0x467E1EA9", sq_cloud02: "0x467E1EA9", sq_cloud03: "0x467E1EA9", sq_cloud04: "0x467E1EA9", sq_cloud05: "0x467E1EA9",
         sq_left_ledge_cloud: "0x467E1EA9", sq_right_ledge_cloud: "0x467E1EA9",

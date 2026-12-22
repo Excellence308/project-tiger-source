@@ -205,7 +205,7 @@ def curtain():
     },
     {
       bundle: SOUTH,
-      // The task of each squad (hashes from the 56578 reference script; "hco_goblins" is the FNV-1 of that name). The squads left out
+      // The task of each squad (hashes from the 56578 reference notes; "hco_goblins" is the FNV-1 of that name). The squads left out
       // (sq_gate01_anchor, sq_gate02_goblins, sq_gate03_goblins_a and _b, sq_pocket_goblins02) keep the name-match task, ours.
       tasks: {
         sq_north_tides_hydra: "0x1693318D", sq_north_tides_snipers: "0xF0DDFC53", sq_hco_goblins: HCO_GOBLINS, sq_pocket_snipers: "0x25A347AE",
@@ -245,7 +245,7 @@ script sc_pocket():
     },
     {
       bundle: NORTH,
-      // The task of each squad (hashes from the 56578 reference script); the clouds have none.
+      // The task of each squad (hashes from the 56578 reference notes); the clouds have none.
       tasks: {
         sq_transition_front: "0xEE54CB7F", sq_transition_back: "0xEE54CB7C", sq_btm_hill: "0x6F36B7F0", sq_mid_hill_snipers: "0xBCB44F96",
         sq_top_hill_snipers: "0x4A80488D", sq_mid_hill01: "0x8B7E8CA0", sq_mid_hill02: "0x7665576E", sq_top_hill01: "0xA048BB8A",

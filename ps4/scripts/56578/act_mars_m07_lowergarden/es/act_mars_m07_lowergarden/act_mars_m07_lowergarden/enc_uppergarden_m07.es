@@ -10,10 +10,10 @@
 # four triggers (pt_gulch, pt_pit, pt_stair, pt_bottom, each behind a volume; read from the names,
 # ours). Written besides: the door to the lower garden (o_door_lowergarden), created shut as the
 # upper garden begins and set to device position 1 1 s after the boss is dead (the 56578 reference
-# script's value and timing). The order of the placements, their tasks, the clouds that lower the
+# notes' value and timing). The order of the placements, their tasks, the clouds that lower the
 # cyclops, the second goblin wave and the hydra (the cloud places, the pilot drops the squad, the
 # cloud goes when the drop is done) and the fall-back of the overlook hobgoblins are the 56578
-# reference script's, not the capture's. Not written: the announce sequence, the kill volumes and
+# reference notes', not the capture's. Not written: the announce sequence, the kill volumes and
 # nav points.
 
 @activity_bundle("enc_uppergarden_m07")
@@ -112,11 +112,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -158,7 +160,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The upper garden as lanes of beats (see beats.mjs; tasks, triggers and gaps are the 56578 reference script's values). A cloud lowers the squads it brings
+# The upper garden as lanes of beats (see beats.mjs; tasks, triggers and gaps are the 56578 reference notes' values). A cloud lowers the squads it brings
 # (the drop is a squad's placement) and leaves. The door to the lower garden shuts at the start.
 def begin_upper():
     o_door_lowergarden.create()

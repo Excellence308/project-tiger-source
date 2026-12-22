@@ -4,7 +4,7 @@
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission6.esp
 #
 # Phase 6, phase_4_launchtubes: the cinematic pf_cine_110_mst, between the button phase and the
-# door phase as the 56578 reference script orders them (its mission file for it is the sixth): it
+# door phase as the 56578 reference notes order them (its mission file for it is the sixth): it
 # plays for the party and the phase ends when it is done (a player watching or skipping it). The
 # reference sets the lifetime sensor to active when it is done; the activity is live already here.
 

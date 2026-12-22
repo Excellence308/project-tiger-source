@@ -10,7 +10,7 @@
 # watching tv_base, ours: it has no volume of its own name) and the vent and control placements.
 # sq_anchor_phalanx never changed in that run and is not placed. The pilots, firing areas, squad
 # groups, objects, sequences and nav points are not written. Which trigger starts which group is
-# read from the names (ours). Written besides (the 56578 reference script's values, order and
+# read from the names (ours). Written besides (the 56578 reference notes' values, order and
 # timing): the garage door and lights (created shut once the party has reached the dunes, so
 # before the control appears; device position 1 once the control has been used and its cage has
 # been raised), the garage control (created 6 s after begin_garage_control, which runs after
@@ -148,11 +148,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -201,7 +203,7 @@ def begin_plains():
 def begin_base():
     lane_waves.wake()
 
-# The base waves as a lane of beats (see beats.mjs): tasks, gaps and the trigger are the 56578 reference script's values; the squads stand on the ground
+# The base waves as a lane of beats (see beats.mjs): tasks, gaps and the trigger are the 56578 reference notes' values; the squads stand on the ground
 # (ours: the dropships' flight is not written).
 script lane_waves():
     carry_mark(sq_dropship_base)
@@ -270,7 +272,7 @@ script lane_charge():
 def plains_cleared():
     return plains_done
 
-# the garage's door and lights stand shut before the control appears (the 56578 reference script creates them at startup; ours: once the party has reached
+# the garage's door and lights stand shut before the control appears (the 56578 reference notes create them at startup; ours: once the party has reached
 # the dunes, because the plains bundle is served in slice 144 only)
 def place_garage():
     o_door.create()
@@ -279,7 +281,7 @@ def place_garage():
 def begin_garage_control():
     lane_garage.wake()
 
-# the garage control and its cage, then the door and the lights. The values, the order and the 6, 14 and 3 s are the 56578 reference script's; the
+# the garage control and its cage, then the door and the lights. The values, the order and the 6, 14 and 3 s are the 56578 reference notes'; the
 # reference then waits for the cage to be destroyed before it opens the door, which nothing here does, so the door opens once the control placement has
 # been used (ours: the party cannot go on without it)
 script lane_garage():

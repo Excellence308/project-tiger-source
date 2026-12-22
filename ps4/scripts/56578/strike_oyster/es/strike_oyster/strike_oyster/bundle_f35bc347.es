@@ -12,11 +12,12 @@
 # the final boss, sq_boss_final, members __boss, with the right and left escorts, expedition
 # shanks and dregs, the shanks' rain and the shriekers) and the end dregs. Every squad of the eye
 # and of the bay also has an _alt copy (the plain set is placed, ours). Authored from the row
-# names; the order, and which squad belongs to which phase, are ours (the rows say neither). Not
-# written: the two doors (devices), the bubble shield, the 82 anti-cheese objects with their
-# monitors and volumes and the teleport objects and hop-ons, the damage and invulnerability
-# hop-ons, the spider tank's state, the dropship passengers, the 28 tendril clouds, the kill
-# volumes, the spawn-override volume, the AI objectives and the control volume.
+# names; the order, and which squad belongs to which phase, are ours (the rows say neither). The
+# side door (o_side_door) is created and opened with the eye (stand-in, ours). Not written: the
+# two door devices, the bubble shield, the 82 anti-cheese objects with their monitors and volumes
+# and the teleport objects and hop-ons, the damage and invulnerability hop-ons, the spider tank's
+# state, the dropship passengers, the 28 tendril clouds, the kill volumes, the spawn-override
+# volume, the AI objectives and the control volume.
 
 @activity_bundle(0xf35bc347)
 bool eye_done = false
@@ -37,6 +38,7 @@ trigger_volume depot_trigger_volume
 player_trigger depot_player_trigger bind(depot_trigger_volume)
 trigger_volume tv_boss_trigger
 player_trigger pt_boss_trigger bind(tv_boss_trigger)
+object o_side_door
 squad_member sq_eye_boss__boss
 squad_member sq_tank__pilot
 squad_member sq_boss_tank__boss
@@ -178,9 +180,6 @@ strike_oyster_squadwait cw_80
 strike_oyster_squadwait cw_81
 strike_oyster_squadwait cw_82
 strike_oyster_squadwait cw_83
-
-def arm_squad(sq):
-    pass
 
 # The wait on a squad (ours, see strike_oyster_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
@@ -623,14 +622,12 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
-        arm_squad(sq)
         carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
-            arm_squad(sq)
             carry_mark(sq)
             sq.place()
 
@@ -670,6 +667,8 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_eye():
+    o_side_door.create()
+    o_side_door.set_device_position(1)
     sc_eye.wake()
 
 script sc_eye():

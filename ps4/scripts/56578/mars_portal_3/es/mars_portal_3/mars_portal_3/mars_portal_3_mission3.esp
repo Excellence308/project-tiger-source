@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mars_portal_3\mars_portal_3\mars_portal_3_mission3.esp
+#
+# Phase 3, phase_upper_uppergarden: the top of the garden: the waves, then the turret's cyclops.
+
+mars_portal_3_objective_nav pf_objective_kill
+mars_portal_3_objective pf_objective_cyclops
+encounter_handle enc_uppergarden_portal3
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pf_objective_kill.announce()
+    enc_uppergarden_portal3.begin_waves()
+    sleep_until(enc_uppergarden_portal3.waves_cleared())
+    pf_objective_kill.finish()
+    pf_objective_cyclops.announce()
+    enc_uppergarden_portal3.begin_cyclops()
+    sleep_until(enc_uppergarden_portal3.cyclops_dead())
+    pf_objective_cyclops.finish()

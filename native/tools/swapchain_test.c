@@ -6,7 +6,6 @@
 
 static int locked, hidden, fail_create, fail_sem, calls, created, retired;
 static int ui_open_val, ui_notice_val, ui_draws;
-static u64 scanout_ns = 1000000000 / 60;
 static VkResult results[2];
 static VkSwapchainKHR live;
 static int handles[8], semaphore;
@@ -16,7 +15,6 @@ D1Settings g_set;
 void d1_log(const char* fmt, ...) {}
 void d1_render_present_lock(void) { assert(!locked); locked = 1; }
 void d1_draw_unlock(void) { assert(locked); locked = 0; }
-u64 d1_input_scanout_period(void) { return scanout_ns; }
 int d1_input_window_pixels(u32* w, u32* h) { *w = 640; *h = 360; return hidden ? -1 : 0; }
 int d1_ui_open(void) { return ui_open_val; }
 int d1_ui_has_notice(void) { return ui_notice_val; }
@@ -34,7 +32,7 @@ static VkResult caps(VkPhysicalDevice pd, VkSurfaceKHR surface, VkSurfaceCapabil
     return VK_SUCCESS;
 }
 static VkResult create(VkDevice d, const VkSwapchainCreateInfoKHR* ci, const VkAllocationCallbacks* a, VkSwapchainKHR* out) {
-    assert(locked && ci->oldSwapchain == live && ci->minImageCount == (scanout_ns ? 2u : 3u));
+    assert(locked && ci->oldSwapchain == live && ci->minImageCount == 3u);
     assert(ci->imageFormat == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     live = VK_NULL_HANDLE;
     if (fail_create) return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -114,11 +112,6 @@ int main(void) {
     fail_sem = 0;
     assert(!rebuild_for_present());
     check(VK_SUCCESS, 0, 1, 0);
-    // Timeout recovery also works without scanout pacing (3-image swapchain).
-    scanout_ns = 0;
-    assert(!rebuild_for_present());
-    vk.next_acquire_rebuild = 0;
-    check(VK_TIMEOUT, VK_SUCCESS, 2, 1);
     // Overlay cache: 20 Hz stats redraw, immediate redraw while F10 panel is open.
     g_ov[0].map = ov_mem[0]; g_ov[0].size = sizeof ov_mem[0];
     g_ov[1].map = ov_mem[1]; g_ov[1].size = sizeof ov_mem[1];

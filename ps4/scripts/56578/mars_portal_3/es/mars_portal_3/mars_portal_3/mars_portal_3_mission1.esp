@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mars_portal_3\mars_portal_3\mars_portal_3_mission1.esp
+#
+# Phase 1, phase_lowergarden: the lower garden. Once the party is ready the activity goes live.
+# Its Vex fight in waves, then the gate (done at its volume, or after 120 s, ours), then the way
+# to the upper garden (done in the location the row holds). The lower garden's door is opened at
+# the start (stand-in).
+
+mars_portal_3_objective pf_objective_lower
+mars_portal_3_objective pf_objective_lower_gate
+mars_portal_3_goto_area_nav pf_objective_upper
+location uppergarden
+encounter_handle enc_lowergarden_portal3
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    pf_objective_upper.bind_area(uppergarden)
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    pf_objective_lower.announce()
+    enc_lowergarden_portal3.open_doors()  # stand-in (ours): opened when the area's objective starts
+    enc_lowergarden_portal3.begin_lower()
+    sleep_until(enc_lowergarden_portal3.lower_cleared())
+    pf_objective_lower.finish()
+    pf_objective_lower_gate.announce()
+    sleep_until_timeout(enc_lowergarden_portal3.at_gate(), 120)  # open value: ours
+    pf_objective_lower_gate.finish()
+    pf_objective_upper.announce()
+    sleep_until(pf_objective_upper.reached())
+    pf_objective_upper.finish()

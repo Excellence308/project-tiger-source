@@ -8,15 +8,14 @@
 # phase's goto_door and malice objectives (and the vault trigger, the ghost links and the door
 # device) are NEVER seen in that run and are not scripted (open). The script waits a short time
 # after the elevator objective and completes the activity. The lifetime then ends the game after
-# the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read
-# for this folder).
+# the results (30 follows the #506 scripts' usage, unverified).
 
 mission_turing_goto_nav goto_elevator
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     goto_elevator.announce()

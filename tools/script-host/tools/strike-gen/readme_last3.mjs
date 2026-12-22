@@ -28,7 +28,7 @@ readme({
   mapNote: "Order is inferred from the names of the phase rows and agrees with the live capture of the original world (`strike_vampire`, Xbox 360, build 51539; analogy only). The encounter of each phase is the bundle of its region; which squads belong to which phase of the bay is ours.",
   phases: [
     ["phase_launchtubes_main", "launchtubes", 24, "`bundle_6e792092`", "the gateway and court at their volumes; the kill-the-bowl objective with the pods, tube and objective squads; the exit volume"],
-    ["phase_moonthrone_main", "moonthrone", 64, "`bundle_cc212d95`", "goto the ketch (volume), the captain's guard and the ships' crews, the boss at the teleport entry"],
+    ["phase_moonthrone_main", "moonthrone", 64, "`bundle_cc212d95`", "goto the ketch (volume), the teleporter opened once the first squads are down, the captain's guard and the ships' crews, the boss at the teleport entry"],
     ["phase_moonbay_eye", "moonbay", 56, "`bundle_f35bc347`", "goto the eye (volume), the eye's squads and its boss"],
     ["phase_moonbay_pretank", "moonbay", 56, "`bundle_f35bc347`", "goto the bay (volume), the hall, the overlook's snipers and the bay's squads"],
     ["phase_moonbay_tank", "moonbay", 56, "`bundle_f35bc347`", "kill the tank (the tank and its drop)"],
@@ -37,17 +37,17 @@ readme({
     ["phase_moonbay_end", "moonbay", 56, "`bundle_f35bc347`", "the end dregs, then `set_activity_complete()`; the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: each phase's `@phase` region is the region of its location row where it holds one (`launchtubes`, `moonthrone`, and `moonbay` for the tank and boss phases), and the moon bay's for the other four (they hold none, and a bay phase plays in the bay: inferred). The start is `launchtubes` (slice set 24), the region of the first phase, and the activity table also names slice set 24 for this world (as a stand-in: the first private slice set), so the two agree by chance; the live capture of the original world (`strike_vampire`) also starts in slice set 24, which supports the start by analogy only: whether this reworked strike starts there is not captured.",
-  replay: "`phase_launchtubes_main` begins at 0 s, `phase_moonthrone_main` 169, `phase_moonbay_eye` 358, `phase_moonbay_pretank` 461, `phase_moonbay_tank` 583, `phase_moonbay_chase` 628, `phase_moonbay_boss` 670, `phase_moonbay_end` 755, `activity_complete` at about 779 s with 44 assists",
-  openValues: "- Which of the two variants of each fight a run gets: every squad of the launch tubes, the throne and the eye and bay of the moon bay also has an `_alt` copy, with no rule picking one in the rows. The plain set is placed, ours.\n- What the `ketch` objective asks beyond reaching its volume, and where the boss of the throne stands relative to it, are ours.\n",
+  replay: "`phase_launchtubes_main` begins at 0 s, `phase_moonthrone_main` 169, `phase_moonbay_eye` 350, `phase_moonbay_pretank` 372, `phase_moonbay_tank` 394, `phase_moonbay_chase` 431, `phase_moonbay_boss` 453, `phase_moonbay_end` 530, `activity_complete` at about 554 s with 40 assists",
+  openValues: "- Which of the two variants of each fight a run gets: every squad of the launch tubes, the throne and the eye and bay of the moon bay also has an `_alt` copy, with no rule picking one in the rows. The plain set is placed, ours.\n- What the `ketch` objective asks beyond reaching its volume, and where the boss of the throne stands relative to it, are ours.\n- Which objects make the teleporter up to the ketch and when it opens (after the first throne squads), and its light's position 0.2: ours, read from the row names; not seen working in game.\n- The launch tubes' gates, the bay and depot doors and the side door are created and opened as their phase or fight starts (stand-in, ours): nothing in the rows says what opens them.\n",
   notWritten: [
     "The `_alt` variants of every fight and their AI objectives (`obj_launchtubes_hive_alt`, `obj_moonthrone_*_alt`, `obj_moonbay_tank_alt`).",
-    "The launch tubes' three siva turrets (power nodes, generators, mounts, destruction hop-ons), the six tendril clouds, the eighteen bone traps, the two control-point sets and the gate's door objects; the waypoint monitor and volume (`pm_waypoint`, `tv_waypoint`) and the phase's action points.",
-    "The throne's non-combat boss, the two dropship squads with their enter and exit paths, the boss-flee performance, the boss teleport and non-combat states, the teleporter objects, the turret prefab, the five tendril clouds.",
-    "The bay's doors (devices) and bubble shield, the 82 anti-cheese objects with their monitors and volumes, the teleports and their hop-ons, the damage and invulnerability hop-ons, the spider tank's state, the dropship passengers, the 28 tendril clouds, the control volume, the spawn-override volume and the kill volumes.",
+    "The launch tubes' three siva turrets (power nodes, generators, mounts, destruction hop-ons), the six tendril clouds, the eighteen bone traps, the two control-point sets and `o_gate_blocker`; the waypoint monitor and volume (`pm_waypoint`, `tv_waypoint`) and the phase's action points.",
+    "The throne's non-combat boss, the two dropship squads with their enter and exit paths, the boss-flee performance, the boss teleport and non-combat states, the turret prefab, the five tendril clouds.",
+    "The bay's two door devices and bubble shield, the 82 anti-cheese objects with their monitors and volumes, the teleports and their hop-ons, the damage and invulnerability hop-ons, the spider tank's state, the dropship passengers, the 28 tendril clouds, the control volume, the spawn-override volume and the kill volumes.",
     "The squad groups (the rows list no children), the AI objectives, the firing areas, the ammo drops, the music and dialogue volumes of the phase bundle (`tv_mns02_*`, `music_cue1_trigger_volume`, `first_boss_fight_trigger_volume`, `on_ketch_trigger_volume`, `final_fight_trigger_volume`) and the audio bundle.",
     "Whether the reworked strike's order and start differ from the original's (above: analogy only).",
   ],
-  members: 188, assists: 44, siblings: sib("strike_oyster"),
+  members: 210, assists: 40, siblings: sib("strike_oyster"),
 });
 
 readme({

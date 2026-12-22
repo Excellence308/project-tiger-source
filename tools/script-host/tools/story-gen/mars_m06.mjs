@@ -69,7 +69,7 @@ pf_objective_battleground_goto.finish()`,
       body: `pf_objective_battleground_interact.announce()
 sleep(10)  # open value: ours, nothing observed says what the interaction needs
 pf_objective_battleground_interact.finish()
-sleep(8)  # the 56578 reference script's wait after the interaction`,
+sleep(8)  # the 56578 reference notes' wait after the interaction`,
     },
     {
       name: "phase_m06_lobby_goto",
@@ -140,12 +140,12 @@ pf_objective_generic_clear.finish()`,
       region: "subway",
       short: "the subway interaction (the end)",
       outro: true,
-      comment: `the end of the mission. One objective, an interaction (no trigger): its placement (pf_placement_subway_interact, an object with its filter in this phase) is placed as it starts and the objective is done once a player has used it (ours); one run of the live capture shows it served in slice 176, after which the activity completes.. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. One objective, an interaction (no trigger): its placement (pf_placement_subway_interact, an object with its filter in this phase) is placed as it starts and the objective is done once a player has used it (ours); one run of the live capture shows it served in slice 176, after which the activity completes.. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_objective_subway_interact"],
       instances: [[`${W}_interact`, "pf_placement_subway_interact"]],
       userImport: [listenerBind(W, W, "phase_m06_subway_close", "pf_placement_subway_interact", "pf_objective_subway_interact")].filter(Boolean).map((b) => b.line),
       decls: [["object", "m06_subway_ghost_pulse"]],
-      body: `sleep(5)  # the 56578 reference script's wait before the Ghost's pulse
+      body: `sleep(5)  # the 56578 reference notes' wait before the Ghost's pulse
 m06_subway_ghost_pulse.create()
 pf_objective_subway_interact.announce()
 pf_placement_subway_interact.arm()
@@ -176,7 +176,7 @@ set_activity_complete()`,
         const sp = (tag, tasks) => tasks.map(([n, t]) => [`sq_${tag}_support${n}`, t]);
         return `${PRELUDE}
 
-# The lobby as lanes of beats (see beats.mjs): tasks, triggers and gaps are the 56578 reference script's values. A cloud is placed, a second later lowers its
+# The lobby as lanes of beats (see beats.mjs): tasks, triggers and gaps are the 56578 reference notes' values. A cloud is placed, a second later lowers its
 # squads (the drop is a squad's placement) and leaves;
 def begin_south():
     for sq in ${e.list(S)}:
@@ -260,13 +260,13 @@ ${lane(e, "lane_n_press", [
 
 def begin_gates():
 ${pointAt}
-    # the gates stand from the start and cannot be hurt until the first gate's trigger (the 56578 reference script's order: the filter, then the five gates)
+    # the gates stand from the start and cannot be hurt until the first gate's trigger (the 56578 reference notes' order: the filter, then the five gates)
     of_warpgate.add_combatant_type("vex_warpgate")
     ho_warpgate_invincible.set_filter(of_warpgate)
 ${[1, 2, 3, 4, 5].map((n) => `    pf_warp_gate${n}.place_gate()`).join("\n")}
     ${beats(e, ["lane_plat", "lane_g1", "lane_g2", "lane_resident", "lane_late", "lane_done"].map((n) => ["wake", n]))}
 
-# The platforms and the gates as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; the gates' own drops and the cloud's
+# The platforms and the gates as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; the gates' own drops and the cloud's
 # flight are not written).
 ${lane(e, "lane_plat", [
   ["place", T("plat_wide_support1", "0x36C31FD1"), T("plat_wide_support2", "0x20A42AC5"), T("plat_wide_support3", "0xC32A1969"), T("plat_thin_support1", "0xDE52224B"), T("plat_thin_support2", "0x5B2A550F")],

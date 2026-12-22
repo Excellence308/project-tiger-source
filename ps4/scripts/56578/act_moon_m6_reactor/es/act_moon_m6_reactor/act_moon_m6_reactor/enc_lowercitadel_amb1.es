@@ -5,7 +5,7 @@
 #
 # The Lower Citadel's ambush: the bundle enc_lowercitadel_amb1 (slice set 40; the FNV-1 of the
 # name is the group id 0x651ac41f; act_moon_m3_lowercitadel scripts the same bundle in full). The
-# squads of its Wisdom side take their tasks, volumes and order from the 56578 reference script's
+# squads of its Wisdom side take their tasks, volumes and order from the 56578 reference notes'
 # encounter of it (an older build's: 56578 has none; every task named is a task of the export):
 # the Wisdom transport (pt_strike_front), the two Wisdom waves (pt_wisdom_wave, the second a
 # second after the first is dead), the Wisdom hall (pt_wisdom_hall), and the Wisdom cutter with

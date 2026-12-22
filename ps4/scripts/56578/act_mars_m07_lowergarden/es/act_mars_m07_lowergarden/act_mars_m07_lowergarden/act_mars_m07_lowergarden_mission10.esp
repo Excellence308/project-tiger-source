@@ -5,20 +5,19 @@
 #
 # Phase 10, phase_lowergarden_final: the end of the mission. Inferred: the phase row has no
 # objective and no other row; it is placed last. The phase waits 15 s and 4 s (the 56578 reference
-# script's timings; the reference then waits for a player monitor, pm_ledge, that the bundle has
-# no row for) and completes the activity. The lifetime then ends the game after the results (30
-# follows the #506 scripts' usage, unverified; the restored scripts were not read for this
-# folder). The follow-on cinematic, A Hero's Return (activity 206), is a separate activity and is
-# not part of this script.
+# notes' timings; the reference then waits for a player monitor, pm_ledge, that the bundle has no
+# row for) and completes the activity. The lifetime then ends the game after the results (30
+# follows the #506 scripts' usage, unverified). The follow-on cinematic, A Hero's Return (activity
+# 206), is a separate activity and is not part of this script.
 
 
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
-    sleep(15)  # the 56578 reference script's timing
-    sleep(4)  # the 56578 reference script's timing
+    sleep(15)  # the 56578 reference notes' timing
+    sleep(4)  # the 56578 reference notes' timing
     set_activity_complete()

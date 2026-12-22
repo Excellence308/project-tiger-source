@@ -46,6 +46,11 @@ pub mod known {
     /// 1851 with this one; the host's answer was the special weapon's push).
     pub const TUTORIAL_WEAPON_SPECIAL: Known = Known { index: 1131, hash: 0x4BE0_1A52, name: "tutorial_weapon_special" };
 
+    /// The two candidates for a loot pickup (neither seen in game yet): `gather_material` and the
+    /// catalogue's unnamed `gather_quest_item`, whose name is not in the table either.
+    pub const GATHER_MATERIAL: Known = Known { index: 1851, hash: 0x7A0F_D954, name: "gather_material" };
+    pub const GATHER_QUEST_ITEM: Known = Known { index: 3642, hash: 0xED63_9013, name: "" };
+
     /// D1_AH_HARD_WIPE: the host's wipe incidents (private capture analysis, not in the repository: 51539 ids translated by exact name hash).
     pub const HARD_WIPE: Known = Known { index: 3026, hash: 0xC446_E77C, name: "hard_wipe" };
     pub const INSERTION_POINT: Known = Known { index: 3732, hash: 0xF41E_F26B, name: "insertion_point" };
@@ -53,7 +58,7 @@ pub mod known {
     /// Its name is not known, so `verify_known` checks only its hash against the table.
     pub const RESTART_370: Known = Known { index: 370, hash: 0x1866_3362, name: "" };
 
-    pub const ALL: [Known; 13] = [
+    pub const ALL: [Known; 15] = [
         CINEMATIC_FINISHED,
         CINEMATIC_STARTED,
         CINEMATIC_SKIP,
@@ -67,6 +72,8 @@ pub mod known {
         HARD_WIPE,
         INSERTION_POINT,
         RESTART_370,
+        GATHER_MATERIAL,
+        GATHER_QUEST_ITEM,
     ];
 }
 

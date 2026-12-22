@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission2.esp
+#
+# Phase 2, phase_moonthrone_main: the moon throne. The crews fight from the start and advanced
+# volumes; the teleporter's objects are placed with them. Then the ketch objective, done at its
+# volume once the ships' crews are down, or after 180 s with either still open (stand-in: the
+# teleporter has not been seen to work, issue #952), and the boss, at the ketch volume or after
+# 180 s.
+
+strike_vampire_goto_nav ketch_trigger_volume_objective
+encounter_handle bundle_b4046ff3
+trigger_volume tv_to_moonthrone
+player_trigger pt_to_moonthrone bind(tv_to_moonthrone)
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pt_to_moonthrone.reset()
+    sleep_until(pt_to_moonthrone.is_triggered())
+    bundle_b4046ff3.begin_guard()
+    ketch_trigger_volume_objective.announce()
+    sleep_until(bundle_b4046ff3.guard_cleared())
+    sleep_until_timeout(ketch_trigger_volume_objective.reached() and bundle_b4046ff3.ships_cleared(), 180)  # open value: ours
+    ketch_trigger_volume_objective.finish()
+    bundle_b4046ff3.begin_boss()
+    sleep_until(bundle_b4046ff3.boss_cleared())

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_group_1.esu
+#
+# One ambient squad group (rows <group>._squad, ._objective, ._trigger_volume, ._player_monitor).
+# Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
+# counts. Inferred from the row names: a group's squads take its objective and its monitor opens
+# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 120 s (a
+# group with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's
+# script.
+
+static_array<squad, 1> _squad
+objective _objective
+trigger_volume _trigger_volume
+player_monitor _player_monitor bind(_trigger_volume)
+
+def arm():
+    for sq in _squad:
+        sq.set_objective(_objective)
+
+def reached():
+    return _player_monitor.test_any_inside()
+
+def start():
+    for sq in _squad:
+        sq.place()
+
+def back():
+    for sq in _squad:
+        if not sq.held_down(120):
+            return false
+    return not reached()

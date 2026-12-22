@@ -1859,6 +1859,46 @@ pub fn unlock_clock_in_shared_tail(tail: &[u8]) -> Option<i64> {
     take_be(&to_bits(tail), UNLOCK_CLOCK_BIT_SHARED, 64).map(|v| v as i64)
 }
 
+// `0x80801941` field [4]: up to 50 unlock values `{u16 index, u32 value}`, after the flags. Measured
+// on 56578 with the client's own encoder and decoder: a 6-bit count, then 50-bit elements
+// `1 ++ (index ^ 0x8000)[16] ++ 1 ++ (value ^ 0x80000000)[32]`.
+
+fn splice_values(body: &[u8], flag_count_bit: usize, values: &[(u16, u32)]) -> Option<Vec<u8>> {
+    // The client does not bounds-check either of these.
+    if values.len() > 50 || values.iter().any(|v| v.0 > 2047) {
+        return None;
+    }
+    let bits = to_bits(body);
+    let flags = take_be(&bits, flag_count_bit, UNLOCK_COUNT_BITS)? as usize;
+    // One constant 1 lies between the flags and the value count.
+    let count_bit = flag_count_bit + UNLOCK_COUNT_BITS + flags * UNLOCK_ELEMENT_BITS + 1;
+    // The exact end of a body with no values: its zero padding must not move behind them.
+    let rest = bits.get(count_bit + UNLOCK_COUNT_BITS..count_bit + 50)?;
+    let mut out = bits[..count_bit].to_vec();
+    push_be(&mut out, values.len() as u64, UNLOCK_COUNT_BITS);
+    for &(index, value) in values {
+        out.push(true);
+        push_be(&mut out, u64::from(index ^ 0x8000), 16);
+        out.push(true);
+        push_be(&mut out, u64::from(value ^ 0x8000_0000), 32);
+    }
+    out.extend_from_slice(rest);
+    // The client's encoder writes bits / 8 + 1 bytes: one more when the bits end on a byte.
+    out.push(false);
+    Some(from_bits(&out))
+}
+
+/// A 503 argument bitstream (flags and clock already in) with these unlock values. `None`: more than
+/// 50, an index above 2047, or a body too short.
+pub fn with_unlock_values_503(body: &[u8], values: &[(u16, u32)]) -> Option<Vec<u8>> {
+    splice_values(body, UNLOCK_COUNT_BIT_503, values)
+}
+
+/// The 205 response body counterpart of [`with_unlock_values_503`].
+pub fn with_unlock_values_205(body: &[u8], values: &[(u16, u32)]) -> Option<Vec<u8>> {
+    splice_values(body, UNLOCK_COUNT_BIT_205, values)
+}
+
 pub fn investment_504_response_body() -> Vec<u8> {
     // 4-bit leaf = 0, 32-bit leaf = 0, zero-padded to a byte boundary.
     vec![0x18, 0x00, 0x00, 0x00, 0x00]
@@ -4963,6 +5003,38 @@ mod investment_205_tests {
         0xf8, 0x34, 0x2f, 0x8a, 0x6c, 0xf8, 0xd3, 0xff, 0x93, 0x9d, 0xf9, 0x76, 0xef, 0x97,
         0x8d, 0xf0, 0x22, 0x00, 0x00, 0x00, 0x01, 0x00,
     ];
+
+    #[test]
+    fn unlock_values_match_the_goldens() {
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let (b503, b205) = unlock_flag_bodies(&[]).unwrap();
+        for (values, want) in [
+            (&[][..], "1bfffffffffffffffc00000000000000020810220000000100"),
+            (&[(795, 200)][..], "1bfffffffffffffffc0000000000000002081070637800000c88800000004000"),
+            (&[(795, 200), (797, 0)][..], "1bfffffffffffffffc00000000000000020810b0637800000c8c18ee00000002200000001000"),
+            (&[(795, 0x1234_5678), (1382, u32::MAX)][..], "1bfffffffffffffffc00000000000000020810b063792345678c2b35fffffffe200000001000"),
+        ] {
+            assert_eq!(hex(&with_unlock_values_205(&b205, values).unwrap()), want);
+            let want503 = format!("180000000d1000000000000010000000000000000b{}", &want[2..]);
+            assert_eq!(hex(&with_unlock_values_503(&b503, values).unwrap()), want503);
+        }
+        // With flags and a clock: both stay where they are, and the pair still agrees.
+        let values = [(795, 200), (787, 100)];
+        let (b503, b205) = unlock_bodies_with_clock(&[98, 834], Some(1_796_515_200)).unwrap();
+        let v503 = with_unlock_values_503(&b503, &values).unwrap();
+        let v205 = with_unlock_values_205(&b205, &values).unwrap();
+        assert_eq!(v503[21..], v205[1..]);
+        assert_eq!((v205.len(), v503.len()), ((198 + 40 + 100) / 8 + 1, (358 + 40 + 100) / 8 + 1));
+        assert_eq!(unlock_flags_in_shared_tail(&v205[1..]), unlock_flags_in_shared_tail(&b205[1..]));
+        assert_eq!(unlock_clock_in_shared_tail(&v205[1..]), Some(1_796_515_200));
+        let bits = to_bits(&v205);
+        assert_eq!(take_be(&bits, 148 + 40, 6), Some(2));
+        assert_eq!(take_be(&bits, 154 + 40 + 1, 16), Some(795 ^ 0x8000));
+        assert_eq!(take_be(&bits, 154 + 40 + 18, 32), Some(200 ^ 0x8000_0000));
+        assert!(with_unlock_values_205(&b205, &[(1, 1); 51]).is_none());
+        assert!(with_unlock_values_503(&b503, &[(2048, 1)]).is_none());
+        assert!(with_unlock_values_205(&b205, &[(2047, 1); 50]).is_some());
+    }
 
     #[test]
     fn unlock_clock_bodies_match_the_oracle() {

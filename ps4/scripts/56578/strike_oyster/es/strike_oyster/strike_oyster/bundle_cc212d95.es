@@ -11,12 +11,21 @@
 # squad belongs to which volume, are ours. Not written: sq_boss_noncombat (a second, non-combat
 # boss squad with its _alt), the two dropship squads (the _alt dropship and its reinforcements,
 # with the enter and exit paths), the boss-flee performance, the boss teleport and non-combat
-# states, the spawn-effect and invincibility hop-ons, the turret prefab, the teleporter objects,
-# the five tendril clouds, the kill volumes and the AI objectives.
+# states, the spawn-effect and invincibility hop-ons, the turret prefab, the five tendril clouds,
+# the kill volumes and the AI objectives. The teleporter's objects (o_teleporter_*) are the way up
+# to the ketch: its light (o_teleporter_illum) stands from the start and the rest are created once
+# the first squads are down, with the light at position 0.2 (an open value of ours).
 
 @activity_bundle(0xcc212d95)
+bool throne_done = false
 bool guard_done = false
 bool boss_done = false
+object o_teleporter_destination
+object o_teleporter_destination_1
+object o_teleporter_destination_2
+object o_teleporter_phantom
+object o_teleporter_gravlift
+object o_teleporter_illum
 trigger_volume tv_start
 player_trigger pt_start bind(tv_start)
 trigger_volume tv_player_advanced
@@ -60,9 +69,6 @@ strike_oyster_squadwait cw_14
 strike_oyster_squadwait cw_15
 strike_oyster_squadwait cw_16
 strike_oyster_squadwait cw_17
-
-def arm_squad(sq):
-    pass
 
 # The wait on a squad (ours, see strike_oyster_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
@@ -175,14 +181,12 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
-        arm_squad(sq)
         carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
-            arm_squad(sq)
             carry_mark(sq)
             sq.place()
 
@@ -222,7 +226,21 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_guard():
+    o_teleporter_illum.create()
     sc_guard.wake()
+
+def throne_cleared():
+    return throne_done
+
+# The teleport entry is armed here, not when the boss phase starts: the party may cross it on the way to the ketch.
+def open_teleporter():
+    pt_teleport_entry.reset()
+    o_teleporter_destination.create()
+    o_teleporter_destination_1.create()
+    o_teleporter_destination_2.create()
+    o_teleporter_phantom.create()
+    o_teleporter_gravlift.create()
+    o_teleporter_illum.set_device_position(0.2)
 
 script sc_guard():
     # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
@@ -232,6 +250,7 @@ script sc_guard():
     pt_player_advanced.reset()
     sleep_until(pt_start.is_triggered())
     fight([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right], [])
+    throne_done = true
     sleep_until(pt_player_advanced.is_triggered())
     fight([sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers], [])
     guard_done = true
@@ -243,7 +262,6 @@ def begin_boss():
     sc_boss.wake()
 
 script sc_boss():
-    pt_teleport_entry.reset()
     sleep_until(pt_teleport_entry.is_triggered())
     place_squads([sq_boss], [])
     wait_fall(sq_boss__boss)

@@ -4,7 +4,7 @@
 
 BullShcript source for the strike Cerberus Vae III (world `mars_portal_2`; activity 81 and the weekly strike activities that name the same world). It is **ours**: written for this
 project from the rows of the content export and the order of the triggers in a live capture. It is not
-Bungie's script and nothing here is copied from the restored scripts (their `mars_portal_2` is a start-only
+Bungie's script and nothing here is copied from one (the existing `mars_portal_2` is a start-only
 stub that names the world and its start slice and nothing else). It is the strike's own folder: load it
 with `D1_SCRIPTS_DIR_FOR=mars_portal_2=<this folder>`.
 
@@ -26,7 +26,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. Nothing about the binder is stored in this repository, and no restored file is needed to
+0x4786c0e0`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of `D1_SCRIPTS_DIR` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -61,7 +61,7 @@ export's 60 bundle hashes; 32 match a name, and the rest (ambient, public-event 
 | `enc_tank_portal2` | `0xa27c9787` | the tank: staging, the repair bay, the ultra gladiator and the danger zones (136 rows) |
 | `mars_portal2_audio` | `0x83f52850` | dialogue and audio sequences and their triggers (not scripted) |
 
-The names follow the restored scripts' own pattern (`mars_portal3_activity` / `_audio`, `enc_<region>_portal3`):
+The names follow the reference notes' own pattern (`mars_portal3_activity` / `_audio`, `enc_<region>_portal3`):
 the number is the strike's portal number, and the region is the name the export's slice sets carry
 (`gatehouse`, `gatehouse_outer`, `tank`, `mesa` are the FNV-1 of the names whose hashes the export gives as
 regions of slice sets 72, 80, 184 and 112). Each encounter bundle sits in the slice set of the region its name
@@ -104,7 +104,7 @@ Replay (script seconds, from the test): `phase01` begins at 127 s, `phase02` 150
 - 1: the pickup count that ends the loot objective (`mars_portal_2_loot_objective.esu`). Open value: the rows
   have a loot row and no count.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is. Ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified.
+- `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which outpost squads go with which objective: ours (the rows say
   neither); the phalanx members (`sq_outpost_push_anchor2__major_phalanx` is waited on) are named in the rows.
@@ -121,7 +121,7 @@ Replay (script seconds, from the test): `phase01` begins at 127 s, `phase02` 150
   volumes, the stim and the smoke, the anti-camp squads, the squad groups (`sqg_*`: the rows list no
   children) and the AI objectives (`obj_*` rows).
 - The two goto triggers (`phase01`, `phase04`) have no volume row; each is bound to the phase's location row
-  from the phase's `user_import` (our reading; the Nexus's restored script binds a monitor to a location the
+  from the phase's `user_import` (our reading; the reference notes for the Nexus bind a monitor to a location the
   same way).
 - The phalanx filter (`of_phalanx`) and the outpost placement's filter.
 

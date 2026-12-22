@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mars_portal_3\mars_portal_3\mars_portal_3_mission2.esp
+#
+# Phase 2, phase_uppergarden: the climb. The upper garden's doors are opened as its objective
+# starts (stand-in). Done at the gate's volume or when the climb's squads are dead.
+
+mars_portal_3_goto_nav pf_objective_gate
+encounter_handle enc_uppergarden_portal3
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pf_objective_gate.announce()
+    enc_uppergarden_portal3.open_doors()  # stand-in (ours): opened when the area's objective starts
+    enc_uppergarden_portal3.begin_climb()
+    sleep_until(pf_objective_gate.reached() or enc_uppergarden_portal3.climb_cleared())
+    pf_objective_gate.finish()

@@ -3,8 +3,8 @@
 #
 # es\act_cosmo_m2_dome_c\act_cosmo_m2_dome_c_squadwait.esu
 #
-# The wait on one squad, as the generated scripts of this world share it (ours: a stand-in, the
-# original script's wait on a squad the client never senses is not in our data). A squad counts as
+# The wait on one squad, as the generated scripts of this world share it (ours: a stand-in, how
+# long to wait on a squad the client never senses is not in the game's data). A squad counts as
 # fallen only after the client reported it alive (was_reported_alive(): a count above 0 for this
 # placement; the placed roster, which alive_count() answers until a report replaces it, does not
 # count, and a 0 reported before the squad spawned is not a kill). It has then fallen when its

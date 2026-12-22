@@ -8,7 +8,7 @@
 # raises when it arms, and used once a player has used it. Used by the dead Ghost
 # (pf_placement_gate_ghost). What using it does in the world (a door, a panel, a console) is not
 # written. Our name for the class. The script clears the flag (disarm) once it has seen the use,
-# as the reference scripts' objectives clear theirs, so the Ghost's scan ends.
+# as the objectives in the reference notes clear theirs, so the Ghost's scan ends.
 
 object _object
 object_filter _object_filter

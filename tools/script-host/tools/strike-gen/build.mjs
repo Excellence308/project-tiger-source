@@ -94,6 +94,13 @@ export function build(spec) {
     for (const o of p.objectives ?? []) {
       const f = ph.flags(o);
       if (!ph.has(`${o}._player_objective`)) throw new Error(`${p.name}: no objective ${o}`);
+      // p.loot: objectives whose _loot row the body enables; the material is the one on the objective's _squad row.
+      f.loot = p.loot?.includes(o);
+      if (f.loot) {
+        const material = ph.rows.byName.get(`${p.name}.${o}._squad`)?.importIdent;
+        if (!ph.has(`${o}._loot`) || !material) throw new Error(`${p.name}: ${o} has no loot row and material`);
+        p.userImport = [...(p.userImport ?? []), `${o}.bind_loot("0x${material.toString(16).toUpperCase().padStart(8, "0")}")`];
+      }
       const { cls, text } = objectiveClass(spec.world, f);
       classes.set(cls, text);
       lines.push(`${cls} ${o}`);
@@ -143,7 +150,7 @@ export function build(spec) {
     }
     const head = `${HDR.trim()}\n#\n# es\\${spec.world}\\${spec.world}\\${spec.world}_mission${i + 1}.esp\n#\n${comment(`Phase ${i + 1}, ${p.name}: ${p.comment}`)}\n`;
     const ui = p.userImport?.length ? `\ndef user_import():\n${ind(p.userImport.join("\n"))}\n` : "";
-    const text = `${head}\n${p.hardWipe ? "@hard_wipe()\n" : ""}${[...lines, ...trigLines].join("\n")}\n\nscript init(): pass\n\n${p.outro ? "script complete():\n    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read" : "script complete(): pass"}\n${ui}${p.defs ? `\n${p.defs.trim()}\n` : ""}\nscript main():\n${ind(pbody)}\n`;
+    const text = `${head}\n${p.hardWipe ? "@hard_wipe()\n" : ""}${[...lines, ...trigLines].join("\n")}\n\nscript init(): pass\n\n${p.outro ? "script complete():\n    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified" : "script complete(): pass"}\n${ui}${p.defs ? `\n${p.defs.trim()}\n` : ""}\nscript main():\n${ind(pbody)}\n`;
     write(path.join(sub, `${spec.world}_mission${i + 1}.esp`), text);
   });
 
@@ -170,15 +177,15 @@ ${comment(spec.encountersComment ?? `The encounters are the strike's own bundles
 @activity_bundle("${spec.phaseBundle}")
 ${comment(spec.regionsComment)}
 ${spec.sliceNote ? `${spec.sliceNote}\n` : ""}@activity("${spec.world}")
-@start_slice(${rg(spec.start[0])}, "${spec.start[1]}")
+@start_slice(${rg(spec.start[0])}${spec.start[1] ? `, "${spec.start[1]}"` : ""})
 ${spec.phases.map((p) => `@phase("${p.name}", ${rg(p.region)})`).join("\n")}
 
 ${spec.phases.map((p, i) => `${spec.world}_mission${i + 1} ${p.name}`).join("\n")}
 
-@startup()
+${spec.rootDoors ? `# doors of the activity's own bundle that no phase holds (stand-in: opened at the start, never shut)\n${spec.rootDoors.map((d) => `object ${d}`).join("\n")}\n\n` : ""}@startup()
 script ss_${spec.world}():
     print("script startup")
-    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+${(spec.rootDoors ?? []).map((d) => `    ${d}.create()\n    ${d}.set_device_position(1)\n`).join("")}    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
 `;
   write(path.join(root, `${spec.world}.es`), rootText);
   return stats;

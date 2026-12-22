@@ -121,6 +121,19 @@ class RollingGate(unittest.TestCase):
             self.assertIn(needle, build)
         self.assertIn("sha256sum -c SHA256SUMS.txt", job_block(self.text, "publish"))
 
+    def test_rolling_build_never_takes_githubs_latest(self):
+        # The site publishes a rolling build after its checks and marks it Latest then; before that, GitHub's Latest
+        # page must not offer it (testers installed an unreleased build from there, #1357).
+        publish = job_block(self.text, "publish")
+        self.assertIn("--latest=false", publish)
+        self.assertNotRegex(publish, r"--latest(?!=false)")
+        self.assertNotIn("--prerelease", publish)   # linux-release.yml skips pre-releases
+
+    def test_release_launcher_has_the_webview_home(self):
+        build = job_block(self.text, "build")
+        self.assertIn("build.ps1 -Version $env:VERSION -WebViewUi", build)   # #1365: else no Test server choice
+        self.assertIn("actions/setup-node@", build)
+
     def test_only_publish_can_write(self):
         self.assertEqual(re.findall(r"(?m)^permissions:\n  contents: read\n", self.text), ["permissions:\n  contents: read\n"])
         for job in ("plan", "build"):
@@ -218,7 +231,7 @@ class GateScript(unittest.TestCase):
         r, out, calls = self.run_gate([""], dispatched="b" * 40)
         self.assertEqual(r.returncode, 1)
         self.assertIn("moved", r.stdout + r.stderr)
-        self.assertIn("next scheduled run will pick up the new head", r.stdout + r.stderr)
+        self.assertIn("Start the release again for the new head", r.stdout + r.stderr)
         self.assertIn("state=moved", out)
 
     def test_dispatch_never_seen_fails_closed(self):

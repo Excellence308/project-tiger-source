@@ -5,6 +5,8 @@
 #include "d1l/ui_bridge.h"
 
 #include <cstdio>
+#include <fstream>
+#include <set>
 
 #include "d1l/account.h"
 #include "d1l/json.h"
@@ -230,6 +232,70 @@ std::string rotationText(std::string_view body) {
     return text;
 }
 
+namespace {
+// Adds the languages of the packages in `dir` to `found`; `readable` counts the headers read. False: something could not be read.
+bool scanPackages(const std::filesystem::path& dir, const AttributesFn& attributes, std::set<int>& found, int& readable) {
+    namespace fs = std::filesystem;
+    bool all = true;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path& file = it->path();
+        std::string ext = file.extension().string<char>();
+        for (char& c : ext) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        if (ext != ".pkg") continue;
+        std::error_code bad;
+        const fs::file_status status = fs::status(file, bad);
+        if (status.type() == fs::file_type::not_found) continue;
+        if (bad) { all = false; continue; }
+        if (!fs::is_regular_file(status)) continue;
+        if (!mayOpenForReport(attributes(file))) { all = false; continue; }  // online-only: opening it would download it
+        std::ifstream in(file, std::ios::binary);
+        unsigned char head[0x24] = {};
+        in.read(reinterpret_cast<char*>(head), sizeof head);
+        if (in.gcount() < static_cast<std::streamsize>(sizeof head)) {
+            // A short file is skipped; one that did not open, or has the bytes and did not give them, is unreadable.
+            const auto size = fs::file_size(file, bad);
+            if (!in.is_open() || bad || size >= sizeof head) all = false;
+            continue;
+        }
+        ++readable;
+        // The package's locale (u16 little-endian at +0x22) to the launcher's language id; 0 is language-independent.
+        // The same table as PACKAGE_LOCALES in linux/d1_ui_bridge.py.
+        constexpr int kIds[] = {-1, 1, 2, 5, 4, 3, 0, 17};
+        const unsigned locale = head[0x22] | head[0x23] << 8;
+        if (locale > 0 && locale < std::size(kIds)) found.insert(kIds[locale]);
+    }
+    return all && !ec;
+}
+}  // namespace
+
+LanguageScan scanGameLanguages(const std::filesystem::path& game, const LanguageScan& last, const AttributesFn& attributes) {
+    namespace fs = std::filesystem;
+    if (game.empty()) return {};
+    const PackageFolders folders = gamePackageFolders(game);
+    PackageDirs dirs{folders.base, folders.update, {}, {}};
+    const auto stamp = [](const fs::path& p) -> std::optional<fs::file_time_type> {
+        std::error_code ec;
+        const fs::file_time_type t = fs::last_write_time(p, ec);
+        if (ec) return std::nullopt;
+        return t;
+    };
+    dirs.baseTime = stamp(dirs.base);
+    dirs.updateTime = stamp(dirs.update);
+    if (last.dirs == dirs) return last;
+    LanguageScan scan{dirs, std::nullopt};
+    try {
+        std::set<int> found;
+        int readable = 0;
+        if (scanPackages(dirs.base, attributes, found, readable) && readable > 0) {
+            scanPackages(dirs.update, attributes, found, readable);
+            scan.languages = std::vector<int>(found.begin(), found.end());
+        }
+    } catch (...) {  // a failed scan is "no list" for these folders
+    }
+    return scan;
+}
+
 std::string encodeInfoMessage(const InfoSnapshot& info) {
     Json payload = Json::object();
     payload["rotation"] = Json::string(sanitizeBridgeText(info.rotation));
@@ -238,6 +304,22 @@ std::string encodeInfoMessage(const InfoSnapshot& info) {
     payload["news"] = Json::string(sanitizeBridgeText(info.news));
     payload["teleport"] = Json::boolean(info.teleport);
     payload["language"] = Json::number(info.language);
+    payload["setup"] = Json::string(sanitizeBridgeText(info.setup));
+    payload["setupState"] = Json::string(sanitizeBridgeText(info.setupState));
+    payload["setupNext"] = Json::string(sanitizeBridgeText(info.setupNext));
+    payload["setupHint"] = Json::string(sanitizeBridgeText(info.setupHint));
+    payload["activitiesWhy"] = Json::string(sanitizeBridgeText(info.activitiesWhy));
+    if (info.languages) {
+        std::string list = "[";
+        for (const int id : *info.languages) {
+            if (!languageOk(id)) continue;
+            if (list.size() > 1) list += ",";
+            list += std::to_string(id);
+        }
+        Json ids;
+        std::string error;
+        if (Json::parse(list + "]", ids, error)) payload["languages"] = std::move(ids);
+    }
     Json msg = Json::object();
     msg["type"] = Json::string("state/info");
     msg["payload"] = std::move(payload);
@@ -352,7 +434,8 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         const Json* session = payload->find("session");
         if ((act.target == "test" || act.target == "test-this-pc") && session && session->isString()) {
             const std::string& s = session->asString();
-            if (s != "orbit" && s != "mission1" && s != "tower") {
+            // "test-together" (the Test servers' shared set) is the hosted Test server's own button: never This PC, no activity
+            if (s != "orbit" && s != "mission1" && s != "tower" && !(s == "test-together" && act.target == "test")) {
                 act.type = ActionType::Invalid;
                 act.error = "unknown session";
                 return act;
@@ -369,6 +452,22 @@ BridgeAction parseClientAction(std::string_view jsonText) {
                 act.activity = static_cast<int>(n);
             }
         }
+        return act;
+    }
+    if (kind == "home/open") {
+        const Json* payload = doc.find("payload");
+        const Json* target = payload ? payload->find("target") : nullptr;
+        if (!target || !target->isString()) {
+            act.error = "home/open requires payload.target";
+            return act;
+        }
+        const std::string& t = target->asString();
+        if (t != "settings" && t != "setup" && t != "report-send" && t != "report-save" && t != "activities" && t != "known-issues") {
+            act.error = "unknown home target";
+            return act;
+        }
+        act.type = ActionType::HomeOpen;
+        act.target = t;
         return act;
     }
     if (kind == "settings/set-language") {

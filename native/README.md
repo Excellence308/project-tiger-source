@@ -315,14 +315,7 @@ Not yet tested in the game, or between two PCs.
   a 10-bit SDR desktop. Gamma correction, FSR and overlay upload use the selected
   precision. The original display buffer remains 8-bit. The default and fallback
   are 8-bit SDR. Check the actual window format in the Vulkan startup log.
-- On Wayland, `D1_SCANOUT_PACE=1` requests two fullscreen swapchain images
-  so Vulkan image availability can pace direct scanout. With two images
-  there is no extra sleep on focus loss. If the driver supplies more than
-  two, a fallback spaces presents by one output refresh interval when
-  focused and two when unfocused. Check the actual image count in the
-  swapchain log. Windowed mode uses the usual image count without the
-  fallback. This setting leaves simulation timing and the saved FPS cap alone.
-  If Vulkan cannot supply an image within 100 ms during fullscreen scanout,
+- If Vulkan cannot supply a swapchain image within 100 ms on a visible window,
   the renderer requests a fresh swapchain and retries the pending frame once.
   Recovery is limited to one rebuild per second. A timeout never counts as a
   successful present. The `[present]` log separates acquisition from CPU overlay work.

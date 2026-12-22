@@ -15,5 +15,10 @@
  "overlay": false,
  "fps": 30,
  "pve_bots": false,
- "team_gap": false
+ "team_gap": false,
+ "holds": {
+  "venus_raid_1": [
+   {"names": ["left", "center", "right"], "volume": "{p}_switch_pillar._volume", "while": "{p}_switch_pillar.o_altar", "until": "vex_infinity_portal_gate", "want": 2}
+  ]
+ }
 }

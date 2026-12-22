@@ -4,7 +4,7 @@
 
 BullShcript source for the story mission Shrine of Oryx (world `act_moon_m6_reactor`; activity 182 and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, objective order and slice sequence taken from the live capture (Xbox 360, build 51539) of this same world. It is not
-Bungie's script and nothing here is copied from the restored scripts (the restored 56578 set holds only a start-only stub for this world; the restored 41375 script of the Lower Citadel's ambush was read for the values named in the paragraph on the community source below). The activity
+Bungie's script and nothing here is copied from one (the 41375 reference notes of the Lower Citadel's ambush were read for the values named in the paragraph on the community source below). The activity
 host starts it with its own start-only stub otherwise. It is the mission's own folder: load it with `D1_SCRIPTS_DIR_FOR=act_moon_m6_reactor=<this folder>`. It is written the way the strikes were (#506, `tools/script-host/tools/strike-gen`); the generator is `tools/script-host/tools/story-gen`.
 
 Offline results only: the replay below is a unit test (`tools/script-host/test/story_oryx_archive.test.mjs`) on the content export, with no emulator, no
@@ -23,7 +23,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (`0x4786c0e0`, 21 rows: the lifetime, its timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
-`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No restored file is needed to load this folder.
+`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -37,7 +37,7 @@ Labels: **row** = a row of the 56578 content export (a name, a type, an index); 
 
 **The first phase is inferred.** `phase_hellmouth` carries no objective row; its dialogue rows (`seq_dialog_hellmouth_intro`, `seq_dialog_hellmouth_uppercitadel_transition`) and the transition volume `tv_hellmouth_uppercitadel_transition` suggest the intro, so it is placed first. The five other phases are in the capture's order. The bundle lists the phases in no order.
 
-**One community source:** the Wisdom side of the Lower Citadel's ambush (the Wisdom transport, hall, two waves and the cutter's drop: their tasks, volumes, delays and order) follows the 41375 reference script (credited in CREDITS.md; see THIRD_PARTY.md), as values, order and timings in our own words; the cutter flies through the Moon's one shared ship helper (`moon_ship.mjs`). Its waits are uncapped as the reference's are. Every other flow below is read from row names and is labelled ours or inferred.
+**One community source:** the Wisdom side of the Lower Citadel's ambush (the Wisdom transport, hall, two waves and the cutter's drop: their tasks, volumes, delays and order) follows the 41375 reference notes (credited in CREDITS.md; see THIRD_PARTY.md), as values, order and timings in our own words; the cutter flies through the Moon's one shared ship helper (`moon_ship.mjs`). Its waits are uncapped as the reference's are. Every other flow below is read from row names and is labelled ours or inferred.
 
 ## Bundle names
 
@@ -109,7 +109,7 @@ The compile tests need only BullShcript; the replays skip, saying so, without `D
 
 ## The wait on a squad (ours)
 
-**Ours, a stand-in: the original script's wait on a squad the client never senses is not in our data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `act_moon_m6_reactor_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `act_moon_m6_reactor_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
 - A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
 - A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `act_moon_m6_reactor: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
 - Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).

@@ -57,6 +57,75 @@ def sh(*args, env=None, cwd=HOSTING):
     return subprocess.run([BASH, *args], capture_output=True, text=True, env=e, cwd=cwd, timeout=120)
 
 
+class DeployStagesFirst(unittest.TestCase):
+    """The deploy job asks d1-release to stage, by the name d1-release reads: with another name it publishes at once,
+    before the canary (seen on the hosted server, 21 Dec)."""
+
+    def test_the_deploy_job_and_d1_release_use_the_same_names(self):
+        deploy = (HOSTING / 'deploy' / 'd1-autodeploy').read_text(encoding='utf-8')
+        release = (HOSTING / 'd1-release').read_text(encoding='utf-8')
+        calls = re.findall(r'^((?:\w+=\S* )*)/srv/d1/slots/d1-release\b', deploy, re.M)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('D1H_RELEASE_STAGE=1', calls[0].split())
+        for word in calls[0].split():
+            self.assertIn('${' + word.split('=')[0] + ':-', release)
+
+    @needs_bash
+    def test_a_release_that_is_not_promoted_is_removed(self):
+        deploy = (HOSTING / 'deploy' / 'd1-autodeploy').read_text(encoding='utf-8')
+        line = re.search(r"^\[\[ -e \$NEW \]\] \|\| trap .* EXIT$", deploy, re.M).group(0)
+        for live, there_before, kept in (('aaa', False, False), ('bbb', False, True), ('aaa', True, True)):
+            with self.subTest(live=live, there_before=there_before), tempfile.TemporaryDirectory(dir=HOSTING) as d:
+                new = Path(d) / 'bbb'
+                if there_before:
+                    new.mkdir()
+                script = f'live_rev() {{ echo {live}; }}\nH7=bbb; NEW=./bbb\n{line}\nmkdir -p "$NEW"; exit 0\n'
+                subprocess.run([BASH, '-c', script], cwd=d, check=True, timeout=60)
+                self.assertEqual(new.is_dir(), kept)
+
+
+@needs_bash
+class DeployScriptsSync(unittest.TestCase):
+    """The deploy job's script sync, run on its own with the server's folders replaced by temporary ones."""
+
+    def test_nothing_is_installed_without_the_flag_and_the_deploy_job_never_replaces_itself(self):
+        deploy = (HOSTING / 'deploy' / 'd1-autodeploy').read_text(encoding='utf-8')
+        block = deploy[deploy.index('HS=$NEW/repo/ps4/hosting\n'):deploy.index('ln -sfn $NEW /srv/d1/current.new &&')]
+        for real, temp in (('SL=/srv/d1/slots; SD=/etc/systemd/system; SB=/usr/local/sbin', 'SL=slots; SD=units; SB=sbin'),
+                           ('flag=/etc/d1-autodeploy.scripts-sync', 'flag=flag')):
+            self.assertEqual(block.count(real), 1)
+            block = block.replace(real, temp)
+        python = shlex.quote(Path(sys.executable).as_posix())
+        head = (f'python3() {{ {python} "$@"; }}\nfeed() {{ echo "$*"; }}\nsystemctl() {{ echo "systemctl $*"; }}\n'
+                'NEW=new; H7=abc1234; can=can\n')
+        sources = {'d1-set-run': '#!/bin/bash\n:\n', 'd1-render-env': '#!/usr/bin/env python3\n',
+                   'activities.allow': '164\n', 'sessions/base.env': '', 'systemd/d1-retention.timer': '[Timer]\n',
+                   'deploy/d1-autodeploy': '#!/bin/bash\n:\n'}
+        for flag in (False, True):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as t:
+                root = Path(t)
+                for name, text in sources.items():
+                    p = root / 'new' / 'repo' / 'ps4' / 'hosting' / name
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(text.encode())
+                for d in ('slots', 'units', 'sbin'):
+                    (root / d).mkdir()
+                if flag:
+                    (root / 'flag').write_bytes(b'')
+                r = subprocess.run([BASH, '-c', head + block], cwd=t, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                installed = sorted(p.relative_to(root).as_posix() for d in ('slots', 'units', 'sbin')
+                                   for p in (root / d).iterdir())
+                if flag:
+                    self.assertEqual(installed, ['slots/activities.allow', 'slots/d1-render-env', 'slots/d1-set-run',
+                                                 'units/d1-retention.timer'], r.stdout + r.stderr)
+                    self.assertIn('result=scripts_synced', r.stdout)
+                    self.assertIn('systemctl daemon-reload', r.stdout)
+                else:
+                    self.assertEqual(installed, [])
+                    self.assertIn('result=scripts_drift', r.stdout)
+
+
 class Syntax(unittest.TestCase):
     def test_files_use_lf_endings_and_carry_a_licence_line(self):
         for name in SHELL + PYTHON + ['activities.allow', 'Containerfile', 'compose.yaml', 'hosting.env.example'] + \
@@ -113,6 +182,18 @@ class SlotDryRun(unittest.TestCase):
                        D1R_LOG_DIR='/nowhere/logs/together/s1')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('session=together', r.stdout)
+
+    def test_the_test_servers_shared_set_is_for_testers_only(self):
+        ask = dict(D1R_SESSION='test-together', D1R_TESTER='test-together', D1R_STORE_DIR='/nowhere/store/test-together',
+                   D1R_LOG_DIR='/nowhere/logs/test-together/s1')
+        r = self.start(D1R_TIER='tester', **ask)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('session=test-together', r.stdout)
+        for tier in ('public', None, ''):
+            with self.subTest(tier=tier):
+                r = self.start(D1R_TIER=tier, **ask)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertNotIn('would start', r.stdout)
 
     def test_bad_inputs_are_refused(self):
         bad = {
@@ -423,3 +504,24 @@ class TogetherPlayers(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([l.split('\t')[0] for l in r.stdout.splitlines()], ['A' * 16, 'talice'])
+
+
+class KeysPull(unittest.TestCase):
+    def test_a_keyless_players_tier_reaches_the_relay(self):
+        """Without its tier the relay would read a public key as a tester's."""
+        with tempfile.TemporaryDirectory() as d:
+            feed, out, token = Path(d, 'feed.json'), Path(d, 'keys.json'), Path(d, 'token')
+            token.write_text('x')
+            feed.write_text(json.dumps({'keys': [{'key_sha256': 'a' * 64, 'tester': 'pub', 'tier': 'public'},
+                                                 {'key_sha256': 'b' * 64, 'tester': 'tst'}]}))
+            text = (HOSTING / 'd1-keys-pull').read_text(encoding='utf-8')
+            for old, new in (('https://d1reimagined.com/api/internal/tester-keys', feed.as_uri()),
+                             ('/srv/d1-relay/keys.json', out.as_posix()), ('/etc/d1-relay/keys-feed.token', token.as_posix())):
+                self.assertIn(old, text)
+                text = text.replace(old, new)
+            script = Path(d, 'pull.py')
+            script.write_text(text, encoding='utf-8')
+            r = subprocess.run([sys.executable, '-I', str(script)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            keys = json.loads(out.read_text())['keys']
+        self.assertEqual([k.get('tier') for k in keys], ['public', None])

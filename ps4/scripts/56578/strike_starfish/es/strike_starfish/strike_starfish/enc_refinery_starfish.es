@@ -9,10 +9,10 @@
 # rounds with a captain major, four Hive squads and five suppressor squads). Every squad also
 # exists as an _althive variant (the same fight with the Hive standing in): which a run gets is
 # not in the rows, and the variants are not written. Authored from the row names; the order, and
-# which squads belong to which phase, are ours (the number in a name is the round). Not written:
-# the laser webs, the ghost scan cage, the Hive objects and bone traps, the tendril clouds, the
-# six seraph turrets, the doors (devices), the ammo drops, the AI objectives and the squad groups
-# (the rows list no children).
+# which squads belong to which phase, are ours (the number in a name is the round). Written: the
+# Ghost scan console (sp_placement_array) and its cage objects. Not written: the laser webs, the
+# Hive objects and bone traps, the tendril clouds, the six seraph turrets, the doors (devices),
+# the ammo drops, the AI objectives and the squad groups (the rows list no children).
 
 @activity_bundle("enc_refinery_starfish")
 bool trash_done = false
@@ -52,6 +52,9 @@ squad sq_objective_suppressors02
 squad sq_objective_suppressors03
 squad sq_objective_suppressors04
 squad sq_objective_suppressors05
+strike_starfish_interact sp_placement_array
+object o_ghost_scan_cage_orb
+object o_ghost_scan_cage_cyln
 strike_starfish_squadwait cw_0
 strike_starfish_squadwait cw_1
 strike_starfish_squadwait cw_2
@@ -320,6 +323,22 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+# The Ghost scan: the console is armed for the players and its use raises the cage (the two cage objects).
+def arm_scan():
+    sp_placement_array.arm()
+
+def scan_used():
+    return sp_placement_array.used()
+
+def start_scan():
+    o_ghost_scan_cage_orb.create()
+    o_ghost_scan_cage_cyln.create()
+
+def end_scan():
+    sp_placement_array.disarm()
+    o_ghost_scan_cage_orb.delete_object()
+    o_ghost_scan_cage_cyln.delete_object()
 
 def begin_trash():
     sc_trash.wake()

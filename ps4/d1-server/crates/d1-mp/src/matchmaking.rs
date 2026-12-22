@@ -134,11 +134,25 @@ pub fn rank_fill<'a>(
     v
 }
 
+/// The matchmaking content hash of the social spaces (fnv1 "social").
+const SOCIAL_CONTENT: u32 = 0x5EC0_25C8;
+/// `D1_MM_WAIT_FOR_LOADING`: f4.1.3 of the social configuration while another player's instance is
+/// still loading. Observed on 56578 (our server's log, 22 December): the client searches for about
+/// this many seconds, then starts its own (the last of 29 social searches at 10-11 s with 15, of 9
+/// strike searches at 56-58 s with 60), and a Tower could be joined only about 30 s after its first
+/// player advertised it, so two friends who went together each got their own. Ours, not the live
+/// service's: 60 is the strike configuration's value in the Xbox 360 captures.
+const LOADING_WAIT_S: u64 = 60;
+/// An advertisement older than this that still names no open slots is not loading any more.
+const LOADING_MAX_MS: u64 = 120_000;
+
 /// The configurations to answer kind 4 with, by matchmaking content hash (`f11.2`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConfigTable {
     by_content: HashMap<u32, Vec<u8>>,
     default: Option<Vec<u8>>,
+    /// The social configuration with [`LOADING_WAIT_S`]; None: `D1_MM_WAIT_FOR_LOADING` is off.
+    pub(crate) social_loading: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,12 +235,20 @@ impl ConfigTable {
                 }
             }
             let body = ProtoTree::encode_all(&tree);
+            if let Some(ProtoTree::Message(_, f41)) = tree.iter_mut().find(|t| matches!(t, ProtoTree::Message(1, _))) {
+                let wait = f41.iter().find_map(|t| if let ProtoTree::Varint(3, n) = t { Some(*n) } else { None }).unwrap_or(0);
+                set_varint(f41, 3, wait.max(LOADING_WAIT_S));
+            }
+            let loading = ProtoTree::encode_all(&tree);
             if c.get("default").and_then(serde_json::Value::as_bool) == Some(true) {
                 t.default = Some(body.clone());
             }
             for h in c.get("content_hashes").and_then(|h| h.as_array()).into_iter().flatten() {
                 let h = json_u64(h).and_then(|h| u32::try_from(h).ok()).ok_or_else(|| ConfigError(format!("bad content hash {h}")))?;
                 t.by_content.insert(h, body.clone());
+                if h == SOCIAL_CONTENT {
+                    t.social_loading = Some(loading.clone());
+                }
             }
         }
         Ok(t)
@@ -426,7 +448,16 @@ impl Directory {
             }
             Some(MM_KIND_MATCHMAKING_CONFIGURATION) => {
                 let content_hash = req.matchmaking_key.map(|k| k.matchmaking_content_hash).unwrap_or(0);
-                let (rsp, from_table) = match self.configurations.for_content(content_hash) {
+                let activity_hash = req.matchmaking_key.map(|k| k.activity_hash).unwrap_or(0);
+                let loading = content_hash == SOCIAL_CONTENT && self.ads.values().any(|a| {
+                    a.owner != conn && !exclude.contains(&a.owner) && a.slot == 0 && a.set_id == activity_hash
+                        && a.open_slots().is_none() && now_ms.saturating_sub(a.created_ms) < LOADING_MAX_MS
+                });
+                let configuration = match &self.configurations.social_loading {
+                    Some(c) if loading => Some(c.as_slice()),
+                    _ => self.configurations.for_content(content_hash),
+                };
+                let (rsp, from_table) = match configuration {
                     Some(f4) => (MatchmakingCoreResponse { kind: Some(MM_KIND_MATCHMAKING_CONFIGURATION), nonce: Some(nonce), configuration: Some(f4.to_vec()), ..Default::default() }, true),
                     None => (MatchmakingCoreResponse::minimal_configuration(MM_KIND_MATCHMAKING_CONFIGURATION, nonce), false),
                 };
@@ -1017,6 +1048,38 @@ mod tests {
         let mut bare = Directory::new();
         let r = bare.handle(A, &req(0xF502_DD07), &[], 1, 0).unwrap();
         assert_eq!(MatchmakingCoreResponse::decode(&r.body).unwrap().configuration, Some(vec![0x0A, 0x00]));
+    }
+
+    #[test]
+    fn a_social_search_waits_for_another_players_loading_instance() {
+        let mut d = Directory::new();
+        d.configurations = ConfigTable::from_json(include_str!("../../../../fixtures/56578/matchmaking/configurations.json")).unwrap();
+        let config = |activity: u32, content: u32| MatchmakingCoreRequest {
+            version: Some(13), request_kind: Some(4), nonce: Some(8),
+            matchmaking_key: Some(MatchmakingKey { activity_hash: activity, matchmaking_content_hash: content, skill_bucket_hash: None }),
+            ..Default::default()
+        }.encode();
+        // f4.1.2 = 1 (min players), then f4.1.3, the wait.
+        let wait = |d: &mut Directory, conn, activity, content, now| {
+            let f4 = MatchmakingCoreResponse::decode(&d.handle(conn, &config(activity, content), &[], 1, now).unwrap().body).unwrap().configuration.unwrap();
+            f4.windows(3).find(|w| w[..2] == [0x10, 1] && w[2] == 0x18).and_then(|w| f4.windows(4).find(|x| x[..3] == *w)).map(|x| x[3])
+        };
+        let (tower, strike) = (0xDF28_3AFB, 0xF502_DD07);
+        assert_eq!(wait(&mut d, B, tower, SOCIAL_CONTENT, 0), Some(15), "nobody there: as captured");
+        d.ads.insert(7, AdvertisedSession {
+            id: 7, owner: A, slot: 0, set_id: tower, activity_hash: 0x811C_9DC5, configuration_hash: 0, attributes: None,
+            session: vec![1], name: Vec::new(), created_ms: 1_000, updated_ms: 1_000,
+        });
+        assert_eq!(wait(&mut d, B, tower, SOCIAL_CONTENT, 2_000), Some(60), "another player's Tower is loading");
+        assert_eq!(wait(&mut d, A, tower, SOCIAL_CONTENT, 2_000), Some(15), "its owner does not wait for itself");
+        assert_eq!(wait(&mut d, B, 0x52DC_2B59, SOCIAL_CONTENT, 2_000), Some(15), "another social space");
+        assert_eq!(wait(&mut d, B, tower, strike, 2_000), Some(60), "a strike keeps its own");
+        assert_eq!(wait(&mut d, B, tower, SOCIAL_CONTENT, 1_000 + LOADING_MAX_MS), Some(15), "stuck loading");
+        d.ads.get_mut(&7).unwrap().attributes = Some(SessionAttributes { slots: Some(15), ..Default::default() });
+        assert_eq!(wait(&mut d, B, tower, SOCIAL_CONTENT, 40_000), Some(15), "loaded: the first search finds it");
+        d.ads.get_mut(&7).unwrap().attributes = None;
+        d.configurations.social_loading = None;
+        assert_eq!(wait(&mut d, B, tower, SOCIAL_CONTENT, 2_000), Some(15), "D1_MM_WAIT_FOR_LOADING off");
     }
 
     #[test]

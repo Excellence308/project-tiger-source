@@ -9,8 +9,7 @@
 # it does not visit (open). The launch tubes' bundle places the F ambush's wizard and hunter
 # squads and the phase waits for them to be dead (ours); the escape objective is then finished and
 # the activity completed after a short wait (an open value of ours). The lifetime then ends the
-# game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts
-# were not read for this folder).
+# game after the results (30 follows the #506 scripts' usage, unverified).
 
 location moonbay
 player_trigger moonbay_trigger
@@ -20,7 +19,7 @@ encounter_handle bundle_f3b33635
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 def user_import():
     moonbay_trigger.import_only_bind(moonbay)

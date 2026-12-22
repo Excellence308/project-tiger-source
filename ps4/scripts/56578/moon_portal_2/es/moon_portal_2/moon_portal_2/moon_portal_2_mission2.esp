@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\moon_portal_2\moon_portal_2\moon_portal_2_mission2.esp
+#
+# Phase 2, phase01: the scan. Three waves (left, right, rear), a gate lock opening behind each;
+# when the last is down the scan completes and the exit opens. A lock also opens after 180 s
+# (ours), so a squad that is never seen dead cannot keep the party in.
+
+player_objective po_kill_reinforcements
+nav_point ap_waveannounce_1
+sequence moon_portal2_wave_announce1
+nav_point ap_waveannounce_2
+sequence moon_portal2_wave_announce2
+nav_point ap_waveannounce_3
+sequence moon_portal2_wave_announce3
+encounter_handle enc_uppercitadel_portal2
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    enc_uppercitadel_portal2.begin_scan()
+    po_kill_reinforcements.set_active()
+    po_kill_reinforcements.progress_activate(0, 3)
+    moon_portal2_wave_announce1.start()
+    po_kill_reinforcements.nav_point_activate(ap_waveannounce_1)
+    sleep_until(enc_uppercitadel_portal2.waves_down() >= 1)
+    po_kill_reinforcements.progress_update(1)
+    moon_portal2_wave_announce2.start()
+    po_kill_reinforcements.nav_point_activate(ap_waveannounce_2)
+    sleep_until(enc_uppercitadel_portal2.waves_down() >= 2)
+    po_kill_reinforcements.progress_update(2)
+    moon_portal2_wave_announce3.start()
+    po_kill_reinforcements.nav_point_activate(ap_waveannounce_3)
+    sleep_until(enc_uppercitadel_portal2.waves_down() >= 3)
+    po_kill_reinforcements.progress_update(3)
+    po_kill_reinforcements.set_complete()
+    sleep(3)
+    po_kill_reinforcements.clear()

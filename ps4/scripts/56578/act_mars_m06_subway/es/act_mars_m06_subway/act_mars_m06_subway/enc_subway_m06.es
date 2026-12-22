@@ -241,11 +241,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -296,7 +298,7 @@ def begin_gates():
         sq.set_objective(obj_subway_m06_tracks_bend)
     for sq in [sq_warpgate3_support1, sq_warpgate3_support2, sq_warpgate4_major_anchor1, sq_warpgate4_support1, sq_warpgate4_support2, sq_warpgate5_support1, sq_warpgate5_support2, sq_warpgate5_support_infinite]:
         sq.set_objective(obj_subway_m06_maint)
-    # the gates stand from the start and cannot be hurt until the first gate's trigger (the 56578 reference script's order: the filter, then the five gates)
+    # the gates stand from the start and cannot be hurt until the first gate's trigger (the 56578 reference notes' order: the filter, then the five gates)
     of_warpgate.add_combatant_type("vex_warpgate")
     ho_warpgate_invincible.set_filter(of_warpgate)
     pf_warp_gate1.place_gate()
@@ -311,7 +313,7 @@ def begin_gates():
     lane_late.wake()
     lane_done.wake()
 
-# The platforms and the gates as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; the gates' own drops and the cloud's
+# The platforms and the gates as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; the gates' own drops and the cloud's
 # flight are not written).
 script lane_plat():
     sq_plat_wide_support1.set_task("0x36C31FD1")

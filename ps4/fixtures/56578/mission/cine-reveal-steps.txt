@@ -3,11 +3,12 @@
 # activity_complete incident body. No unlicensed script text or captured incident bytes are included.
 # D1_AH_MISSION_STEPS; times start at the host's first sensor frame. The initial 20 s is a
 # loading cushion, as in the other cine-*-steps lists, not a script wait or a retail loading rule.
+# 891 = the cinematic finished, 1726 = the player skipped it: the client plays on until the host stops it.
 # index  when      group       list                     [region]
 165  0         0x4786c0e0  sensor-clients-cine_reveal-live.txt
 165  20        0x4786c0e0  cine_reveal-phase-1.txt
 165  +1        0x4786c0e0  cine_reveal-play-0.txt
-165  @891|900  0x4786c0e0  cine_reveal-move-26.txt  26
+165  @891,1726|900  0x4786c0e0  cine_reveal-move-26.txt  26
 # /6/0 finished: stop its row and request plaza state 2 (3 << 3 | 2 = 26).
 # This region request is the existing host's approximation of the mission-phase change.
 # Wait for CURRENT slice 26 before starting the reconstructed four-second sleep. The existing
@@ -22,5 +23,5 @@
 165  +4        0x4786c0e0  cine_reveal-move-26.txt  complete=0x6eaf0959:0x648999f4:0x4d78882e:0xdf617463  next=1:0xdf283afb
 # The half-second separation is an explicit diagnostic scheduling choice, not part of sleep(4).
 165  +0.5      0x4786c0e0  cine_reveal-play-1.txt
-165  @891|900  0x4786c0e0  cine_reveal-done-1.txt
+165  @891,1726|900  0x4786c0e0  cine_reveal-done-1.txt
 165  +1        0x4786c0e0  cine_reveal-end-1.txt

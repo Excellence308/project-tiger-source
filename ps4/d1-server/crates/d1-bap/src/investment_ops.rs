@@ -107,7 +107,7 @@ pub enum Request {
     /// 804: infuse `source` into `target` through `target`'s infusion `node`.
     Infuse { target: u64, node: i8, source: u64 },
     /// 904: vendor interaction. `sale` is the vendor's sale index (-1 for none); `a` and `b` are
-    /// the item request's `+0x70`/`+0x72` (their table is open).
+    /// the item request's `+0x70`/`+0x72`: the interaction and the reply picked in it.
     VendorInteract { vendor: i8, a: i16, b: i16, sale: i32 },
     /// 1801: record reward redemption, by the client's reward ordinal.
     RedeemRecordReward { reward: i16 },

@@ -53,7 +53,9 @@ ${P(1)}_m1.finish()`,
       decls: [["object", "o_auto_door02"]],
       trigs: ["pt_temp_scan_codes01", "pt_dialog_70"],
       encs: [DC],
-      body: `sleep_until(pt_temp_scan_codes01.is_triggered())
+      body: `# stand-in (ours): opens after 60 s anyway; created first, or the position does not open it
+sleep_until_timeout(pt_temp_scan_codes01.is_triggered(), 60)
+o_auto_door02.create()
 o_auto_door02.set_device_position(1)
 sleep_until(pt_dialog_70.is_triggered())
 ${P(2)}_m1.announce()
@@ -144,18 +146,23 @@ ${P(5)}_m2.finish()`,
       region: "dome_hive",
       short: "the end of the strike",
       outro: true,
-      comment: `the end of the strike. The phase row holds nothing but its utilities row; when the last boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, e.g. cosmo_portal_2, which this folder follows, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the strike. The phase row holds nothing but its utilities row; when the last boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, e.g. cosmo_portal_2, which this folder follows, unverified).`,
       objectives: [],
       body: `sleep(3)
 set_activity_complete()`,
     },
   ],
+  // the door verbs below are not hand tuning of squads: the generic squad arming stays
+  generic: true,
+  // the Hive dome's gate and the arena doors belong to no phase. Stand-in: opened at the start, never shut
+  rootDoors: ["o_dome_hive_gate01", "o_arena_door01", "o_arena_door02"],
   encounters: [
     {
       bundle: DC,
       header: `Dome C: the encounter of phase01 to phase04, in the bundle ${DC} (slice set 72). Fallen squads on the ground floor (initials, captains, shanks, stealth and snipers), the phase-two squads and the two majors, the three Fallen dropships and their drop squads, the Hive of the array (initial, trickle, boomers, drops, melee, shriekers, the final drops and fodder, the ship) with the Fallen initial squads, the last squad, the Hive and Fallen trash that come at the two trash volumes and the Hive of the basement (ogres, base and anchor squads). Authored from the row names; which squad belongs to which phase, and the order inside a phase, are ours (the rows say neither), set by analogy with the cosmo_portal_2 script of this project. Not written: the dropships' flight (their pilots, enter and exit paths), the lasers' and blocking grids' behaviour and their nutblocks, the shrieker spawn objects, the pheromone and tendril clouds, the heavy and special ammo drops, the Ghost prefab, the squad groups (the rows list no children), the AI objectives, the firing areas, the kill volume and the upstairs volume.`,
       body(e) {
         e.bools.push("ground_done = false", "majors_done = false", "array_done = false", "end_done = false");
+        e.obj("o_basement_door01");
         e.trig("pt_hivetrash01", "pt_hivetrash02", "pt_hive_array");
         return `def begin_ground():
     sc_ground.wake()
@@ -207,7 +214,12 @@ def begin_end():
 # The last Fallen squad, then the Hive trash at the first trash volume and the rest,
 # with the Fallen trash and its two bosses, at the second; then the basement's Hive.
 script sc_end():
-    ${e.F("sq_objective_endsquad")}
+    ${e.P("sq_objective_endsquad")}
+    # the way on opens before the fights that wait on a volume (stand-in: the moment and the 180 s are ours)
+    sleep_until_timeout(${e.D("sq_objective_endsquad")}, 180)
+    o_basement_door01.create()
+    o_basement_door01.set_device_position(1)
+    sleep_until(${e.D("sq_objective_endsquad")})
     sleep_until(pt_hivetrash01.is_triggered())
     ${e.F(/^sq_hive_trash0[0-2]$/)}
     sleep_until(pt_hivetrash02.is_triggered())

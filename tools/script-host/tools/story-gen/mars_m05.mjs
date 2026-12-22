@@ -162,7 +162,7 @@ pf_objective_button_c.finish()`,
       region: "warbase",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase row has no objective and no other row; it is placed last (one run of the live capture shows the activity completing after the last button). The phase completes the activity at once (the 56578 reference script's last mission does). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. Inferred: the phase row has no objective and no other row; it is placed last (one run of the live capture shows the activity completing after the last button). The phase completes the activity at once (the last mission in the 56578 reference notes does). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `set_activity_complete()`,
     },
@@ -185,7 +185,7 @@ script sc_rubicon():
     },
     {
       bundle: GATE,
-      header: `The gatehouse: the bundle ${GATE} (slice set 72). Written: the three waves and the mini-boss with its backup, the squads one run of the live capture shows activate on the entry to 72, in that order, and the bubble trigger (declared and not waited on). The exit squads, the doors, the dynamics, the wave announcement sequences and nav points are not written. Each group is placed once the one before is dead (ours). Written besides (the 56578 reference script's values and order): the side doors (mc_door_left and mc_door_right) and the invisible ambush device start at device position 0; the side doors and the device go to 1 and two more doors (mc_door_a, mc_door_b) are created as the first wave is placed; the side doors go back to 0 as the second is placed; the ambush door goes to 1 0.7 s after the door button is used (the reference does it as the mini-boss is placed after the button) and the two extra doors are deleted. The mini-boss's eye cage (o_minoeye_cage) and the warbase's cable, laser and eye key animation are cosmetic and not written.`,
+      header: `The gatehouse: the bundle ${GATE} (slice set 72). Written: the three waves and the mini-boss with its backup, the squads one run of the live capture shows activate on the entry to 72, in that order, and the bubble trigger (declared and not waited on). The exit squads, the doors, the dynamics, the wave announcement sequences and nav points are not written. Each group is placed once the one before is dead (ours). Written besides (the 56578 reference notes' values and order): the side doors (mc_door_left and mc_door_right) and the invisible ambush device start at device position 0; the side doors and the device go to 1 and two more doors (mc_door_a, mc_door_b) are created as the first wave is placed; the side doors go back to 0 as the second is placed; the ambush door goes to 1 0.7 s after the door button is used (the reference does it as the mini-boss is placed after the button) and the two extra doors are deleted. The mini-boss's eye cage (o_minoeye_cage) and the warbase's cable, laser and eye key animation are cosmetic and not written.`,
       body(e) {
         e.bools.push("waves_done = false", "ambush_door_done = false");
         e.obj("o_device_invis_ambush", "ambush_door", "mc_door_left", "mc_door_right", "mc_door_a", "mc_door_b");
@@ -211,7 +211,7 @@ def begin_waves():
     ${beats(e, [["wake", "lane_waves"]])}
 
 # Three waves as a lane of beats (see beats.mjs): each is placed once the one before is down, with the side doors and the gaps between them (the 56578
-# reference script's tasks, values and order). The first squad of the first two waves is told to press on once it is down to one member.
+# reference notes' tasks, values and order). The first squad of the first two waves is told to press on once it is down to one member.
 ${lane(e, "lane_waves", [
   ["place", ["sq_wave_1_a", "0xD15FEA85"], ["sq_wave_1_b", "0xD15FEA85"]],
   ["prop", "mc_door_left", 1], ["prop", "mc_door_right", 1], ["prop", "mc_door_a", "create"], ["prop", "mc_door_b", "create"], ["prop", "o_device_invis_ambush", 1], 2,
@@ -255,7 +255,7 @@ def begin_bridge():
         sq.set_objective(obj_warbase_ch3)
     ${beats(e, [["wake", "lane_front"], ["wake", "lane_rear"], ["wake", "lane_preboss"]])}
 
-# The bridge as lanes of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps; the dropship is only placed, its flight is not written).
+# The bridge as lanes of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps; the dropship is only placed, its flight is not written).
 ${lane(e, "lane_front", [
   ["trig", "pt_bridge_spawn_close"], 1,
   ["place", ["sq_bridge_a_a", "0xAA177D62"], ["sq_bridge_b_a", "0xAA177D61"], ["sq_lastline", "0x14D4C3BE"], "sq_dropship"], 2,

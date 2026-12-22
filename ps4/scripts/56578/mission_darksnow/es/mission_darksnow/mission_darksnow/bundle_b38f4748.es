@@ -73,7 +73,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The stronghold as lanes of beats (see beats.mjs; the 56578 reference script's triggers, tasks and gaps): the strobe light and the takeoff pad stand at the
+# The stronghold as lanes of beats (see beats.mjs; the 56578 reference notes' triggers, tasks and gaps): the strobe light and the takeoff pad stand at the
 # start, the two squads come at the flyover trigger, the pad and the strobe change at the mid anchor trigger, and the buzzby ship comes and goes.
 def begin_stronghold():
     back_anchor_squad.set_objective(mission_darksnow_impactsite_objective)

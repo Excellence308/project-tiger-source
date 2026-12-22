@@ -9,7 +9,7 @@
 # with an interactable and a filter), armed as obj_m2_o1 starts and used to end that objective (or
 # the area fallback, ours, ends it first). That arming is inferred: the original mission script
 # declares the placement but does not arm it. Not written: the Sparrow pod cage
-# (o_sparrow_pod_cage, which the original script never uses), what using the grid does in the
+# (o_sparrow_pod_cage, which the reference notes never use), what using the grid does in the
 # world, and the rest of the bundle. Authored from the row names.
 
 @activity_bundle(0xa2f66e1a)

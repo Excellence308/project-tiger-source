@@ -116,7 +116,7 @@ pf_objective_penthouse_generic.finish()`,
       region: "penthouse",
       short: "interact, the end",
       outro: true,
-      comment: `the close. One objective, interact (the placement's object with its filter, an interaction: an object with an interactable bound to it). The capture shows the close touch the rows o_penthouse_ai_dummy, o_ghost_bottom_cage, o_ghost_top_cage and the interaction's object: what that does is not written. The mission then ends, by our choice (nothing observed says how the close ends it): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the close. One objective, interact (the placement's object with its filter, an interaction: an object with an interactable bound to it). The capture shows the close touch the rows o_penthouse_ai_dummy, o_ghost_bottom_cage, o_ghost_top_cage and the interaction's object: what that does is not written. The mission then ends, by our choice (nothing observed says how the close ends it): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_objective_penthouse_interact"],
       instances: [[`${W}_interact`, "pf_placement_penthouse_interact"]],
       userImport: [listenerBind(W, W, "phase_m03_penthouse_close", "pf_placement_penthouse_interact", "pf_objective_penthouse_interact")].filter(Boolean).map((b) => b.line),
@@ -126,7 +126,7 @@ pf_objective_penthouse_interact.announce()
 pf_placement_penthouse_interact.arm()
 sleep_until(pf_placement_penthouse_interact.used())
 pf_placement_penthouse_interact.disarm()
-# the node lights, the dummy and the Ghost's cages follow the use (the values, the order and the waits are the reference script's of the 2014 build, v41375, not the 56578 build's)
+# the node lights, the dummy and the Ghost's cages follow the use (the values, the order and the waits are the reference notes' of the 2014 build, v41375, not the 56578 build's)
 sleep(0.8)
 pf_placement_penthouse_interact._object.set_device_position(0.89)
 sleep(0.9)
@@ -173,7 +173,7 @@ set_activity_complete()`,
         const c1 = D("vex_cloud1__vex_cloud"), c2 = D("vex_cloud2__vex_cloud");
         return `${PRELUDE}
 
-# The office and the atrium as lanes of beats (see beats.mjs): the squads, tasks, triggers and gaps are the values of the reference script of the 2014 build (v41375, not
+# The office and the atrium as lanes of beats (see beats.mjs): the squads, tasks, triggers and gaps are the values of the reference notes of the 2014 build (v41375, not
 # 56578: that build's folder holds only its header; the task hashes are rows of this build's objectives). The doors of the lift shafts and the portal start
 # open or shut by the table below, the first two office squads are out at once, the others at their triggers.
 def begin_office():
@@ -256,7 +256,7 @@ ${lane(e, "lane_atrium_up", [
         const major = "sq_room3_wave3_major1";
         return `${PRELUDE}
 
-# The penthouse as lanes of beats (see beats.mjs), with the values, tasks and gaps of the reference script of the 2014 build (v41375, not 56578: that build's folder holds
+# The penthouse as lanes of beats (see beats.mjs), with the values, tasks and gaps of the reference notes of the 2014 build (v41375, not 56578: that build's folder holds
 # only its header; the task hashes are rows of this build's objectives). The courtyard door stands shut until the second wave of the last room is down.
 def begin_rooms():
     for sq in ${e.list(R)}:

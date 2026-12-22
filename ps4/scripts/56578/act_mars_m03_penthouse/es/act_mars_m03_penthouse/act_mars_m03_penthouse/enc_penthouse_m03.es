@@ -157,11 +157,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -203,7 +205,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The penthouse as lanes of beats (see beats.mjs), with the values, tasks and gaps of the reference script of the 2014 build (v41375, not 56578: that build's folder holds
+# The penthouse as lanes of beats (see beats.mjs), with the values, tasks and gaps of the reference notes of the 2014 build (v41375, not 56578: that build's folder holds
 # only its header; the task hashes are rows of this build's objectives). The courtyard door stands shut until the second wave of the last room is down.
 def begin_rooms():
     for sq in [sq_room0_support1, sq_room1_anchor1, sq_room1_support1, sq_room1_support2, sq_room1_support3, sq_room1_support4, sq_room1_support5, sq_room1_support6]:

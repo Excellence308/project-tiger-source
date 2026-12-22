@@ -434,13 +434,13 @@ if ($Only -ne 'emulator' -and -not $wantBuild) {
     foreach ($b in $Servers) { Need "server $b" $serverState[$b].path $serverState[$b].exists }
 }
 
-# Paths the knobs name. Under RUN or STAGING they are outputs (created as needed); else inputs.
+# Paths the knobs name. The player store and those under RUN or STAGING are outputs (created as needed); else inputs.
 $pathRoots = @('REPO', 'ROOT', 'TOOLS', 'WORKSPACE', 'FIXTURES', 'PROFILES', 'SHADPS4') | ForEach-Object { $loc[$_] } | Where-Object { $_ -notmatch '^<' }
 foreach ($k in @($knobs.Keys)) {
     $e = $knobs[$k]
     if ($e.section -eq 'launch' -or $e.state -in @('unset', 'dropped') -or $k -eq 'D1_AH_SCRIPTS_SIDECAR') { continue }
     $v = $e.value
-    if ($e.raw -match '^\$\{(RUN|BIN|STAGING)\}') {
+    if ($k -eq 'D1_STORE_DIR' -or $e.raw -match '^\$\{(RUN|BIN|STAGING)\}') {
         if ($k -eq 'D1_STORE_DIR') {
             $records = @(Get-ChildItem -LiteralPath $v -Filter 'account-*.json' -ErrorAction SilentlyContinue)
             $parent = Split-Path $v
@@ -669,7 +669,7 @@ if ($Record) {
         $rec = Join-Path $loc.RUN 'rec'
         New-Item -ItemType Directory -Force $rec | Out-Null
         $recArgs = @((Join-Path $PSScriptRoot 'd1-record.py'), '--out', (Join-Path $rec 'run.mp4'), '--fps', '30',
-            '--seconds', "$($Minutes * 60)", '--stop-file', (Join-Path $loc.RUN 'boot\stop'),
+            '--seconds', "$(if ($Minutes -gt 0) { $Minutes * 60 } else { 7 * 86400 })", '--stop-file', (Join-Path $loc.RUN 'boot\stop'),
             '--wait-log', (Join-Path $loc.SHADPS4 'user\log\shad_log.txt'), '--wait-lines', '200',
             '--wait-since', "$recSince")  # 200: a heuristic (booted passes it in seconds, a hung one stays under ~60; 12 Nov 2026), not a boot marker
         $null = Start-Process python -WindowStyle Hidden -PassThru -ArgumentList (($recArgs | ForEach-Object { Q $_ }) -join ' ') `
@@ -678,4 +678,4 @@ if ($Record) {
     }
 }
 Say "run folder: $($loc.RUN) (manifest.json, server.env, emulator.env, boot\ with every server and emulator log)"
-if ($Only -eq 'servers') { Say "servers only: create $($loc.RUN)\boot\stop to stop them (or wait $Minutes minutes)" }
+if ($Only -eq 'servers') { Say "servers only: create $($loc.RUN)\boot\stop to stop them $(if ($Minutes -gt 0) { "(or wait $Minutes minutes)" } else { '(no time limit)' })" }

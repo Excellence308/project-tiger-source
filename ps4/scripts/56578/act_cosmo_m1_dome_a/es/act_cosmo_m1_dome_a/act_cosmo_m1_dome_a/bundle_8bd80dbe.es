@@ -4,7 +4,7 @@
 # es\act_cosmo_m1_dome_a\act_cosmo_m1_dome_a\bundle_8bd80dbe.es
 #
 # The sequence bundle 0x8bd80dbe (no name found for it): the Ghost's lines and the music. Written:
-# the lines the 56578 reference script starts as soon as the party is ready (seq_d_o1_s018,
+# the lines the 56578 reference notes start as soon as the party is ready (seq_d_o1_s018,
 # seq_d_o1_s02, seq_d_o2_s015, seq_d_o2_s04 and the music intro seq_m_intro), in its order. The
 # first phase calls the methods that start and stop the others the reference's mission starts and
 # stops (the first line, the door line and the scan line, the basement line). Not written: the
@@ -76,11 +76,11 @@ def first_line():
     sc_ghost_opening.wake()
 
 script sc_ghost_opening():
-    sleep(1.3)  # the 56578 reference script's timing
+    sleep(1.3)  # the 56578 reference notes' timing
     seq_d_o1_s015.start()
 
 # the line that sends the player to the door, then the scan line once it is done, waiting at most 30 s
-# (the 56578 reference script's timeout)
+# (the 56578 reference notes' timeout)
 def door_line():
     seq_d_o2_s02.start()
     sc_door_followup.wake()

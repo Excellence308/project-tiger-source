@@ -8,10 +8,9 @@ static inline uint64_t d1_timestamp_ticks(uint64_t start, uint64_t end, uint32_t
     return (end - start) & (UINT64_MAX >> (64 - bits));  // 1..64 valid bits
 }
 
-// With two images, a display holding one current and one pending buffer
-// supplies its own backpressure. minImageCount is a request, not a guarantee.
-static inline uint32_t d1_swapchain_count(uint32_t min, uint32_t max, int scanout) {
-    if (scanout && min <= 2 && (!max || max >= 2)) return 2;
+// Request minImageCount + 1 images (capped at maxImageCount) so MAILBOX and
+// IMMEDIATE presentation stay non-blocking regardless of window focus.
+static inline uint32_t d1_swapchain_count(uint32_t min, uint32_t max) {
     return max && min >= max ? min : min + 1;
 }
 

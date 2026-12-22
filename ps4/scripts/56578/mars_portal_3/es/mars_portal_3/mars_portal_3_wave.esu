@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mars_portal_3\mars_portal_3_wave.esu
+#
+# A wave prefab as the bundle keeps it (rows <name>._squad[0] and <name>._objective). The script
+# points the squad at the objective and places it directly; the prefab's transport squad, monitor
+# and volume are not written. Our name for the class.
+
+static_array<squad, 1> _squad
+objective _objective
+
+def arm():
+    _squad[0].set_objective(_objective)

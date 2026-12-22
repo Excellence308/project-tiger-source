@@ -39,7 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use d1_oracle::sensor::SensorClientRef;
 
@@ -513,6 +513,33 @@ impl RegionPlan {
 struct AmbientRuns {
     runs: HashMap<u64, Arc<Mutex<ScriptBridge>>>,
     none: BTreeSet<u64>,
+    /// Each member's last squad and player-monitor counts: (instance, kind, group, index, identity).
+    counts: BTreeMap<(u64, u8, u32, i16, Vec<u8>), i32>,
+    /// The connection that last joined each instance as each identity: an older one's leave there does
+    /// not end its membership.
+    claims: HashMap<(Vec<u8>, u64), u64>,
+    last_claim: u64,
+    /// Squads whose only reporter left: (instance, group, index) -> when. See [`AMBIENT_SQUAD_GRACE`].
+    orphans: BTreeMap<(u64, u32, i16), Instant>,
+}
+
+/// How long a squad no remaining member reports keeps its last count before the run is told 0 (our own
+/// value): another member may take the enemies over and report them.
+const AMBIENT_SQUAD_GRACE: Duration = Duration::from_secs(20);
+
+impl AmbientRuns {
+    /// What the run is told: the players inside a monitor are summed over the members; a squad is as
+    /// alive as the member who reports the most. `None`: no member reports this squad any more.
+    fn total(&self, host_id: u64, kind: u8, group: u32, index: i16) -> Option<i32> {
+        let from = (host_id, kind, group, index, Vec::new());
+        let to = (host_id, kind, group, index.saturating_add(1), Vec::new());
+        let counts = self.counts.range(from..to).map(|(_, n)| *n);
+        if kind == crate::sense::PLAYER_MONITOR_KIND {
+            Some(counts.fold(0, i32::saturating_add))
+        } else {
+            counts.max()
+        }
+    }
 }
 
 /// `D1_AH_PUBLIC_AMBIENT`: builds the bridge an instance's ambient run uses.
@@ -818,6 +845,8 @@ pub struct PublicHost {
     ambient_runs: Arc<Mutex<AmbientRuns>>,
     /// The joined client's identity (the registry's key), and its 8-byte key (the open world's).
     identity: crate::rewards::CharacterRef,
+    /// This connection's number in [`AmbientRuns::claims`].
+    claim: u64,
     character: u64,
     selected: Option<InstanceKey>,
     /// The open-world layer, when the host was given one ([`Self::with_open_world`]).
@@ -888,6 +917,7 @@ impl PublicHost {
             registry,
             role: None,
             identity: crate::rewards::CharacterRef { identity: Vec::new() },
+            claim: 0,
             character: 0,
             selected: None,
             plans: Arc::new(HashMap::new()),
@@ -1067,6 +1097,12 @@ impl PublicHost {
         encode(None, clients)
     }
 
+    /// A frame of `table` alone (a social space's shared cast); the caller stamps it, `init = 0`.
+    pub fn encode_authority(&self, table: d1_oracle::sensor::SensorAuthority) -> Result<Vec<u8>, String> {
+        let encode = self.personal.as_ref().ok_or("no encoder on this public host")?;
+        encode(Some(table), &[])
+    }
+
     /// Serve each joining client its own frame (F32): the join grant and its player record, from
     /// `lists` through `encode`.
     pub fn with_personal_frames(mut self, lists: &[PublicRegionList], encode: PersonalEncoder) -> Self {
@@ -1178,13 +1214,21 @@ impl PublicHost {
             tracing::info!("public ambient: region {region} has no served list; no ambient script started (D1_AH_PUBLIC_AMBIENT)");
             return;
         };
+        // D1_AH_PUBLIC_GROW: the grown list adds bundles the client gets once it is in the region (Venus 72).
+        let list = self.grown.get(&key).unwrap_or(list);
         let rows = list.iter().map(Row::from_client).collect();
+        let mut bundles = bundles.to_vec();
+        for c in list {
+            if c.name_hash != PUBLIC_PLAYERS_GROUP && !bundles.contains(&c.name_hash) {
+                bundles.push(c.name_hash);
+            }
+        }
         let Ok(mut runs) = self.ambient_runs.lock() else { return };
         if runs.runs.contains_key(&host_id) || runs.none.contains(&host_id) {
             return;
         }
         let mut b = make();
-        b.start_ambient_world(world, rows, bundles, host_id, &format!("{destination:?} region {region}"), now);
+        b.start_ambient_world(world, rows, &bundles, host_id, &format!("{destination:?} region {region}"), now);
         runs.runs.insert(host_id, Arc::new(Mutex::new(b)));
     }
 
@@ -1193,8 +1237,83 @@ impl PublicHost {
     fn stop_ambient(&self, host_id: u64) {
         let Ok(mut runs) = self.ambient_runs.lock() else { return };
         runs.none.remove(&host_id);
+        runs.counts.retain(|k, _| k.0 != host_id);
+        runs.orphans.retain(|k, _| k.0 != host_id);
         if runs.runs.remove(&host_id).is_some() {
             tracing::info!("public ambient: instance {host_id:#018x} is empty; its ambient run stops (D1_AH_PUBLIC_AMBIENT)");
+        }
+    }
+
+    /// `D1_AH_PUBLIC_AMBIENT`: this member's udt 6 squad and player-monitor counts go to the
+    /// instance's ambient run, merged over the instance's members ([`AmbientRuns::total`]).
+    pub fn ambient_sense(&self, counts: &[crate::sense::SquadCount], squads: &[crate::script_bridge::SquadSense]) {
+        if self.ambient.is_none() || self.selected.is_none() || (counts.is_empty() && squads.is_empty()) {
+            return;
+        }
+        let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return };
+        // The run's lock is taken first and held to the send, so two members' sums arrive in order.
+        let Ok(mut b) = run.lock() else { return };
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        let mut counts = counts.to_vec();
+        // A negative squad count is not a count (the bridge skips it); a monitor's is taken as 0.
+        for c in counts.iter_mut().filter(|c| c.live >= 0 || c.kind == crate::sense::PLAYER_MONITOR_KIND) {
+            let key = (self.host_id, c.kind, c.group, c.index, self.identity.identity.clone());
+            runs.counts.insert(key, c.live.max(0));
+            if c.kind != crate::sense::PLAYER_MONITOR_KIND {
+                runs.orphans.remove(&(self.host_id, c.group, c.index));
+            }
+            c.live = runs.total(self.host_id, c.kind, c.group, c.index).unwrap_or(0);
+        }
+        drop(runs);
+        b.on_ambient_sense(&counts, squads);
+    }
+
+    /// The member leaves: its counts no longer hold a monitor's volume up; a squad only it reported
+    /// waits [`AMBIENT_SQUAD_GRACE`].
+    fn forget_counts(&self, now: Instant) {
+        let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return };
+        let Ok(mut b) = run.lock() else { return };
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        let gone: Vec<_> =
+            runs.counts.keys().filter(|k| k.0 == self.host_id && k.4 == self.identity.identity).cloned().collect();
+        let counts: Vec<_> = gone
+            .into_iter()
+            .filter_map(|k| {
+                runs.counts.remove(&k);
+                let Some(live) = runs.total(self.host_id, k.1, k.2, k.3) else {
+                    runs.orphans.insert((self.host_id, k.2, k.3), now);
+                    return None;
+                };
+                Some(crate::sense::SquadCount { group: k.2, kind: k.1, index: k.3, live })
+            })
+            .collect();
+        drop(runs);
+        b.on_ambient_sense(&counts, &[]);
+    }
+
+    /// This connection is the identity's newest in `host_id`: taken at every attach.
+    fn claim_membership(&mut self, host_id: u64) {
+        if let (true, Ok(mut runs)) = (self.ambient.is_some(), self.ambient_runs.lock()) {
+            runs.last_claim += 1;
+            self.claim = runs.last_claim;
+            runs.claims.insert((self.identity.identity.clone(), host_id), self.claim);
+        }
+    }
+
+    /// Squads nobody has reported for [`AMBIENT_SQUAD_GRACE`] are told to `run` as 0, so their group refills.
+    fn expire_orphans(&self, run: &mut ScriptBridge, now: Instant) {
+        let Ok(mut runs) = self.ambient_runs.lock() else { return };
+        let mut counts = Vec::new();
+        runs.orphans.retain(|&(host, group, index), since| {
+            let due = host == self.host_id && now.saturating_duration_since(*since) >= AMBIENT_SQUAD_GRACE;
+            if due {
+                counts.push(crate::sense::SquadCount { group, kind: 1, index, live: 0 });
+            }
+            !due
+        });
+        drop(runs);
+        if !counts.is_empty() {
+            run.on_ambient_sense(&counts, &[]);
         }
     }
 
@@ -1218,6 +1337,7 @@ impl PublicHost {
             if let Some(run) = run {
                 let alive = match run.lock() {
                     Ok(mut b) => {
+                        self.expire_orphans(&mut b, now);
                         let _ = b.sensor_due(now);
                         b.ambient_alive()
                     }
@@ -1347,6 +1467,10 @@ impl PublicHost {
     /// space's shared instance: it is registered under [`InstanceKey::Social`] and its open world
     /// starts, while the world itself is still served by the world table (the Tower's lists).
     pub fn on_join(&mut self, join_request: &[u8], world: &str, host_id: u64, now: Instant) -> HostRole {
+        // D1_AH_PUBLIC_AMBIENT: a second join on this connection leaves where it was first.
+        if self.ambient.is_some() {
+            self.on_leave(now);
+        }
         let role = role_of_join(join_request);
         self.role = Some(role);
         self.character = character_of_join(join_request);
@@ -1369,6 +1493,7 @@ impl PublicHost {
                 if let Some(space) = SocialSpace::from_world_name(world) {
                     let key = InstanceKey::Social(space);
                     self.selected = Some(key);
+                    self.claim_membership(host_id);
                     let joined = self.registry.lock().ok().map(|mut r| {
                         crate::public_registry::sync_with_responder(&mut r);
                         let j = r.attach(host_id, key, self.identity.clone(), now);
@@ -1492,6 +1617,7 @@ impl PublicHost {
             return None;
         };
         self.selected = Some(key);
+        self.claim_membership(host_id);
         let joined = self.registry.lock().ok().map(|mut r| {
             crate::public_registry::sync_with_responder(&mut r);
             let j = r.attach(host_id, key, self.identity.clone(), now);
@@ -1629,12 +1755,26 @@ impl PublicHost {
     /// stops in the same registry critical section if no one is left, so a join cannot slip in
     /// between the count and the stop (lock order: registry, then the ambient map).
     fn leave_registry(&mut self, now: Instant) {
+        let mut stale = false;
         if let Ok(mut r) = self.registry.lock() {
-            r.leave(self.identity.clone(), now);
+            if self.ambient.is_some() {
+                // A newer connection of this identity holds its membership here: this leave is stale.
+                let key = (self.identity.identity.clone(), self.host_id);
+                stale = self.ambient_runs.lock().is_ok_and(|a| a.claims.get(&key).is_some_and(|c| *c != self.claim));
+                if !stale {
+                    r.leave_from(self.host_id, self.identity.clone(), now);
+                }
+            } else {
+                r.leave(self.identity.clone(), now);
+            }
             crate::public_registry::sync_with_responder(&mut r);
             if self.ambient.is_some() {
                 self.stop_ambient_if_empty(&r, self.host_id);
             }
+        }
+        // After the registry lock: the run's lock is never taken under it.
+        if self.ambient.is_some() && !stale {
+            self.forget_counts(now);
         }
         if self.ambient.is_some() {
             self.routed.ambient_registered = false;
@@ -2230,6 +2370,160 @@ mod tests {
         a.tick(Instant::now());
         let runs = a.ambient_runs.lock().unwrap();
         assert!(runs.runs.is_empty() && runs.none.contains(&host));
+    }
+
+    #[test]
+    fn the_ambient_run_hears_the_members_monitor_counts_summed_and_their_squad_reports() {
+        use crate::script_bridge::ambient_test_support as t;
+        use crate::script_bridge::HostMsg;
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0B81;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B82, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0B83, 2, host, 1);
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        let monitor = |live| crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: crate::sense::PLAYER_MONITOR_KIND, index: 7, live };
+        let dead = crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: 1, index: t::AMBIENT_SQUAD_INDEX, live: 0 };
+        sidecar.lock().unwrap().sent.clear();
+        a.ambient_sense(&[monitor(1)], &[]);
+        b.ambient_sense(&[monitor(1), dead], &[]);
+        b.on_leave(now);
+        let inside = |count| HostMsg::PlayerMonitor { bundle: t::AMBIENT_BUNDLE, type_index: 7, count };
+        let squad = HostMsg::SquadAlive { bundle: t::AMBIENT_BUNDLE, type_index: t::AMBIENT_SQUAD_INDEX, count: 0 };
+        let sent = sidecar.lock().unwrap().sent.clone(); // a panic under the lock would abort the run
+        assert_eq!(sent, [inside(1), squad, inside(2), inside(1)]);
+    }
+
+    #[test]
+    fn a_squad_is_down_only_when_no_member_reports_it_alive() {
+        use crate::script_bridge::ambient_test_support as t;
+        use crate::script_bridge::HostMsg;
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0BA1;
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BA2, 1, host, 0);
+        enter(&mut b, &log, 0xD1A0_0000_0000_0BA3, 2, host, 1);
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        let squad = |live| crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: 1, index: t::AMBIENT_SQUAD_INDEX, live };
+        sidecar.lock().unwrap().sent.clear();
+        a.ambient_sense(&[squad(3)], &[]);
+        b.ambient_sense(&[squad(0)], &[]);
+        a.ambient_sense(&[squad(0)], &[]);
+        a.on_leave(now);
+        let told = |count| HostMsg::SquadAlive { bundle: t::AMBIENT_BUNDLE, type_index: t::AMBIENT_SQUAD_INDEX, count };
+        assert_eq!(sidecar.lock().unwrap().sent, [told(3), told(3), told(0), told(0)]);
+        // `b` stays and never reports squad 9: its only reporter leaving does not kill it at once.
+        let other = |live| crate::sense::SquadCount { group: t::AMBIENT_BUNDLE, kind: 1, index: 9, live };
+        let nine = |count| HostMsg::SquadAlive { bundle: t::AMBIENT_BUNDLE, type_index: 9, count };
+        let told_of_nine = || {
+            let sent = sidecar.lock().unwrap().sent.clone();
+            sent.into_iter().filter(|m| matches!(m, HostMsg::SquadAlive { type_index: 9, .. })).collect::<Vec<_>>()
+        };
+        let secs = std::time::Duration::from_secs;
+        let mut c = template.clone();
+        enter(&mut c, &log, 0xD1A0_0000_0000_0BA4, 3, host, 0);
+        sidecar.lock().unwrap().sent.clear();
+        c.ambient_sense(&[other(2)], &[]);
+        c.on_leave(now);
+        b.tick(now + AMBIENT_SQUAD_GRACE - secs(1));
+        assert_eq!(told_of_nine(), [nine(2)]);
+        b.tick(now + AMBIENT_SQUAD_GRACE);
+        assert_eq!(told_of_nine(), [nine(2), nine(0)]);
+        // A report within the grace cancels it.
+        let mut d = template.clone();
+        enter(&mut d, &log, 0xD1A0_0000_0000_0BA5, 4, host, 0);
+        sidecar.lock().unwrap().sent.clear();
+        d.ambient_sense(&[other(2)], &[]);
+        d.on_leave(now);
+        b.ambient_sense(&[other(1)], &[]);
+        b.tick(now + AMBIENT_SQUAD_GRACE + secs(5));
+        assert_eq!(told_of_nine(), [nine(2), nine(1)]);
+    }
+
+    #[test]
+    fn an_old_connections_late_leave_keeps_the_rejoined_members_run() {
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let host = 0xD1A0_0000_0000_0BB1;
+        let (mut old, mut new) = (template.clone(), template.clone());
+        enter(&mut old, &log, 0xD1A0_0000_0000_0BB2, 1, host, 0);
+        enter(&mut new, &log, 0xD1A0_0000_0000_0BB2, 1, host, 0);
+        new.tick(Instant::now());
+        old.on_lease_expired(Instant::now());
+        assert!(new.ambient_runs.lock().unwrap().runs.contains_key(&host), "the rejoined member keeps its run");
+        new.on_leave(Instant::now());
+        assert!(new.ambient_runs.lock().unwrap().runs.is_empty());
+        assert_eq!(sidecar.lock().unwrap().launches, 1);
+    }
+
+    #[test]
+    fn a_patrol_then_the_tower_on_a_new_connection_leaves_no_ghost_there() {
+        let (template, log, _bridge, _sidecar) = ambient_template(true);
+        let (patrol, tower) = (0xD1A0_0000_0000_0BD1, 0xD1A0_0000_0000_0BD2);
+        let (mut a, mut b) = (template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BD3, 1, patrol, 0);
+        a.on_leave(Instant::now());
+        let (img, _) = key_join(0, 1);
+        b.on_join(&img, "city_tower", tower, Instant::now());
+        let players = || template.registry().lock().unwrap().get(tower).map_or(0, |i| i.player_count());
+        assert_eq!(players(), 1);
+        // A second join on the same connection leaves the instance it was in.
+        b.on_join(&img, "city_tower", tower + 1, Instant::now());
+        assert_eq!(players(), 0);
+        b.on_leave(Instant::now());
+        assert_eq!(template.registry().lock().unwrap().get(tower + 1).map_or(0, |i| i.player_count()), 0);
+    }
+
+    #[test]
+    fn a_late_leave_after_joining_another_instance_still_empties_the_first() {
+        let (template, log, _bridge, _sidecar) = ambient_template(true);
+        let (first, second) = (0xD1A0_0000_0000_0BE1, 0xD1A0_0000_0000_0BE2);
+        let (mut a, mut other, mut z, mut moved) = (template.clone(), template.clone(), template.clone(), template.clone());
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BE3, 1, first, 0);
+        enter(&mut other, &log, 0xD1A0_0000_0000_0BE4, 2, first, 1);
+        // The second instance exists already, so attaching to it does not leave the first.
+        enter(&mut z, &log, 0xD1A0_0000_0000_0BE5, 3, second, 0);
+        enter(&mut moved, &log, 0xD1A0_0000_0000_0BE3, 1, second, 1);
+        a.on_leave(Instant::now());
+        let players = |h| template.registry().lock().unwrap().get(h).map_or(0, |i| i.player_count());
+        assert_eq!((players(first), players(second)), (1, 2));
+        other.on_leave(Instant::now());
+        assert!(!a.ambient_runs.lock().unwrap().runs.contains_key(&first), "empty: its run stops");
+    }
+
+    #[test]
+    fn the_ambient_run_also_takes_the_grown_lists_bundles() {
+        use crate::script_bridge::HostMsg;
+        let (template, log, _bridge, sidecar) = ambient_template(true);
+        let key = InstanceKey::Bubble { destination: Destination::Earth, region: 56 };
+        let mut list = PublicRegionList::parse(key, "t", "0xeaaf16e2 0xc 0 1 1\n");
+        list.grown = PublicRegionList::parse(key, "t", "0xeaaf16e2 0xc 0 1 1\n0x1234 0x1 0 1 1\n").clients;
+        let mut a = template.with_grown(&[list]);
+        enter(&mut a, &log, 0xD1A0_0000_0000_0BC2, 1, 0xD1A0_0000_0000_0BC1, 0);
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(250);
+            a.tick(now);
+        }
+        let sent = sidecar.lock().unwrap().sent.clone();
+        assert!(sent.iter().any(|m| matches!(m, HostMsg::ActiveBundles { bundles } if bundles.contains(&0x1234))), "{sent:?}");
+    }
+
+    #[test]
+    fn with_the_ambient_knob_off_no_count_is_passed_on() {
+        let (template, log, _bridge, sidecar) = ambient_template(false);
+        let mut a = template.clone();
+        enter(&mut a, &log, 0xD1A0_0000_0000_0B92, 1, 0xD1A0_0000_0000_0B91, 0);
+        a.ambient_sense(&[crate::sense::SquadCount { group: 1, kind: 1, index: 0, live: 0 }], &[]);
+        a.on_leave(Instant::now());
+        assert!(sidecar.lock().unwrap().sent.is_empty());
     }
 
     #[test]

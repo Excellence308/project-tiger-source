@@ -7,8 +7,7 @@
 # trigger): its placement (pf_placement_subway_interact, an object with its filter in this phase)
 # is placed as it starts and the objective is done once a player has used it (ours); one run of
 # the live capture shows it served in slice 176, after which the activity completes.. The lifetime
-# then ends the game after the results (30 follows the #506 scripts' usage, unverified; the
-# restored scripts were not read for this folder).
+# then ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 act_mars_m06_subway_objective_nav pf_objective_subway_interact
 object m06_subway_ghost_pulse
@@ -17,13 +16,13 @@ act_mars_m06_subway_interact pf_placement_subway_interact
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 def user_import():
     pf_placement_subway_interact.bind_listener("0xB0327A81")
 
 script main():
-    sleep(5)  # the 56578 reference script's wait before the Ghost's pulse
+    sleep(5)  # the 56578 reference notes' wait before the Ghost's pulse
     m06_subway_ghost_pulse.create()
     pf_objective_subway_interact.announce()
     pf_placement_subway_interact.arm()

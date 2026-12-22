@@ -122,8 +122,9 @@ struct Command {
 // D1_PLAYTRACE for the emulator. The launcher passes it exactly while the tester terms are accepted (d1l/terms.h). A nonzero `itemsPort` adds
 // `-ItemsPort <n>` (after -PlayTrace): the local port the launcher chose for the item manager on our servers (the relay client's --items-port).
 // `together` (our servers, Play together): the Orbit session is then started as -Session together; no other session changes.
+// `testTogether` (the Test servers' "Play together"): the same, as -Session test-together.
 Command sessionCommand(Session s, std::string_view pwsh, std::string_view script, std::string_view name,
-                       std::string_view settingsFile, bool dryRun, int activity = 0, bool playTrace = false, int itemsPort = 0, bool together = false);
+                       std::string_view settingsFile, bool dryRun, int activity = 0, bool playTrace = false, int itemsPort = 0, bool together = false, bool testTogether = false);
 
 // A run name the lab scripts accept (letters, digits, '_' and '-'): "play-YYYYMMDD-HHMMSS".
 std::string runName(int year, int month, int day, int hour, int minute, int second);

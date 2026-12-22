@@ -286,7 +286,7 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
             if (next("Save bug report", "Save bug report", ButtonKind::Outline, false)) act.kind = HomeKind::BugReport;
             if (next("Send report", "Send report\xE2\x80\xA6", ButtonKind::Outline, false)) act.kind = HomeKind::SendReport;
             // ITEMS-BUTTON (items_launch.h): the item manager for This PC; on our servers it works once the server offers it (the relay client's local port).
-            const d1l::ItemsButton items = d1items::button(m.hosted, false);  // the ImGui home has no Test server choice
+            const d1l::ItemsButton items = d1items::button(false, m.hosted);  // as the web home's Test tools: This PC's item manager
             const char* itemsLabel = m.hosted ? "Items" : "Items (This PC)";
             const float iw = std::max(S(120), buttonWidth(itemsLabel, mh));
             if (button("Items", ImVec2(bx, by), ImVec2(iw, mh), itemsLabel, ButtonKind::Outline, items.enabled).pressed) d1items::open();
@@ -298,10 +298,24 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
             const float pw2 = std::max(S(120), buttonWidth(pickLabel, mh));
             if (button("Missions & strikes", ImVec2(bx, by), ImVec2(pw2, mh), pickLabel, ButtonKind::Outline, m.hosted).pressed) act.kind = HomeKind::PickActivity;
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", m.hosted ? "Pick a story mission, a strike or a raid and play it on our servers. Experimental."
+                ImGui::SetTooltip("%s", m.hosted ? "Pick a story mission, a strike or a raid and play it on the Test server. Experimental."
                                                  : "Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid.");
             }
             bx += pw2 + bgap;
+            if (m.hosted) {
+                if (next("Test server", "Test server", ButtonKind::Outline, false)) {
+                    play();  // a pending Setup step still runs first
+                    act.session = d1l::Session::Orbit;
+                    act.test = true;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start Orbit on the Test server: a solo session with its own Guardian. Experimental.");
+                if (next("Play together", "Play together", ButtonKind::Outline, false)) {
+                    play();
+                    act.session = d1l::Session::Orbit;
+                    act.test = act.together = true;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start Orbit on the Test server with the other testers there. Experimental.");
+            }
         }
         if (next("Known issues", "Known issues", ButtonKind::Ghost, false)) act.kind = HomeKind::KnownIssues;
     }

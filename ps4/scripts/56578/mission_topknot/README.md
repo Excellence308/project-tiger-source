@@ -4,7 +4,7 @@
 
 BullShcript source for the story mission Regicide (world `mission_topknot`; activity 273 and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with `D1_SCRIPTS_DIR_FOR=mission_topknot=<this folder>`. It is written the way the strikes were (#506,
 `tools/script-host/tools/strike-gen`) and the way the other story missions were (#515, #519); the generator is `tools/script-host/tools/story-gen` (`topknot.mjs`).
 
@@ -24,7 +24,7 @@ client and no player. Nothing here says the mission works in game.
 
 The world's own group (`0x4786c0e0`, 21 rows: the lifetime, its timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
-`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No restored file is needed to load this folder.
+`tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle 0x4786c0e0`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -41,7 +41,7 @@ its values are test targets, not constants, and no timing is taken from it (phas
 
 **The phase order is `capture`;** the outro phase (`phase_topknot_cri_outro`) is **inferred** last: that run plays a cinematic after the completion, so the script completes the activity as the outro starts and plays the cinematic after (the cinematic's identity is inferred from the phase's name and its cinematic row).
 
-**The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The patrol bundle (`0x4e8d6ed0`: public-style patrol encounters, served on the mission host) on the entry to 8, the prefabs in the order that run shows; which squads of the Hive plateau patrol changed is not stated, so all four are placed (open). The wall's squads in eight steps; the courtyard's six squads (slice 0); the tower's door, visage, henchmen and arena squads; the shroud door's three minions (128); the orb's first-stage squads, the Dead King and the later stages (104). The mass change on entering 105 is not an activation and is not scripted. The squads are placed one step at a time, each once the one before is dead (ours). The wall's rapture hop-on has no verb and is not written.
+**The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The patrol bundle (`0x4e8d6ed0`: public-style patrol encounters, served on the mission host) on the entry to 8, the prefabs in the order that run shows; which squads of the Hive plateau patrol changed is not stated, so all four are placed (open). The wall's squads in eight steps; the courtyard's six squads (slice 0); the tower's door, visage, henchmen and arena squads; the shroud door's three minions (128); the orb's first-stage squads, the Dead King and the later stages (104). The mass change on entering 105 is not an activation and is not scripted. The squads are placed one step at a time, each once the one before is dead (ours). The wall's gateway prefab stands as the assault starts and is activated at the gateway trigger (inferred from the row names; that run shows neither). The wall's rapture hop-on and gateway look trigger are not written.
 
 **No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred.
 
@@ -69,7 +69,7 @@ Order is `capture` except the outro phase, which is inferred (above). The object
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
 | 1 | `phase_topknot_goto_wall` | `breech` (8, the start) | go to the wall | `bundle_4e8d6ed0` | ready; the patrols placed in that run's order; the wall volume |
-| 2 | `phase_topknot_assault_wall` | `wall` (152) | assault the gateway, enter the gateway | `bundle_71a2d9c5` | the eight squad steps one at a time (ours); the gateway volume |
+| 2 | `phase_topknot_assault_wall` | `wall` (152) | assault the gateway, enter the gateway | `bundle_71a2d9c5` | the eight squad steps one at a time (ours); the gateway trigger activates the gateway (inferred); the gateway volume |
 | 3 | `phase_topknot_goto_tower` | `block` (0) | go to the tower | `bundle_9e35e180` | the courtyard's six squads; the tower volume |
 | 4 | `phase_topknot_assault_tower` | `tower` (136) | kill the AI | `bundle_9caeadd0` | the four door steps one at a time (ours) |
 | 5 | `phase_topknot_henchmen_tower` | `tower` (136) | pursue Oryx, kill the henchmen (the second announced only) | `bundle_9caeadd0`, `bundle_a8d24bcb` | the visage, the Oryx spawn line trigger (inferred); the henchmen and arena steps one at a time (ours) |
@@ -83,8 +83,8 @@ Regions: a phase's region is the slice its first objective is served in in that 
 
 ## Offline replay against the content export (synthetic, the the offline replay's assist release (20 s, ours, a test value); script seconds)
 
-`phase_topknot_assault_wall` begins at 23 s, `phase_topknot_goto_tower` 215, `phase_topknot_assault_tower` 239, `phase_topknot_henchmen_tower` 322, `phase_topknot_goto_shroud` 428, `phase_topknot_goto_orb` 450, `phase_topknot_deadking_opening_orb` 472, `phase_topknot_deadking_closing_orb` 515, `phase_topknot_cri_outro` 658, `activity_complete` at about 659 s with 32 assists (the first phase begins at 0 s). Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
-The test also checks that every declared member (108 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, that every squad and object the encounter scripts declare is placed (its rows change in the replay), and that the objectives are announced in the order one run of the live capture shows.
+`phase_topknot_assault_wall` begins at 23 s, `phase_topknot_goto_tower` 236, `phase_topknot_assault_tower` 259, `phase_topknot_henchmen_tower` 342, `phase_topknot_goto_shroud` 448, `phase_topknot_goto_orb` 470, `phase_topknot_deadking_opening_orb` 492, `phase_topknot_deadking_closing_orb` 535, `phase_topknot_cri_outro` 659, `activity_complete` at about 660 s with 32 assists (the first phase begins at 0 s). Most of it is assist waits where a player would be the real wait. This is a unit test on the content export, not a play.
+The test also checks that every declared member (119 of them) is a row of its bundle with the row type of its native type, that the phases begin once each in the order above, that the start region holds the start slice, that every squad and object the encounter scripts declare is placed (its rows change in the replay), and that the objectives are announced in the order one run of the live capture shows.
 
 ## Values that are not content rows
 
@@ -96,14 +96,14 @@ The test also checks that every declared member (108 of them) is a row of its bu
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives one run of the live capture never shows, failure and retry, checkpoints and rewards are in neither the rows nor the capture.
-Open: the conditions of every trigger; the rapture hop-on and the gateway prefab; the Oryx and henchmen performances; what the mass change on entering 105 is; the cinematics but the outro's.
+Open: the conditions of every trigger; what the rapture hop-on and the gateway's push objects do; whether the gateway trigger activates the gateway; the Oryx and henchmen performances; what the mass change on entering 105 is; the cinematics but the outro's.
 Everything the scripts do about them is ours and labelled so above.
 
 ## Not written
 
 - The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them.
 - The patrol bundle's other prefabs (the other patrols, the champion encounters, the Taken blight sets, the beacons and screens, the champion summon terminals, the landing zone device).
-- The wall's second Cabal anchor, fifth Hive minion, Taken major, second anchor and summoner, blight spawners, gateway prefab and device and approach triggers; the rapture hop-on and filter, the wall monitor and the gateway triggers.
+- The wall's second Cabal anchor, fifth Hive minion, Taken major, second anchor and summoner, blight spawners, the gateway prefab's device row and push objects and the approach triggers; the rapture hop-on and filter, the wall monitor and the gateway look trigger and point.
 - The courtyard's mezzanine, other sentry, door sentry, champion, shard and blight squads and objects; the tower's other door and arena squads, portal blight, lure, immune hop-ons, performances and triggers; the shroud door's defenders and bridge objects.
 - The orb's other minions, anchors and nodes, the blight spawners, the veil and the Dead King's camouflage and teleport destinations, the intro prefab, the hop-ons and filters and the inner door device.
 - The squad groups (the rows list no children).
@@ -121,7 +121,7 @@ The compile tests need only BullShcript; the replays skip, saying so, without `D
 
 ## The wait on a squad (ours)
 
-**Ours, a stand-in: the original script's wait on a squad the client never senses is not in our data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `mission_topknot_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `mission_topknot_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
 - A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
 - A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `mission_topknot: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
 - Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).

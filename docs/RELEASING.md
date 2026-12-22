@@ -5,11 +5,11 @@
 `.github/workflows/rolling-release.yml` builds the Windows tester zip and publishes it as the next patch release
 (`vX.Y.Z` becomes `vX.Y.(Z+1)`), so client-side changes reach testers without a hand-made release.
 
-- **When.** Every 6 hours, only if something client-side changed since the highest `vX.Y.Z` release: the emulator build
+- **When.** Only when a maintainer starts it (Actions > rolling-release > Run workflow, `dry_run` off). It has no timer.
+  It builds only if something client-side changed since the highest `vX.Y.Z` release: the emulator build
   (`d1-latest` of the emulator fork, branch `d1`) is another commit than the one that release records, or this
   repository changed under `tools/launcher/`, `tools/ps4_setup/`, `linux/`, `ps4/profiles/`, `ps4/scripts/` or
-  `tools/release/` since its source commit. A release without those commits recorded counts as changed. At most one
-  release per 6 hours. The decision is `tools/release/rolling_plan.py` (tests: `tests/test_rolling_plan.py`). The
+  `tools/release/` since its source commit. A release without those commits recorded counts as changed. The decision is `tools/release/rolling_plan.py` (tests: `tests/test_rolling_plan.py`). The
   commits are read from the release notes (rolling releases write them there) and only for older releases from the
   `RELEASE.txt` inside the zip.
 - **CI gate.** A release is built only for a `main` commit whose `ci.yml` run concluded success (job `ci-gate`).
@@ -37,8 +37,8 @@
 - **Dry run.** Actions > rolling-release > Run workflow with `dry_run` on (the default) builds everything and keeps the
   zip as a workflow artifact for 7 days; nothing is published.
 
-If the fork's `d1-latest` moves while the workflow runs, the build fails on purpose; the next run (6 hours later, or a
-manual one) takes the new build.
+If the fork's `d1-latest` moves while the workflow runs, the build fails on purpose; start it again to
+take the new build.
 
 The newest release is always at <https://github.com/p3n1cillin/project-tiger-source/releases/latest>; no
 document names it.

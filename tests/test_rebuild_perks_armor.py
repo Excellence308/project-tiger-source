@@ -53,6 +53,44 @@ class ArmourAbilityOptions(unittest.TestCase):
         self.tg.read_grid = lambda g: (0, blob * 3, nodes)
         self.assertEqual(self.rp.subclass_stats(self.tg, "7:0,1"), {2: 2, 3: 0, 4: 0})
 
+    def test_an_active_random_node_uses_the_step_in_its_state_byte(self):
+        # Three choices with a perk each (a damage node: Void 40, Solar 30, Arc 20), rolled by byte 2.
+        blob = bytearray()
+        for perk in (40, 30, 20):
+            blob += struct.pack("<QIIH6x", 1, self.rp.TAG_PERK_LIST, 0, perk)
+
+        def node(kind, byte):
+            self.tg.read_grid = lambda g: (0, bytes(blob), [{"index": 0, "steps": 0, "end": len(blob), "roll": (kind, byte, 3)}])
+
+        def perks(spec):
+            return self.rp.perks_for_spec(self.tg, spec, 16)
+
+        # A multi-step node: the state byte says the step; without one (the older spec), the roll byte.
+        node("multi", 2)
+        for state, perk in ((1, 40), (2, 30), (3, 20)):
+            self.assertEqual(perks(f"7:0={state}:0000010000000000"), [perk])
+        self.assertEqual(perks("7:0:0000010000000000"), [30])
+        # An option node: its roll byte, whatever the state; with none, the last option.
+        node("option", 2)
+        self.assertEqual(perks("7:0=1:0000050000000000"), [20])
+        node("option", -1)
+        self.assertEqual(perks("7:0=1:0000000000000000"), [20])
+
+    def test_a_multi_step_stat_node_gives_the_stats_of_its_state_bytes_step(self):
+        # Three steps of 1, 2 and 3 times the Intellect budget (roll_slot 255: fmin); no roll byte.
+        blob = bytearray()
+        for weight in (1.0, 2.0, 3.0):
+            blob += struct.pack("<QIIIffI", 1, self.rp.TAG_STAT_LIST, 0, 0, weight, weight, 5 | 255 << 8)
+        nodes = [{"index": 0, "steps": 0, "end": len(blob), "roll": ("multi", -1, 3)}]
+        self.tg.read_grid = lambda g: (0, bytes(blob), nodes)
+        curves = {1: [[0, 100]], 5: [[0, 100]]}
+
+        def intellect(active):
+            return self.rp.derive_item_stats(self.tg, curves, {5: {1: 1.0}}, f"1:7:{active}:0000000000000000:40:0")[5]
+
+        self.assertEqual(intellect("0=3"), 300)
+        self.assertEqual(intellect("0"), 100)  # the older spec, without state bytes
+
     def test_inactive_nodes_add_nothing(self):
         self.grid([(0x0DED366D, 5)])
         self.assertEqual(self.rp.ability_options_for_spec(self.tg, "7"), [])

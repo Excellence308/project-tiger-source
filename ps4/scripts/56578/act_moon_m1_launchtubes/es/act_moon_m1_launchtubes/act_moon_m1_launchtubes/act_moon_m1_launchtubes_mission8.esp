@@ -3,7 +3,7 @@
 #
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission8.esp
 #
-# Phase 8, phase_5_launchtubes: the court, as the 56578 reference script has it: the climax
+# Phase 8, phase_5_launchtubes: the court, as the 56578 reference notes have it: the climax
 # trigger group goes on, two seconds on pf_trigger_ghost begins and is done when the party is in
 # its volume (a second after, it ends), then pf_objective_kill (the Knight that guards the Ghost,
 # sq_court_high_b, placed on its task when the party reaches the Ghost; the reference's kill

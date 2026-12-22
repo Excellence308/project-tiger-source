@@ -9,9 +9,13 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "d1l/diag.h"
 #include "d1l/hosted.h"
 
 namespace d1l {
@@ -35,13 +39,14 @@ struct InitSnapshot {
     Servers serversMode = Servers::Hosted;
 };
 
-enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage };
+enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage, HomeOpen };
 
 struct BridgeAction {
     ActionType type = ActionType::Invalid;
     std::string target;  // OpenExternal: "discord" | "logs-folder" | "data-folder"; Play: "ours" | "this-pc" | "test";
+                         // HomeOpen: "settings" | "setup" | "report-send" | "report-save" | "activities" | "known-issues";
                          // TestTool: "teleport" (D1_TELEPORT) | "items" (open the item manager); Friends: "refresh" | "request" | "accept" | "decline" | "remove"
-    std::string session; // Play on "test" only: "orbit" | "mission1" | "tower" (Our servers and This PC always start the shared set / Orbit)
+    std::string session; // Play on "test" only: "orbit" | "mission1" | "tower", or "test-together" (hosted "test" only) (Our servers and This PC always start the shared set / Orbit)
     int activity = 0;      // Play on "test" with session mission1: the activity index (1-65535), 0 for none
     bool enabled = false;  // TestTool "teleport": the new state of the toggle
     int language = 1;      // SetLanguage: a PS4 system language id (kLanguageIds)
@@ -63,11 +68,37 @@ std::string sanitizeBridgeText(std::string_view raw);
 std::string encodeInitMessage(const InitSnapshot& init);
 std::string encodeUpdateStateMessage(const UpdateSnapshot& state);
 
+// The game language ids this copy of the game has data for, ascending; nullopt: not known, and the page offers every shipped language.
+using GameLanguages = std::optional<std::vector<int>>;
+
+// The packages folders a scan read (d1l::gamePackageFolders), with their modification times: what tells that the scan is out of date.
+struct PackageDirs {
+    std::filesystem::path base, update;
+    std::optional<std::filesystem::file_time_type> baseTime, updateTime;
+    bool operator==(const PackageDirs&) const = default;
+};
+// The last scan: the folders it read (nullopt: no game folder) and its answer. A failed scan is an answer too.
+struct LanguageScan {
+    std::optional<PackageDirs> dirs;
+    GameLanguages languages;
+};
+// The languages of the copy in `game`, the folder as set: the dump is resolved as the play scripts do (d1l::gamePackageFolders), and
+// the locale in each .pkg file's header is read, as linux/d1_ui_bridge.py package_languages. `last` is returned as is while its folders
+// are unchanged. nullopt unless the base folder was fully read (missing, unlistable, no package in it, or one of its packages
+// unreadable or online-only); an unreadable update folder or file only adds no language. Lists folders and reads files: not on the UI thread.
+LanguageScan scanGameLanguages(const std::filesystem::path& game, const LanguageScan& last, const AttributesFn& attributes);
+
 // The home screen's info panels. An empty string is "not available": the UI says so and nothing is invented.
 struct InfoSnapshot {
     std::string rotation, players, status, news;
     bool teleport = false;  // D1_TELEPORT in the launcher settings (Test tools toggle)
     int language = 1;       // D1_LAUNCHER_LANGUAGE in the launcher settings: the game language id (1 = English when none is saved)
+    std::string setup;          // the Setup button's text ("Setup", or "Setup  N of N" once the checks ran); "" outside a tester release
+    std::string setupState;     // the Setup status pill's text ("Setup needed", "Ready: our servers"...); ""
+    std::string setupNext;      // the Setup step Play runs first (d1l::nextStepLabel); "" when Play can start the game
+    std::string setupHint;      // that step's hint
+    std::string activitiesWhy;  // why Missions & strikes is off, in a sentence; "" when it is on
+    GameLanguages languages;    // left out of the message while unknown
 };
 std::string encodeInfoMessage(const InfoSnapshot& info);
 

@@ -21,4 +21,4 @@ script main():
     enc_checkpoint_m01.begin_boss()
     sleep_until(enc_checkpoint_m01.boss_cleared())
     sp_objective_loot.finish()
-    sleep(3)  # the 56578 reference script's wait after the loot
+    sleep(3)  # the 56578 reference notes' wait after the loot

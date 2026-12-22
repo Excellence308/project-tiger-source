@@ -443,6 +443,16 @@ def one_pve(world, kind, h):
         say(f'{kind} {name} on {world}: another brain run is already going (a lab job?): no bots added')
         return
     route, why = routes.route_for(world)
+    # a recorded walk is a strike's path;
+    # in an arena it is everywhere you went, the enemy rooms included. Arenas never lead along a route: the bots stay
+    # with you (follow, with the arena leash).
+    if kind == 'arena':
+        route, why = None, 'an arena: no route, they stay with you'
+    # a raid is played the arena way. A recorded raid walk holds the wipes,
+    # the Gorgon maze's dead ends and the jump puzzle's falls, so they never lead along it: they stay with you (follow,
+    # the raid leash, the catch-up beside you) and take the holds the script needs (brain.py HOLD_JOB: the plates).
+    if kind == 'raid' and not cfg.get('raid_route'):
+        route, why = None, 'a raid: no route, they stay with you and hold what the script needs held'
     say(f'{kind} {name} on {world}: fireteam of {size}, {n} bot(s); '
         + (f'they lead along your route {route} ({why})' if route else f'they follow you ({why})'))
     env = dict(os.environ, CB_MAP_KEY=world)
@@ -462,6 +472,11 @@ def one_pve(world, kind, h):
         rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
         say(f'bots placed: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
         args = ['10800', 'pveonly', 'follow', f'map={world}', 'withyou', 'unlimited', 'nosynth'] + ([f'route={route}'] if route else [])
+        # in an arena the bots fight within 30 m of you
+        if kind == 'arena':
+            args.append(f"leash={cfg.get('arena_leash_m', 30)}")
+        elif kind == 'raid':
+            args.append(f"leash={cfg.get('raid_leash_m', 40)}")
         rc, out = py('brainsrun.py', *args, env=env)
         say(f'brains ended ({rc})')
     finally:
@@ -478,7 +493,26 @@ def one_pve(world, kind, h):
             say('recorder stopped: your walk is saved in training\\runs')
 
 
+WATCHER_FILE = os.path.join(HERE, 'matchbots.pid')
+
+
+def newest_watcher(claim=False):
+    """One watcher drives the bots: the newest. Each writes its process id at its start; one that finds another's id
+    there quits. A game started again within seconds keeps the last session's watcher alive (its launcher never sees
+    the game gone), and two watchers placed every bot twice and ran two sets of brains on the same bots."""
+    try:
+        if claim:
+            with open(WATCHER_FILE, 'w', encoding='utf-8') as f:
+                f.write(str(os.getpid()))
+            return True
+        with open(WATCHER_FILE, encoding='utf-8') as f:
+            return f.read().strip() in ('', str(os.getpid()))
+    except OSError:
+        return True
+
+
 def main():
+    newest_watcher(claim=True)
     once = 'once' in sys.argv[1:]
     cfg = mod_cfg()
     pve_on = cfg.get('pve_bots', False) and os.environ.get('CB_NO_PVE_BOTS') != '1'
@@ -498,6 +532,9 @@ def main():
     except BaseException:  # noqa: BLE001
         pass
     while True:
+        if not newest_watcher():
+            say('matchbots: a newer watcher is running: this one quits')
+            return
         if not running():
             if once:
                 return

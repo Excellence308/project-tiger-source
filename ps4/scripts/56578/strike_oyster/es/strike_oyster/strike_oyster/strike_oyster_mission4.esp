@@ -4,12 +4,15 @@
 # es\strike_oyster\strike_oyster\strike_oyster_mission4.esp
 #
 # Phase 4, phase_moonbay_pretank: the moon bay before the tank. One goto objective (the bay, done
-# at its volume; the bay's entrance and exit doors and the depot door are objects of the phase and
-# are not written). The Fallen of the hall, the overlook's snipers and the bay's own squads fight
-# at the hall, overlook and bay volumes of the encounter. The phase row holds no location row; its
-# region is the moon bay's (inferred).
+# at its volume; the bay's entrance and exit doors and the depot door are created and opened as
+# the phase starts, a stand-in of ours). The Fallen of the hall, the overlook's snipers and the
+# bay's own squads fight at the hall, overlook and bay volumes of the encounter. The phase row
+# holds no location row; its region is the moon bay's (inferred).
 
 strike_oyster_goto_nav bay_trigger_volume_objective
+object bay_entrance_door_object
+object bay_exit_door_object
+object depot_entrance_door_object
 encounter_handle bundle_f35bc347
 
 script init(): pass
@@ -20,6 +23,12 @@ script complete(): pass
 # the fight beside it was never reported cleared and the phase never ended): the place trigger is armed
 # first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
+    bay_entrance_door_object.create()
+    bay_entrance_door_object.set_device_position(1)
+    bay_exit_door_object.create()
+    bay_exit_door_object.set_device_position(1)
+    depot_entrance_door_object.create()
+    depot_entrance_door_object.set_device_position(1)
     bay_trigger_volume_objective.announce()
     bundle_f35bc347.begin_bay()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.

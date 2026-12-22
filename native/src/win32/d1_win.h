@@ -15,10 +15,9 @@
 #include <time.h>
 #include <unistd.h>
 
-// ---- clocks. CLOCK_MONOTONIC reads the wall clock on purpose: winpthreads' timed waits take
-// deadlines on that clock, and the sources build their deadlines from CLOCK_MONOTONIC.
-// shortcut: a wall-clock step moves those deadlines, when it matters give the waits their own
-// timed-wait helper.
+// ---- clocks. CLOCK_MONOTONIC reads the wall clock on purpose: the sources build wait deadlines from it and from
+// CLOCK_REALTIME, and d1w_cond_timedwait takes one clock.
+// shortcut: a wall-clock step moves those deadlines, when it matters give the conditions their clock.
 #undef CLOCK_REALTIME
 #undef CLOCK_MONOTONIC
 #undef CLOCK_PROCESS_CPUTIME_ID
@@ -39,6 +38,47 @@ int d1w_nanosleep(const struct timespec* rq, struct timespec* rm);
 #define nanosleep d1w_nanosleep
 static inline int d1w_condattr_setclock(pthread_condattr_t* a, int c) { return 0; }  // every clock is the wall clock above
 #define pthread_condattr_setclock(a, c) d1w_condattr_setclock((a), (c))
+
+// ---- locks: Windows' own. winpthreads' timed waits overshoot: 1 ms took 11 ms and 3 ms took 6 (measured with the
+// 0.5 ms timer set), so a game thread that naps until its next frame overslept it.
+typedef struct { void* srw; unsigned owner; int count, type; } d1w_mutex_t;  // all zero: a normal mutex
+typedef struct { void* cv; } d1w_cond_t;
+int d1w_mutex_lock(d1w_mutex_t* m);
+int d1w_mutex_trylock(d1w_mutex_t* m);
+int d1w_mutex_unlock(d1w_mutex_t* m);
+int d1w_cond_wait(d1w_cond_t* c, d1w_mutex_t* m, const struct timespec* deadline);  // NULL: no deadline
+int d1w_cond_wake(d1w_cond_t* c, int all);
+static inline int d1w_mutex_init(d1w_mutex_t* m, const int* type) { *m = (d1w_mutex_t){.type = type ? *type : 0}; return 0; }
+static inline int d1w_no_op(const void* p) { (void)p; return 0; }
+static inline int d1w_mutexattr_settype(int* a, int type) { *a = type; return 0; }
+static inline int d1w_cond_init(d1w_cond_t* c, const void* a) { (void)a; c->cv = 0; return 0; }
+#undef PTHREAD_MUTEX_INITIALIZER
+#undef PTHREAD_COND_INITIALIZER
+#undef PTHREAD_MUTEX_NORMAL
+#undef PTHREAD_MUTEX_ERRORCHECK
+#undef PTHREAD_MUTEX_RECURSIVE
+#define PTHREAD_MUTEX_INITIALIZER {0}
+#define PTHREAD_COND_INITIALIZER {0}
+#define PTHREAD_MUTEX_NORMAL 0
+#define PTHREAD_MUTEX_ERRORCHECK 1
+#define PTHREAD_MUTEX_RECURSIVE 2
+#define pthread_mutex_t d1w_mutex_t
+#define pthread_cond_t d1w_cond_t
+#define pthread_mutexattr_t int
+#define pthread_mutexattr_init(a) (*(a) = 0)
+#define pthread_mutexattr_settype(a, t) d1w_mutexattr_settype((a), (t))
+#define pthread_mutexattr_destroy(a) ((void)(a))
+#define pthread_mutex_init(m, a) d1w_mutex_init((m), (a))
+#define pthread_mutex_destroy(m) d1w_no_op(m)
+#define pthread_mutex_lock(m) d1w_mutex_lock(m)
+#define pthread_mutex_trylock(m) d1w_mutex_trylock(m)
+#define pthread_mutex_unlock(m) d1w_mutex_unlock(m)
+#define pthread_cond_init(c, a) d1w_cond_init((c), (a))
+#define pthread_cond_destroy(c) d1w_no_op(c)
+#define pthread_cond_wait(c, m) d1w_cond_wait((c), (m), NULL)
+#define pthread_cond_timedwait(c, m, d) d1w_cond_wait((c), (m), (d))
+#define pthread_cond_signal(c) d1w_cond_wake((c), 0)
+#define pthread_cond_broadcast(c) d1w_cond_wake((c), 1)
 
 // ---- threads
 int d1w_thread_setname(pthread_t t, const char* name);
@@ -69,6 +109,8 @@ long long pread(int fd, void* buf, size_t n, long long off);
 long long pwrite(int fd, const void* buf, size_t n, long long off);
 int d1w_truncate(const char* path, long long len);
 #define truncate d1w_truncate
+int d1w_rename(const char* from, const char* to);
+#define rename(from, to) d1w_rename((from), (to))   // over an existing file, as on Linux: Windows refuses
 
 // ---- descriptors: sockets, epolls and directories share the int space with files (win32.c, win_net.c)
 int d1w_open(const char* path, int flags, ...);

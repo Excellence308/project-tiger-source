@@ -5,16 +5,24 @@
 #
 # Phase 7, pit_scan_phase: the remains. One objective, scan_remains_objective (its row carries no
 # phase prefix, so placing it here is ours; no trigger of its own), active in slice 136. The
-# phase's place is inferred from its name. Nothing observed says what completes the objective (the
-# scan is a ghost link the phase holds, not written): its wait is an open value of ours.
+# phase's place is inferred from its name. The scan is the phase's ghost link
+# (remains_ghost_link). No script type reads a ghost link row, so the script listens for an
+# interaction that carries the link's row name (inferred: not seen that the client reports one, or
+# shows the link at all; the host forwards interactions only with D1_AH_SCRIPTS_INTERACTABLE on).
+# After 60 s (an open value of ours) the objective is finished anyway, so the mission cannot
+# stick. The phase's destination point is not written.
 
 mission_paradox_objective scan_remains_objective
+interactable_incident_listener il_remains_scan
 
 script init(): pass
 
 script complete(): pass
 
+def user_import():
+    il_remains_scan.import_only_bind("pit_scan_phase.remains_ghost_link")
+
 script main():
     scan_remains_objective.announce()
-    sleep(10)  # open value: ours, nothing observed says what completes the scan
+    sleep_until_timeout(il_remains_scan.get_count() > 0, 60)  # open value: ours
     scan_remains_objective.finish()

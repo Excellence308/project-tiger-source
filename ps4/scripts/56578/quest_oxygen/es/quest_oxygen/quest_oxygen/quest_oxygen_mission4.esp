@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_oxygen\quest_oxygen\quest_oxygen_mission4.esp
+#
+# Phase 4, oxygen_gatehouse_main_phase: Ours, inferred from the objective and encounter rows.
+# Fight the outer boss and then the gatehouse boss. The dropships and reinforcement prefabs are
+# not scripted.
+
+quest_oxygen_objective oxygen_main_gatehouse_objective
+encounter_handle bundle_844f6b71
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    oxygen_main_gatehouse_objective.announce()
+    bundle_844f6b71.begin_attack()
+    sleep_until(bundle_844f6b71.attack_cleared())
+    oxygen_main_gatehouse_objective.finish()
+    sleep(3)  # ours, as in other quests
+    set_activity_complete()

@@ -52,10 +52,9 @@ static struct {
     VkImage sc_img[8];
     VkSemaphore sc_done[8];
     u32 sc_n;
-    int sc_scanout;
     int can_sdr10;
     VkPresentModeKHR present_mode;
-    u64 last_present, next_acquire_rebuild;
+    u64 next_acquire_rebuild;
     // per-frame
     VkCommandPool pool;
     VkCommandBuffer cb[2];
@@ -137,11 +136,7 @@ static int make_swapchain(void) {
         ext = (VkExtent2D){w, h};
     }
     if (!ext.width || !ext.height) return 1;  // minimized
-    int scanout = 0;
-#ifdef __linux__
-    scanout = d1_input_scanout_period() != 0;
-#endif
-    u32 n = d1_swapchain_count(caps.minImageCount, caps.maxImageCount, scanout);
+    u32 n = d1_swapchain_count(caps.minImageCount, caps.maxImageCount);
     if (caps.minImageCount > 8) return -1;
     if (n > 8) n = 8;
     VkSwapchainKHR old = vk.sc;
@@ -168,8 +163,6 @@ static int make_swapchain(void) {
         return -1;
     }
     vk.sc_extent = ext;
-    vk.sc_scanout = scanout;
-    vk.last_present = 0;
     vk.sc_n = 8;
     if (vkGetSwapchainImagesKHR(vk.dev, next, &vk.sc_n, vk.sc_img) != VK_SUCCESS) goto fail;
     d1_log("[vk] swapchain %ux%u, %u images (requested %u)", ext.width, ext.height, vk.sc_n, n);
@@ -211,10 +204,12 @@ int d1_vk_device_early(void) {
 // (system memory, CPU-cached), exported as a dma-buf and mapped at the game's address: the
 // kernel then checks nothing per page. D1_DMEM=host keeps the old way.
 #define MAX_BACKINGS 2048
-static struct { u64 va, len; VkDeviceMemory mem; int id; } g_bk[MAX_BACKINGS];
+#define IMPORT_KEEP_NS 2000000000ull  // see reap_imports
+static struct { u64 va, len; VkDeviceMemory mem; int id; u64 unused; } g_bk[MAX_BACKINGS];  // unused: since when no map holds it
 static int g_nbk, g_bk_next_id;
-static u64 g_bk_bytes, g_bk_fails;
+static u64 g_bk_bytes, g_bk_fails, g_bk_due;  // g_bk_due: when the next unused backing may go (0: none waits)
 static pthread_mutex_t g_bk_m = PTHREAD_MUTEX_INITIALIZER;
+static u64 vk_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec; }
 static int dmem_mode(void) {
     static int m = -1;
     if (m < 0) { const char* e = getenv("D1_DMEM"); m = !(e && !strcmp(e, "host")); }
@@ -317,7 +312,7 @@ int d1vk_dmem_back(u64 va, u64 len, int prot) {
     int id = 0;
     if (g_nbk < MAX_BACKINGS) {
         id = __atomic_add_fetch(&g_bk_next_id, 1, __ATOMIC_RELEASE);
-        g_bk[g_nbk++] = (typeof(g_bk[0])){va, alloc_len, mem, id};
+        g_bk[g_nbk++] = (typeof(g_bk[0])){va, alloc_len, mem, id, 0};
         g_bk_bytes += alloc_len;
     }
     pthread_mutex_unlock(&g_bk_m);
@@ -339,16 +334,20 @@ static VkDeviceMemory backing_mem(int id) {
     return m;
 }
 // Backings no direct map uses any more, among those older than the map list `regions` (made
-// after max_id was read): freed once the GPU is idle. Returns how many.
-static int backings_release(u64 (*regions)[4], int n, int max_id, int* idle) {
+// after max_id was read): kept for IMPORT_KEEP_NS so in-flight frames can finish, then freed once
+// the GPU is idle. Returns how many.
+static int backings_release(u64 (*regions)[4], int n, int max_id, u64 now) {
     int freed = 0;
+    g_bk_due = 0;
     pthread_mutex_lock(&g_bk_m);
     for (int i = 0; i < g_nbk; i++) {
         if (g_bk[i].id > max_id) continue;
         int used = 0;
         for (int r = 0; r < n && !used; r++) used = (int)regions[r][2] == g_bk[i].id;
-        if (used) continue;
-        if (!(*idle)++) vkDeviceWaitIdle(vk.dev);
+        if (used) { g_bk[i].unused = 0; continue; }
+        if (!g_bk[i].unused) g_bk[i].unused = now;
+        if (now - g_bk[i].unused < IMPORT_KEEP_NS) { g_bk_due = now + IMPORT_KEEP_NS; continue; }
+        if (!freed) vkDeviceWaitIdle(vk.dev);
         vkFreeMemory(vk.dev, g_bk[i].mem, NULL);
         g_bk_bytes -= g_bk[i].len;
         g_bk[i--] = g_bk[--g_nbk];
@@ -447,12 +446,32 @@ static void upload_table_spans(VkCommandBuffer cb, const VkBufferCopy* reg, u32 
         vkWaitForFences(vk.dev, 1, &vk.xfer_fence, 1, UINT64_MAX);
 }
 
+// Imports whose map is gone. The frame being recorded may still name their buffer (an index buffer,
+// a target waiting to be copied back) and waiting for the GPU doesn't cover it, so they are kept
+// for two seconds.
+static struct { VkBuffer buf; VkDeviceMemory mem; u64 t; } g_dead[MAX_IMPORTS];
+static int g_ndead;
+static void reap_imports(int all) {
+    int n = 0;
+    u64 now = all ? 0 : vk_now_ns();
+    while (n < g_ndead && (all || now - g_dead[n].t > IMPORT_KEEP_NS)) n++;  // oldest first
+    if (!n) return;
+    vkDeviceWaitIdle(vk.dev);
+    for (int i = 0; i < n; i++) {
+        vkDestroyBuffer(vk.dev, g_dead[i].buf, NULL);
+        if (g_dead[i].mem) vkFreeMemory(vk.dev, g_dead[i].mem, NULL);
+    }
+    g_ndead -= n;
+    memmove(g_dead, g_dead + n, sizeof *g_dead * g_ndead);
+}
+
 static int sync_memory_cb(VkCommandBuffer cb) {
     u64 gen;
+    reap_imports(0);
     if (!g_regions) g_regions = malloc(sizeof *g_regions * MAX_IMPORTS);
     int max_id = __atomic_load_n(&g_bk_next_id, __ATOMIC_ACQUIRE);  // backings made later aren't in the list
     int n = d1_gpu_regions(&gen, g_regions, MAX_IMPORTS);
-    if (gen == vk.imp_gen && vk.table_cpu) return 0;
+    if (gen == vk.imp_gen && vk.table_cpu && !(g_bk_due && vk_now_ns() > g_bk_due)) return 0;
     vk.imp_gen = gen;
     for (int i = 0; i < vk.nimp; i++) vk.imp[i].seen = 0;
     int added = 0, removed = 0, failed = 0;
@@ -472,18 +491,19 @@ static int sync_memory_cb(VkCommandBuffer cb) {
         if (import_one(m) == 0) { m->seen = 1; vk.nimp++; added++; vk.imported_bytes += m->len; }
         else failed++;
     }
-    // maps that are gone: release their imports once the GPU is done with them
-    int idle = 0;
+    // maps that are gone: their imports are released after IMPORT_KEEP_NS (reap_imports)
+    u64 now = vk_now_ns();
     for (int i = 0; i < vk.nimp; i++) {
         if (vk.imp[i].seen) continue;
-        if (!idle++) vkDeviceWaitIdle(vk.dev);
-        vkDestroyBuffer(vk.dev, vk.imp[i].buf, NULL);
-        if (vk.imp[i].mem) vkFreeMemory(vk.dev, vk.imp[i].mem, NULL);
+        if (g_ndead == MAX_IMPORTS) reap_imports(1);
+        g_dead[g_ndead].buf = vk.imp[i].buf;
+        g_dead[g_ndead].mem = vk.imp[i].mem;
+        g_dead[g_ndead++].t = now;
         vk.imported_bytes -= vk.imp[i].len;
         vk.imp[i--] = vk.imp[--vk.nimp];
         removed++;
     }
-    if (g_nbk) removed += backings_release(g_regions, n, max_id, &idle);
+    if (g_nbk) removed += backings_release(g_regions, n, max_id, now);
     // Keep imp_sorted[] sorted by va ascending and publish under seqlock so d1_vk_guest_buffer()
     // and d1_vk_guest_dev() can do lock-free O(log N) binary search + thread-local MRU lookups.
     if (added || removed) {
@@ -1546,11 +1566,6 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
         // swapchain, so compare with the window and make a new one
         u32 ww, wh;
         resize = vk.sc_extent.width && d1_input_window_pixels(&ww, &wh) == 0 && (ww != vk.sc_extent.width || wh != vk.sc_extent.height);
-#ifdef __linux__
-        // Wayland can enter fullscreen without changing pixel dimensions.
-        // Focus by itself never requires a new swapchain.
-        resize |= vk.sc_scanout != (d1_input_scanout_period() != 0);
-#endif
         if (!vk.sc) {
             if (rebuild_for_present()) return -1;
             resize = 1;
@@ -1583,15 +1598,6 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
         ready = d1_present_wait(&pace, q2, work->flip.gnm_ns, work->video_ns);
     else
         pace = (PresentPacer){0};
-    // A larger swapchain can queue a second direct-scanout commit while
-    // a flip is pending. Keep the refresh fallback only for those drivers.
-    u64 delay = vk.sc_n > 2 ? scanout_delay(ready, vk.last_present, d1_input_scanout_period()) : 0;
-    if (delay && r == VK_SUCCESS && !resize) {
-        u64 deadline = ready + delay;
-        struct timespec until = {deadline / 1000000000, deadline % 1000000000};
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL) == EINTR) {}
-        ready = pns();
-    }
 #endif
     d1_render_present_lock();  // lock order: draw lock, then queue lock
     u64 draw_acquired = pns();
@@ -1744,7 +1750,6 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);
     u64 q5 = pns();
-    vk.last_present = r == VK_SUCCESS ? q5 : 0;
     if (addr && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) presented = q5;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
     else if (r) d1_log("[vk] present failed: %d", r);

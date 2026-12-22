@@ -124,7 +124,7 @@ sp_objective_boss.finish()`,
       region: "reactor",
       short: "destroy the reactor, the end",
       outro: true,
-      comment: `the end of the mission. One objective, destroy (no trigger rows): the reactor's core and machine are placed (the encounter's sp_specops_reactor prefab) and the objective is done after a wait. What destroys the core is not observed and not in the rows: the 10 s wait is an open value, a placeholder of ours. The mission then ends: the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts have nothing for this phase).`,
+      comment: `the end of the mission. One objective, destroy (no trigger rows): the reactor's core and machine are placed (the encounter's sp_specops_reactor prefab) and the objective is done after a wait. What destroys the core is not observed and not in the rows: the 10 s wait is an open value, a placeholder of ours. The mission then ends: the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["sp_objective_destroy"],
       encs: [RE],
       body: `sp_objective_destroy.announce()
@@ -139,7 +139,7 @@ set_activity_complete()`,
     {
       bundle: LOW,
       id: 0x651ac41f,
-      header: `The Lower Citadel's ambush: the bundle ${LOW} (slice set 40; the FNV-1 of the name is the group id 0x651ac41f; act_moon_m3_lowercitadel scripts the same bundle in full). The squads of its Wisdom side take their tasks, volumes and order from the 56578 reference script's encounter of it (an older build's: 56578 has none; every task named is a task of the export): the Wisdom transport (pt_strike_front), the two Wisdom waves (pt_wisdom_wave, the second a second after the first is dead), the Wisdom hall (pt_wisdom_hall), and the Wisdom cutter with its Knights (pt_dropship_wisdom), each a second after its volume. The volumes are read from the phase start (the reference loads the bundle with the bubble). Not written: the Strength side, the wormway, the arena and its minions, the dynamic objects and the squad groups.`,
+      header: `The Lower Citadel's ambush: the bundle ${LOW} (slice set 40; the FNV-1 of the name is the group id 0x651ac41f; act_moon_m3_lowercitadel scripts the same bundle in full). The squads of its Wisdom side take their tasks, volumes and order from the 56578 reference notes' encounter of it (an older build's: 56578 has none; every task named is a task of the export): the Wisdom transport (pt_strike_front), the two Wisdom waves (pt_wisdom_wave, the second a second after the first is dead), the Wisdom hall (pt_wisdom_hall), and the Wisdom cutter with its Knights (pt_dropship_wisdom), each a second after its volume. The volumes are read from the phase start (the reference loads the bundle with the bubble). Not written: the Strength side, the wormway, the arena and its minions, the dynamic objects and the squad groups.`,
       extraDecls: ["c_command_script __cs"],
       body(e) {
         e.bools.push("dropped_wisdom = false");

@@ -149,7 +149,7 @@ obj_kill_sepiks.finish()`,
       region: "peak",
       short: "the cave cinematic, the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. Inferred: the phase holds only a cinematic (bookend_cine_230_cav) and its name says it follows the mountain; it is placed last. The activity is completed as the phase starts and the cinematic then plays (the order the earlier outro phases use; ours), and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder). What the cinematic shows is not written.`,
+      comment: `the end of the mission. Inferred: the phase holds only a cinematic (bookend_cine_230_cav) and its name says it follows the mountain; it is placed last. The activity is completed as the phase starts and the cinematic then plays (the order the earlier outro phases use; ours), and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified). What the cinematic shows is not written.`,
       objectives: [],
       instances: [[`${W}_cutscene`, "bookend_cine_230_cav"]],
       body: `set_activity_complete()

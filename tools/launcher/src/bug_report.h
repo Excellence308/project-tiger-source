@@ -92,6 +92,9 @@ LiveLogRead readLiveEmulatorLog(const std::wstring& root, LiveLogCursor& cursor,
 // The previous start log's path for a start log's path: destiny-launcher.log -> destiny-launcher.prev.log.
 std::wstring previousLogPath(const std::wstring& launcherLog);
 
+// The "game" folder of paths.json ("" without one).
+std::wstring gameFolderFromPathsJson();
+
 // The folder that holds the launcher's own logs (%LOCALAPPDATA%\d1reimagined).
 std::wstring launcherLogFolder();
 

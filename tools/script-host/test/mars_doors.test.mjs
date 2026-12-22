@@ -3,7 +3,7 @@
 //
 // Exclusion Zone (act_mars_m01_valley), The Garden's Spire (act_mars_m05_warbase) and The Black Garden (act_mars_m07_lowergarden): the doors and
 // cages open by themselves. The garage door and lights, the Ghost's cages, the gatehouse's doors, the upper garden's door and
-// the heart's door are created and set to a device position as the 56578 reference script does, in our own scripts; the values, the order and the
+// the heart's door are created and set to a device position as the 56578 reference notes do, in our own scripts; the values, the order and the
 // times are the reference's, the trigger is ours where a reference object is not written. The replays need the private content export
 // (D1_BUNDLES_DIR) and skip without it. Offline: the host's own object rows in a script replay with synthetic assisted squads, triggers and uses.
 // Nothing here says a door opens in game.

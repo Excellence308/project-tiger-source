@@ -5,11 +5,11 @@
 #
 # The valley's props: the bundle bundle_866b68df (group id 0x866b68df, slice set 208; no name
 # found for it; it is shared by the mars valley worlds). Written: the props the 56578 reference
-# script puts out as the bundle loads (the patrol beacons, the large gate teleport, the Taken
-# haze, and the sunken gate and the cable at rest, device position 0), so the gate and the cable
-# are in the world's first list. Not written: the Vex gate's defenders and the gate's wake (this
-# mission does not use them), the Cabal patterns, the Taken base, the monitor and the other
-# objects of the bundle.
+# notes put out as the bundle loads (the patrol beacons, the large gate teleport, the Taken haze,
+# and the sunken gate and the cable at rest, device position 0), so the gate and the cable are in
+# the world's first list. Not written: the Vex gate's defenders and the gate's wake (this mission
+# does not use them), the Cabal patterns, the Taken base, the monitor and the other objects of the
+# bundle.
 
 @activity_bundle(0x866b68df)
 object o_gate_teleport_large_start

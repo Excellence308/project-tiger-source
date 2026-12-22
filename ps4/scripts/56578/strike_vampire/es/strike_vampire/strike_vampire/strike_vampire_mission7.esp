@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_vampire\strike_vampire\strike_vampire_mission7.esp
+#
+# Phase 7, phase_moonbay_boss: the boss fight: the escorts and the boss's tank at the boss volume,
+# then the final boss.
+
+strike_vampire_objective kill_bay_generic_objective
+object depot_entrance_door_object
+encounter_handle bundle_9f24395b
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    depot_entrance_door_object.create()
+    depot_entrance_door_object.set_device_position(1)
+    kill_bay_generic_objective.announce()
+    bundle_9f24395b.begin_boss()
+    sleep_until(bundle_9f24395b.boss_cleared())
+    kill_bay_generic_objective.finish()

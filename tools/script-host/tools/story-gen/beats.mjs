@@ -17,7 +17,7 @@
 //   ["flag", name]                   set a bool of the encounter
 //   ["wake", script]                 start another lane
 //   ["raw", text]                    a line of script as it stands
-// The task hashes, the gaps and the trigger-to-squad relations of the tables are the 56578 reference script's; the rest is ours.
+// The task hashes, the gaps and the trigger-to-squad relations of the tables are the 56578 reference notes'; the rest is ours.
 
 export const PRELUDE = `# A squad down by n of its size (ours: counted only once the client reported it alive).
 def thinned(sq, size, n):

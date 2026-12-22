@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_cosmo\ambient_cosmo\bundle_eb6a66ed.es
+#
+# The Cosmodrome, slice set 96: ambient bundle 0xeb6a66ed, 8 groups, 8 squads. Generated
+# (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
+# Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
+# place on a player or after 20 s, and again once the whole group has been dead 120 s (a group
+# with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's script.
+
+@activity_bundle(0xeb6a66ed)
+ambient_cosmo_group_1 amb_dropship_crossroads
+ambient_cosmo_group_1 amb_dropship_patrol_tank_yard
+ambient_cosmo_group_1 amb_simple_far_building
+ambient_cosmo_group_1 amb_simple_far_building_hill
+ambient_cosmo_group_1 amb_simple_near_building
+ambient_cosmo_group_1 amb_simple_patrol_shanks_back_area
+ambient_cosmo_group_1 amb_simple_sniper_roof
+ambient_cosmo_group_1 amb_simple_tank_side
+
+@startup()
+script sc_ambient():
+    amb_dropship_crossroads.arm()
+    amb_dropship_patrol_tank_yard.arm()
+    amb_simple_far_building.arm()
+    amb_simple_far_building_hill.arm()
+    amb_simple_near_building.arm()
+    amb_simple_patrol_shanks_back_area.arm()
+    amb_simple_sniper_roof.arm()
+    amb_simple_tank_side.arm()
+    sc_amb_dropship_crossroads.wake()
+    sc_amb_dropship_patrol_tank_yard.wake()
+    sc_amb_simple_far_building.wake()
+    sc_amb_simple_far_building_hill.wake()
+    sc_amb_simple_near_building.wake()
+    sc_amb_simple_patrol_shanks_back_area.wake()
+    sc_amb_simple_sniper_roof.wake()
+    sc_amb_simple_tank_side.wake()
+
+script sc_amb_dropship_crossroads():
+    sleep_until_timeout(amb_dropship_crossroads.reached(), 20)  # open value, ours
+    amb_dropship_crossroads.start()
+    while true:
+        sleep_until(amb_dropship_crossroads.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_dropship_crossroads.start()
+
+script sc_amb_dropship_patrol_tank_yard():
+    sleep_until_timeout(amb_dropship_patrol_tank_yard.reached(), 20)  # open value, ours
+    amb_dropship_patrol_tank_yard.start()
+    while true:
+        sleep_until(amb_dropship_patrol_tank_yard.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_dropship_patrol_tank_yard.start()
+
+script sc_amb_simple_far_building():
+    sleep_until_timeout(amb_simple_far_building.reached(), 20)  # open value, ours
+    amb_simple_far_building.start()
+    while true:
+        sleep_until(amb_simple_far_building.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_simple_far_building.start()
+
+script sc_amb_simple_far_building_hill():
+    sleep_until_timeout(amb_simple_far_building_hill.reached(), 20)  # open value, ours
+    amb_simple_far_building_hill.start()
+    while true:
+        sleep_until(amb_simple_far_building_hill.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_simple_far_building_hill.start()
+
+script sc_amb_simple_near_building():
+    sleep_until_timeout(amb_simple_near_building.reached(), 20)  # open value, ours
+    amb_simple_near_building.start()
+    while true:
+        sleep_until(amb_simple_near_building.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_simple_near_building.start()
+
+script sc_amb_simple_patrol_shanks_back_area():
+    sleep_until_timeout(amb_simple_patrol_shanks_back_area.reached(), 20)  # open value, ours
+    amb_simple_patrol_shanks_back_area.start()
+    while true:
+        sleep_until(amb_simple_patrol_shanks_back_area.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_simple_patrol_shanks_back_area.start()
+
+script sc_amb_simple_sniper_roof():
+    sleep_until_timeout(amb_simple_sniper_roof.reached(), 20)  # open value, ours
+    amb_simple_sniper_roof.start()
+    while true:
+        sleep_until(amb_simple_sniper_roof.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_simple_sniper_roof.start()
+
+script sc_amb_simple_tank_side():
+    sleep_until_timeout(amb_simple_tank_side.reached(), 20)  # open value, ours
+    amb_simple_tank_side.start()
+    while true:
+        sleep_until(amb_simple_tank_side.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        amb_simple_tank_side.start()

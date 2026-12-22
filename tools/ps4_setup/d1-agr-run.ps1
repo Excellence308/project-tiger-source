@@ -21,7 +21,7 @@ param(
     # Unlock-flag indices served on the 503/205 pair list. Not 308 or 3391 by default: the Tower's own
     # activity (index 0) requires both CLEAR (notes/ps4-56578-tower-social-vendors-2026-10-30.md).
     # lab/tower-route serves both, as run sense73 did (it reaches the Tower through 165).
-    [string]$UnlockFlags = '98,419,433,440,830,832,833,834,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,3536,3544,3558,3568,3587,3594,3595,3912,5015,5021,5436,5987,5998,6018,6029',
+    [string]$UnlockFlags = '98,419,433,440,830,832,833,834,1761,2480,2539,2549,2667,2668,2669,2670,3520,3527,3531,3533,3534,3535,3536,3544,3558,3568,3587,3594,3595,3912,5015,5021,5436,5987,5998,6018,6029',
     # A cold shader/content load can take longer than the old 200-second world wait.
     [ValidateRange(1, 3600)][int]$WorldTimeoutSeconds = 900,
     # The host encodes every mission-step list before it listens; a long schedule (25 steps with
@@ -136,7 +136,7 @@ function Get-D1EmulatorExitText([string]$Line) {
     if ($Line -notmatch '^exited \S+ pid=\d+ after=(\d+)s code=(-?\d+|\?) hex=(0x[0-9A-Fa-f]{8}|\?) window=(yes|no) meaning=(.*)$') { return $null }
     $seconds = $Matches[1]; $hex = $Matches[3]; $window = $Matches[4]; $meaning = $Matches[5].Trim()
     $seen = if ($window -eq 'yes') { 'It had opened a window.' } else { 'It did not open a window.' }
-    if ($meaning -eq 'stopped by the session') { return "The game's emulator was stopped $seconds s after it started (by the session). $seen" }
+    if ($meaning -like 'stopped by the session*') { return "The game's emulator was stopped $seconds s after it started (by the session). $seen" }
     $what = if ($hex -eq '?') { 'its exit code could not be read' } elseif ($meaning -and $meaning -ne '-') { "exit code ${hex}: $meaning" } else { "exit code $hex" }
     "The game's emulator closed $seconds s after it started ($what). $seen"
 }

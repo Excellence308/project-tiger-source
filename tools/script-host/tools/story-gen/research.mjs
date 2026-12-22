@@ -95,7 +95,7 @@ pobj_defuse_bomb2.finish()`,
       region: REGION,
       short: "the boss, the end (inferred last)",
       outro: true,
-      comment: `the boss and the end of the mission (inferred last: nothing follows it by name). One objective, pobj_boss (an incoming and a completion line, no trigger of its own), done once the boss squad, its four fodder squads and the second hawk are dead (ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the boss and the end of the mission (inferred last: nothing follows it by name). One objective, pobj_boss (an incoming and a completion line, no trigger of its own), done once the boss squad, its four fodder squads and the second hawk are dead (ours). The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pobj_boss"],
       encs: [LAB],
       body: `pobj_boss.announce()

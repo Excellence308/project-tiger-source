@@ -100,8 +100,11 @@ def fallen_cleared():
   const ultra = B.pick(2, "test_squad_anchor__ultra")[0];
   const variable = B.sq("sq_fallen_variable(_1|_2|_2a)?");
   encounter(W, "enc_crypt_reliquary", "0xD420FC29", `The crypt: the encounter of fodder_crypt and kill_crypt, in the bundle whose group id is 0xd420fc29 (slice set 40, region crypt; its name was not found, so the file name is ours). Three stages of Fallen fodder (minigunners, exploders, snipers), the two servitors of the intro, and the boss fight: the Fallen variable squads, then the anchor squad with its ultra (the row is named test_squad_anchor in the content; that it is the boss is our reading and stays open: it has the only ultra of the bundle). The Taken variable squads (names with taken) are not placed. Authored from the row names; the order of the squads is ours. Not written: the shank spawn machines, the covers, shank doors, capacitors and arcs, the slide and freeze hop-ons, the boss arena monitor, the blight prefab and the Taken mines.`,
-    B.decls().replace(/^/, "bool fodder_done = false\nbool intro_done = false\nbool boss_done = false\n"), `
+    B.decls().replace(/^/, "bool fodder_done = false\nbool intro_done = false\nbool boss_done = false\nobject o_crypt_entrance_door\n"), `
 def begin_fodder():
+    # the way into the crypt: stand-in, opened as the phase that walks in starts and never shut
+    o_crypt_entrance_door.create()
+    o_crypt_entrance_door.set_device_position(1)
     sc_fodder.wake()
 
 script sc_fodder():
@@ -248,7 +251,7 @@ script main():
     sleep_until(enc_crypt_reliquary.boss_dead())
     generic_objective_crypt.finish()
 `);
-mission(W, 7, 7, phases[6][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the restored scripts' usage, unverified).",
+mission(W, 7, 7, phases[6][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).",
   ``, `
 script main():
     sleep(3)

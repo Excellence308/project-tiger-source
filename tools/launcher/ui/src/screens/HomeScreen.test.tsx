@@ -9,7 +9,7 @@ import type { InfoState } from "@/bridge/messages";
 
 afterEach(cleanup);
 
-const info: InfoState = { rotation: "", players: "", status: "", news: "Servers restart soon", teleport: false, language: 1 };
+const info: InfoState = { rotation: "", players: "", status: "", news: "Servers restart soon", teleport: false, language: 1, setup: "Setup 5 of 5", setupState: "Setup complete", setupNext: "", setupHint: "", activitiesWhy: "" };
 const friends: FriendsView = {
   loaded: true,
   friends: [{ name: "Ada", online: true }],
@@ -44,6 +44,48 @@ describe("HomeScreen", () => {
       { type: "tools/teleport", payload: { enabled: true } },
       { type: "tools/open-items" },
     ]);
+  });
+
+  it("test server's Play together starts the hosted shared set and is no Session option", () => {
+    const onAction = vi.fn();
+    render(<HomeScreen info={info} friends={noFriends} releaseLabel="" onAction={onAction} />);
+    fireEvent.click(screen.getByRole("button", { name: "Play together" }));
+    expect(onAction.mock.calls.map(([a]) => a)).toEqual([{ type: "home/play", payload: { mode: "test", session: "test-together" } }]);
+    expect(screen.queryByRole("option", { name: "Play together" })).toBeNull();
+  });
+});
+
+describe("Home buttons", () => {
+  it("each opens its screen through home/open, and a non-tester release has only Options and Known issues", () => {
+    const onAction = vi.fn();
+    render(<HomeScreen info={info} friends={noFriends} releaseLabel="" onAction={onAction} />);
+    for (const name of ["Options", "Setup 5 of 5", "Send report", "Save report", "Known issues", "Missions & strikes"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+    }
+    expect(onAction.mock.calls.map(([a]) => a.payload.target)).toEqual(
+      ["settings", "setup", "report-send", "report-save", "known-issues", "activities"]);
+    cleanup();
+    render(<HomeScreen info={info} friends={noFriends} releaseLabel="" testerMode={false} onAction={onAction} />);
+    expect(screen.queryByRole("button", { name: "Setup 5 of 5" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Options" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Known issues" })).toBeTruthy();
+  });
+});
+
+describe("Setup state and Missions & strikes", () => {
+  it("shows the Setup state, a pending step as what Play does, and why Missions & strikes is off", () => {
+    const onAction = vi.fn();
+    const needed = { ...info, setup: "Setup 3 of 5", setupState: "Setup needed", setupNext: "Find the game", setupHint: "Point Destiny at your dump.", activitiesWhy: "Our servers only." };
+    render(<HomeScreen info={needed} friends={noFriends} releaseLabel="" onAction={onAction} />);
+    expect(screen.getByRole("button", { name: "Setup 3 of 5" })).toBeTruthy();
+    expect(screen.getByText("Setup needed")).toBeTruthy();
+    expect(screen.getByText(/Next: Find the game\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Play: Our servers" }).textContent).toBe("Find the game");
+    const missions = screen.getByRole("button", { name: "Missions & strikes" }) as HTMLButtonElement;
+    expect(missions.disabled).toBe(true);
+    expect(screen.getByText("Our servers only.")).toBeTruthy();
+    fireEvent.click(missions);
+    expect(onAction).not.toHaveBeenCalled();
   });
 });
 
@@ -82,5 +124,25 @@ describe("FriendsPanel", () => {
   it("shows the server's error text without crashing", () => {
     render(<HomeScreen info={info} friends={{ ...noFriends, loaded: true, error: "No such Guardian." }} releaseLabel="" onAction={vi.fn()} />);
     expect(screen.getByRole("alert").textContent).toBe("No such Guardian.");
+  });
+});
+
+describe("Language list from the game files", () => {
+  const names = (info2: typeof info) => {
+    render(<HomeScreen info={info2} friends={noFriends} releaseLabel="" onAction={vi.fn()} />);
+    return Array.from((screen.getByLabelText("Language") as HTMLSelectElement).options).map((o) => o.text);
+  };
+  it("lists only the languages the copy has, in the usual order", () => {
+    expect(names({ ...info, language: 1, languages: [17, 1, 2] })).toEqual(["English", "Français", "Português (Brasil)"]);
+    expect(screen.getByText(/Only the languages your copy of the game has are listed/)).toBeTruthy();
+  });
+  it("keeps a saved language the copy lacks, marked, so the box shows what will be used", () => {
+    expect(names({ ...info, language: 0, languages: [1, 2] })).toEqual(["English", "Français", "日本語 (not in your copy of the game)"]);
+  });
+  it("offers every shipped language when the host cannot tell", () => {
+    expect(names({ ...info, languages: undefined })).toHaveLength(7);
+  });
+  it("does the same for an empty list, never an empty box", () => {
+    expect(names({ ...info, languages: [] })).toHaveLength(7);
   });
 });

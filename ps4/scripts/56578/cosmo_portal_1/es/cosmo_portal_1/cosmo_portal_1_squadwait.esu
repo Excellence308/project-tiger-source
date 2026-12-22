@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\cosmo_portal_1\cosmo_portal_1_squadwait.esu
+#
+# The wait on one squad, as the generated scripts of this world share it (ours: a stand-in, how
+# long to wait on a squad the client never senses is not in the game's data). A squad counts as
+# fallen only after the client reported it alive (was_reported_alive(): a count above 0 for this
+# placement; the placed roster, which alive_count() answers until a report replaces it, does not
+# count, and a 0 reported before the squad spawned is not a kill). It has then fallen when its
+# reported count (alive_count()) has held at 0 for 3 s (alive_count(), or count_at_firing_area()
+# when a named member keeps the roster up; held_down(): the host measures it from the client's own
+# reports, and a count above 0 in that time starts the 3 s again). A squad reported alive has no
+# cap. A squad the client has not reported alive 60 s after ITS placement (never reported, or
+# reported only at 0) is carried on: the wait ends and the script writes one line naming it, but
+# only once the client has reported at least one squad alive in this world (reports_flowing());
+# until then every wait holds and a line says so every 60 s. A squad that is not placed is never
+# carried on, and a new placement (after a hard wipe) starts the 60 s again. A boss, and a squad
+# in the last kill wait before the world's end, is never carried on: the script says what it waits
+# for every 60 s. A transport squad (every member a dropship, pilot, skiff or cloud archetype, and
+# a vehicle by archetype or name; transportTest()) is not waited on. Every wait writes a line when
+# it starts and when it ends. The 3 s, the 60 s and the 60 s are open values of ours. One instance
+# per squad; the bundle's carry_clock thread calls observe() once a sleep(1), and the squad's age
+# counts those steps, so it is carried on at the first step that makes more than 60 of them (a
+# step is at least a second, and the host stretches a sleep by up to a tick: never earlier than 60
+# s after the placement).
+
+bool placed = false
+bool done = false
+bool waited = false
+bool blocked = false
+bool fell = false
+bool told = false
+int age = 0
+int quiet = 0
+
+def mark():
+    placed = true
+    done = false
+    waited = false
+    blocked = false
+    fell = false
+    age = 0
+    quiet = 0
+
+# A transport squad: never part of a wait (ours); the line is written once per run (a new placement does not write it again).
+def skip(label):
+    if not told:
+        told = true
+        print("cosmo_portal_1: " + label + " not waited on (transport)")
+    return true
+
+# One step of the squad's clock (once a second). It makes the hold visible to a wait (the wait is only looked at when a script variable it reads
+# changes, and the 3 s pass without one). Returns true while the carry-on is held back because the game has reported no squad yet.
+def observe(sq, label, never, why):
+    blocked = false
+    if not placed:
+        if sq.was_reported_alive() or sq.alive_count() > 0:
+            placed = true
+            age = 0
+            quiet = 0
+        return false
+    if done:
+        return false
+    if sq.was_reported_alive():
+        age = 0
+        if (sq.alive_count() == 0 or sq.count_at_firing_area() == 0) and sq.held_down(3):
+            fell = true
+    else:
+        age = age + 1
+        if age >= 61 and not never:
+            if sq.reports_flowing():
+                done = true
+                print("cosmo_portal_1: the client never reported " + label + " alive within 60 s of placing it, carrying on")
+                return false
+            blocked = true
+    if waited:
+        quiet = quiet + 1
+        if quiet >= 60:
+            quiet = 0
+            if sq.was_reported_alive():
+                print("cosmo_portal_1: " + label + " was reported alive and has not fallen yet (no cap)")
+            elif never:
+                print("cosmo_portal_1: " + label + " has not been reported alive yet (never carried on: " + why + "; the wait has no cap)")
+    return blocked
+
+def gone(sq, label, never, why):
+    if not waited:
+        waited = true
+        quiet = 0
+        if never:
+            print("cosmo_portal_1: waiting for " + label + " to be reported alive and then fall (never carried on: " + why + ")")
+        else:
+            print("cosmo_portal_1: waiting for " + label + " to be reported alive and then fall (carried on if the client has not reported it alive 60 s after its placement, once the game has reported a squad)")
+    if done:
+        return true
+    if fell or (sq.was_reported_alive() and (sq.alive_count() == 0 or sq.count_at_firing_area() == 0) and sq.held_down(3)):
+        done = true
+        print("cosmo_portal_1: " + label + " fell (reported alive, its count held at 0 for 3 s)")
+        return true
+    return false

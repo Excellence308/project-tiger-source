@@ -286,7 +286,7 @@ script main():
     sleep_until(enc_cell_pandora.boss_dead())
     pf_generic_kill_watcher.finish()
 `);
-mission(W, 8, 8, phases[7][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the restored scripts' usage, unverified).",
+mission(W, 8, 8, phases[7][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).",
   ``, `
 script main():
     sleep(3)

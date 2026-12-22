@@ -22,7 +22,7 @@ import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
-import { NATIVE_ROW_TYPE, STAND_IN_ROW_TYPE, types56578 } from "../src/types56578.mjs";
+import { HANDLE_TYPES, NATIVE_ROW_TYPE, STAND_IN_ROW_TYPE, types56578 } from "../src/types56578.mjs";
 import { clientReporter } from "../tools/test-support/client_reports.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -130,7 +130,7 @@ const STRIKES = [
     ],
     // objective rows with no phase prefix: the host binds each phase member under the phase's name and then bare
     bare: ["open_vault_objective", "explore_vault_objective", "destroy_taken_objective", "kill_boss_objective", "scan_remains_objective"],
-    encounters: { bundle_f93d2241: 0xf93d2241, bundle_f9440ab9: 0xf9440ab9 },
+    encounters: { bundle_f93d2241: 0xf93d2241, bundle_f9440ab9: 0xf9440ab9, bundle_795379bc: 0x795379bc },
     regions: { "0x4623E38F": [224], baby_ruins: [16], raid_bridge: [128], raid_pit: [136] },
     minMembers: 10,
   },
@@ -181,6 +181,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle, ba
         if (STAND_IN_ROW_TYPE[type]) continue;
         // an activity flag is on the players, bound by identifier: no row
         if (type === "activity_flag") continue;
+        // a listener is a host-side handle, never a row
+        if (HANDLE_TYPES.has(type)) continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -362,3 +364,78 @@ for (const strike of STRIKES) {
     });
   });
 }
+
+describe("Paradox: the vault and the scan wait on the player", () => {
+  const read = (n) => readFileSync(join(SCRIPTS, `mission_paradox/es/mission_paradox/mission_paradox/mission_paradox_mission${n}.esp`), "utf8");
+
+  it("the vault objective arms the gate trigger and waits for the gate trigger, or the baby ruins, not for a timer", () => {
+    assert.match(read(1), /sleep_until\(bundle_795379bc\.gate_reached\(\) or baby_ruins_trigger\.is_triggered\(\)\)[^\n]*\n +open_vault_objective\.finish\(\)/);
+    assert.match(read(1), /bundle_795379bc\.arm_gate\(\)/);
+    assert.ok(!read(1).includes("sleep(10)"));
+  });
+
+  it("the scan waits for an interaction with the ghost link, capped", () => {
+    assert.ok(read(7).includes('il_remains_scan.import_only_bind("pit_scan_phase.remains_ghost_link")'));
+    assert.match(read(7), /sleep_until_timeout\(il_remains_scan\.get_count\(\) > 0, 60\)[^\n]*\n +scan_remains_objective\.finish\(\)/);
+  });
+});
+
+const paradoxBundles = bundlesPathFor("mission_paradox");
+describe("Paradox: the vault and the scan on the content export", { skip: skipCompile || (paradoxBundles ? false : "D1_BUNDLES_DIR is not set") }, () => {
+  it("arms the vault's gate trigger and finishes the objective when it is reported", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(paradoxBundles);
+    const vault = bundles.bundles.find((b) => b.bundle >>> 0 === 0x795379bc);
+    const gate = vault.rows.find((r) => r.name === "gate_trigger");
+    const session = await ActivitySession.create({
+      activity: "mission_paradox",
+      bs,
+      bundles,
+      emit: () => undefined,
+      incidents: IncidentTable.load(),
+      phaseIndex: 0,
+      scripts: synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, "mission_paradox")), bundles).scripts,
+      assist: { kinds: new Set(["ready"]), seconds: 2 },
+    });
+    let now = 0;
+    const out = [...session.handle({ type: "start" }), ...session.handle({ key: "0", type: "player_spawned" })];
+    const run = (seconds) => {
+      for (let i = 0; i < seconds * session.tickHz; i++) out.push(...session.handle({ now: ++now, type: "tick" }));
+    };
+    const changes = () => out.filter((m) => m.type === "rows").flatMap((m) => m.changes);
+    const finished = () => out.some((m) => m.type === "log" && /open_vault_objective\._player_objective .*player objective complete/.test(m.text));
+    run(20);
+    assert.ok(changes().some((c) => c.item.bundle >>> 0 === 0x795379bc && c.item.typeIndex === gate.typeIndex && c.state.enabled), "the gate trigger row is armed");
+    assert.ok(!finished());
+    session.handle({ bundle: vault.bundle, type: "trigger", type_index: gate.typeIndex });
+    run(5);
+    assert.ok(finished(), "the report finishes the vault objective");
+  });
+
+  it("finishes on an interaction that names the ghost link row, and not before", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(paradoxBundles);
+    const link = bundles.bundles.flatMap((b) => b.rows).find((r) => r.name === "pit_scan_phase.remains_ghost_link");
+    const session = await ActivitySession.create({
+      activity: "mission_paradox",
+      bs,
+      bundles,
+      emit: () => undefined,
+      incidents: IncidentTable.load(),
+      phaseIndex: 6,
+      scripts: synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, "mission_paradox")), bundles).scripts,
+    });
+    let now = 0;
+    const run = (seconds) => {
+      const out = [];
+      for (let i = 0; i < seconds * session.tickHz; i++) out.push(...session.handle({ now: ++now, type: "tick" }));
+      return out;
+    };
+    const done = (out) => out.some((m) => m.type === "phase" && m.name === "buffer_phase");
+    session.handle({ type: "start" });
+    session.handle({ key: "0", type: "player_spawned" });
+    assert.ok(!done(run(30)), "no interaction: still on the scan after 30 s");
+    session.handle({ names: [link.nameHash], type: "interaction" });
+    assert.ok(done(run(10)), "the interaction ends the scan well before the 60 s cap");
+  });
+});

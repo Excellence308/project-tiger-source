@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\moon_portal_2\moon_portal_2\moon_portal_2_mission5.esp
+#
+# Phase 5, phase04: the boss. The chamber is set up, the fight starts at the roar volume (or after
+# 60 s, ours) and the phase ends when Phogoth is dead.
+
+moon_portal_2_objective pf_go_ogre
+nav_point ap_go_ogre
+encounter_handle enc_wormway_portal2
+trigger_volume tv_ogreroar03
+player_trigger pt_ogreroar03 bind(tv_ogreroar03)
+sequence moon_portal2_ogreroar03
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pt_ogreroar03.reset()
+    enc_wormway_portal2.begin_chamber()
+    pf_go_ogre.announce()
+    pf_go_ogre._player_objective.nav_point_activate(ap_go_ogre)
+    sleep_until_timeout(pt_ogreroar03.is_triggered(), 60)  # open value: ours
+    moon_portal2_ogreroar03.start()
+    enc_wormway_portal2.begin_boss()
+    sleep_until(enc_wormway_portal2.boss_dead())
+    pf_go_ogre._player_objective.nav_point_clear()
+    pf_go_ogre.finish()

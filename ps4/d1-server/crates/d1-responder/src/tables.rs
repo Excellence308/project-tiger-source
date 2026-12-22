@@ -146,6 +146,8 @@ pub struct Tables {
     pub vendors: BTreeMap<u8, VendorRow>,
     pub rules: HashMap<(u8, u16), SaleRule>,
     pub categories: HashMap<(u8, u16), Category>,
+    /// Inventory packages (`packages.tsv`): content -> (the vendor listing what it gives, opened from the inventory).
+    pub packages: HashMap<u16, (u8, bool)>,
     pub items: HashMap<u16, ItemRow>,
     /// The manifest sourceHashes of an item (absent: none), by content index.
     pub sources: HashMap<u16, Vec<u32>>,
@@ -216,6 +218,11 @@ impl Tables {
             t.categories.insert((n(r[0]), n(r[1])), Category {
                 quantity: n(r[2]), hide: r[3] == "1", title: r.get(5).copied().unwrap_or("").to_string(),
             });
+        }
+        for r in rows(include_str!("../data/social/packages.tsv")) {
+            if r.len() >= 3 {
+                t.packages.insert(n(r[0]), (n(r[1]), r[2] == "1"));
+            }
         }
         for r in rows(include_str!("../data/social/items.tsv")) {
             if r.len() < 9 {

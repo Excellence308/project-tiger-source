@@ -98,6 +98,12 @@ class Actions:
         p, base, gw = self.p, self.base, self.g.g
         site = base + SITE
         orig = p.read(site, 5)
+        # a brain run stopped without uninstalling (taskkill /F, to restart the brains mid-activity) leaves
+        # the site calling our trampoline; it is taken over (the trampoline is pointed at this run's code below) and the
+        # original call is what uninstall puts back
+        if orig[0] == 0xE8 and site + 5 + struct.unpack('<i', orig[1:])[0] == base + TRAMP \
+                and p.read(base + TRAMP, 2) == b'\xff\x25':
+            orig = b'\xe8' + struct.pack('<i', base + TARGET - (site + 5))
         if orig[0] != 0xE8 or site + 5 + struct.unpack('<i', orig[1:])[0] != base + TARGET:
             raise OSError(f'0x74C092 is not "call 0x914A80" ({orig.hex()})')
         pad = p.read(base + TRAMP, 14)

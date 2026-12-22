@@ -10,8 +10,7 @@
 # from the names), then the darkness objective's chest is raised (ours); the objective is done at
 # the end and the activity is completed. Reaching a well is a player waiting in its volume
 # (inferred from the monitor's name; in game this wait would stall if nobody enters it). The
-# lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the
-# restored scripts were not read for this folder).
+# lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 pvp_city_defense_carbon_objective carbon_generic_objective
 encounter_handle bundle_542fad1e
@@ -19,7 +18,7 @@ encounter_handle bundle_542fad1e
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())

@@ -29,7 +29,8 @@ async function silent(bs, world, seconds) {
   const bundles = readBundlesFile(bundlesPathFor(world, process.env));
   const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, world)), bundles);
   const session = await ActivitySession.create({
-    activity: world, assist: { kinds: new Set(["trigger", "interactable", "cinematic", "ready"]), seconds: 20 }, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts: synth.scripts,
+    activity: world, // The World's Grave without "interactable": that assist would also pick up the Knight's key, which no client does with the Knight unreported.
+    assist: { kinds: new Set(["trigger", ...(world === "act_moon_m3_lowercitadel" ? [] : ["interactable"]), "cinematic", "ready"]), seconds: 20 }, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts: synth.scripts,
   });
   const logs = [];
   let complete;

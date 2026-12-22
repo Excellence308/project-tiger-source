@@ -12,9 +12,8 @@
 # nothing starts the fight in the rows but the trigger pt_boss_encounter_start_trigger, which is
 # not waited on, so the squads are placed as the phase starts). The activity is completed after
 # it: the phase waits a short time and completes the activity, and the lifetime then ends the game
-# after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not
-# read for this folder). The phase's arc objects, teleport checks, sequence and the AI sequence
-# are not written.
+# after the results (30 follows the #506 scripts' usage, unverified). The phase's arc objects,
+# teleport checks, sequence and the AI sequence are not written.
 
 quest_paper_objective pf_obj_kill_vekron
 squad _sq_boss
@@ -30,7 +29,7 @@ squad_member _sq_boss__boss
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 def place_group(squads):
     for sq in squads:

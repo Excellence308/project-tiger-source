@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_oxygen\quest_oxygen\quest_oxygen_mission2.esp
+#
+# Phase 2, oxygen_gatehouse_outer_main_phase: Ours, inferred from the objective and encounter
+# rows. Fight the outer boss and then the gatehouse boss. The dropships and reinforcement prefabs
+# are not scripted.
+
+quest_oxygen_objective_nav oxygen_main_gatehouse_outer_objective
+encounter_handle bundle_5b08155e
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    oxygen_main_gatehouse_outer_objective.announce()
+    bundle_5b08155e.begin_attack()
+    sleep_until(bundle_5b08155e.attack_cleared())
+    oxygen_main_gatehouse_outer_objective.finish()

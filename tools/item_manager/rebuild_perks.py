@@ -5,7 +5,7 @@ owned 56578 talent grids and ps4/fixtures/56578/items/stat-curves.json.
 
 Spec formats:
   --subclass / --primary / --special / --heavy / --item:
-      <grid>:<active_csv>[:<roll8_hex>]
+      <grid>:<active_csv>[:<roll8_hex>]     (an active entry is <node> or <node>=<state byte>)
   --stat-item:
       <eq_idx>:<grid>:<active_csv>:<roll8_hex>:<level>:<curve_offset>
 """
@@ -84,9 +84,29 @@ def parse_roll_hex(roll_hex: str) -> bytes:
 def parse_spec(spec: str) -> tuple[int, list[int], bytes]:
     parts = spec.split(":")
     grid = int(parts[0], 0)
-    nodes = [int(x) for x in parts[1].split(",") if x.strip()] if len(parts) > 1 else []
+    nodes = [int(x.partition("=")[0]) for x in parts[1].split(",") if x.strip()] if len(parts) > 1 else []
     roll = parse_roll_hex(parts[2]) if len(parts) > 2 else bytes(8)
     return grid, nodes, roll
+
+
+def parse_states(spec: str) -> dict[int, int]:
+    """The element's state byte of each active node the spec gives one for."""
+    parts = spec.split(":")
+    entries = [x.partition("=") for x in parts[1].split(",")] if len(parts) > 1 else []
+    return {int(node): int(state) for node, _, state in entries if state.strip()}
+
+
+def roll_step(node, roll_bytes: bytes, states: dict[int, int]) -> int:
+    """The step (or option) a node shows: an option node's is its byte % count, active or not; a
+    multi-step node's is its state byte - 1 when active, else its byte % count."""
+    if not node.get("roll"):
+        return 0
+    kind, byte, count = node["roll"]
+    if kind == "multi" and states.get(node["index"]):
+        return min(states[node["index"]] - 1, count - 1)
+    if byte < 0:
+        return count - 1 if kind == "option" else 0
+    return roll_bytes[byte] % count
 
 
 def dedup_perks(plist: list[int], limit: int) -> list[int]:
@@ -109,10 +129,10 @@ def perks_for_spec(tg, spec: str | None, limit: int) -> list[int]:
     if g == 0xFFFF or not active_list:
         return []
     active = set(active_list)
+    states = parse_states(spec)
     _, d, nodes = tg.read_grid(g)
 
     collected: list[int] = []
-    random_idx = 0
     for n in nodes:
         s0, s1 = n["steps"], n["end"]
         steps_cnt = 1
@@ -128,9 +148,7 @@ def perks_for_spec(tg, spec: str | None, limit: int) -> list[int]:
                     perk_lists.append(perks)
 
         is_random_multi = steps_cnt > 1
-        step_idx = (roll_bytes[random_idx % 8] % steps_cnt) if is_random_multi else 0
-        if is_random_multi:
-            random_idx += 1
+        step_idx = roll_step(n, roll_bytes, states)
 
         if n["index"] not in active or not perk_lists:
             continue
@@ -190,14 +208,16 @@ def derive_item_stats(
 ) -> dict[int, int] | None:
     """Compute Defense (1), Intellect (5), Discipline (6), Strength (7) for one equipped
     armor/ghost/artifact using stat-curves.json slot_weights and 0x80801787 grid stat records.
-    Format: <eq_idx>:<grid>:<active_csv>:<roll8_hex>:<level>:<curve_offset>
+    Format: <eq_idx>:<grid>:<active_csv>:<roll8_hex>:<level>:<curve_offset>, an active entry being
+    <node> or <node>=<state byte>.
     """
     parts = spec.split(":")
     if len(parts) < 6:
         return None
     eq_idx = int(parts[0], 0)
     grid = int(parts[1], 0)
-    active = {int(x) for x in parts[2].split(",") if x.strip()}
+    active = {int(x.partition("=")[0]) for x in parts[2].split(",") if x.strip()}
+    states = parse_states(":".join(parts[1:]))
     roll_bytes = parse_roll_hex(parts[3])
     level = int(parts[4], 0)
     curve_off = int(parts[5], 0)
@@ -216,16 +236,12 @@ def derive_item_stats(
 
     _, d, nodes = tg.read_grid(grid)
 
-    random_idx = 0
     for n in nodes:
         s0, s1 = n["steps"], n["end"]
-        steps_cnt = 1
         stat_lists: list[list[tuple[int, int, float, float]]] = []
         for p in range(s0, s1 - 8, 4):
             t = struct.unpack_from("<I", d, p)[0]
-            if t == TAG_STEP_LIST and p >= 8:
-                steps_cnt = int(struct.unpack_from("<Q", d, p - 8)[0])
-            elif t == TAG_STAT_LIST and p >= 8:
+            if t == TAG_STAT_LIST and p >= 8:
                 cnt = int(struct.unpack_from("<Q", d, p - 8)[0])
                 entries = []
                 for k in range(cnt):
@@ -233,10 +249,7 @@ def derive_item_stats(
                     entries.append((packed & 0xFF, (packed >> 8) & 0xFF, fmin, fmax))
                 stat_lists.append(entries)
 
-        is_random_multi = steps_cnt > 1
-        step_idx = (roll_bytes[random_idx % 8] % steps_cnt) if is_random_multi else 0
-        if is_random_multi:
-            random_idx += 1
+        step_idx = roll_step(n, roll_bytes, states)
 
         if n["index"] not in active or not stat_lists:
             continue
@@ -264,22 +277,15 @@ def subclass_stats(tg, spec: str) -> dict[int, int]:
     if g == 0xFFFF or not active:
         return totals
     _, d, nodes = tg.read_grid(g)
-    random_idx = 0
     for n in nodes:
         s0, s1 = n["steps"], n["end"]
-        steps_cnt = 1
         stat_lists = []
         for p in range(s0, s1 - 8, 4):
             t = struct.unpack_from("<I", d, p)[0]
-            if t == TAG_STEP_LIST and p >= 8:
-                steps_cnt = int(struct.unpack_from("<Q", d, p - 8)[0])
-            elif t == TAG_STAT_LIST and p >= 8:
+            if t == TAG_STAT_LIST and p >= 8:
                 cnt = int(struct.unpack_from("<Q", d, p - 8)[0])
                 stat_lists.append([struct.unpack_from("<IffI", d, p + 8 + k * 16) for k in range(cnt)])
-        step_idx = 0
-        if steps_cnt > 1:
-            step_idx = roll_bytes[random_idx % 8] % steps_cnt
-            random_idx += 1
+        step_idx = roll_step(n, roll_bytes, parse_states(spec))
         if n["index"] not in active or not stat_lists:
             continue
         for _, fmin, fmax, packed in stat_lists[step_idx] if step_idx < len(stat_lists) else stat_lists[0]:

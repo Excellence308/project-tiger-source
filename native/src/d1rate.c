@@ -962,7 +962,9 @@ static void* rate_thread(void* a) {
 void d1_rate_boot(void) {
     const char* e = getenv("D1_RATE_RULES");
     g_rules = !(e && *e == '0');
-    const char* ie = getenv("D1_INTERP");
+    // Prefer D1_NATIVE_INTERP over D1_INTERP so the launcher's emulator knob does not override d1native.
+    const char* ie = getenv("D1_NATIVE_INTERP");
+    if (!ie) ie = getenv("D1_INTERP");
     int want_interp = !(ie && *ie == '0');
     set_boot_rate(want_interp);
     if (!g_target) return;

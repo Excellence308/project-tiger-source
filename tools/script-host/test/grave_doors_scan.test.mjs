@@ -3,7 +3,7 @@
 //
 // The World's Grave (act_moon_m3_lowercitadel): the door object o_m3_doors is moved with the four gates, and the scan console
 // o_m3_console_scan goes out as a device: created as the guards go in and again when they are dead, then moved to 0.3, and to 1 as the
-// reference's scan timeline ends. The door and the console follow the 56578 reference script; the gates are a stand-in, ours. The text tests need nothing private; the replay needs
+// reference's scan timeline ends. The door and the console follow the 56578 reference notes; the gates are a stand-in, ours. The text tests need nothing private; the replay needs
 // the content export (D1_BUNDLES_DIR) and skips without it. Offline: the host's object rows in a script replay with the lab
 // assist. Nothing here says a door opens or a console shows in game.
 

@@ -5,7 +5,7 @@
 #
 # The core's defence: the encounter of phase_touchdown_disable_core and
 # phase_touchdown_goto_breech, in the bundle 0x9e7d3c02 (no name found for it). Written (the 56578
-# reference script's values, order and waits): the intro minion, the wall, breech, transept and
+# reference notes' values, order and waits): the intro minion, the wall, breech, transept and
 # gateway squads at the three nodes, the core's fall, and the retreat. Not written: the Taken
 # effect, the ring of blood's floor and its objects, the core gateway object, the dialogue
 # sequences and the other triggers. Authored from the row names.
@@ -102,7 +102,7 @@ def wait_fall(boss):
 def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
-# The core's nodes as lanes of beats (see beats.mjs): squads, tasks, triggers and gaps are the 56578 reference script's values. ours: the squads are pointed at
+# The core's nodes as lanes of beats (see beats.mjs): squads, tasks, triggers and gaps are the 56578 reference notes' values. ours: the squads are pointed at
 # their objective as the core phase starts, and the node triggers are read by the phase.
 def begin_core():
     for sq in [intro_minion1_squad, wall_minion1_squad, wall_minion2_squad, breech_minion1_squad, breech_minion3_squad, breech_anchor1_squad, breech_anchor2_squad, breech_summon1_squad, breech_summon2_squad]:

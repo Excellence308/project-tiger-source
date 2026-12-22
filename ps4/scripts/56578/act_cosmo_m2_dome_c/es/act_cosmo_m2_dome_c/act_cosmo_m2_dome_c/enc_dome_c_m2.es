@@ -8,7 +8,7 @@
 # placement (obj_placement_m2_o3a), the pipe room squads (sq_fallen_piperoom01a and b, then the
 # basement door o_basement_door01, created 1.3 s after both 01a and 01b are dead (the reference
 # waits for 01b alone; ours is the pair) with device position 1, 3 s before the next pair (the
-# 56578 reference script's value and timings); sq_fallen_piperoom02a and b, then the reinforcement
+# 56578 reference notes' value and timings); sq_fallen_piperoom02a and b, then the reinforcement
 # sq_fallen_piperoom_reinf01), the guards (sq_fallen_guards01 with the early wave 2 squads
 # sq_t2_fallen_wave02a, sq_t2_fallen_wave02b and sq_fallen_wave02c to e and wave 3 squad
 # sq_fallen_wave03c, then sq_fallen_guards02a to d), the waves (sq_fallen_wave01a to c;
@@ -17,7 +17,7 @@
 # the early wave 2 squads of the capture map to the rows is read from the row names (the tier-2
 # rows are only a and b). The first placement's console (obj_placement_m2_o3a) goes to device
 # position 1 13.3 s after the last wave's squads (sq_fallen_wave03a and b) are dead (the 56578
-# reference script's value and timing; the squads it tracks are ours to match). Not written: the
+# reference notes' value and timing; the squads it tracks are ours to match). Not written: the
 # other tier-2 squads, the stairs ambush squad, the spawn monitors and triggers (pm_*, pt_*), the
 # wave announce sequence and action points, the squad groups, the firing areas and what places any
 # of them (trigger firing is never on the wire).
@@ -122,11 +122,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -166,7 +168,7 @@ def wait_fall(boss):
 
 # The pipe room's squads are pointed at the pipe-room objective and the guards and waves at the guards objective, and each squad that moves is
 # tasked before it is placed or moved on (a placed squad without a task stands where it spawned). The pipe room and the guards are one script
-# and the waves another, each walking a table in the generator. The live capture places sq_t2_fallen_wave02a and b with the second-wave squads, so they are placed there. The reference script never names them: inferred (ours), the tier-2 twin of wave02a follows wave02a's tasks and the twin of wave02b stays untasked like wave02b.
+# and the waves another, each walking a table in the generator. The live capture places sq_t2_fallen_wave02a and b with the second-wave squads, so they are placed there. The reference notes never name them: inferred (ours), the tier-2 twin of wave02a follows wave02a's tasks. The reference gives wave02b, its twin and wave03c no task either; untasked, they stayed in their spawn rooms and the final fight never ended (seen on our servers, 21 Dec), so ours sends wave02b and its twin to wave 2's root task and wave03c to wave 3's.
 def begin_pipe_room():
     obj_placement_m2_o3a.arm()
     for sq in [sq_fallen_piperoom01a, sq_fallen_piperoom01b, sq_fallen_piperoom02a, sq_fallen_piperoom02b, sq_fallen_piperoom_reinf01]:
@@ -255,6 +257,8 @@ script run_waves():
     sleep(2.7)
     sq_fallen_wave02a.set_task("0x52670312")
     sq_t2_fallen_wave02a.set_task("0x52670312")
+    sq_fallen_wave02b.set_task("0x52670312")
+    sq_t2_fallen_wave02b.set_task("0x52670312")
     sleep(0.2)
     sq_fallen_wave02d.set_task("0xB4CD5448")
     sleep(0.3)
@@ -269,12 +273,13 @@ script run_waves():
     sleep(2.7)
     sq_fallen_wave03b.set_task("0x2C9B98FD")
     place_squads([sq_fallen_wave03b], [])
+    sq_fallen_wave03c.set_task("0x2C9B98FD")
     sleep_until(squads_dead([sq_fallen_wave03a], []))
     sq_fallen_wave03a.set_task("0x91058B27")
     sq_fallen_wave03b.set_task("0x91058B27")
     sleep_until(squads_dead([sq_fallen_wave03b], []))
     waves_done = true
-    sleep(13.3)  # the 56578 reference script's timing, from the last wave's death; objectives do not wait for it
+    sleep(13.3)  # the 56578 reference notes' timing, from the last wave's death; objectives do not wait for it
     obj_placement_m2_o3a._object.set_device_position(1)
 
 def waves_cleared():

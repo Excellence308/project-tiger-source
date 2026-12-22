@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_oxygen\quest_oxygen_wave01.esu
+#
+# A quest encounter prefab as the bundle keeps it (rows <name>.primary_squads[i],
+# <name>.secondary_squads[i], <name>.anchor_squads[i]): squads of the wave. The script places them
+# and waits for them; the prefab's spawner squads, dropships, firing areas and objective are not
+# written. Our name for the class.
+
+static_array<squad, 5> primary_squads
+static_array<squad, 1> secondary_squads
+static_array<squad, 1> anchor_squads
+quest_oxygen_squadwait cw_0
+quest_oxygen_squadwait cw_1
+quest_oxygen_squadwait cw_2
+quest_oxygen_squadwait cw_3
+quest_oxygen_squadwait cw_4
+
+def place_all():
+    cw_0.mark()
+    primary_squads[0].place()
+    cw_1.mark()
+    primary_squads[1].place()
+    cw_2.mark()
+    primary_squads[2].place()
+    cw_3.mark()
+    primary_squads[3].place()
+    cw_4.mark()
+    primary_squads[4].place()
+    secondary_squads[0].place()
+    anchor_squads[0].place()
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(primary_squads[0], "quest_oxygen_wave01.primary_squads[0]", false, "")
+        cw_1.observe(primary_squads[1], "quest_oxygen_wave01.primary_squads[1]", false, "")
+        cw_2.observe(primary_squads[2], "quest_oxygen_wave01.primary_squads[2]", false, "")
+        cw_3.observe(primary_squads[3], "quest_oxygen_wave01.primary_squads[3]", false, "")
+        cw_4.observe(primary_squads[4], "quest_oxygen_wave01.primary_squads[4]", false, "")
+
+def dead():
+    ok = true
+    if not cw_0.gone(primary_squads[0], "quest_oxygen_wave01.primary_squads[0]", false, ""):
+        ok = false
+    if not cw_1.gone(primary_squads[1], "quest_oxygen_wave01.primary_squads[1]", false, ""):
+        ok = false
+    if not cw_2.gone(primary_squads[2], "quest_oxygen_wave01.primary_squads[2]", false, ""):
+        ok = false
+    if not cw_3.gone(primary_squads[3], "quest_oxygen_wave01.primary_squads[3]", false, ""):
+        ok = false
+    if not cw_4.gone(primary_squads[4], "quest_oxygen_wave01.primary_squads[4]", false, ""):
+        ok = false
+    return ok

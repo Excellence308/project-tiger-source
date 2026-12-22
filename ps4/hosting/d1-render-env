@@ -48,7 +48,7 @@ def load(path, names, env):
 
 
 def render(session, names):
-    if not re.fullmatch(r'[a-z0-9]{1,16}', session):
+    if not re.fullmatch(r'[a-z0-9]{1,16}|test-together', session):
         sys.exit('bad session name')
     names = dict(names)
     names.setdefault('CACHE', os.environ.get('D1H_CACHE_ROOT') or ROOT + '/cache')

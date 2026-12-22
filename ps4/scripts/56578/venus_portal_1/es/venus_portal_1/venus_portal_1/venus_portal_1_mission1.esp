@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_portal_1\venus_portal_1\venus_portal_1_mission1.esp
+#
+# Phase 1, engineering_phase: engineering. Once the party is ready the activity goes live. The
+# bubble objective (done at its trigger, bound to the phase's location) with the floors' Fallen,
+# released at the entrance volume or after 60 s (ours); then kill the engineering squads, after
+# which the portal's end door is opened (when they are dead or after 120 s, ours). The door is
+# also opened if the location is not reached within 120 s (ours). The doors door_a_object and
+# door_b_object are not written: their bundle (0xdf991594) is only in slice set 16, off this
+# strike's route as far as we know.
+
+venus_portal_1_goto_area_nav engineering_bubble_objective
+venus_portal_1_objective_nav kill_squad_engineering
+location engineering
+objective obj_engineering_strike_phase
+object o_portal_end_door
+squad sq_floor1_fallen01
+squad sq_floor1_fallen02
+squad sq_floor1_fallen03
+squad sq_floor1_fallen04
+squad sq_floor1_fallen04a
+squad sq_floor1_fallen05
+squad sq_floor1_fallen06
+squad sq_floor1_fallen06a
+squad sq_floor1_fallen07
+squad sq_floor1_fallen08
+squad sq_floor1_fallen08a
+squad sq_objective01
+squad sq_objective02
+squad sq_objective03
+squad sq_objective04
+squad sq_objective05
+squad sq_objective06
+squad sq_objective07
+squad sq_objective08
+encounter_handle enc_engineering_strike1
+trigger_volume tv_engineering_entrance01
+player_trigger pt_engineering_entrance01 bind(tv_engineering_entrance01)
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    engineering_bubble_objective.bind_area(engineering)
+
+def place_all(squads):
+    for sq in squads:
+        sq.set_objective(obj_engineering_strike_phase)
+        sq.place()
+
+def all_dead(squads):
+    for sq in squads:
+        if sq.alive_count() > 0:
+            return false
+    return true
+
+def fight(squads):
+    place_all(squads)
+    sleep(8)
+    sleep_until_timeout(all_dead(squads), 120)  # open value: ours
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    engineering_bubble_objective.announce()
+    pt_engineering_entrance01.reset()
+    sleep_until_timeout(pt_engineering_entrance01.is_triggered(), 60)  # open value: ours
+    enc_engineering_strike1.begin_floor2()
+    place_all([sq_floor1_fallen01, sq_floor1_fallen02, sq_floor1_fallen03, sq_floor1_fallen04, sq_floor1_fallen04a, sq_floor1_fallen05, sq_floor1_fallen06, sq_floor1_fallen06a, sq_floor1_fallen07, sq_floor1_fallen08, sq_floor1_fallen08a])
+    sleep_until_timeout(engineering_bubble_objective.reached(), 120)  # open value: ours
+    if not engineering_bubble_objective.reached():
+        # the door may stand before the volume
+        o_portal_end_door.create()
+        o_portal_end_door.set_device_position(1)
+    sleep_until(engineering_bubble_objective.reached())
+    engineering_bubble_objective.finish()
+    kill_squad_engineering.announce()
+    fight([sq_objective01, sq_objective02, sq_objective03, sq_objective04, sq_objective05, sq_objective06, sq_objective07, sq_objective08])
+    kill_squad_engineering.finish()
+    o_portal_end_door.create()
+    o_portal_end_door.set_device_position(1)

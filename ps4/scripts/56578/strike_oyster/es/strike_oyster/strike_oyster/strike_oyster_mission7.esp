@@ -7,10 +7,12 @@
 # kill_bay_generic_objective) with no volume. The boss's escorts (right and left squads, the
 # snipers, the expedition shanks and dregs, the shanks' rain, the shriekers) are placed at the
 # boss volume (pt_boss_trigger); the boss's tank (squad sq_boss_tank, member __boss) must fall,
-# then the final boss (sq_boss_final, member __boss). The door, the depot volume, the anti-cheese
-# objects and monitors, the teleports and the damage hop-ons are not written.
+# then the final boss (sq_boss_final, member __boss). The depot door is created and opened as the
+# phase starts (stand-in, ours); the depot volume, the anti-cheese objects and monitors, the
+# teleports and the damage hop-ons are not written.
 
 strike_oyster_objective kill_bay_generic_objective
+object depot_entrance_door_object
 encounter_handle bundle_f35bc347
 
 script init(): pass
@@ -18,6 +20,8 @@ script init(): pass
 script complete(): pass
 
 script main():
+    depot_entrance_door_object.create()
+    depot_entrance_door_object.set_device_position(1)
     kill_bay_generic_objective.announce()
     bundle_f35bc347.begin_boss()
     sleep_until(bundle_f35bc347.boss_cleared())

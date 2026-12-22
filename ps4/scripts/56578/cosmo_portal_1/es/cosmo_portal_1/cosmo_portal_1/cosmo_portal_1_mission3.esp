@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\cosmo_portal_1\cosmo_portal_1\cosmo_portal_1_mission3.esp
+#
+# Phase 3, phase02: the hack. One player objective; the Ghost's lines (m02_x20 to m02_x60) and the
+# alarm are started between the waves (the lines' places are ours). The phase ends when the waves
+# are dead and the grid comes down (ours: the rows hold no hack interaction or timer).
+
+cosmo_portal_1_objective_nav obj_s1_phase02_m1
+encounter_handle enc_refinery_portal1
+sequence m02_alarm
+sequence m02_x20
+sequence m02_x30
+sequence m02_x40
+sequence m02_x50
+sequence m02_x60
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    obj_s1_phase02_m1.announce()
+    m02_x20.start()
+    m02_alarm.start()
+    enc_refinery_portal1.begin_waves()
+    sleep_until(enc_refinery_portal1.wave_count() >= 1)
+    m02_x30.start()
+    sleep_until(enc_refinery_portal1.wave_count() >= 2)
+    m02_x40.start()
+    sleep_until(enc_refinery_portal1.wave_count() >= 3)
+    m02_x50.start()
+    sleep_until(enc_refinery_portal1.waves_cleared())
+    m02_x60.start()
+    enc_refinery_portal1.drop_grid()
+    obj_s1_phase02_m1.finish()

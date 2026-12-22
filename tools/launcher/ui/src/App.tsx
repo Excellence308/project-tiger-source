@@ -46,6 +46,6 @@ export default function App() {
   useEffect(() => { postClientAction({ type: "ui/ready" }); }, []);
   const home = info !== null;
   useEffect(() => { if (home) postClientAction({ type: "friends/action", payload: { op: "refresh" } }); }, [home]);
-  if (info) return <HomeScreen info={info} friends={friends} releaseLabel={init.releaseLabel} onAction={postClientAction} />;
+  if (info) return <HomeScreen info={info} friends={friends} releaseLabel={init.releaseLabel} testerMode={init.testerMode} onAction={postClientAction} />;
   return <UpdateScreen state={update} releaseLabel={init.releaseLabel} onAction={postClientAction} />;
 }

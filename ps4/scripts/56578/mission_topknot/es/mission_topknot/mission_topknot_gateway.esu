@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_topknot\mission_topknot_gateway.esu
+#
+# The wall gateway prefab as the bundle keeps it (rows <name>.gateway_object and
+# .startup_fx_object). That the object stands from the start of the assault, and that activating
+# it creates the effect and sets the object's device position to 1, is read from the row names;
+# the value is ours (the sibling missions' open). The prefab's device row (gateway_device) is not
+# written, as nothing is sent for one; nor are its two push objects. Our name for the class.
+
+object gateway_object
+object startup_fx_object
+
+def place():
+    gateway_object.create()
+
+def activate():
+    startup_fx_object.create()
+    gateway_object.set_device_position(1)

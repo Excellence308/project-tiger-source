@@ -5,7 +5,7 @@
 BullShcript source for the reworked The Undying Mind (world `mars_portal_3_com01`; activity 77 and the playlist
 and Nightfall activities that name the same world). It is **ours**, written for this project from the rows of the
 content export alone, the way the folders beside it were (read `../cosmo_portal_2/README.md` for the method). It
-is not Bungie's script and nothing here is copied from the restored scripts (there is no restored script for `mars_portal_3_com01`; the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host; the restored scripts were not read for this folder). **This world has no authored base script of ours to reuse** (`mars_portal_3` is
+is not Bungie's script and nothing here is copied from one (the activity host starts it with its own start-only stub, the "start-only stub; the scripts do not drive the lifetime" path in tools/script-host). **This world has no authored base script of ours to reuse** (`mars_portal_3` is
 not a folder here), so this is the first one for its encounters. Load it with
 `D1_SCRIPTS_DIR_FOR=mars_portal_3_com01=<this folder>`.
 
@@ -67,13 +67,13 @@ assists. 250 declared members all bind to a row of their bundle with the row's t
 ## Values that are not content rows
 
 - 15 s: how long an objective's lines may hold it (open value, placeholder of ours); 30 s: how long a boss's
-  `is_alive()` is waited on before its death is (ours); `end_game(30)` follows the restored scripts' usage, unverified (the label of the #506 scripts, e.g. cosmo_portal_2, which this folder follows; the restored scripts were not read for this folder).
+  `is_alive()` is waited on before its death is (ours); `end_game(30)` follows the #506 scripts' usage, unverified (e.g. cosmo_portal_2, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags are unknown.
 
 ## Not written (open items)
 
-- The doors (devices `d_*`, objects `o_*door*`, the phase bundle's `lower_garden_door` row), the Vex clouds, warp
+- Doors other than the four of the upper garden (devices `d_*`, objects `o_*door*`, the phase bundle's `lower_garden_door` row), the Vex clouds, warp
   gate, titan spawn-in and hop-ons of the Hypogeum, the blight and polyp prefabs, the turrets' prefabs, the
   containment wall, the boss chest (`o_boss_chest`), the nightfall controller, the AI objectives, the squad groups
   (the rows list no children), the kill volumes, the mines and ammo props, the dialogue triggers of the audio bundle.

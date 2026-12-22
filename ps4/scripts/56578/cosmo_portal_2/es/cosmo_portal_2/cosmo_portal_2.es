@@ -50,7 +50,21 @@ cosmo_portal_2_mission6 phase05
 cosmo_portal_2_mission7 phase06
 cosmo_portal_2_mission8 phase07
 
+# The gate to the Hive dome and the two arena doors are rows of the activity's own
+# bundle that belong to no phase. Stand-in: no source says when the original opened
+# them, so they are opened at the start and never shut. The object is created first:
+# a position written to a device that was never created does not open it.
+object o_dome_hive_gate01
+object o_arena_door01
+object o_arena_door02
+
 @startup()
 script ss_cosmo_portal_2():
     print("script startup")
+    o_dome_hive_gate01.create()
+    o_dome_hive_gate01.set_device_position(1)
+    o_arena_door01.create()
+    o_arena_door01.set_device_position(1)
+    o_arena_door02.create()
+    o_arena_door02.set_device_position(1)
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

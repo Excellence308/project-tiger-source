@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_oxygen\quest_oxygen_wave00.esu
+#
+# A quest encounter prefab as the bundle keeps it (rows <name>.primary_squads[i],
+# <name>.secondary_squads[i], <name>.anchor_squads[i]): squads of the wave. The script places them
+# and waits for them; the prefab's spawner squads, dropships, firing areas and objective are not
+# written. Our name for the class.
+
+static_array<squad, 1> primary_squads
+static_array<squad, 3> secondary_squads
+static_array<squad, 1> anchor_squads
+quest_oxygen_squadwait cw_0
+quest_oxygen_squadwait cw_1
+quest_oxygen_squadwait cw_2
+
+def place_all():
+    primary_squads[0].place()
+    cw_0.mark()
+    secondary_squads[0].place()
+    cw_1.mark()
+    secondary_squads[1].place()
+    cw_2.mark()
+    secondary_squads[2].place()
+    anchor_squads[0].place()
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(secondary_squads[0], "quest_oxygen_wave00.secondary_squads[0]", false, "")
+        cw_1.observe(secondary_squads[1], "quest_oxygen_wave00.secondary_squads[1]", false, "")
+        cw_2.observe(secondary_squads[2], "quest_oxygen_wave00.secondary_squads[2]", false, "")
+
+def dead():
+    ok = true
+    if not cw_0.gone(secondary_squads[0], "quest_oxygen_wave00.secondary_squads[0]", false, ""):
+        ok = false
+    if not cw_1.gone(secondary_squads[1], "quest_oxygen_wave00.secondary_squads[1]", false, ""):
+        ok = false
+    if not cw_2.gone(secondary_squads[2], "quest_oxygen_wave00.secondary_squads[2]", false, ""):
+        ok = false
+    return ok

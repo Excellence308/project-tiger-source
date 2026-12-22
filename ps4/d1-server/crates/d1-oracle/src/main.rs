@@ -226,7 +226,8 @@ enum VendorSalesCmd {
         /// Render and report without touching the file.
         #[arg(long)]
         dry_run: bool,
-        /// Also write the vendor quest offers (`vendor-quests.tsv`) here.
+        /// Also write the vendor quest offers (`vendor-quests.tsv`) here, and beside it
+        /// `quest-lines.tsv` and `quest-turnins.tsv`.
         #[arg(long)]
         quests_out: Option<PathBuf>,
     },
@@ -2153,9 +2154,16 @@ fn run_vendor_sales(cmd: &VendorSalesCmd) -> anyhow::Result<ExitCode> {
             std::fs::write(out, &text)?;
             println!("wrote {}", out.display());
             if let Some(q) = quests_out {
-                let rows = vs::read_quests(&mut c)?;
-                std::fs::write(q, vs::render_quests_tsv(&rows, "d1-oracle vendor-sales write --quests-out"))?;
-                println!("wrote {} ({} quest offers)", q.display(), rows.len());
+                let quests = vs::read_quests(&mut c)?;
+                let generator = "d1-oracle vendor-sales write --quests-out";
+                for (path, text, rows) in [
+                    (q.clone(), vs::render_quests_tsv(&quests.offers, generator), quests.offers.len()),
+                    (q.with_file_name("quest-lines.tsv"), vs::render_quest_lines_tsv(&quests.lines, generator), quests.lines.len()),
+                    (q.with_file_name("quest-turnins.tsv"), vs::render_turn_ins_tsv(&quests.turn_ins, generator), quests.turn_ins.len()),
+                ] {
+                    std::fs::write(&path, text)?;
+                    println!("wrote {} ({rows} rows)", path.display());
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

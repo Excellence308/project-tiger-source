@@ -122,7 +122,7 @@ std::string safeLaunchArgs(const std::vector<std::string>& args) {
     const auto add = [&](const std::string& w) { out += (out.empty() ? "" : " ") + w; };
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string a = lowered(args[i]);
-        if (a == "--dry-run" || a == "--orbit" || a == "--mission1" || a == "--tower") {
+        if (a == "--dry-run" || a == "--orbit" || a == "--mission1" || a == "--tower" || a == "--test") {
             add(a);
         } else if (a == "--activity") {  // the activity index: digits only, else not copied
             const std::string v = i + 1 < args.size() ? args[i + 1] : std::string();
@@ -733,6 +733,8 @@ std::string formatWindowsEvents(const std::vector<WinEvent>& events, std::string
 
 // --- the summary ---------------------------------------------------------------------------------------------------------------------
 
+bool endedAtTimeLimit(const EmulatorExit& x) { return x.exited && x.meaning == "stopped by the session at its time limit"; }
+
 EmulatorExit parseEmulatorExitLog(std::string_view text) {
     EmulatorExit r;
     std::size_t pos = 0;
@@ -812,10 +814,17 @@ struct FatalEntry {
     bool specific;
 };
 // The specific entries first, the generic last. One table for the report's summary and for the player's dialogs.
+constexpr char kNoMemoryText[] =
+    "Windows did not give the game the memory it needs (about 8.5 GB at once), so it could not start. Close other programs, make sure the "
+    "drive with the page file has at least 10 GB free, then press Play again. If it keeps happening, restart the PC.";
 const FatalEntry kFatal[] = {
     {"networking:sku_manager: failed to validate signature",
      kSkuConfigDamagedText,
      true},
+    // The emulator could not reserve the game's memory (address_space.cpp). Windows writes its reason in its own language: the English
+    // ones are known here.
+    {"Assertion Failed!\nInsufficient system resources", kNoMemoryText, true},
+    {"Assertion Failed!\nThe paging file is too small", kNoMemoryText, true},
     {"the guest's own fatal-error ud2: it ended itself", "The game stopped itself after an error.", false},
     {"mnemonic: ud2", "The game stopped itself after an error.", false},
 };

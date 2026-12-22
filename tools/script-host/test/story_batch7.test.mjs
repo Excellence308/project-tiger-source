@@ -78,7 +78,7 @@ const STRIKES = [
       "phase_tower_cross.pf_ascend_tower", "phase_tower_cross.pf_cross_chasm", "phase_tower_find.pf_find_boss", "phase_tower_kill.pf_kill_boss",
     ],
     // a trigger and its volume whose rows carry no phase prefix: the host binds a phase member under the phase's name and then bare
-    bare: ["pt_venus_m09_cue1_alt2", "tv_venus_m09_cue1_alt2"],
+    bare: ["pt_venus_m09_cue1_alt2", "tv_venus_m09_cue1_alt2", "tower_done_dialog"],
     encounters: { bundle_253d3c66: 0x253d3c66, bundle_8a595800: 0x8a595800 },
     regions: { warp_ruins: [224], lower_tower: [96], tower: [192] },
     minMembers: 10,

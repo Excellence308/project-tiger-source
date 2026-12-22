@@ -97,7 +97,7 @@ describe("The Dark Within's keypad on the content export", { skip }, () => {
     assert.equal(door.length, 1, "the door's device is written once");
     assert.equal(door[0].position, 1);
     assert.ok(console_[0].t < console_[1].t && console_[1].t < door[0].t, "console 0.4, console 1, then the door");
-    // the reference script's timing: 5.2 s between the console's writes, 1.1 + 2.7 s from the second to the door
+    // the reference notes' timing: 5.2 s between the console's writes, 1.1 + 2.7 s from the second to the door
     assert.ok(Math.abs(console_[1].t - console_[0].t - 5.2) < 0.5, "5.2 s between the console writes");
     assert.ok(Math.abs(door[0].t - console_[1].t - 3.8) < 0.5, "3.8 s from the console's 1 to the door");
     const wrote = messages.filter((m) => m.type === "log" && /o_door01 .*device position/.test(m.text));

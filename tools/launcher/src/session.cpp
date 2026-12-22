@@ -224,10 +224,11 @@ std::string Command::line() const {
 }
 
 Command sessionCommand(Session s, std::string_view pwsh, std::string_view script, std::string_view name,
-                       std::string_view settingsFile, bool dryRun, int activity, bool playTrace, int itemsPort, bool together) {
+                       std::string_view settingsFile, bool dryRun, int activity, bool playTrace, int itemsPort, bool together, bool testTogether) {
     Command c;
     c.words = {std::string(pwsh), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", std::string(script),
-               "-Session", together && s == Session::Orbit ? "together" : sessionId(s), "-Name", std::string(name)};
+               "-Session", s != Session::Orbit ? sessionId(s) : testTogether ? "test-together" : together ? "together" : "orbit",
+               "-Name", std::string(name)};
     if (!settingsFile.empty()) {
         c.words.push_back("-Settings");
         c.words.emplace_back(settingsFile);

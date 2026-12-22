@@ -4,7 +4,7 @@
 # es\mission_touchdown\mission_touchdown\bundle_9405a5b0.es
 #
 # The caves: the encounter of phase_touchdown_infiltrate_shroud, in the bundle 0x9405a5b0 (no name
-# found for it). Written (the 56578 reference script's values and order): the cave and hall squads
+# found for it). Written (the 56578 reference notes' values and order): the cave and hall squads
 # that come at the shroud trigger, with their tasks, and the two lures with their triggers. Not
 # written: the Taken effect, the other cave, exterior and hall squads, the monitors. Authored from
 # the row names.
@@ -66,7 +66,7 @@ def thinned(sq, size, n):
     return sq.was_reported_alive() and sq.alive_count() <= size - n
 
 # The cave and hall squads wait for the shroud trigger, each with its task, and the lures stand while the party crosses the hall (lanes of beats, see
-# beats.mjs; the 56578 reference script's values).
+# beats.mjs; the 56578 reference notes' values).
 def place_caves():
     cave2_h1_squad.set_objective(infiltrate_objective)
     hall1_h1_squad.set_objective(infiltrate_objective)

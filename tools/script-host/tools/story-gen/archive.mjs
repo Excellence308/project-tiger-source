@@ -114,7 +114,7 @@ pf_po_vault_terminal.finish()`,
       region: "vault",
       short: "the end (inferred: the outro)",
       outro: true,
-      comment: `the end of the mission. The phase row carries no objective; its place (last) is inferred from that and from the outro music sequence of the audio bundle (seq_act_venus_m5_outro_music, not written). What it does beyond ending the mission is not observed. The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the end of the mission. The phase row carries no objective; its place (last) is inferred from that and from the outro music sequence of the audio bundle (seq_act_venus_m5_outro_music, not written). What it does beyond ending the mission is not observed. The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       body: `sleep(3)
 set_activity_complete()`,

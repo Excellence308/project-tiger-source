@@ -8,8 +8,11 @@
 # captain, the vandals, snipers, sword vandals and majors fight from the start volume, the ships'
 # crews (melee, captains, snipers) from the advanced volume, and the boss stands once the party is
 # at the teleport entry. Which of these is before the ketch and which after is not in the rows and
-# is ours. The non-combat boss, the teleporter objects, the turret prefab, the dropship's path and
-# the boss-flee performance are not written.
+# is ours. The teleporter up to the ketch (the o_teleporter_* rows) opens once the throne's first
+# squads are down, before the ketch objective can be reached, and the teleport entry is armed
+# then, so a party that passed it on the way is not waited for again (which objects make the
+# teleporter and when it opens are ours, read from the row names). The non-combat boss, the turret
+# prefab, the dropship's path and the boss-flee performance are not written.
 
 strike_oyster_goto_nav ketch_trigger_volume_objective
 encounter_handle bundle_cc212d95
@@ -25,6 +28,8 @@ script main():
     sleep_until(pt_to_moonthrone.is_triggered())
     ketch_trigger_volume_objective.announce()
     bundle_cc212d95.begin_guard()
+    sleep_until(bundle_cc212d95.throne_cleared())
+    bundle_cc212d95.open_teleporter()
     sleep_until(bundle_cc212d95.guard_cleared())
     sleep_until(ketch_trigger_volume_objective.reached())
     ketch_trigger_volume_objective.finish()

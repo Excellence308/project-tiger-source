@@ -11,6 +11,7 @@
 // squads are the shared rule of strike-gen/carry.mjs, unchanged.
 import { Enc, HDR, OUT, World, armedHelpers, comment, objectiveClass, write } from "../strike-gen/lib.mjs";
 import { bundleKit, className, hasMembers, slotMode, waitClass, waitedSquads } from "../strike-gen/carry.mjs";
+import { fnv1 } from "../strike-gen/h.mjs";
 
 export const WORLD = "arena_champion"; // the content export, and the name of its main bundle (the FNV-1 of it is 0x31c6d538)
 export const REGION = "prison"; // the region of slice set 8 (the FNV-1 of the name is the region hash), where the activity starts
@@ -42,6 +43,28 @@ const TWIST_INSTANCE = {
   vip: Object.fromEntries(FACTIONS.map((f) => [f, `twist_vip_${f}`])),
 };
 const TWIST_SEQ = { destroy: "seq_destroy_twist", defend: "seq_defend_twist", vip: "seq_vip_twist" };
+
+// The orders a faction's squads get. The client moves a squad only by a task of its objective: one without stands where it was placed,
+// and here that is a room off the field, so a round had enemies nobody met. The tasks are the rows' own: every faction's main_objective
+// has a follow_player_task and a boss_task, one faction's has snipers too. Which squad takes which is ours, read from the squads' names;
+// the reference notes have most kinds on follow_player_task, some of them only after half a minute. A cloud is a transport: none.
+export function squadTask(name, tasks) {
+  const known = (task) => (tasks ?? []).some((t) => t.name >>> 0 === fnv1(task) >>> 0);
+  if (/cloud/.test(name)) return undefined;
+  const own = /^sq_(boss|skolas)/.test(name) ? "boss_task" : /sniper/.test(name) ? "snipers" : undefined;
+  return [own, "follow_player_task"].find((task) => task && known(task));
+}
+function withOrders(helpers, objective, refs) {
+  const arm = `def arm_squad(sq):\n    sq.set_objective(${objective?.name})\n`;
+  if (!Array.isArray(objective?.tasks) || !helpers.includes(arm)) return helpers;
+  const usual = squadTask("", objective.tasks);
+  const others = refs.map((ref) => [ref, squadTask(ref, objective.tasks)]).filter(([, task]) => task !== usual);
+  const body = others.flatMap(([ref, task]) => [`if sq == ${ref}:`, ...(task ? [`    sq.set_task("${task}")`] : []), "    return"]);
+  if (usual) body.push(`sq.set_task("${usual}")`);
+  if (body.length === 0) return helpers;
+  const orders = `# The task of a squad (ours, by its name): without one it stays in the room it is placed in.\ndef order_squad(sq):\n${body.map((l) => `    ${l}`).join("\n")}`;
+  return helpers.replace(arm, `${arm}    order_squad(sq)\n`).replace(/^(def arm_squad\(sq\):\n(?: {4}.*\n)+)/m, `$1\n${orders}\n`);
+}
 const base = (ref) => ref.replace(/\[\d+\]$/, "");
 const list = (refs) => `[${refs.join(", ")}]`;
 const fmt = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10));
@@ -185,7 +208,8 @@ def finish():
     const mine = rounds.filter((r) => r.faction === fac);
     if (!mine.length) continue;
     const e = new Enc(world, BUNDLE[fac]);
-    const sq = (ref) => { e.decl("squad", base(ref)); return ref; };
+    const used = new Set();
+    const sq = (ref) => { e.decl("squad", base(ref)); used.add(ref); return ref; };
     const dead = (refs) => `squads_dead(${list(refs.map(sq))}, [])`;
     const place = (refs) => `place_group(${list(refs.map(sq))})`;
     const defs = [];
@@ -195,10 +219,20 @@ def finish():
     const fn = (name, body) => defs.push(`def ${name}:\n${body.map((l) => `    ${l}`).join("\n")}`);
     const door = `${fac}_door`;
     e.decl("object", door);
+    // The faction's field door (field_<n>_door_object, one per faction bundle): the way from the airlock into the
+    // round's field. It opens with the faction's door; without it the party stays in the airlock (tester 0.1.33: "none
+    // of the doors open"). Opened as every original mission opens a door object (create, then device position 1).
+    let field;
+    if (spec.played) {
+      const fieldDoors = [...e.rows.byName.keys()].filter((n) => /^field_\d+_door_object$/.test(n));
+      if (fieldDoors.length !== 1) throw new Error(`${fac}: want one field door, found ${fieldDoors.join(", ") || "none"}`);
+      field = fieldDoors[0];
+      e.decl("object", field);
+    }
     for (const t of ["teleport_2", "teleport_3", "teleport_4", "teleport_5"]) e.decl("object", t);
     for (const r of mine) {
       const p = `r${r.n}`;
-      fn(`${p}_door()`, [`${door}.create()`, `${door}.set_device_position(1)`]);
+      fn(`${p}_door()`, [...(field ? [`${field}.create()`, `${field}.set_device_position(1)`] : []), `${door}.create()`, `${door}.set_device_position(1)`]);
       fn(`${p}_exit()`, ["teleport_2.create()", "teleport_3.create()", "teleport_4.create()", "teleport_5.create()"]);
       if (r.pre) fn(`${p}_pre()`, [place(r.pre)]);
       const twist = r.twist ?? r.boss?.twist;
@@ -239,7 +273,7 @@ def finish():
     if (kit) classes.set(className(dest), waitClass(dest));
     const ob = e.objective();
     const noTasks = !!ob && !Array.isArray(ob.tasks);
-    const helpers = armedHelpers(ob, noTasks, kit);
+    const helpers = withOrders(armedHelpers(ob, noTasks, kit), ob, [...used]);
     const what = mine.map((r) => `round ${r.n} (${r.boss ? "boss" : r.twist ? `${r.twist} twist` : "no twist"})`).join(", ");
     const header = `${HDR.trim()}\n#\n# es\\${dest}\\${dest}\\${handle(fac)}.es\n#\n${comment(`The ${fac} encounter of ${spec.title} (level ${spec.level}), in the bundle ${hex(BUNDLE[fac])} (slice set 8; no name found for it): the rounds that use it are ${what}. The squads each wave places, the twist and the boss are the live captures' for this level (order and row identity; the offsets are ours, see the phase). Each squad's wait is the shared rule of carry.mjs (${dest}_squadwait.esu): a squad counts as fallen once the client reported it alive and its count held at 0 for 3 s; one the client never reports is carried on after 60 s, except a boss and the last fight of the level, which are never carried on. Not written: the hop-ons (ho_teleport_${fac}, ho_${fac}area), the performances (the machine cues of the bosses), the mines, the field doors and blocks, the warden's gift, the AI objectives and nav points of the vip twist, the squad groups and the firing areas. Ours: the exit teleports (teleport_2..5) are made when a round is cleared, as the capture shows them touched then; the door is opened a few seconds before the cue.`)}\n`;
     bundleText.set(fac, `${header}\n@activity_bundle(${hex(BUNDLE[fac])})\n${e.emitDecls([...instances, ...(kit ? [kit.decls] : [])])}\n\n${helpers}\n\n${body}\n`);
@@ -275,7 +309,7 @@ def enter(n):
   const S = (n) => `${SEQ}.start_${n}()`;
   const D = (n) => `sleep_until(${SEQ}.done_${n}())`;
   const play = (n) => [S(n), D(n)];
-  const main = [];
+  const main = spec.played ? ["# the intro ran in pregame (see the intro phase): the rounds run active, and going active spawns the party", "c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)"] : [];
   const ind = "    ";
   rounds.forEach((r) => {
     const H = handle(r.faction);
@@ -327,7 +361,7 @@ def enter(n):
   const prefix = `${dest}_mission`;
   const mission = (i, name, head, decls, handlesList, bodyLines, extra = "", hard = false) => write(`${sub}/${prefix}${i}.esp`, `${HDR.trim()}\n#\n# es\\${dest}\\${dest}\\${prefix}${i}.esp\n#\n${comment(head)}\n\n${hard ? "@hard_wipe()\n" : ""}${decls.join("\n")}\n${handlesList.map((h) => `encounter_handle ${h}`).join("\n")}\n\nscript init(): pass\n\n${extra || "script complete(): pass"}\n\nscript main():\n${bodyLines.map((l) => (l ? `    ${l}` : l)).join("\n")}\n`);
 
-  mission(1, "phase_prison_intro", `Phase 1, phase_prison_intro: the start of ${spec.title} (level ${spec.level}; the captures' ${spec.capture}). Once the party is ready the activity goes live and the intro cinematic plays (the phase holds only that cinematic and its group row). It is done once every player has watched or skipped it; the lab assist releases it.`, [`${cutscene} intro`], [], ["sleep_until(c_player_script_utilities.all_players_are_ready())", "c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)", "intro.play()", "sleep_until(intro.done())"]);
+  mission(1, "phase_prison_intro", `Phase 1, phase_prison_intro: the start of ${spec.title} (level ${spec.level}; the captures' ${spec.capture}). ${spec.played ? "Once the party is ready the intro cinematic plays (the phase holds only that cinematic and its group row), still in pregame, before the party spawns: going active first spawns the party, the cinematic then fades the screen out and nothing in this one-area world lifts the fade. The next phase goes active." : "Once the party is ready the activity goes live and the intro cinematic plays (the phase holds only that cinematic and its group row)."} It is done once every player has watched or skipped it${spec.played ? " (or after 180 s, ours)" : ""}; the lab assist releases it.`, [`${cutscene} intro`], [], ["sleep_until(c_player_script_utilities.all_players_are_ready())", ...(spec.played ? [] : ["c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)"]), "intro.play()", spec.played ? "sleep_until_timeout(intro.done(), 180)  # open value: ours, for a client that never reports it done" : "sleep_until(intro.done())"]);
 
   mission(2, "phase_prison_main", `Phase 2, phase_prison_main: the ${nRounds} rounds of ${spec.title} in the order the capture of ${spec.capture} shows, then the last airlock. Each round: from round 2 on the airlock objective and seq_airlock and a wait for the players (${AIRLOCK_STANDIN}); then the round's objective; ${OURS.roundSeqAfter} s later the round's opening line, the faction's line and the salutation, the door, the music cue, and about ${OURS.wave1AfterCue} s after the cue wave 1. Waits on squads are the shared rule (carry.mjs: a squad counts as fallen once reported and held at 0 for 3 s; a squad never reported is carried on after 60 s, never a boss or the last fight). Then seq_wave_start_<faction>, wave 2 ${OURS.wave2AfterStart} s later together with the round's twist (destroy, defend or vip; each ends with seq_success), then wave 3, then seq_round_end. Round 1 has no twist. A boss round places the boss squad ${OURS.bossAfterCue} s after the cue and its adds about ${OURS.addsAfterCue} s after it. Which squads come in which wave is the capture's; every offset and wait threshold here is ours. A hard wipe resets this phase (the same annotation the strikes' phases carry) and its squads: the phase starts again from its first line, so each round is guarded by where the party was (a counter in the sequences script, which the reset does not rebuild) and the party resumes in the same round with the same faction, twist and squads, without the airlock (ours). Not written: the step-start incidents and the lifetime value between rounds (client and host details), the airlock's nav point, the hop-ons and the field volumes.`,
     [...Array.from({ length: nRounds }, (_, i) => `${obj.cls} round_${i + 1}_objective`), `${obj.cls} airlock_objective`, "trigger_volume airlock_trigger_volume", "player_monitor airlock_player_monitor bind(airlock_trigger_volume)"],
@@ -338,7 +372,7 @@ def enter(n):
     [`${obj.cls} treasure_room`, ...chest.map((c) => `object ${c}`), "trigger_volume tv_treasure_room", "player_monitor pm_treasure_room bind(tv_treasure_room)", "interactable chest_use"],
     [SEQ],
     ["treasure_room.announce()", ...chest.map((c) => `${c}.create()`), "chest_use.enable_all_players()", ...play("music_cue").slice(0, 1), S("seq_treasure_room"), `sleep_until(pm_treasure_room.test_any_inside() or chest_use.is_active())  # ours: a stand-in for what completes the treasure room`, "treasure_room.finish()", "sleep(3)", "set_activity_complete()"],
-    `script complete():\n    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read\n\ndef user_import():\n    chest_use.import_only_bind(o_chest)`);
+    `script complete():\n    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified\n\ndef user_import():\n    chest_use.import_only_bind(o_chest)`);
 
   // ---- the root
   write(`${root}/${dest}.es`, `${HDR.trim()}

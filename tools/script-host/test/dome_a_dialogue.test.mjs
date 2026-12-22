@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The Dark Within (act_cosmo_m1_dome_a): the Ghost's dialogue lines (Sequence rows with a blueprint) are started where the
-// 56578 reference script starts them. The text checks run anywhere; the replay needs the private content export
+// 56578 reference notes start them. The text checks run anywhere; the replay needs the private content export
 // (D1_BUNDLES_DIR) and skips without it. Offline: the host's own sequence rows in a script replay with synthetic assists.
 // Nothing here says a line is heard in game.
 

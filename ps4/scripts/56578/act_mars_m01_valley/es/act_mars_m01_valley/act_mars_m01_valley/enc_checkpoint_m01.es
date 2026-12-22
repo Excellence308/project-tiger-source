@@ -103,11 +103,13 @@ script carry_clock():
 
 def place_group(squads):
     for sq in squads:
+        carry_mark(sq)
         sq.place()
 
 def place_arrays(groups):
     for group in groups:
         for sq in group:
+            carry_mark(sq)
             sq.place()
 
 def place_squads(squads, groups):
@@ -154,7 +156,7 @@ def begin_road():
         sq.set_objective(obj_checkpoint_m01)
     lane_road.wake()
 
-# The checkpoint's groups as a lane of beats (see beats.mjs; the 56578 reference script's tasks, triggers and gaps).
+# The checkpoint's groups as a lane of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps).
 script lane_road():
     pt_road.reset()
     sleep_until(pt_road.is_triggered())
@@ -205,7 +207,7 @@ def begin_boss():
     lane_cage.wake()
     lane_boss.wake()
 
-# the Ghost's cage comes 11 s after the console is used and is shut 4 s later (the 56578 reference script's gaps; ours: timed from the console, since
+# the Ghost's cage comes 11 s after the console is used and is shut 4 s later (the 56578 reference notes' gaps; ours: timed from the console, since
 # nothing here destroys the cage)
 script lane_cage():
     sleep(11)
@@ -213,7 +215,7 @@ script lane_cage():
     sleep(4)
     o_checkpoint_ghost_cage.set_device_position(1)
 
-# the boss's dropship, its escort, the psions and the boss (the 56578 reference script's gaps; the squads stand on the ground, ours)
+# the boss's dropship, its escort, the psions and the boss (the 56578 reference notes' gaps; the squads stand on the ground, ours)
 script lane_boss():
     sleep(14)
     sq_dropship_boss.place()

@@ -29,7 +29,10 @@ quiet. Everything merged is credited in [CREDITS.md](CREDITS.md) and the release
 1. Fork, branch from `main`, and keep the change small and focused.
 2. Title it `area: summary`, for example `d1-bap: cover loot claim round trips`.
 3. Run the tests on your machine, including the ones that need your game inputs, from `ps4/d1-server`:
-   `D1_EBOOT=<eboot.elf> D1_REPO=<repo root> cargo test --workspace`. CI has no game files, so those
+   `D1_EBOOT=<eboot.elf> D1_REPO=<repo root> cargo test --locked --workspace --exclude d1-live`.
+   For 56578 the oracle round trips use that executable. Only the reference image checks the exact 01.29 sizes.
+   Run the optional d1-live process tests separately with matching `D1_GUEST_SYMBOLS` and permission for the
+   tracing helper to trace its sibling fixture. See [the CI split](docs/TESTING.md). CI has no game files, so those
    tests skip there.
 4. Run the conventions check, `python3 .github/scripts/check_pr.py --title "area: summary"`, then fill in
    the template: the change, what you ran (skips and failures included), and what you saw in the game, if

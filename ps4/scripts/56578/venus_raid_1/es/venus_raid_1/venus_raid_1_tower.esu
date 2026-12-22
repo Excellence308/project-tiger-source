@@ -8,12 +8,21 @@
 # unverified) has the Spire the three plates raise; which of these pieces is
 # the Spire is not in the rows, so the host raises them together. Our name for
 # the class.
+#
+# The tower, scaffolding, frame and eye share one objective timer, the sync: it
+# runs on while the three plates are held (fill) and back while one is lost
+# (drain). The tower's device comes on shortly after it is made, and the laser's
+# once the sync is full (fire). Which piece carries what is read from a live
+# capture; the lengths are open values.
 
 object o_laser
 object o_tower
 object o_scaffolding
 object o_frame
 object o_eye
+int power_seconds = 4
+int fire_seconds = 1
+bool started = false
 
 def raise():
     o_tower.create()
@@ -21,3 +30,32 @@ def raise():
     o_frame.create()
     o_eye.create()
     o_laser.create()
+    sc_power.wake()
+
+script sc_power():
+    sleep(power_seconds)
+    o_tower.set_device_position(1)
+
+def pieces():
+    return [o_tower, o_scaffolding, o_frame, o_eye]
+
+def fill(seconds):
+    for piece in pieces():
+        if started:
+            piece.set_rate_multiplier(1)
+        else:
+            piece.activate(seconds)
+    started = true
+
+def drain():
+    for piece in pieces():
+        piece.set_rate_multiplier(-1)
+
+def full():
+    return started and o_tower.is_expired()
+
+def fire():
+    for piece in pieces():
+        piece.stop()
+    sleep(fire_seconds)
+    o_laser.set_device_position(1)

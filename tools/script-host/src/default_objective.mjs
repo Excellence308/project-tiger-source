@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // OPT-IN (D1_SCRIPTS_DEFAULT_OBJECTIVE=1 | base): a default AI objective for a placed squad whose script gave it none. THIS IS OURS, a
-// stand-in for the link the original script made implicitly; the content export carries no squad -> objective reference, so the link is
+// stand-in for the link the original game made implicitly; the content export carries no squad -> objective reference, so the link is
 // derived from names (offline analysis of the 56578 exports, 3,511 unlinked squad rows). A script's own set_objective always wins.
 // Scope is the squad row's own bundle, and only objectives that have tasks (an objective without tasks gives a squad nothing to do).
 // Rules, in order, first hit wins (src/default_task.mjs then gives the task; rule 0 names the task itself):
@@ -57,7 +57,15 @@ export function objectiveStemCandidates(stem) {
   return out;
 }
 
-const isTop = (o) => !o.name.includes(".") && !o.name.startsWith("pf_");
+// Per top-level objective, its own name tokens: the ones every top-level objective shares removed. None = the base objective.
+export function ownTokens(top) {
+  const toks = top.map((o) => new Set(tokens(lastPart(o.name))));
+  let common = new Set(toks[0]);
+  for (const s of toks) common = new Set([...common].filter((t) => s.has(t)));
+  return toks.map((s) => new Set([...s].filter((t) => !common.has(t))));
+}
+
+export const isTop = (o) => !o.name.includes(".") && !o.name.startsWith("pf_");
 
 // objectives: the rows (typeId Objective, with a non-empty tasks) of the squad's bundle. mode: "1" | "base".
 // Returns { objective: row, rule, task?: index } or { open: "several" | "none" }.
@@ -84,10 +92,7 @@ export function pickObjective({ objectives, rowName, fnv1, mode }) {
   const top = objectives.filter(isTop);
   if (top.length === 1) return { objective: top[0], rule: "sole-objective" };
   if (top.length >= 2) {
-    const toks = top.map((o) => new Set(tokens(lastPart(o.name))));
-    let common = new Set(toks[0]);
-    for (const s of toks) common = new Set([...common].filter((t) => s.has(t)));
-    const own = toks.map((s) => new Set([...s].filter((t) => !common.has(t))));
+    const own = ownTokens(top);
     const squadToks = new Set(tokens(lastPart(rowName)));
     const hits = [];
     own.forEach((s, i) => {

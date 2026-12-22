@@ -14,8 +14,10 @@
 # Praetorian minotaurs capture a plate, and the Vault portal opens when it is
 # done. Our arrangement: all three plates stand together, each side's squad
 # defends its plate, the leaders and the dropships come once the plates are
-# held, and the hold is a plain wait (the rule that a plate lost resets the
-# count has no row and is not written). Not written: the Praetorian shields
+# held, and the hold is the tower's sync: it fills while all three plates are
+# held and runs back while one is lost. When it is full the laser fires and the
+# Vault portal opens, whether or not the leaders are down. Not written: the
+# Praetorian shields
 # (ho_raid_praetorian_*), the leader filters, the firing areas, the attack
 # points, the patrol beacons and the ambient sequence.
 
@@ -43,8 +45,8 @@ object vex_infinity_portal_gate
 venus_raid_1_tower venus_raid_warp_ruins_tower
 static_array<object, 7> candy_dynamic_objects
 static_array<object, 3> candy_explosive_objects
-# community (Destinypedia), unverified: about five minutes
-int hold_seconds = 300
+# open value: the holding time in all, plates lost along the way aside
+int sync_seconds = 120
 bool opening_done = false
 
 def begin():
@@ -86,6 +88,13 @@ script sc_small():
     sleep_until(simple_encounter_6.reached())
     simple_encounter_6.start()
 
+script sc_sync():
+    while true:
+        venus_raid_warp_ruins_tower.fill(sync_seconds)
+        sleep_until(not plates_held(), 0.1)
+        venus_raid_warp_ruins_tower.drain()
+        sleep_until(plates_held(), 0.1)
+
 script sc_opening():
     for i in range(0, 7):
         candy_dynamic_objects[i].create()
@@ -103,10 +112,13 @@ script sc_opening():
     # plates are held.
     place_group([sq_raid_phase00_left_leader, sq_raid_phase00_right_leader, sq_raid_phase00_center_leader], obj_raid_bridge_minotaur_phase00)
     place_group([sq_raid_phase00_cloud, sq_raid_phase00_left_cloud, sq_raid_phase00_right_cloud], obj_raid_bridge_minotaur_phase00)
-    sleep(hold_seconds)
-    sleep_until(group_dead([sq_raid_phase00_left_leader, sq_raid_phase00_right_leader, sq_raid_phase00_center_leader]))
+    sc_sync.wake()
+    sleep_until(venus_raid_warp_ruins_tower.full(), 0.1)
+    sc_sync.kill()
+    venus_raid_warp_ruins_tower.fire()
     # The Spire is up: the Vault portal opens.
     vex_infinity_portal_gate.create()
+    vex_infinity_portal_gate.set_device_position(1)
     opening_done = true
 
 def cleared():

@@ -8,8 +8,8 @@
 # names), with the finish placement (obj_placement_m4_finish, an object with an interactable)
 # armed as it starts (ours; what it does is not written). The phase is last (inferred from its
 # name). The mission then ends, by our choice (nothing observed says how it ends): the lifetime
-# ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored
-# scripts were not read for this folder). The phase's monitor pm_trigger_volume is declared.
+# ends the game after the results (30 follows the #506 scripts' usage, unverified). The phase's
+# monitor pm_trigger_volume is declared.
 
 act_cosmo_m4_dome_c_goto_nav obj_m4_finish
 encounter_handle enc_dome_c_m4
@@ -18,7 +18,7 @@ player_monitor pm_trigger_volume
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     obj_m4_finish.announce()

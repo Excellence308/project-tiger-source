@@ -76,7 +76,7 @@ pub fn candidate_pool(tier: Tier, bucket: u32, class_type: u32) -> (Vec<u32>, &'
         .items
         .values()
         .filter(|d| d.tier == tier && d.bucket == bucket && d.instanced && d.equippable && d.fits_class(class_type) && !d.is_engram())
-        .filter(|d| d.primary_stat == 0 || d.primary_max >= LIGHT_CAP)
+        .filter(|d| matches!(tier, Tier::Common | Tier::Uncommon) || d.primary_stat == 0 || d.primary_max >= LIGHT_CAP)
         .map(|d| d.hash)
         .collect();
     fallback.sort_unstable();
@@ -145,13 +145,16 @@ pub fn on_pickup(store: &mut dyn RewardStore, character: CharacterId, engram_has
 /// matching engrams: which of several same-tier engrams a source used is not known). Never an opened
 /// one ([`crate::tables::Tables::sealed_engrams`]): a Cryptarch does not take it.
 /// None for an Exotic class item engram: the game holds the items, the original never dropped them.
+/// A Common or Uncommon engram must be the price of a decode sale; no Common one is, so those are None.
 pub fn engram_for(tier: Tier, bucket: u32) -> Option<u32> {
     if tier == Tier::Exotic && Slot::from_bucket_hash(bucket) == Some(Slot::ClassItem) {
         return None;
     }
     let opened = |hash| crate::content::item_index(hash).is_some_and(|c| crate::tables::tables().sealed_engrams.contains_key(&c));
+    let sold_for = |hash| crate::content::item_index(hash).is_some_and(|c| crate::tables::tables().sealed_engrams.values().any(|s| *s == c));
     tables().items.values()
         .filter(|d| d.is_engram() && d.tier == tier && d.bucket == bucket && d.instanced && !opened(d.hash))
+        .filter(|d| !matches!(tier, Tier::Common | Tier::Uncommon) || sold_for(d.hash))
         .map(|d| d.hash).min()
 }
 
@@ -184,6 +187,35 @@ mod tests {
                 let hash = engram_for(tier, slot.bucket_hash()).expect("an engram");
                 let content = crate::content::item_index(hash).expect("in the item table");
                 assert!(crate::tables::tables().sealed_engrams.values().any(|s| *s == content), "{tier:?} {slot:?}: {content}");
+            }
+        }
+    }
+
+    /// #1395: every Common or Uncommon engram that can drop opens, at the Cryptarch, into gear of its
+    /// rarity for each class.
+    #[test]
+    fn every_low_level_engram_that_drops_can_be_opened() {
+        use crate::vendors::cryptarch::{pool, pool_for_engram};
+        let (t, sales) = (crate::tables::tables(), crate::tables::fixture_sales());
+        for slot in [Slot::Primary, Slot::Special, Slot::Heavy, Slot::Head, Slot::Arms, Slot::Chest, Slot::Legs, Slot::ClassItem] {
+            assert_eq!(engram_for(Tier::Common, slot.bucket_hash()), None, "{slot:?}: no sale opens a white engram");
+            let hash = engram_for(Tier::Uncommon, slot.bucket_hash()).expect("a green engram");
+            let engram = crate::content::item_index(hash).unwrap();
+            let decodes: Vec<_> = t.decode_sales.keys().map(|k| &sales[k]).filter(|s| s.costs.first().is_some_and(|c| c.0 == engram)).collect();
+            assert!(!decodes.is_empty(), "{slot:?}");
+            for class in 0..3 {
+                for sold in &decodes {
+                    let tier = t.items[&sold.item].tier;
+                    assert_eq!(u32::from(tier), Tier::Uncommon as u32);
+                    for p in [pool(t, sold.bucket, tier, class), pool_for_engram(t, engram, sold.bucket, tier, class)] {
+                        assert!(!p.is_empty(), "{slot:?} class {class}");
+                        assert!(p.iter().all(|c| t.items[c].tier == tier && (t.items[c].class == class || t.items[c].class == 3)));
+                    }
+                }
+                let mut s = store(u32::from(class), 5);
+                let id = give(&mut s, hash, 0);
+                let out = decrypt(&mut s, CHARACTER, id, &mut Rng::new(1)).unwrap();
+                assert_eq!(tables().items[&out.item.item_hash].tier, Tier::Uncommon, "{slot:?} class {class}");
             }
         }
     }

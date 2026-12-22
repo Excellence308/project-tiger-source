@@ -17,7 +17,7 @@ function readme(m) {
 
 BullShcript source for the story mission ${title} (world \`${world}\`; activity ${activity} and the activities that name the same world). It is **ours**: written for this
 project from the rows of the content export, with its start slice, phase and objective order and slice sequence taken from one run of the live capture (Xbox 360, build 51539) of this
-same world. It is not Bungie's script: the repo holds no script for this world; the restored sets were not read for this folder. The activity host starts it with its own start-only
+same world. It is not Bungie's script: the repo holds no script for this world. The activity host starts it with its own start-only
 stub otherwise. It is the mission's own folder: load it with \`D1_SCRIPTS_DIR_FOR=${world}=<this folder>\`. It is written the way the strikes were (#506,
 \`tools/script-host/tools/strike-gen\`) and the way the other story missions were (#515, #519, #524); the generator is \`tools/script-host/tools/story-gen\` (\`${m.spec}\`).
 
@@ -36,7 +36,7 @@ ${m.encLayout}| \`es/${world}/*.esu\` | small classes for rows that come in grou
 
 The world's own group (\`0x4786c0e0\`, 21 rows: the lifetime, its timer, the scoreboard, \`players[0..15]\` and \`hard_wipe_globals\`; its name was not found among the names tried) is
 not in this folder. The script host writes the binder in memory from the rows (\`synthesiseLifetimeBinders\` in
-\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No restored file is needed to load this folder.
+\`tools/script-host/src/scripts.mjs\`); the sidecar logs \`synthesised a lifetime binder for bundle 0x4786c0e0\`. No other file is needed to load this folder.
 
 ## Provenance of each thing
 
@@ -130,13 +130,13 @@ const KELL = {
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
   replay: "`phase_dock_main` begins at 194 s, `phase_thieves_den_main` 368, `phase_thieves_den_boss` 471, `phase_thieves_den_end` 557, `activity_complete` at 560 s with 26 assists (the first phase begins at 0 s)",
   members: 109,
-  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference script (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, that the objective steps are sequential, and what damages Skolas are ours.\n",
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, that the objective steps are sequential, and what damages Skolas are ours.\n",
   openList: "Open: what the kill-tank objective counts (the tank squad never changes in that run); what damages Skolas; the summit squads; the conditions of every trigger; the cinematics; the order of the overlapping mesa and pit objectives against their squads; the last phase.",
   notWritten: [
     "The dialogue and music sequences and the objectives' own incoming and completion lines beyond waiting on them.",
     "The phase bundle's block, tank, cove, baby-exit, dock-exit, Skolas-ambush, music-cue and second-reveal volumes (no phase prefix), the nav points and the dock's fallen door object.",
     "The baby dock's tunnel Dregs, spider tank and third pool wave; the skiff's entry and exit points; the cliff's Shank snipers, summit Vandals and captain, teleport point, kill volumes and dock monitor; the den's skiff entry and exit points and pit announce audio.",
-    "Skolas's flee performance (declared, not driven), his squads in the cliff bundle and the cliff bundle's flee trigger.",
+    "Skolas's flee performance (declared, not driven). The cliff bundle's flee trigger is waited on; crossing it removes his squad (whether he visibly leaves is not yet seen in game).",
     "The firing areas and the squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
   ],
@@ -147,40 +147,41 @@ const QUEEN = {
   title: "Queen's Ransom",
   activity: 218,
   spec: "traitor.mjs",
-  extraClass: "the elevator's controls",
-  encLayout: "| `es/mission_traitor/mission_traitor/bundle_*.es` | one file per encounter bundle, named for its group id (no name found for either) |\n",
+  extraClass: "the elevator's controls and the chasm's platforms",
+  encLayout: "| `es/mission_traitor/mission_traitor/bundle_*.es` | one file per encounter bundle, named for its group id (no name found for any) |\n",
   provenance: `**The start slice is \`capture\`: slice set 224** (\`warp_ruins\`), which matches the fixture. Slices 224 and 32 are served by public hosts; their content is not part of the mission script.
 
 **The slice sequence is \`capture\`:** one run of the live capture shows 224, 32, 96, 192 (\`warp_ruins\` is slice set 224, \`lower_tower\` 96 and \`tower\` 192; \`complex\` is slice set 32, which is public too and not used). The objective order in that run is \`capture\`: enter the lower tower in 224; eliminate the vanguard and then the tower elevator in 96 (the activation order differs from the rows' index order, which the script follows from that run); ascend the tower in 96 and then 192; cross the chasm, find the boss and kill the boss in 192; then the activity completes. The type-60 order of the phase rows in that run is \`capture\` for five of them (lower tower main, elevator, cross, find, kill); the sixth (\`phase_tower_outro\`) is **inferred** last.
 
-**The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The lower tower's squads, served on the entry to 96, in the order that run shows them (one Vex squad; the Fallen sniper and reinforcements, a second Vex squad and the cloud squad; the major Vandal blade squad); the tower's squads, served on the entry to 192, in the order that run shows them, split by us over the chasm, find-boss and kill-boss objectives by their names. The bundle served on the entry to 192 that holds only blocks and a volume (\`0x4c527387\`) is not written.
+**The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The lower tower's squads, served on the entry to 96, in the order that run shows them (one Vex squad; the Fallen sniper and reinforcements, a second Vex squad and the cloud squad; the major Vandal blade squad); the tower's squads, served on the entry to 192, in the order that run shows them, split by us over the chasm, find-boss and kill-boss objectives by their names. The bundle served on the entry to 192 that holds the chasm's platforms (\`0x4c527387\`, two rows of five blocks) is written: they cycle from the start of the crossing phase until the boss objective is done (the crossing objective is ended by one player, and the others still have to cross), after which a block that is up finishes its cycle and none is created again. Their timing (5 s between neighbours; up 0.5 s after creation, down 11 s later, deleted 3 s after that, back 10 s later) is from the 56578 reference notes, one source, not observed by us; that a block is solid at device position 1 is an assumption.
 
 **Trigger rows are \`row\`; what each gates is inferred.** The goto objectives' triggers end their objectives (inferred from the names). The tower bundle's skiff and spawn triggers, the phase monitors and the music-cue trigger (no phase prefix) are declared; what they gate is not observed.`,
-  names: "The phase bundle is the world's own name (`mission_traitor`); no name was found for the two script bundles of the visited slices, so each is a file named for its group id. The phase bundle also holds the mission's dialogue and music sequences (not written).",
+  names: "The phase bundle is the world's own name (`mission_traitor`); no name was found for the three script bundles of the visited slices, so each is a file named for its group id. The phase bundle also holds the mission's dialogue and music sequences (not written).",
   bundles: [
     ["`mission_traitor`", "`0x532e5a33`", "the six phase rows (type 60), their objectives, triggers, volumes and the dialogue and music sequences (86 rows)"],
     ["`bundle_253d3c66`", "`0x253d3c66`", "the lower tower: the Vex and Fallen squads, the cloud squad, the elevator object, the gravity lift shield (76 rows)"],
     ["`bundle_8a595800`", "`0x8a595800`", "the tower: the chasm, boss, adds, Shank and captain squads, the skiffs, the warp gate prefabs, the triggers (180 rows)"],
+    ["`bundle_4c527387`", "`0x4c527387`", "the chasm: two rows of five platforms and two volumes (22 rows)"],
   ],
   regionCheck: "The regions `warp_ruins` 224, `lower_tower` 96 and `tower` 192 each equal the region hash of that slice set.",
   orderLabel: "`capture` except the last phase, which is inferred (above)",
   phases: [
     ["1", "`phase_lower_tower_main`", "`warp_ruins` (224, the start)", "enter the lower tower (goto)", "none", "ready; the objective's trigger; a location, a monitor and the music-cue trigger declared"],
     ["2", "`phase_lower_tower_elevator`", "`lower_tower` (96)", "eliminate the vanguard, then the tower elevator", "`bundle_253d3c66`", "the Vex and Fallen squads, then the Vex and cloud squads, each done once dead (ours)"],
-    ["3", "`phase_tower_cross`", "`lower_tower` (96, then 192)", "ascend the tower (goto), cross the chasm (goto)", "`bundle_253d3c66`, `bundle_8a595800`", "the major Vandal squad; the chasm squads; the two triggers"],
+    ["3", "`phase_tower_cross`", "`lower_tower` (96, then 192)", "ascend the tower (goto), cross the chasm (goto)", "`bundle_253d3c66`, `bundle_8a595800`, `bundle_4c527387`", "the major Vandal squad; the chasm squads; the platforms over the chasm; the two triggers"],
     ["4", "`phase_tower_find`", "`tower` (192)", "find the boss (goto)", "`bundle_8a595800`", "the boss and end cloud squads; the trigger"],
-    ["5", "`phase_tower_kill`", "`tower` (192)", "kill the boss", "`bundle_8a595800`", "seven squad steps, each done once dead (ours), then the boss squad"],
+    ["5", "`phase_tower_kill`", "`tower` (192)", "kill the boss", "`bundle_8a595800`", "below 5% health starts capture with D1_SCRIPTS_SKOLAS_CAPTURE=1 (#1290). Otherwise the squad must also fall"],
     ["6", "`phase_tower_outro`", "`tower` (192)", "none", "none", "`set_activity_complete()` after a short wait (open value), the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
-  replay: "`phase_lower_tower_elevator` begins at 23 s, `phase_tower_cross` 70, `phase_tower_find` 116, `phase_tower_kill` 140, `phase_tower_outro` 309, `activity_complete` at 312 s with 14 assists (the first phase begins at 0 s)",
-  members: 72,
-  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference script (values and order only; the code and words are ours). No wait on a trigger, a health reading or the party is capped; the reference's are not. Not seen in game yet.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, that the kill-boss steps are sequential and that the boss squad is what the kill counts are ours.\n",
+  replay: "`phase_lower_tower_elevator` begins at 23 s, `phase_tower_cross` 100, `phase_tower_find` 146, `phase_tower_kill` 169, `phase_tower_outro` 212, `activity_complete` at 216 s with 13 assists (the first phase begins at 0 s)",
+  members: 99,
+  openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). No wait on a trigger, a health reading or the party is capped; the reference's are not. Not seen in game yet.\n- The platforms' cycle and offsets follow the 56578 reference notes, one source; not observed.\n- 3 s: the wait before the activity completes. Open value, ours.\n- Which squads each objective counts, that the kill-boss steps are sequential and that the boss squad is what the kill counts are ours.\n",
   openList: "Open: what the elevator objective waits for; what the vanguard is; what the skiff and spawn triggers of the tower gate; the conditions of every trigger; the cinematics; the last phase.",
   notWritten: [
     "The dialogue and music sequences and the objectives' own incoming and completion lines beyond waiting on them.",
     "The elevator phase's invisible device and object, the kill-Fallen volume and action point, the kill phase's defend-ghost action point, the bridge guardian filter, the nav points and the jump, grav and citadel volumes.",
-    "The lower tower's other Vex and Fallen squads, major captain, entrance squad, lift shield, bridge cage, dynamic and explosive objects, triggers and monitor; the tower's other skiffs, second-tier adds, warp gate prefabs, escort prefab, monitors, boss capture performance, captain announce and kill volumes; the blocks bundle (`0x4c527387`).",
+    "The lower tower's other Vex and Fallen squads, major captain, entrance squad, lift shield, bridge cage, dynamic and explosive objects, triggers and monitor; the tower's other skiffs, second-tier adds, warp gate prefabs, escort prefab, monitors, captain announce and kill volumes; the blocks bundle's two volumes.",
     "The firing areas and the squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
   ],

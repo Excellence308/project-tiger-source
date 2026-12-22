@@ -183,6 +183,21 @@ def main():
            'quantity: quantityAvailable, how many of the category\'s sales one refresh offers (0 = no limit).'],
           ['vendor', 'category', 'quantity', 'hide', 'overlay', 'title'], cats)
 
+    # --- inventory packages: the vendor whose sales a Mystery Bag (or a group inside one) previews ---
+    row_of = {vh: vi for vi, vh in joined.items()}
+    packs = []
+    for h, ci in sorted(content.items(), key=lambda kv: kv[1]):
+        vi = row_of.get((I.get(str(h)) or {}).get('derivedItemVendorHash'))
+        kind = IS.get(str(h), {}).get('itemTypeName')
+        if vi is not None and kind in (None, 'Mystery Bag'):
+            packs.append((ci, vi, int(kind == 'Mystery Bag')))
+    check(any(r[1] == 77 and r[2] for r in packs), 'the Treasure of Ages previews client vendor 77')
+    write(a.out, 'packages.tsv',
+          [f'sources: {src_manifest} (derivedItemVendorHash, itemTypeName), the client item and vendor tables.',
+           'vendor: the client vendor row whose sales are what the item can give;',
+           'bag: 1 a Mystery Bag opened from the inventory, 0 a group listed inside one.'],
+          ['content', 'vendor', 'bag'], packs)
+
     # --- items: what inventory rules need --------------------------------------------------------
     items = []
     for h, ci in sorted(content.items(), key=lambda kv: kv[1]):

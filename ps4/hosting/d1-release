@@ -27,8 +27,9 @@ tmp=$dst.tmp; rm -rf "$tmp"; mkdir -p "$tmp/bin" "$tmp/repo/ps4" "$tmp/repo/tool
 for b in d1-responder d1-activity-host shadnet-server d1-oracle; do install -m 755 "$TARGET/$b" "$tmp/bin/"; done
 cp -a "$SRC/ps4/fixtures" "$SRC/ps4/capture-rig" "$tmp/repo/ps4/"
 [[ -d $SRC/ps4/scripts ]] && cp -a "$SRC/ps4/scripts" "$tmp/repo/ps4/"
-# The commit's session env files, for the deploy sync (d1-autodeploy copies them into the slots folder).
-[[ -d $SRC/ps4/hosting/sessions ]] && { mkdir -p "$tmp/repo/ps4/hosting"; cp -a "$SRC/ps4/hosting/sessions" "$tmp/repo/ps4/hosting/"; }
+# The commit's hosting folder (session env files, d1-set-run, the overlays), for the deploy sync: d1-autodeploy copies
+# from the release's ps4/hosting into the slots folder, so a hosting-only change must be in the release.
+[[ -d $SRC/ps4/hosting ]] && cp -a "$SRC/ps4/hosting" "$tmp/repo/ps4/"
 # Activity sets: the profile the overlays are built from (ps4/profiles/full-game.env), and the script sidecar (no
 # node_modules: it imports the built BullShcript from D1H_TIGER). The post-game watcher is the repo's own tool.
 [[ -d $SRC/ps4/profiles ]] && cp -a "$SRC/ps4/profiles" "$tmp/repo/ps4/"

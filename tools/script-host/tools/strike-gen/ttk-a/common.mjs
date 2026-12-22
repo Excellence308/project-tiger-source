@@ -181,7 +181,7 @@ ${decls.trim()}
 script init(): pass
 
 ${end ? `script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # convention from the restored scripts, unverified` : "script complete(): pass"}
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # convention from the #506 scripts, unverified` : "script complete(): pass"}
 ${extra}
 ${body.trim()}
 `);

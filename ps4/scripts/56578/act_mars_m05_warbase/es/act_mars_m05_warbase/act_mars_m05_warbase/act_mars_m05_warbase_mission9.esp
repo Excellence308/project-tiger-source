@@ -5,16 +5,16 @@
 #
 # Phase 9, phase_warbase_complete: the end of the mission. Inferred: the phase row has no
 # objective and no other row; it is placed last (one run of the live capture shows the activity
-# completing after the last button). The phase completes the activity at once (the 56578 reference
-# script's last mission does). The lifetime then ends the game after the results (30 follows the
-# #506 scripts' usage, unverified; the restored scripts were not read for this folder).
+# completing after the last button). The phase completes the activity at once (the last mission in
+# the 56578 reference notes does). The lifetime then ends the game after the results (30 follows
+# the #506 scripts' usage, unverified).
 
 
 
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
     set_activity_complete()

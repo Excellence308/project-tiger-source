@@ -4,7 +4,7 @@
 
 BullShcript source for the strike Dust Palace (world `mars_portal_1`; activity 80 and the weekly strike activities that name the same world). It is **ours**: written for this
 project from the rows of the content export and the order of the triggers in a live capture. It is not
-Bungie's script and nothing here is copied from the restored scripts (their `mars_portal_1` is a start-only
+Bungie's script and nothing here is copied from one (the existing `mars_portal_1` is a start-only
 stub that names the world and its start slice and nothing else). It is the strike's own folder: load it
 with `D1_SCRIPTS_DIR_FOR=mars_portal_1=<this folder>`.
 
@@ -26,7 +26,7 @@ The world's own group (`0x4786c0e0`, the FNV-1 of `story_common`) holds the life
 timer, the scoreboard, `players[0..15]` and `hard_wipe_globals`. No script of this folder is its script.
 The script host writes the binder in memory from the rows (`synthesiseLifetimeBinders` in
 `tools/script-host/src/scripts.mjs`); the sidecar logs `synthesised a lifetime binder for bundle
-0x4786c0e0`. Nothing about the binder is stored in this repository, and no restored file is needed to
+0x4786c0e0`. Nothing about the binder is stored in this repository, and no other file is needed to
 load this folder (the shared binders of `D1_SCRIPTS_DIR` are not required, but harmless when set).
 
 ## Provenance of each thing
@@ -61,7 +61,7 @@ export's 59 bundle hashes; 32 match a name, and the rest (ambient, public-event 
 | `enc_courtyard_portal1` | `0x156b66c9` | the courtyard: Cabal, the fourth gate, bosses and three flayers, the psion AI, a door (172 rows) |
 | `mars_portal1_audio` | `0xedfb1e57` | dialogue and audio sequences and their triggers (not scripted) |
 
-The names follow the restored scripts' own pattern (`mars_portal3_activity` / `_audio`, `enc_<region>_portal3`):
+The names follow the reference notes' own pattern (`mars_portal3_activity` / `_audio`, `enc_<region>_portal3`):
 the number is the strike's portal number, and the region is the name the export's slice sets carry
 (`downtown`, `penthouse`, `courtyard`, `atrium` are the FNV-1 of the names whose hashes the export gives as
 regions). Each encounter bundle sits in the slice set of the region its name carries, which is the check that
@@ -101,7 +101,7 @@ nearly all of it assist waits (20 s each) where a player would be the real wait.
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective.esu`, `*_goto.esu`).
   Open value, placeholder of ours.
-- `end_game(30)`: follows the restored scripts' usage, unverified.
+- `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which squads belong to which kill objective: ours (the rows say
   neither). That each door (`pf_io_doorN`) is used by a player once is our reading of the name (`io` for

@@ -13,6 +13,7 @@
 
 arena_champion_objective treasure_room
 object o_chest
+object floor_door_object
 object o_chest_1
 object o_chest_2
 trigger_volume tv_treasure_room
@@ -23,13 +24,16 @@ encounter_handle arena_champion_sequences
 script init(): pass
 
 script complete():
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified; the restored scripts were not read
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 def user_import():
     chest_use.import_only_bind(o_chest)
 
 script main():
+    floor_door_object.create()
     treasure_room.announce()
+    sleep(3.6)
+    floor_door_object.set_device_position(1)
     o_chest.create()
     o_chest_1.create()
     o_chest_2.create()

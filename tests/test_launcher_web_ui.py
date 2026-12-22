@@ -47,7 +47,7 @@ class Contract(unittest.TestCase):
         got = {
             "InitState": json.loads(B.init_message("1.2.3", "Tester release 1.2.3", True, "hosted"))["payload"],
             "UpdateState": json.loads(B.update_message("updating", "download", 5, 10, "1.2.4"))["payload"],
-            "InfoState": json.loads(B.info_message("a", "b", "c", "d", True))["payload"],
+            "InfoState": json.loads(B.info_message("a", "b", "c", "d", True, 1, "Setup", "Setup needed", "Find the game", "hint", "why", [1]))["payload"],
         }
         for name, payload in got.items():
             self.assertEqual(set(payload), ts_fields(name), name)
@@ -164,6 +164,19 @@ class Host(unittest.TestCase):
         w.play_activity.assert_called_once_with(9)
         w.on_play.assert_not_called()
 
+    def test_play_together_is_the_hosted_test_servers_only(self):
+        ask = lambda mode, **more: B.parse_action(json.dumps({"type": "home/play", "payload": {"mode": mode, "session": "test-together", **more}}))
+        self.assertEqual(ask("test")[1], "")
+        self.assertEqual(ask("test-this-pc")[1], "unknown session")
+        self.assertNotEqual(ask("test", activity=9)[1], "")
+        w = self.fake()
+        w.session.count.return_value = 0
+        with patch.object(L, "read_test_relay", return_value=""):
+            L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "test", "session": "test-together"})
+        w.rb_hosted.setChecked.assert_called_once_with(True)
+        w.on_play.assert_called_once_with(shared="test-together")
+        self.assertEqual(L.play_session("test-together", True, True), "test-together")   # the test server keeps it
+
     def test_test_this_pc_is_local_with_its_own_guardian_and_the_play_modes_are_not(self):
         import os
         w = self.fake()
@@ -209,6 +222,36 @@ class Host(unittest.TestCase):
         w.on_play.assert_not_called()
         w.play_activity.assert_not_called()
 
+    def test_an_activity_pick_starts_on_the_test_server_before_any_play_too(self):
+        for mode in (None, "test"):
+            w = self.fake(proc=None, activities=[(9,)])
+            w.ui_mode = mode
+            w.blockers.return_value = []
+            w.set_ui_mode = lambda m, w=w: setattr(w, "ui_mode", m)
+            with patch.object(L, "read_test_relay", return_value="wss://test.example/r"), patch.object(L, "read_key", return_value=""):
+                L.Launcher.play_activity(w, 9)
+            self.assertEqual((w.ui_mode, w.test_relay, w.activity), ("test", "wss://test.example/r", 9), mode)
+            w.start_play.assert_called_once_with(True, "mission1")
+            self.assertEqual(L.play_session("mission1", True, w.ui_mode in B.TEST_MODES), "mission1")   # so the activity is kept
+
+    def test_a_server_full_retry_goes_to_the_same_server(self):
+        w = self.fake(stopping=False, full_retries=1, queue=[], play_relay="wss://test.example/r", test_relay="")
+        L.Launcher.retry_play(w, ("Play: project's servers, mission1", []))
+        self.assertEqual(w.test_relay, "wss://test.example/r")
+        w.enqueue.assert_called_once()
+
+    def test_on_macos_the_network_step_is_planned_while_the_players_addresses_are_missing(self):
+        every = "".join(f"\tinet 127.78.0.{n} netmask 0xffffffff\n" for n in range(1, 13))
+        for listed, want in (("\tinet 127.0.0.1 netmask 0xff000000\n", "todo"), (every, "na")):
+            w = self.fake()
+            w.rb_hosted.isChecked.return_value = True
+            with patch.object(L, "MAC", True), patch.object(L, "emu_contained", return_value=(True, True)), \
+                    patch.object(L.subprocess, "run", return_value=MagicMock(stdout=listed)), patch.object(L, "read_env", return_value={}), \
+                    patch.object(L, "missing_tools", return_value=[]), patch.object(L, "servers_built", return_value=True), \
+                    patch.object(L, "prepared", return_value=True), patch.object(L, "config_done", return_value=True), \
+                    patch.object(L, "key_saved", return_value=True):
+                self.assertEqual(L.Launcher.step_state(w)["network"][0], want)
+
     def test_play_is_ignored_while_something_runs(self):
         w = self.fake(proc=object())
         L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "ours"})
@@ -224,6 +267,25 @@ class Host(unittest.TestCase):
 
     def test_the_bridge_only_runs_on_our_own_loopback_origin(self):
         self.assertIn('location.origin !== "__ORIGIN__"', B.SHIM)
+
+    def test_home_open_takes_exactly_the_six_targets_and_activities_is_test_only(self):
+        for good in B.HOME_TARGETS:
+            self.assertEqual(B.parse_action(json.dumps({"type": "home/open", "payload": {"target": good}}))[1], "", good)
+        self.assertEqual(len(B.HOME_TARGETS), 6)
+        for bad in ("discord", "updates", "", None, 5, "Settings"):
+            self.assertIsNone(B.parse_action(json.dumps({"type": "home/open", "payload": {"target": bad}}))[0], bad)
+        self.assertIsNone(B.parse_action('{"type": "home/open"}')[0])
+        for mode, called in (("ours", False), ("this-pc", False), ("test", True), (None, True)):
+            w = self.fake(ui_mode=mode)
+            w.test_allowed = lambda w=w: L.Launcher.test_allowed(w)
+            L.Launcher.ui_home_open(w, {"target": "activities"})
+            self.assertEqual(w.open_activities.called, called, mode)
+        w = self.fake(ui_mode="ours")
+        w.test_allowed = lambda w=w: L.Launcher.test_allowed(w)
+        L.Launcher.ui_home_open(w, {"target": "report-save"})
+        L.Launcher.ui_home_open(w, {"target": "setup"})
+        self.assertTrue(w.copy_report.called)
+        w.go.assert_called_once_with(1)
 
     def test_the_language_is_the_launcher_knob_and_only_shipped_ids_are_accepted(self):
         for good in (0, 1, 2, 3, 4, 5, 17):

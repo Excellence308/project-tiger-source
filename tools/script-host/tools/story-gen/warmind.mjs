@@ -6,7 +6,7 @@ import { INTERACT_CLASS, listenerBind } from "./common.mjs";
 
 // The Fallen's choreography as tables (ours). A beat is a number (seconds to wait) or ["tasks", [squad, hash]...] (retask), ["bring", [squad, hash]...]
 // (task, then place together), ["place", squad...], ["entry", trigger] (a wait for the party at a trigger; no cap, the squads must not come with nobody there), ["down", squad...] (the squads were reported alive and have fallen: the encounter's squad-wait pattern), ["raw", text]. The hashes, the
-// gaps and the trigger-to-squad relations are the 56578 reference script's; its squads that get no task there (the pipe room's first pair) get none here.
+// gaps and the trigger-to-squad relations are the 56578 reference notes'; its squads that get no task there (the pipe room's first pair) get none here.
 const beats = (e, list) => list.map((b) => {
   if (typeof b === "number") return `sleep(${b})`;
   const [kind, ...a] = b;
@@ -90,7 +90,7 @@ obj_m2_o1.finish()`,
       name: `${P}01_dry_sea`,
       region: "dry_sea",
       short: "the dry sea, the antennas",
-      comment: `the dry sea. Two objectives in the order one run of the live capture shows them: obj_m2_o2a (a volume with its own trigger, active in 48 and then 88) and obj_m2_o2b (no trigger of its own, active in 48 and then 88). The two antenna cages of the dry sea bundle (o_m02_antenna1_cage, o_m02_antenna2_cage) are created as obj_m2_o2b starts (ours); what completes it is not observed: it ends 70 s after it starts, the 56578 reference script's timing. The phase's monitor pm_dry_sea is declared; its volume tv_obj_m2_o2b and its placement objects (obj_m2_o2b._objects) are not written.`,
+      comment: `the dry sea. Two objectives in the order one run of the live capture shows them: obj_m2_o2a (a volume with its own trigger, active in 48 and then 88) and obj_m2_o2b (no trigger of its own, active in 48 and then 88). The two antenna cages of the dry sea bundle (o_m02_antenna1_cage, o_m02_antenna2_cage) are created as obj_m2_o2b starts (ours); what completes it is not observed: it ends 70 s after it starts, the 56578 reference notes' timing. The phase's monitor pm_dry_sea is declared; its volume tv_obj_m2_o2b and its placement objects (obj_m2_o2b._objects) are not written.`,
       objectives: ["obj_m2_o2a", "obj_m2_o2b"],
       monitors: ["pm_dry_sea"],
       decls: [["location", "dry_sea"]],
@@ -100,8 +100,8 @@ sleep_until(obj_m2_o2a.reached())
 obj_m2_o2a.finish()
 obj_m2_o2b.announce()
 ${SEA}.place_cages()
-sleep(69.6)  # the 56578 reference script's timing: the objective ends 70 s after it starts
-sleep(0.4)  # the 56578 reference script's timing
+sleep(69.6)  # the 56578 reference notes' timing: the objective ends 70 s after it starts
+sleep(0.4)  # the 56578 reference notes' timing
 obj_m2_o2b.finish()`,
     },
     {
@@ -135,15 +135,15 @@ obj_m2_o4a.finish()`,
       region: "dome_c",
       short: "the placement, the end",
       outro: true,
-      comment: `the last objective, obj_m2_o4b (no trigger of its own; the phase's volume tv_obj_m2_04b is not written): the encounter's second placement (obj_placement_m2_o4b, an object with an interactable) is armed and the objective is done once it has been used (ours). The mission then ends, by our choice (nothing observed says how it ends): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the last objective, obj_m2_o4b (no trigger of its own; the phase's volume tv_obj_m2_04b is not written): the encounter's second placement (obj_placement_m2_o4b, an object with an interactable) is armed and the objective is done once it has been destroyed, or 30 s after the objective starts (ours). The mission then ends, by our choice (nothing observed says how it ends): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["obj_m2_o4b"],
       encs: [DOME],
       body: `obj_m2_o4b.announce()
 ${DOME}.arm_o4b()
-sleep_until(${DOME}.o4b_destroyed())
-sleep(0.4)  # the 56578 reference script's timing
+sleep_until_timeout(${DOME}.o4b_destroyed(), 30)  # shortcut: a stand-in of ours, until object destruction is reported
+sleep(0.4)  # the 56578 reference notes' timing
 obj_m2_o4b.finish()
-sleep(1.2)  # the 56578 reference script's timing
+sleep(1.2)  # the 56578 reference notes' timing
 set_activity_complete()`,
     },
   ],
@@ -151,7 +151,7 @@ set_activity_complete()`,
     {
       bundle: AMBIENT,
       id: 0xa2f66e1a,
-      header: `The shared public bundle 0xa2f66e1a (no name found for it; the public Earth activities listed in the public bubbles fixture, bubbles.tsv, name it as a shared group, and it is not in this mission's phase bundle). Written: the vehicle grid's placement (obj_placement_m2_o1, an object with an interactable and a filter), armed as obj_m2_o1 starts and used to end that objective (or the area fallback, ours, ends it first). That arming is inferred: the original mission script declares the placement but does not arm it. Not written: the Sparrow pod cage (o_sparrow_pod_cage, which the original script never uses), what using the grid does in the world, and the rest of the bundle. Authored from the row names.`,
+      header: `The shared public bundle 0xa2f66e1a (no name found for it; the public Earth activities listed in the public bubbles fixture, bubbles.tsv, name it as a shared group, and it is not in this mission's phase bundle). Written: the vehicle grid's placement (obj_placement_m2_o1, an object with an interactable and a filter), armed as obj_m2_o1 starts and used to end that objective (or the area fallback, ours, ends it first). That arming is inferred: the original mission script declares the placement but does not arm it. Not written: the Sparrow pod cage (o_sparrow_pod_cage, which the reference notes never use), what using the grid does in the world, and the rest of the bundle. Authored from the row names.`,
       extraDecls: [`${W}_interact obj_placement_m2_o1`],
       body() {
         return `def arm_grid():
@@ -167,7 +167,7 @@ def disarm_grid():
     },
     {
       bundle: DOME,
-      header: `The dome's Fallen: the bundle ${DOME} (slice set 72), served by one run of the live capture once slice 72 is entered. Written, in the order that run serves them: the first placement (obj_placement_m2_o3a), the pipe room squads (sq_fallen_piperoom01a and b, then the basement door o_basement_door01, created 1.3 s after both 01a and 01b are dead (the reference waits for 01b alone; ours is the pair) with device position 1, 3 s before the next pair (the 56578 reference script's value and timings); sq_fallen_piperoom02a and b, then the reinforcement sq_fallen_piperoom_reinf01), the guards (sq_fallen_guards01 with the early wave 2 squads sq_t2_fallen_wave02a, sq_t2_fallen_wave02b and sq_fallen_wave02c to e and wave 3 squad sq_fallen_wave03c, then sq_fallen_guards02a to d), the waves (sq_fallen_wave01a to c; sq_fallen_wave02a and b; sq_fallen_wave03a and b) and the second placement (obj_placement_m2_o4b). Which objective each belongs to is ours; the group order is capture. How the early wave 2 squads of the capture map to the rows is read from the row names (the tier-2 rows are only a and b). The first placement's console (obj_placement_m2_o3a) goes to device position 1 13.3 s after the last wave's squads (sq_fallen_wave03a and b) are dead (the 56578 reference script's value and timing; the squads it tracks are ours to match). Not written: the other tier-2 squads, the stairs ambush squad, the spawn monitors and triggers (pm_*, pt_*), the wave announce sequence and action points, the squad groups, the firing areas and what places any of them (trigger firing is never on the wire).`,
+      header: `The dome's Fallen: the bundle ${DOME} (slice set 72), served by one run of the live capture once slice 72 is entered. Written, in the order that run serves them: the first placement (obj_placement_m2_o3a), the pipe room squads (sq_fallen_piperoom01a and b, then the basement door o_basement_door01, created 1.3 s after both 01a and 01b are dead (the reference waits for 01b alone; ours is the pair) with device position 1, 3 s before the next pair (the 56578 reference notes' value and timings); sq_fallen_piperoom02a and b, then the reinforcement sq_fallen_piperoom_reinf01), the guards (sq_fallen_guards01 with the early wave 2 squads sq_t2_fallen_wave02a, sq_t2_fallen_wave02b and sq_fallen_wave02c to e and wave 3 squad sq_fallen_wave03c, then sq_fallen_guards02a to d), the waves (sq_fallen_wave01a to c; sq_fallen_wave02a and b; sq_fallen_wave03a and b) and the second placement (obj_placement_m2_o4b). Which objective each belongs to is ours; the group order is capture. How the early wave 2 squads of the capture map to the rows is read from the row names (the tier-2 rows are only a and b). The first placement's console (obj_placement_m2_o3a) goes to device position 1 13.3 s after the last wave's squads (sq_fallen_wave03a and b) are dead (the 56578 reference notes' value and timing; the squads it tracks are ours to match). Not written: the other tier-2 squads, the stairs ambush squad, the spawn monitors and triggers (pm_*, pt_*), the wave announce sequence and action points, the squad groups, the firing areas and what places any of them (trigger firing is never on the wire).`,
       extraDecls: [`${W}_interact obj_placement_m2_o3a`, `${W}_interact_plain obj_placement_m2_o4b`],
       body(e) {
         e.bools.push("pipe_done = false", "waves_done = false");
@@ -181,7 +181,7 @@ def disarm_grid():
         e.sq(...pipe, ...guards);
         return `# The pipe room's squads are pointed at the pipe-room objective and the guards and waves at the guards objective, and each squad that moves is
 # tasked before it is placed or moved on (a placed squad without a task stands where it spawned). The pipe room and the guards are one script
-# and the waves another, each walking a table in the generator. The live capture places sq_t2_fallen_wave02a and b with the second-wave squads, so they are placed there. The reference script never names them: inferred (ours), the tier-2 twin of wave02a follows wave02a's tasks and the twin of wave02b stays untasked like wave02b.
+# and the waves another, each walking a table in the generator. The live capture places sq_t2_fallen_wave02a and b with the second-wave squads, so they are placed there. The reference notes never name them: inferred (ours), the tier-2 twin of wave02a follows wave02a's tasks. The reference gives wave02b, its twin and wave03c no task either; untasked, they stayed in their spawn rooms and the final fight never ended (seen on our servers, 21 Dec), so ours sends wave02b and its twin to wave 2's root task and wave03c to wave 3's.
 def begin_pipe_room():
     obj_placement_m2_o3a.arm()
     for sq in [${pipe.join(", ")}]:
@@ -240,14 +240,14 @@ script run_waves():
       ["down", "sq_fallen_wave01a"], 0.7,
       ["tasks", ["sq_fallen_wave01a", "0x043EEF51"], ["sq_fallen_wave01b", "0x043EEF51"], ["sq_fallen_wave01c", "0x043EEF51"]], 4.5,
       ["tasks", ["sq_fallen_wave01a", "0x043EEF52"], ["sq_fallen_wave01b", "0x043EEF52"], ["sq_fallen_wave01c", "0x043EEF52"]], 1.8,
-      ["tasks", ["sq_fallen_wave02a", "0x043EEF53"], ["sq_t2_fallen_wave02a", "0x043EEF53"]], 6.1, ["tasks", ["sq_fallen_wave02c", "0xB4CD5448"]], 2.7, ["tasks", ["sq_fallen_wave02a", "0x52670312"], ["sq_t2_fallen_wave02a", "0x52670312"]],
+      ["tasks", ["sq_fallen_wave02a", "0x043EEF53"], ["sq_t2_fallen_wave02a", "0x043EEF53"]], 6.1, ["tasks", ["sq_fallen_wave02c", "0xB4CD5448"]], 2.7, ["tasks", ["sq_fallen_wave02a", "0x52670312"], ["sq_t2_fallen_wave02a", "0x52670312"], ["sq_fallen_wave02b", "0x52670312"], ["sq_t2_fallen_wave02b", "0x52670312"]],
       0.2, ["tasks", ["sq_fallen_wave02d", "0xB4CD5448"]], 0.3, ["tasks", ["sq_fallen_wave02a", "0x92058C93"], ["sq_t2_fallen_wave02a", "0x92058C93"]], 2.8, ["tasks", ["sq_fallen_wave02e", "0xB4CD5448"]],
-      ["down", "sq_fallen_wave02b"], 0.9, ["bring", ["sq_fallen_wave03a", "0x91058B21"]], 2.7, ["bring", ["sq_fallen_wave03b", "0x2C9B98FD"]],
+      ["down", "sq_fallen_wave02b"], 0.9, ["bring", ["sq_fallen_wave03a", "0x91058B21"]], 2.7, ["bring", ["sq_fallen_wave03b", "0x2C9B98FD"]], ["tasks", ["sq_fallen_wave03c", "0x2C9B98FD"]],
       ["down", "sq_fallen_wave03a"], ["tasks", ["sq_fallen_wave03a", "0x91058B27"], ["sq_fallen_wave03b", "0x91058B27"]],
       ["down", "sq_fallen_wave03b"],
     ])}
     waves_done = true
-    sleep(13.3)  # the 56578 reference script's timing, from the last wave's death; objectives do not wait for it
+    sleep(13.3)  # the 56578 reference notes' timing, from the last wave's death; objectives do not wait for it
     obj_placement_m2_o3a._object.set_device_position(1)
 
 def waves_cleared():

@@ -18,4 +18,4 @@ script main():
     pf_objective_battleground_interact.announce()
     sleep(10)  # open value: ours, nothing observed says what the interaction needs
     pf_objective_battleground_interact.finish()
-    sleep(8)  # the 56578 reference script's wait after the interaction
+    sleep(8)  # the 56578 reference notes' wait after the interaction

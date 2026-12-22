@@ -191,7 +191,7 @@ impl Sets {
     /// no new session can use it.
     pub async fn end_tester(&self, tester: &str, ender: &dyn SessionEnder, why: End) -> (usize, bool) {
         // the shared set belongs to nobody: staff end a tester, never the set under the others
-        if tester == crate::ws::SHARED_SESSION {
+        if crate::ws::shared_set(tester).is_some() {
             return (0, false);
         }
         match self {
@@ -675,6 +675,15 @@ impl Manager {
                         return Err(e);
                     }
                 }
+                // d1-slot refuses a port another program holds: let it say so before believing the answer
+                if !exited {
+                    if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                        if !status.success() {
+                            return Err(format!("launch command exited with {status}"));
+                        }
+                        exited = true;
+                    }
+                }
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -890,6 +899,14 @@ mod env_tests {
         assert_eq!(
             get(&env, "D1R_LOG_DIR").map(PathBuf::from),
             Some(PathBuf::from("logs").join("together").join("s1"))
+        );
+        // the Test servers' shared set has a store and logs of its own
+        let env = hook_env(&cfg(), false, "test-together", None, 3, "test-together", "s2", ip, ip, None);
+        assert_eq!(get(&env, "D1R_SESSION"), Some("test-together"));
+        assert_eq!(get(&env, "D1R_STORE_DIR").map(PathBuf::from), Some(PathBuf::from("store").join("test-together")));
+        assert_eq!(
+            get(&env, "D1R_LOG_DIR").map(PathBuf::from),
+            Some(PathBuf::from("logs").join("test-together").join("s2"))
         );
     }
 

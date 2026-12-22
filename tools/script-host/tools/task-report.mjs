@@ -11,7 +11,7 @@
 // sole-objective, own-token, and base-objective with "base") and those left open (several candidates / none). Offline, synthetic: nothing
 // here says a squad moves in game.
 //
-//   D1_BUNDLES_DIR=<exports> node tools/task-report.mjs [--scripts DIR] [--seconds 3600] [--assist 20] [--only a,b] [--lines] [--objective 1|base]
+//   D1_BUNDLES_DIR=<exports> node tools/task-report.mjs [--scripts DIR] [--seconds 3600] [--assist 20] [--only a,b] [--lines] [--objective 1|base] [--nearest-orders]
 //
 // D1_BUNDLES_DIR should be an export that carries task options (export-bundles.mjs since #842); on an older one rule `first`
 // cannot see firing areas and takes task 0. Names and counts only leave this tool; no script text.
@@ -20,6 +20,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadBullshcript } from "../src/bullshcript.mjs";
+import { NEAREST_ORDERS_TABLE, readOrders } from "../src/default_task.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
@@ -36,7 +37,7 @@ export function worldFolders(root = SCRIPTS_ROOT) {
 }
 
 // One world, offline. Returns { error } or { messages, logs, summary, session }.
-export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, defaultTask = true, defaultObjective, seconds = 3600, assistSeconds = 20, incidents }) {
+export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, defaultTask = true, defaultObjective, nearestOrders, seconds = 3600, assistSeconds = 20, incidents }) {
   const path = bundlesPathFor(world, { D1_BUNDLES_DIR: bundlesDir });
   if (!path) return { error: "no content export" };
   let scripts;
@@ -54,6 +55,7 @@ export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, def
       bundles: readBundlesFile(path),
       defaultObjective,
       defaultTask,
+      nearestOrders,
       emit: () => undefined,
       incidents: incidents ?? IncidentTable.load(),
       phaseIndex: 0,
@@ -124,19 +126,20 @@ if (self && import.meta.url.endsWith(self.slice(self.lastIndexOf("/")))) {
   const opt = (k, d) => (argv.indexOf(k) < 0 ? d : argv[argv.indexOf(k) + 1]);
   const bundlesDir = process.env.D1_BUNDLES_DIR;
   if (!bundlesDir) {
-    console.error("usage: D1_BUNDLES_DIR=<exports> task-report.mjs [--scripts DIR] [--seconds N] [--assist N] [--only a,b] [--lines] [--objective 1|base]");
+    console.error("usage: D1_BUNDLES_DIR=<exports> task-report.mjs [--scripts DIR] [--seconds N] [--assist N] [--only a,b] [--lines] [--objective 1|base] [--nearest-orders]");
     process.exit(2);
   }
   const root = opt("--scripts", SCRIPTS_ROOT);
   const only = opt("--only")?.split(",");
   const defaultObjective = opt("--objective");
+  const nearestOrders = argv.includes("--nearest-orders") ? readOrders(NEAREST_ORDERS_TABLE) : undefined;
   const bs = await loadBullshcript();
   const incidents = IncidentTable.load();
   const rows = [];
   const detail = [];
   for (const world of worldFolders(root)) {
     if (only && !only.includes(world)) continue;
-    const r = await runWorld({ assistSeconds: Number(opt("--assist", 20)), bs, bundlesDir, defaultObjective, incidents, root, seconds: Number(opt("--seconds", 3600)), world });
+    const r = await runWorld({ assistSeconds: Number(opt("--assist", 20)), bs, bundlesDir, defaultObjective, incidents, nearestOrders, root, seconds: Number(opt("--seconds", 3600)), world });
     rows.push({ world, ...r });
     console.error(`${world}: ${r.error ?? JSON.stringify({ ...r.summary, noObjective: r.summary.noObjective.length })}`);
     if (!r.error) {

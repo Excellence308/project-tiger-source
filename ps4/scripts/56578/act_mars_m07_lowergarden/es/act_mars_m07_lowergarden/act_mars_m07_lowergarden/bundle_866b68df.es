@@ -12,7 +12,7 @@
 # reported none of them alive (open value: ours). When they have fallen the gate rises (device
 # position 1) and its three teleports are made, as the live capture shows. Each squad is pointed
 # at the pattern's objective and a task (hydra, one named by hash, then minotaurs: the 56578
-# reference script's), and the valley's props (the patrol beacons, the large gate teleport, the
+# reference notes'), and the valley's props (the patrol beacons, the large gate teleport, the
 # Taken haze, the sunken gate and the cable at 0) are put out as the bundle loads, so the gate and
 # the cable are in the world's first list. Not written: the pattern's dropship squad and its
 # pilot, the Cabal strike and outpost patterns, the Taken base, the other objects, monitors and
@@ -70,7 +70,7 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-# The valley's props stand as the bundle loads, as the 56578 reference script puts them out: the patrol beacons, the large gate teleport and the
+# The valley's props stand as the bundle loads, as the 56578 reference notes put them out: the patrol beacons, the large gate teleport and the
 # Taken haze, and the sunken gate and the cable at rest (device position 0). The gate and the cable are in the world's first list this way.
 @startup()
 script sc_valley_rest():
@@ -87,9 +87,9 @@ script sc_gate():
     sleep_until(scp_vexcloud_gate.reported())
     sleep_until(scp_vexcloud_gate.fallen())
     # The live server raises the sunken gate and makes its three teleports together, 2.5 s after the last of the pattern's squads is dead
-    # (the 56578 reference script's gate_wake_delay; the deaths are not on the wire), and announces the gate objective 0.3 s later (one run of the
+    # (the 56578 reference notes' gate_wake_delay; the deaths are not on the wire), and announces the gate objective 0.3 s later (one run of the
     # live capture).
-    sleep(2.5)  # gate_wake_delay, the 56578 reference script's value
+    sleep(2.5)  # gate_wake_delay, the 56578 reference notes' value
     scp_specops_gate.rise()
     o_gate_teleport_start.create()
     o_gate_teleport_start2.create()

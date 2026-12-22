@@ -46,6 +46,8 @@ enum class HomeKind { None, Play, OpenSetup, OpenSettings, BugReport, SendReport
 struct HomeAct {
     HomeKind kind = HomeKind::None;
     d1l::Session session = d1l::Session::Orbit;  // for Play
+    bool test = false;                           // for Play: on the Test server
+    bool together = false;                       // with test: its shared set ("Play together")
     d1l::NextStep step = d1l::NextStep::None;    // for OpenSetup: the primary button's step, run at once (None: just open Setup)
 };
 

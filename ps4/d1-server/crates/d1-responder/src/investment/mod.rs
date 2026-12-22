@@ -5,6 +5,7 @@
 //! | Service | What | Gate | Module |
 //! |---|---|---|---|
 //! | 406 | the item's state flags (bit 0: the lock) | `D1_SOCIAL=1` | [`item_lock`] |
+//! | 402 on a package stack or ammo synthesis | one taken from the stack, its contents given | `D1_SOCIAL=1` + `D1_STACK_ITEM_USE=1` | [`packages`] |
 //! | 402 action 1 on a bounty | the bounty turn-in (gear's 402 stays the dismantle) | `D1_SOCIAL=1` | [`bounties`] |
 //! | 801 | activate a talent node (upgrades) | `D1_REWARDS=1` | [`talents`] |
 //! | 802 | change a node's step | `D1_REWARDS=1` | [`talents`] |
@@ -87,7 +88,8 @@ fn wants(r: &Request) -> (Vec<u64>, usize) {
         Request::ItemFlags { item, .. } => (vec![item.instance], 0),
         Request::ActivateNode { item, .. } | Request::ChangeNodeStep { item, .. } => (vec![item], 0),
         Request::Infuse { target, source, .. } => (vec![target, source], 0),
-        Request::VendorInteract { .. } => (Vec::new(), 1),
+        // A quest turn-in gives the next step and may give instanced rewards.
+        Request::VendorInteract { .. } => (Vec::new(), if starter_quest::values_enabled() { 4 } else { 1 }),
         _ => (Vec::new(), 0),
     }
 }
@@ -126,20 +128,25 @@ impl Served {
 enum Job {
     Request(Request),
     TurnIn(ops::ItemSelector),
-    /// `D1_STACK_ITEM_USE`: a consumable's use, one taken from its stack (Heavy Ammo Synthesis).
+    /// `D1_STACK_ITEM_USE`: an ammo synthesis or a package, one taken from its stack.
     Consume(ops::ItemSelector),
 }
 
-/// `D1_STACK_ITEM_USE` (only `1` is on): a 402 on a stack item takes one from the stack (see [`stack_use`]).
+/// `D1_STACK_ITEM_USE` (only `1` is on): a 402 on an ammo synthesis or package takes one from its stack (see [`stack_use`]).
 fn stack_use_knob() -> bool {
     std::env::var("D1_STACK_ITEM_USE").is_ok_and(|v| v.trim() == "1")
 }
 
+/// The ammo syntheses (content indices 714, 716, 718). Another consumable's effect is not served yet, so
+/// using one must not take it.
+const SYNTHESES: [i16; 3] = [714, 716, 718];
+
 /// A 402 on a STACK item (no instance: `{instanced 0, instance 0, content, n}`) is the use of a consumable, e.g. Heavy
-/// Ammo Synthesis. `n` is how many the client holds (native runs: 1 held 1, 5 held 5, then 4), not an action. Stock
+/// Ammo Synthesis, or the opening of a package (seen in a 56578 lab run: a Treasure of Ages sent the synthesis form and
+/// its armor piece arrived). `n` is how many the client holds (native runs: 1 held 1, 5 held 5, then 4), not an action. Stock
 /// answers it through the dismantle path, which needs an instance: OK, and nothing changes. Off: as before.
 fn stack_use(item: &ops::ItemSelector, n: i32, on: bool) -> bool {
-    on && !item.instanced && item.instance == 0 && item.index >= 0 && n > 0
+    on && !item.instanced && item.instance == 0 && (SYNTHESES.contains(&item.index) || packages::is_bag(item.index as u16)) && n > 0
 }
 
 /// One of `item`'s content taken from its stack; refused (nothing changes) when the stack is empty.
@@ -178,6 +185,11 @@ pub fn serve(service: u16, body: &[u8], family4: Option<u32>) -> Option<Served> 
     }
     let version = family4?;
     let job = job(service, body)?;
+    Some(answer(service, job, version))
+}
+
+/// [`serve`] past its gates: read the player's state, run the job, commit it.
+fn answer(service: u16, job: Job, version: u32) -> Served {
     let what_req = match &job {
         Job::Request(r) => format!("{r:?}"),
         Job::TurnIn(i) => format!("bounty turn-in {i:?}"),
@@ -189,7 +201,8 @@ pub fn serve(service: u16, body: &[u8], family4: Option<u32>) -> Option<Served> 
         let (ids, mint) = match &job {
             Job::Request(r) => wants(r),
             Job::TurnIn(i) => (vec![i.instance], 2),
-            Job::Consume(_) => (Vec::new(), 0),
+            // A package gives at most one instanced item.
+            Job::Consume(_) => (Vec::new(), 1),
         };
         let before = store_io::load(&ids, mint).map_err(|e| Refusal::new(Status::NotFound, format!("{e:#}")))?;
         let template = store_io::template();
@@ -197,6 +210,7 @@ pub fn serve(service: u16, body: &[u8], family4: Option<u32>) -> Option<Served> 
         let what = match &job {
             Job::Request(r) => handle(&mut after, r, &template)?,
             Job::TurnIn(item) => bounties::turn_in(&mut after, *item, store_io::curves().as_ref(), &template)?,
+            Job::Consume(item) if packages::is_bag(item.index as u16) => packages::open(&mut after, item.index as u16, &template)?,
             Job::Consume(item) => use_one(&mut after, item)?,
         };
         if after.log.is_empty() && after.attributes == before.attributes {
@@ -209,7 +223,7 @@ pub fn serve(service: u16, body: &[u8], family4: Option<u32>) -> Option<Served> 
     let who = crate::players::current();
     let result = tokio::task::block_in_place(|| crate::players::run_as(who, run));
     let account = crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
-    Some(match result {
+    match result {
         Ok((what, committed)) => {
             let changes = committed.as_ref().map(|c| c.changes.clone()).unwrap_or_default();
             let e = ops::exchange(account, version, 0, &changes);
@@ -222,7 +236,7 @@ pub fn serve(service: u16, body: &[u8], family4: Option<u32>) -> Option<Served> 
             what: format!("{what_req}: REFUSED ({:?}) {}", r.status, r.why),
             committed: None,
         },
-    })
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +268,8 @@ mod tests {
             assert!(stack_use(&stack, held, true), "the last field is the count held, not an action");
         }
         assert!(!stack_use(&stack, 0, true));
+        assert!(!stack_use(&ops::ItemSelector { index: 715, ..stack }, 1, true), "another consumable is left alone");
+        assert!(stack_use(&ops::ItemSelector { index: 7458, ..stack }, 3, true), "a Treasure of Ages");
         assert!(!stack_use(&stack, 1, false), "off: as before");
         assert!(!stack_use(&gear, 1, true), "an instance stays the dismantle path");
         let mut s = snapshot();
@@ -261,6 +277,51 @@ mod tests {
         s.give(714, 3, 99).unwrap();
         use_one(&mut s, &stack).unwrap();
         assert_eq!(s.quantity(714), 2);
+    }
+
+    /// Two opens back to back, each delivered as `serve`'s caller does: the second starts from the
+    /// first's profile. The codec needs the executable.
+    #[test]
+    fn two_quick_opens_keep_both_prizes() {
+        use crate::player_store::{Identity, Sources, Store, TEST_STORE};
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let id = Identity { account: 0xD101_0000_0BBB_A001, character: 0xD101_0000_0BBB_A101, profile: 0xD101_0000_0BBB_A201 };
+        let mut store = Store::in_memory(id, &Sources::default());
+        store.chr_mut().profile_object = Some(snapshot().profile);
+        TEST_STORE.with(|t| t.set(Some(Box::leak(Box::new(std::sync::Mutex::new(store))))));
+        let before = store_io::load(&[], 0).unwrap();
+        let mut seeded = before.clone();
+        seeded.give(7458, 2, 99).unwrap();
+        // Not delivered: a push that fails loses nothing, and pays nothing twice.
+        store_io::commit(&before, &seeded, "seed").unwrap();
+        assert_eq!(store_io::load(&[], 0).unwrap().quantity(7458), 2);
+        let bag = ops::ItemSelector { instanced: false, instance: 0, index: 7458 };
+        // What is held besides the bags, by content.
+        let held = || {
+            let s = store_io::load(&[], 0).unwrap();
+            let mut h: std::collections::BTreeMap<u16, u32> = Default::default();
+            let profile = (0..snapshot::PROFILE_SLOTS).map(|n| s.profile_slot(n)).map(|e| (e.0, e.2));
+            for (c, q) in profile.chain(s.account.values().copied()).filter(|e| e.0 != 0xFFFF && e.0 != 7458) {
+                *h.entry(c).or_default() += q;
+            }
+            (h, s.quantity(7458))
+        };
+        let open = || {
+            let served = answer(402, Job::Consume(bag), 5);
+            assert!(served.push.is_some(), "{}", served.what);
+            served.delivered();
+        };
+        open();
+        let (first, _) = held();
+        open();
+        let (second, bags) = held();
+        TEST_STORE.with(|t| t.set(None));
+        assert!(first.iter().all(|(c, q)| second.get(c).is_some_and(|n| n >= q)), "the first prize stayed: {first:?} {second:?}");
+        assert!(second.values().sum::<u32>() > first.values().sum::<u32>(), "the second came too: {first:?} {second:?}");
+        assert_eq!(bags, 0);
     }
 
     #[test]

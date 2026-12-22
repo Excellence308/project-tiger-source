@@ -5,7 +5,7 @@
 // gate (o_door01) and auto door (o_auto_door02) go to device position 1 with nothing to wait for, the satellite objects to 0
 // and then 1, the o2 console to 0.28 once used; The Warmind's basement door goes to 1 a fixed time after the pipe room's
 // first pair is dead and the o3a console to 1 a fixed time after the last wave. Values and timings are the 56578 reference
-// script's. The replays need the private content export (D1_BUNDLES_DIR) and skip without it. Offline: the host's own object
+// notes'. The replays need the private content export (D1_BUNDLES_DIR) and skip without it. Offline: the host's own object
 // rows in a script replay with synthetic assisted squads and uses. Nothing here says a door opens in game.
 
 import assert from "node:assert/strict";

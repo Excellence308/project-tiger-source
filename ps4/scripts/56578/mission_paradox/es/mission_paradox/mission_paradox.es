@@ -28,8 +28,8 @@
 # The encounters are the mission's own bundles; none has a name found, so each is a file named for
 # its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). The vault's bundle
-# (0x795379bc) and the baby ruins' bundle (0xa83a643e) have squads that never change in that run
-# and are not written.
+# (0x795379bc) is written for its gate trigger alone (its squads never change in that run); the
+# baby ruins' bundle (0xa83a643e) is not written.
 
 @activity_bundle("mission_paradox")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: baby_ruins is

@@ -66,7 +66,7 @@ export const spec = {
       region: "pvp_city_defense",
       short: "the whole mission (the start and the end)",
       outro: true,
-      comment: `the whole mission: the world has one phase row and one objective, carbon_generic_objective (an incoming and a completion line, no trigger of its own). Once the party is ready the activity goes live here. The eight wells of light (quest_well_of_light00 to 07) are raised and reached one after the other in the order of their numbers (ours: inferred from the names), then the darkness objective's chest is raised (ours); the objective is done at the end and the activity is completed. Reaching a well is a player waiting in its volume (inferred from the monitor's name; in game this wait would stall if nobody enters it). The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the whole mission: the world has one phase row and one objective, carbon_generic_objective (an incoming and a completion line, no trigger of its own). Once the party is ready the activity goes live here. The eight wells of light (quest_well_of_light00 to 07) are raised and reached one after the other in the order of their numbers (ours: inferred from the names), then the darkness objective's chest is raised (ours); the objective is done at the end and the activity is completed. Reaching a well is a player waiting in its volume (inferred from the monitor's name; in game this wait would stall if nobody enters it). The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["carbon_generic_objective"],
       encs: [WELLS],
       body: `${READY}
