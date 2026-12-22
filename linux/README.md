@@ -98,7 +98,7 @@ Environment variables or `${XDG_CONFIG_HOME:-~/.config}/d1reimagined/linux.env` 
 | `D1_SERVER_BIN` | the server programs, if not `$D1_SRC/ps4/d1-server/target/release` |
 | `D1_EMU_BIN` | the emulator program, if not `$D1_EMU/shadps4`: a program or a `.AppImage` (unpacked once into `$D1_DATA/appimage/`) |
 | `D1_USE_OWN` | `1`: inside the Linux release zip, keep your own `D1_SRC`, `D1_EMU`, `D1_SERVER_BIN` and `D1_EMU_BIN` (see below) |
-| `D1_LAUNCHER_WIDTH`, `D1_LAUNCHER_HEIGHT` | render size for `config` (blank is 1920x1080); the Windows launcher's names. The older `D1_WIDTH`, `D1_HEIGHT` still work; the new ones win when both are set |
+| `D1_LAUNCHER_WIDTH`, `D1_LAUNCHER_HEIGHT` | render size for `config` (blank is 1920x1080); the Windows launcher's names. The older `D1_WIDTH`, `D1_HEIGHT` still work. The launcher writes both, so an older launcher on the same file keeps the size and the 60 Hz clock; the new names win when they differ, so a change made in an older launcher is not picked up here |
 | `D1_FPS`, `D1_FULLSCREEN`, `D1_OVERLAY`, `D1_FPS_FAST_GUARD`, `D1_FPS_FLOOR`, `D1_MOUSE_*`, `D1_KBM_PROMPTS`, `D1_PC_LAYOUT`, `D1_PAD_KEEP_KEYBOARD` | passed on to the emulator when set (what `d1-launcher.py` writes; `D1_LINUX_EMU_ENV` does the same by hand) |
 | `D1_LAUNCHER_FPS60` | (the Windows name; `0` or blank is off, anything else on; the older `D1_FPS60=1` still works) the 60 Hz engine clock client patch instead of the stock 30 Hz one (the launcher's "Frame rate above 30 (experimental)"; the first mission's Breach to Divide transition can crash above 30, issue 662) |
 | `D1_LINUX_EMU_ENV` | extra emulator knobs for one run, e.g. `"D1_FPS=30"` |
