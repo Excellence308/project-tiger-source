@@ -1190,6 +1190,9 @@ impl ActivityInstance {
             return;
         }
         let h = reg.join(host, || make(cfg));
+        if let Some(old) = self.script_bridge.as_ref() {
+            h.take_over(old);
+        }
         tracing::info!("⭐ shared instance {host:#018x}: one script bridge for {} member(s)", h.members());
         self.script_bridge = Some(h);
     }
