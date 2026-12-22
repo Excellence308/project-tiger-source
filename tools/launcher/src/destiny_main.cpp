@@ -1639,6 +1639,12 @@ void start(d1l::Session s, int activity = 0) {
     beginChecks(s);
 }
 
+void startTest(d1l::Session s, int activity = 0) {
+    app.testRequested = true;
+    start(s, activity);
+    app.testRequested = false;
+}
+
 // Asks for the relay address, off the UI thread. A Cancel makes this request's answer count for nothing (the generation moves on).
 void requestAddress() {
     // The test server: launcher.env D1_TEST_RELAY_URL when set (no request to the website; the answer is posted as if it had
@@ -2920,7 +2926,7 @@ void runPending() {
         app.pickerOpen = false;
         if (pick.kind == d1ui::PickerKind::Play) {
             logEvent(L"Missions & strikes: Play pressed, activity " + std::to_wstring(pick.index));
-            start(d1l::Session::Mission1, pick.index);
+            startTest(d1l::Session::Mission1, pick.index);  // Our servers' shared set has no activity choice (the list is offered there only)
         }
         invalidate();
         return;
@@ -2932,7 +2938,7 @@ void runPending() {
         app.picker.scroll = 0.0f;
         app.picker.reveal = true;
         break;
-    case d1ui::HomeKind::Play: start(act.session); break;
+    case d1ui::HomeKind::Play: act.test ? startTest(act.session) : start(act.session); break;
     case d1ui::HomeKind::OpenSetup: d1l_wizard::open(app.window, app.root, app.pwsh, false, act.step); break;
     case d1ui::HomeKind::BugReport: d1l_wizard::bugReport(app.window, app.root); break;
     case d1ui::HomeKind::SendReport: d1l_wizard::sendReport(app.window, app.root, "bug"); break;

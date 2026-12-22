@@ -294,6 +294,17 @@ def lab_up():
         return False
 
 
+def peers_up():
+    """macOS: lo0 carries only 127.0.0.1 until `d1-mac.sh net-up` adds the shared set's 127.78.0.1-12. Linux routes all of 127/8."""
+    if not MAC:
+        return True
+    try:
+        out = subprocess.run(["ifconfig", "lo0"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        return False
+    return all(f"inet 127.78.0.{n} " in out for n in range(1, 13))
+
+
 def hosts_set():
     try:
         return HOSTS_MARK in Path("/etc/hosts").read_text()
@@ -660,7 +671,7 @@ FRIENDLY = [
     (r"still say 'unknown key'|refused: unknown key|Check your tester key", "The servers do not recognise this key.",
      "Get a new key with /tester-key in Discord and paste it on the Setup page."),
     (r"cannot bind", "The connection needs ports 80 and 443.", "Run Setup > Ports 80 and 443, then press Play again."),
-    (r"can't do Play together yet", "Our servers can't do Play together yet.", "Turn Play together off in Settings > Servers to play on your own."),
+    (r"can't do Play together yet", "Our servers can't do Play together yet.", "Try again later."),
     (r"a game or relay is already running", "A game is already running.", "Close it (or press Stop) and wait a few seconds."),
     (r"emulator did not confirm its contained network|exited before it confirmed", "The emulator did not start properly.",
      "Open Diagnostics, copy the bug report and send it to the project. The emulator's own log is in the run folder."),
@@ -2783,14 +2794,10 @@ def read_activities(src):
     return out
 
 
-def play_session(session, hosted, env, known_account=False):
-    """The session d1-linux.sh hosted starts. Play together (beta, Our servers only) turns an Orbit start into the shared set's `together`
-    session; the missions, strikes and the Tower are unchanged. With the setting off the start is exactly as before.
-    known_account: the servers already had an account for this key while this PC has no first-story marker (a second PC); its
-    automatic Mission 1 start is an Orbit one for Play together, or it would land on a set of its own."""
-    if hosted and env.get("D1_LAUNCHER_PLAY_TOGETHER") == "1" and (session == "orbit" or (session == "mission1" and known_account)):
-        return "together"
-    return session
+def play_session(session, hosted, test=False):
+    """The session d1-linux.sh hosted starts. Our servers are multiplayer only, as in the Windows launcher: every start there is the shared
+    set's `together` session, whatever was asked for. The Test server (`test`) and This PC keep the session."""
+    return "together" if hosted and not test else session
 
 
 def activity_problem(activities, hosted, index):
@@ -2838,6 +2845,7 @@ class Launcher(QMainWindow):
         self.stopping = False
         self.full_retries = 0
         self.last_play = None
+        self.play_relay = ""      # the Test server address of the last Play ("" = not a Test server one)
         self.ask_cache = None
         self.ask_pid = None
         self.mgr = pkg_manager()
@@ -3108,9 +3116,6 @@ class Launcher(QMainWindow):
         self.items_btn = QPushButton("Items")
         self.items_btn.clicked.connect(self.on_items)
         row.addWidget(self.items_btn)
-        self.act_btn = QPushButton("Missions && strikes")
-        self.act_btn.clicked.connect(self.open_activities)
-        row.addWidget(self.act_btn)
         b = QPushButton("Known issues")
         b.setObjectName("ghost")
         b.setToolTip("The project's list of known problems, in your browser")
@@ -3627,19 +3632,15 @@ class Launcher(QMainWindow):
             hl.addStretch()
             self.rb_hosted.setChecked(True)
             label_row(form, "Servers", holder, "This PC runs the servers on this computer (an offline test). The item manager needs it.")
-            self.f["D1_LAUNCHER_PLAY_TOGETHER"] = Switch()
-            self.together_row = toggle_row("Play together (beta)", "Join the shared server, where you can invite other testers from the game's own roster. "
-                                           "You start there with a copy of your Guardian. What you earn there stays there. Our servers only; "
-                                           "applies to Orbit. Off by default.", self.f["D1_LAUNCHER_PLAY_TOGETHER"])
             self.rb_local.toggled.connect(self.on_mode)
             self.session = QComboBox()
             self.session.addItem("Automatic (recommended)", "auto")
             self.session.addItem("Orbit", "orbit")
             self.session.addItem("Mission 1 (A Guardian Rises)", "mission1")
-            self.session.addItem("Tower (project's servers: Mission 1, then the Tower)", "tower")
+            self.session.addItem("Tower (Test server: Mission 1, then the Tower)", "tower")
             self.session.setMaximumWidth(420)
             self.session.currentIndexChanged.connect(lambda _i: self.update_card())
-            label_row(form, "Start at", self.session)
+            label_row(form, "Start at", self.session, "This PC and the Test server. Our servers always start in Orbit, with everyone else.")
             kh = QWidget()
             kl = QHBoxLayout(kh)
             kl.setContentsMargins(0, 0, 0, 0)
@@ -3671,7 +3672,7 @@ class Launcher(QMainWindow):
             b.clicked.connect(self.on_start_over)
             sl.addWidget(b)
             sl.addStretch()
-            label_row(form, "First story", sh, "The next Play starts A Guardian Rises again.")
+            label_row(form, "First story", sh, "The next Play on This PC starts A Guardian Rises again.")
             lh = QWidget()
             ll = QHBoxLayout(lh)
             ll.setContentsMargins(0, 0, 0, 0)
@@ -3681,8 +3682,6 @@ class Launcher(QMainWindow):
             ll.addStretch()
             label_row(form, "New Guardian (This PC)", lh, "Keeps the old Guardian aside; the game's character creation opens at the next sign-in.")
             cl.addLayout(form)
-            cl.addWidget(self.together_row)
-            self.together_row.setVisible(self.rb_hosted.isChecked())
 
         def advanced(cl):
             def path_row(form, key, label, file_filter=None):
@@ -3888,6 +3887,9 @@ class Launcher(QMainWindow):
             QMessageBox.information(self, "Before we start", "\n".join(bl))
             self.go(1)
             return
+        # Activities are the Test server's, as in the Windows launcher: Our servers' shared set has no activity choice.
+        self.set_ui_mode("test")
+        self.test_relay = read_test_relay()
         self.qs.setValue("activity_pick", index)
         self.qs.setValue("servers", "hosted")
         self.player_name = ""
@@ -4107,11 +4109,7 @@ class Launcher(QMainWindow):
 
     def on_mode(self):
         local = self.rb_local.isChecked()
-        self.together_row.setVisible(not local)       # Play together is on Our servers only
         self.refresh_items_button()
-        self.act_btn.setEnabled(not local)
-        self.act_btn.setToolTip("Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid." if local else
-                                "Pick a story mission, a strike or a raid and play it on our servers. Experimental.")
         t = self.session.findData("tower")
         self.session.model().item(t).setEnabled(not local)
         if local and self.session.currentIndex() == t:
@@ -4135,8 +4133,9 @@ class Launcher(QMainWindow):
             out["build"] = ("todo", "not built" + (f" (needs {', '.join(bm)} first)" if bm else ""))
         out["prepare"] = ("ok", "done") if prepared(env, hosted) else ("todo", "not done")
         contained, low_ports = emu_contained(env)
-        net = lab_up() and hosts_set()
-        if hosted and contained:
+        peers = not hosted or peers_up()                      # the shared set's addresses, whatever network the emulator uses
+        net = lab_up() and hosts_set() and peers
+        if hosted and contained and peers:
             out["network"] = ("na", "not needed: this emulator carries its own network")
         else:
             out["network"] = ("ok", "set up") if net else ("todo", "not set up (needed after each restart)")
@@ -4242,7 +4241,7 @@ class Launcher(QMainWindow):
         if self.test_relay and label.startswith("Play: project's servers"):    # the Test server choice: its own address, no request to the site
             env.insert("D1_LAUNCHER_RELAY_URL", self.test_relay)
         if label.startswith("Play"):
-            self.test_relay = ""
+            self.play_relay, self.test_relay = self.test_relay, ""     # kept for a "server full" retry of this same Play
         if self.player_name and label.startswith("Play: project's servers"):
             env.insert("D1_PLAYER_NAME", self.player_name)
         env.remove("D1_LAUNCHER_ITEMS_PORT")
@@ -4353,7 +4352,8 @@ class Launcher(QMainWindow):
     # ---------------------------------------------------------------- the first story, the Play card, the What works panel
     def update_card(self):
         if self.session.currentData() == "auto":
-            self.card_label.setText(CARD_AFTER if first_done() else CARD_FIRST)
+            shared = play_session("auto", self.rb_hosted.isChecked(), self.ui_mode in bridge.TEST_MODES) == "together"
+            self.card_label.setText(CARD_AFTER if shared or first_done() else CARD_FIRST)
             self.card_label.setVisible(True)
         else:
             self.card_label.setVisible(False)
@@ -4558,7 +4558,6 @@ class Launcher(QMainWindow):
         r = ans["result"]
         if r == "ok":
             self.set_account(ans["account"])
-            self.known_account = self.qs.value("play_start") == "auto" and not first_done()
             self.start_play(True, session)
         elif r == "no_account":
             dlg = AccountDialog(self, True)
@@ -4614,14 +4613,14 @@ class Launcher(QMainWindow):
 
     def on_start_over(self):
         if QMessageBox.question(self, "Start over as a new Guardian?",
-                                "Play will start A Guardian Rises again on this PC. Your Guardian and progress on our servers are kept.") \
+                                "Play on This PC will start A Guardian Rises again. Your Guardian and progress on our servers are kept.") \
                 != QMessageBox.StandardButton.Yes:
             return
         clear_first_marker()
         if self.watch is not None:
             self.watch["start_over"] = True       # a first-story session that is running must not write the marker again
         self.say("first story: marker cleared (Start over as a new Guardian)")
-        self.set_banner("The next Play starts A Guardian Rises again.", "ok")
+        self.set_banner("The next Play on This PC starts A Guardian Rises again.", "ok")
         self.update_card()
 
     def on_start_over_local(self):
@@ -4662,6 +4661,7 @@ class Launcher(QMainWindow):
 
     def retry_play(self, item):
         if self.proc is None and not self.stopping and self.full_retries and not self.queue:
+            self.test_relay = self.play_relay
             self.enqueue([item])
 
     def after_config(self):
@@ -4797,6 +4797,7 @@ class Launcher(QMainWindow):
 
     def start_play(self, hosted, session):
         self.full_retries = 0
+        session = play_session(session, hosted, self.ui_mode in bridge.TEST_MODES)
         activity = self.activity if hosted and session == "mission1" else 0
         self.hosted_items_port = free_local_port() if hosted else 0       # the item manager on our servers (the relay client's --items-port)
         self.hosted_run = ""
@@ -4813,8 +4814,6 @@ class Launcher(QMainWindow):
         if hosted and activity:
             items.append((f"Play: project's servers, {session} activity {activity}", self.script_cmd("hosted", session, str(activity))))
         elif hosted:
-            session = play_session(session, True, read_env(), getattr(self, "known_account", False))
-            self.known_account = False
             items.append((f"Play: project's servers, {session}", self.script_cmd("hosted", session)))
         else:
             items.append((f"Play: local servers, {session}", self.script_cmd("run", session)))

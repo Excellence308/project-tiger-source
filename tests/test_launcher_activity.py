@@ -216,7 +216,7 @@ class LauncherSource(unittest.TestCase):
     def test_the_flag_the_tile_and_the_request(self):
         main = (LAUNCHER / 'src' / 'destiny_main.cpp').read_text(encoding='utf-8')
         self.assertIn('L"--activity"', main)
-        self.assertIn('start(d1l::Session::Mission1, pick.index)', main)
+        self.assertIn('startTest(d1l::Session::Mission1, pick.index)', main)
         home = (LAUNCHER / 'src' / 'home_ui.cpp').read_text(encoding='utf-8')
         # the home screen has Play only (the picker stays for the command line): no shortcut tiles, Play follows the first-playthrough rule
         self.assertNotIn('Jump straight in', home)

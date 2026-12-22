@@ -184,7 +184,7 @@ HS=$NEW/repo/ps4/hosting
 if [[ -d $HS ]]; then
   SL=/srv/d1/slots; SD=/etc/systemd/system; SB=/usr/local/sbin
   pairs=""
-  for n in d1-activity-env d1-friends-sync d1-geared-profile d1-orbit-env d1-pick-gate d1-recomplete-watch d1-release d1-render-env d1-retention d1-set-run d1-slot d1-store-new d1-store-unlock-sync d1-together-players d1h-common.sh d1h_overlay.py d1-tower-areas activities.allow; do
+  for n in d1-activity-env d1-friends-sync d1-geared-profile d1-orbit-env d1-pick-gate d1-recomplete-watch d1-recycle-idle d1-release d1-render-env d1-retention d1-set-run d1-slot d1-store-new d1-store-unlock-sync d1-together-players d1h-common.sh d1h_overlay.py d1-tower-areas activities.allow; do
     [[ -f $HS/$n ]] && pairs="$pairs $HS/$n:$SL/$n"; done
   for n in d1-friends-sync.service d1-friends-sync.timer d1-retention.service d1-retention.timer; do [[ -f $HS/systemd/$n ]] && pairs="$pairs $HS/systemd/$n:$SD/$n"; done
   selfp=""; for n in d1-deploy d1-rollback d1-autodeploy; do [[ -f $HS/deploy/$n ]] && selfp="$selfp $HS/deploy/$n:$SB/$n"; done

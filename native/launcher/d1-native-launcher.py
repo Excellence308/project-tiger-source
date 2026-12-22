@@ -4,7 +4,7 @@
 
 The Project Tiger launcher for Linux (linux/d1-launcher.py of release 0.1.27), changed to start d1native (the native
 loader in the folder above this one) in place of the shadPS4 emulator. It keeps everything else of the original: Setup,
-Play on Our servers or This PC, Missions & strikes, the item manager, the Guardian name, Diagnostics and the release
+Play on Our servers or This PC, the item manager, the Guardian name, Diagnostics and the release
 updates. The servers, the relay, the patches and the start script come from a Project Tiger release (or source checkout)
 on this PC: the launcher runs that release's own linux/d1-linux.sh, with the emulator set to d1native (see native_script).
 Settings for the game itself go to d1native's settings.ini (the same file as the in-game F10 panel).
@@ -250,7 +250,7 @@ SHADPS4_KNOBS = ("D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR
 # Play together on Linux: the release's d1-linux.sh may not know the `together` session yet (0.1.29 has it on Windows only).
 # These three changes give it one, the way Start-D1ContainedBoot.ps1 does: the relay's "peer address" line names this tester's
 # address among the players and their name there; without it (an older relay or server) the start stops with the Windows text.
-TOGETHER_NO = "Our servers can't do Play together yet. Turn it off in Settings to play on your own."
+TOGETHER_NO = "Our servers can't do Play together yet. Try again later."
 _T_CASE = 'case "$session" in orbit|mission1|tower) ;; *) die "hosted plays orbit, mission1 or tower" ;; esac'
 _T_BAD = '            case "$bad" in\n'
 _T_READY = '    [[ -n "$line" ]] || die "Hosted servers: d1-relay was not ready after ${t}s"\n'
@@ -338,6 +338,8 @@ def native_built():
     for pat in ("src/*.c", "src/*.h", "src/*.S", "Makefile", "gen_hle.py"):
         for f in D1N_HOME.glob(pat):
             try:
+                if f.stat().st_mtime > time.time():
+                    os.utime(f)   # a zip has no time zone: west of its maker the files are from the future, newer than any build
                 newest = max(newest, f.stat().st_mtime)
             except OSError:
                 pass
@@ -895,7 +897,7 @@ FRIENDLY = [
      "Open Diagnostics > Copy bug report and send it to the project."),
     (r"set D1_(GAME|SRC|EMU)", "A folder is not set.", "Choose your game folder on the Setup page."),
     (r"d1native-emu: the build failed", "d1native could not be built.", "Run Setup > Build d1native and read the log (Show details)."),
-    (r"Our servers can't do Play together yet", "Our servers can't do Play together yet.", "Turn it off in Settings > Servers to play on your own."),
+    (r"Our servers can't do Play together yet", "Our servers can't do Play together yet.", "Try again later."),
     (r"cannot open .*libvulkan|no Vulkan|vkCreateInstance failed", "d1native could not start Vulkan.",
      "Check that your graphics driver's Vulkan support is installed (vulkan-loader and Mesa's Vulkan drivers)."),
 ]
@@ -3246,9 +3248,6 @@ class Launcher(QMainWindow):
         self.items_btn = QPushButton("Items")
         self.items_btn.clicked.connect(self.on_items)
         row.addWidget(self.items_btn)
-        self.act_btn = QPushButton("Missions && strikes")
-        self.act_btn.clicked.connect(self.open_activities)
-        row.addWidget(self.act_btn)
         b = QPushButton("Known issues")
         b.setObjectName("ghost")
         b.setToolTip("d1native's README: what works and what doesn't yet")
@@ -3550,14 +3549,9 @@ class Launcher(QMainWindow):
             self.session.addItem("Automatic (recommended)", "auto")
             self.session.addItem("Orbit", "orbit")
             self.session.addItem("Mission 1 (A Guardian Rises)", "mission1")
-            self.session.addItem("Tower (project's servers: Mission 1, then the Tower)", "tower")
             self.session.setMaximumWidth(420)
             self.session.currentIndexChanged.connect(lambda _i: self.update_card())
-            label_row(form, "Start at", self.session)
-            self.f["D1_LAUNCHER_PLAY_TOGETHER"] = Switch()
-            self.together_row = self.f["D1_LAUNCHER_PLAY_TOGETHER"]
-            label_row(form, "Play together (beta)", self.together_row,
-                      "Play (orbit) joins the shared set on our servers. Invitations: hold Y to join, N to ignore.")
+            label_row(form, "Start at", self.session, "This PC only. Our servers always start in Orbit, with everyone else.")
             kh = QWidget()
             kl = QHBoxLayout(kh)
             kl.setContentsMargins(0, 0, 0, 0)
@@ -3589,7 +3583,7 @@ class Launcher(QMainWindow):
             b.clicked.connect(self.on_start_over)
             sl.addWidget(b)
             sl.addStretch()
-            label_row(form, "First story", sh, "The next Play starts A Guardian Rises again.")
+            label_row(form, "First story", sh, "The next Play on This PC starts A Guardian Rises again.")
             lh = QWidget()
             ll = QHBoxLayout(lh)
             ll.setContentsMargins(0, 0, 0, 0)
@@ -4026,14 +4020,6 @@ class Launcher(QMainWindow):
     def on_mode(self):
         local = self.rb_local.isChecked()
         self.refresh_items_button()
-        self.act_btn.setEnabled(not local)
-        self.act_btn.setToolTip("Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid." if local else
-                                "Pick a story mission, a strike or a raid and play it on our servers. Experimental.")
-        t = self.session.findData("tower")
-        self.session.model().item(t).setEnabled(not local)
-        self.together_row.setEnabled(not local)
-        if local and self.session.currentIndex() == t:
-            self.session.setCurrentIndex(0)
         self.refresh_all()
 
     # ---------------------------------------------------------------- the checklist
@@ -4239,7 +4225,7 @@ class Launcher(QMainWindow):
     # ---------------------------------------------------------------- the first story, the Play card, the What works panel
     def update_card(self):
         if self.session.currentData() == "auto":
-            self.card_label.setText(CARD_AFTER if first_done() else CARD_FIRST)
+            self.card_label.setText(CARD_AFTER if self.rb_hosted.isChecked() or first_done() else CARD_FIRST)
             self.card_label.setVisible(True)
         else:
             self.card_label.setVisible(False)
@@ -4499,14 +4485,14 @@ class Launcher(QMainWindow):
 
     def on_start_over(self):
         if QMessageBox.question(self, "Start over as a new Guardian?",
-                                "Play will start A Guardian Rises again on this PC. Your Guardian and progress on our servers are kept.") \
+                                "Play on This PC will start A Guardian Rises again. Your Guardian and progress on our servers are kept.") \
                 != QMessageBox.StandardButton.Yes:
             return
         clear_first_marker()
         if self.watch is not None:
             self.watch["start_over"] = True       # a first-story session that is running must not write the marker again
         self.say("first story: marker cleared (Start over as a new Guardian)")
-        self.set_banner("The next Play starts A Guardian Rises again.", "ok")
+        self.set_banner("The next Play on This PC starts A Guardian Rises again.", "ok")
         self.update_card()
 
     def on_start_over_local(self):
@@ -4708,7 +4694,8 @@ class Launcher(QMainWindow):
 
     def start_play(self, hosted, session):
         self.full_retries = 0
-        activity = self.activity if hosted and session == "mission1" else 0
+        if hosted:
+            session = "together"      # Our servers are multiplayer only: every start there is the shared set
         self.hosted_items_port = free_local_port() if hosted else 0       # the item manager on our servers (the relay client's --items-port)
         self.hosted_run = ""
         items = self.plan(hosted)
@@ -4718,19 +4705,13 @@ class Launcher(QMainWindow):
                                     "You may be asked for your password.") != QMessageBox.StandardButton.Yes:
                 return
         # a Mission 1 start before the first story is done is watched for the Tower (the marker is written when the log shows it)
-        # (an activity from Missions & strikes does not touch the marker: the Windows launcher's rule)
         self.watch = {"matcher": TowerMatcher(), "path": None, "pos": 0, "start_over": False, "written": False} \
-            if session == "mission1" and not first_done() and not activity else None
-        if hosted and session == "orbit" and read_env().get("D1_LAUNCHER_PLAY_TOGETHER") == "1":
+            if session == "mission1" and not first_done() else None
+        if hosted:
             self.ensure_script()
             if NATIVE_TOGETHER["problem"]:
-                QMessageBox.warning(self, "Play together", f"Play together can't start: {NATIVE_TOGETHER['problem']}. "
-                                    "Turn it off in Settings > Servers to play on your own.")
+                QMessageBox.warning(self, "Our servers", f"Our servers can't be joined: {NATIVE_TOGETHER['problem']}.")
                 return
-            session = "together"
-        if hosted and activity:
-            items.append((f"Play: project's servers, {session} activity {activity}", self.script_cmd("hosted", session, str(activity))))
-        elif hosted:
             items.append((f"Play: project's servers, {session}", self.script_cmd("hosted", session)))
         else:
             items.append((f"Play: local servers, {session}", self.script_cmd("run", session)))

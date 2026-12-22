@@ -668,7 +668,7 @@ class BootProgressStatic(unittest.TestCase):
 class PlayTogether(BootBase):
     """Session 'together': the relay's peer line gives the game its address (D1_NET_SELF) and its Guardian name (users.json)."""
     PEER = 'd1-relay: peer address=10.78.0.7 player=Peer-One_2'
-    NOT_YET = "Our servers can't do Play together yet. Turn it off in Settings to play on your own."
+    NOT_YET = "Our servers can't do Play together yet. Try again later."
 
     def users(self):
         return json.loads((self.lay.emu / 'user' / 'users.json').read_text(encoding='utf-8-sig'))['Users']['user'][0]['shadnet_npid']

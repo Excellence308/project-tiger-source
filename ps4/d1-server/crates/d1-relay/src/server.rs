@@ -68,6 +68,8 @@ pub struct ServerState {
     /// The port OPEN_ITEMS streams connect to on each session's own loopback address
     /// (`--items-port`); None leaves the feature off and the Ack silent about it.
     items_port: Option<u16>,
+    /// While this file exists, starts on Our servers are held off (`D1R_PAUSE_FILE`): maintenance.
+    pause_file: Option<std::path::PathBuf>,
 }
 
 /// Parse an activities file: one activity per line, the first whitespace-separated field the decimal
@@ -168,6 +170,12 @@ impl ServerState {
         Ok(self)
     }
 
+    /// Hold off starts on Our servers while `path` exists (looked at on every start).
+    pub fn with_pause_file(mut self, path: std::path::PathBuf) -> Self {
+        self.pause_file = Some(path);
+        self
+    }
+
     /// Carry OPEN_ITEMS streams to this port of the session's own set (and say so in the Ack).
     pub fn with_items_port(mut self, port: u16) -> Self {
         self.items_port = Some(port);
@@ -215,6 +223,7 @@ impl ServerState {
             active: AtomicUsize::new(0),
             session_map: None,
             activities: None,
+            pause_file: None,
             items_port: None,
         }
     }
@@ -731,6 +740,11 @@ async fn session(s: Arc<ServerState>, sock: WebSocket) {
     }
     if not_on_our_servers(public, &hello.session, hello.activity) {
         return refuse(&mut sink, "not available on Our servers").await;
+    }
+    // "server full" because every launcher already waits and tries again on it.
+    if (public || shared) && s.pause_file.as_ref().is_some_and(|p| p.exists()) {
+        tracing::info!(%tester, %install, "handshake refused: paused for maintenance");
+        return refuse(&mut sink, "server full").await;
     }
     if let Some(a) = hello.activity {
         if hello.session != "mission1" {

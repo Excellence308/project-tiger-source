@@ -81,6 +81,7 @@ export function bossTest() {
 // hydras, turrets), so the list is explicit: world -> squads.
 export const NAMED_TARGETS = {
   mission_darksnow: ["taken_knight_squad"], // Syrok, Word of Oryx: "Survive the attack" ends when it dies
+  cosmo_portal_1: ["sq_tank"], // the Devil Walker, The Devils' Lair: its phase ends when it dies
 };
 
 // How a slot is held: { mode: "transport" | "never" | "plain", why }. finals: the set of refs in the world's last kill wait; named: the refs of the

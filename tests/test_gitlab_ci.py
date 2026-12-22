@@ -24,7 +24,8 @@ JOB_KEYS = {"extends", "stage", "needs", "image", "tags", "script", "before_scri
             "variables", "timeout", "cache", "artifacts", "interruptible", "allow_failure", "retry", "when",
             "environment", "dependencies", "services", "resource_group", "coverage", "parallel"}
 # GitHub job -> GitLab job, where the name differs or the matrix splits in two.
-RENAMED = {"rust-package-tools": ["rust-package-tools", "rust-package-tools-windows"]}
+RENAMED = {"rust-package-tools": ["rust-package-tools", "rust-package-tools-windows"],
+           "python-windows-part": ["python-windows"]}
 # GitHub-only jobs: the launcher's MSVC build and the new static checks (clippy, shell, PowerShell syntax) have no
 # GitLab counterpart yet. Do not add a name here to dodge a missing job: say why.
 GITHUB_ONLY = {"launcher-cpp", "clippy", "shell-scripts", "powershell-syntax"}

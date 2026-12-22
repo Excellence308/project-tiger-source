@@ -27,6 +27,9 @@
 //!   grants it that area, and it never reads whose machine a grant names. So only the owner is
 //!   sent the grant ([`Areas`]); sent to everyone, every player ran their own copy of each enemy.
 //! * **Senses come from the owner** of the area the member is in, for the same reason.
+//! * **A social space has no script** but the same rule ([`ScriptHandle::cast_table`], #1306): once
+//!   two members share it, its lists go without the table and each is sent the areas it owns. Needs
+//!   `D1_AH_SCRIPTS=1` (the handles are the bridge's), the public host and the sensor stamp.
 //! * **The bridge outlives no one.** It goes when its last member's connection does.
 //!
 //! Off (shared instances unset), each connection's handle is its own bridge, the instance of one
@@ -165,6 +168,8 @@ struct Shared {
     areas: Areas,
     /// Two or more members shared the instance: the areas are granted by member.
     split: bool,
+    /// Two or more members were served the instance's unscripted world.
+    cast: bool,
 }
 
 impl Shared {
@@ -238,7 +243,7 @@ impl std::fmt::Debug for ScriptHandle {
 impl ScriptHandle {
     /// A bridge of its own: the instance has one member.
     pub fn solo(bridge: ScriptBridge) -> Self {
-        let shared = Arc::new(Mutex::new(Shared { bridge, outboxes: BTreeMap::new(), next: 0, players: BTreeMap::new(), areas: Areas::default(), split: false }));
+        let shared = Arc::new(Mutex::new(Shared { bridge, outboxes: BTreeMap::new(), next: 0, players: BTreeMap::new(), areas: Areas::default(), split: false, cast: false }));
         Self::attach(shared)
     }
 
@@ -306,6 +311,23 @@ impl ScriptHandle {
             }
             s.collect();
         });
+    }
+
+    /// The areas this member runs of an unscripted `world` whose list grants `base` (a social
+    /// space). `None`: the world was never shared, so the list goes out as built, table and all.
+    /// `Some(None)`: it is shared and nothing was ever granted to this member.
+    pub fn cast_table(&self, world: u64, base: &SensorAuthority) -> Option<Option<SensorAuthority>> {
+        let member = self.member;
+        self.with(|s| {
+            s.cast |= s.outboxes.len() > 1;
+            if !s.cast {
+                return None;
+            }
+            let present: Vec<u64> = s.outboxes.keys().copied().collect();
+            s.areas.load(world, base, *present.first()?);
+            s.areas.settle(&present);
+            Some(s.areas.table(member))
+        })
     }
 
     pub fn scripted(&self) -> bool {

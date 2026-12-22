@@ -46,7 +46,7 @@ for u in sh('systemctl','list-units','--no-legend','--plain','d1set@*.service').
     rm(idle)
     if now>=deadline():
         t=rd(note)
-        if t is None:
+        if t is None or t<flip:   # a notice for a release that was replaced before its restart does not count
             try:
                 req=urllib.request.Request(open(HOOK).read().strip(),json.dumps({'content':NOTICE,'allowed_mentions':{'parse':[]}}).encode(),{'Content-Type':'application/json','User-Agent':'DiscordBot (d1, 1.0)'})
                 urllib.request.urlopen(req,timeout=20); log(f'slot {slot} still busy past 04:00Z, notice posted'); wr(note,now)

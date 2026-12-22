@@ -90,10 +90,14 @@ def items_table(m):
             r = (v.get('stats') or {}).get(str(h))
             if r and r.get('maximum', 0) > 0:
                 rolls.append(f"{h}:{r.get('minimum', 0)}:{r['maximum']}")
+        # requiredLevel: the lowest minLevelRequired of its sources (0 = none states one). The manifest has no equip field,
+        # so taking it as the equip level is an assumption: it matches the vendors' requiredLevel on nearly all Exotic
+        # sales, but Legendary gear stating 30 mostly sells at 40.
+        level = min((s['minLevelRequired'] for s in v.get('sources') or [] if s.get('minLevelRequired')), default=0)
         rows.append((
             v['itemHash'], v.get('tierType', 0), bucket, v.get('itemType', 0), v.get('classType', 3),
             int(bool(v.get('instanced'))), int(bool(v.get('equippable'))), v.get('talentGridHash', 0) or 0,
-            v.get('maxStackSize', 1), prim, stat.get('minimum', 0), stat.get('maximum', 0), joined(rolls),
+            v.get('maxStackSize', 1), prim, stat.get('minimum', 0), stat.get('maximum', 0), joined(rolls), level,
         ))
     rows.sort()
     return rows
@@ -333,7 +337,7 @@ def main():
 
     items = items_table(m)
     write(a.out, 'items.tsv', [src, gen, 'hash\ttier\tbucket\titemType\tclassType\tinstanced\tequippable'
-                               '\ttalentGrid\tmaxStack\tprimaryStat\tprimaryMin\tprimaryMax\trolledStats (hash:min:max)'], items)
+                               '\ttalentGrid\tmaxStack\tprimaryStat\tprimaryMin\tprimaryMax\trolledStats (hash:min:max)\trequiredLevel'], items)
     write(a.out, 'progressions.tsv', [src, gen, 'hash\tscope\trepeatLastStep\tstepCosts'], progressions_table(m))
     wanted = {r[7] for r in items if r[7]}
     write(a.out, 'talent_grids.tsv', [src, gen, 'grid\tprogression\tmaxGridLevel\tnodes (index:row:column:'

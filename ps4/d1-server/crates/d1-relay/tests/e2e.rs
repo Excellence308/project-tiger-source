@@ -919,6 +919,43 @@ async fn public_key_is_refused_outside_orbit_and_together() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pause_file_holds_off_our_servers_only() {
+    let p = std::env::temp_dir().join(format!("d1relay-pause-{}", std::process::id()));
+    std::fs::write(&p, "").unwrap();
+    let keys = write_keys(&[(KEY, "alice")]);
+    std::fs::write(
+        &keys,
+        format!(
+            r#"{{"keys":[{{"key_sha256":"{}","tester":"alice"}},{{"key_sha256":"{}","tester":"bob","tier":"public"}}]}}"#,
+            sha256_hex(KEY),
+            sha256_hex("public-key")
+        ),
+    )
+    .unwrap();
+    let sets = Sets::Static { slot: 1, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(TARGET_LOOP), port_offset: 0 } };
+    let state = ServerState::new(KeyStore::open(keys).unwrap(), Arc::new(Allowlist::standard()), sets, ServerLimits::default());
+    let state = Arc::new(state.with_pause_file(p.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = server::serve(listener, state, std::future::pending::<()>()).await;
+    });
+    let start = |key: &'static str, session: &'static str| {
+        let url = url.clone();
+        async move {
+            let (mut s, mut st) = raw_connect(&url).await;
+            raw_hello_as(&mut s, &mut st, key, session).await
+        }
+    };
+    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    assert_eq!(start(KEY, "together").await["error"], "server full");
+    assert_eq!(start(KEY, "orbit").await["ok"], true, "a tester's own set still starts");
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(start("public-key", "orbit").await["ok"], true);
+    assert_eq!(start(KEY, "together").await["ok"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn public_key_holds_one_session() {
     let r = public_rig().await;
     let (mut s1, mut r1) = raw_connect(&r.url).await;
