@@ -1678,58 +1678,75 @@ static void drain_pushes(void) {
     }
 }
 
-// The web API's "npId" values are base64 of "<online id>@<region>.np.playstation.net"; the
-// SceNpId the game gets keeps the online id in its handle (data[16], term, dummy[3], opt[8],
-// reserved[8]). Copying the base64 text itself in showed friends as strings like RXhhbXBsZU5hbWVA.
+// d1-mp platform_session::np_id encodes <handle>@<region>.np.playstation.net.
+// A service ID cannot fit in the 16-byte plain handle field. Keep short names
+// literal even when they are also valid base64.
 static int b64v(int c) {
     return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
          : c == '+' || c == '-' ? 62 : c == '/' || c == '_' ? 63 : -1;
 }
-static int b64_decode(const char* s, char* out, int cap) {
-    int n = 0, bits = 0;
-    u32 acc = 0;
-    for (; *s && *s != '='; s++) {
-        int v = b64v((u8)*s);
+static int np_decode_handle(const char* s, char out[128]) {
+    unsigned n = 0, bits = 0, acc = 0;
+    while (*s && *s != '=') {
+        int v = b64v((u8)*s++);
         if (v < 0) return -1;
-        acc = acc << 6 | (u32)v;
+        acc = (acc << 6) | (unsigned)v;
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            if (n >= cap - 1) return -1;
-            out[n++] = (char)(acc >> bits & 0xff);
+            if (n >= 127 || !((acc >> bits) & 255)) return -1;
+            out[n++] = (char)(acc >> bits);
         }
     }
+    // Unpadded input is allowed. Reject trailing junk and noncanonical tail bits.
+    if (bits == 6 || (acc & ((1u << bits) - 1))) return -1;
+    if (*s && (!bits || strcmp(s, bits == 4 ? "==" : "="))) return -1;
     out[n] = 0;
-    return n;
+    const char* at = strchr(out, '@');
+    if (!at || at == out || at - out > 16) return -1;
+    const char* region = at + 1;
+    const char* end = strstr(region, ".np.playstation.net");
+    if (!end || end == region || strcmp(end, ".np.playstation.net")) return -1;
+    for (const char* p = region; p < end; ++p) {
+        if (*p == '.') {
+            if (p == region || p[-1] == '.' || p + 1 == end) return -1;
+        } else if (!isalnum((unsigned char)*p)) return -1;
+    }
+    return (int)(at - out);
 }
+
 HLE(libSceNpWebApi)
 s32 sceNpWebApiUtilityParseNpId(const char* s, u8* npid) {
-    if (!s || !npid) return (s32)0x80552902;  // invalid argument
-    memset(npid, 0, 36);
-    char dec[128];
-    int n = b64_decode(s, dec, sizeof dec);
-    const char* at = n > 0 ? memchr(dec, '@', n) : NULL;
-    if (at && at > dec && at - dec <= 16) {
-        memcpy(npid, dec, at - dec);
-    } else {
-        snprintf((char*)npid, 17, "%s", s);  // not one of those: take it as the online id
+    if (!npid) return (s32)0x80552902;
+    if (!s || !*s) {
+        memset(npid, 0, 36);
+        return (s32)0x80552902;
     }
+    char decoded[128];
+    int n = (int)strnlen(s, 17);
+    if (n > 16) {
+        n = np_decode_handle(s, decoded);
+        if (n < 0) {
+            memset(npid, 0, 36);
+            return (s32)0x80552902;
+        }
+        s = decoded;
+    }
+    memmove(npid, s, n);
+    memset(npid + n, 0, 36 - n);
     return 0;
 }
 
-// The online ids compare equal or not (the stubs said equal for any two, so the roster could
-// mistake one player for another)
-#define NP_ERR_NOT_MATCH ((s32)0x80550609)
-HLE(libSceNpCommon)
-s32 sceNpCmpOnlineId(const char* a, const char* b) {
+// Local Web API IDs populate only the online handle. Compare the bounded field
+// even when the caller supplies a full 16-byte handle without a terminator.
+static s32 np_cmp_handle(const char* a, const char* b) {
     if (!a || !b) return (s32)0x80550003;
-    return strncmp(a, b, 16) ? NP_ERR_NOT_MATCH : 0;
+    return strncmp(a, b, 16) ? (s32)0x80550609 : 0;
 }
 HLE(libSceNpCommon)
-s32 sceNpCmpNpId(const char* a, const char* b) {
-    if (!a || !b) return (s32)0x80550003;
-    return strncmp(a, b, 16) ? NP_ERR_NOT_MATCH : 0;
-}
+s32 sceNpCmpOnlineId(const char* a, const char* b) { return np_cmp_handle(a, b); }
+HLE(libSceNpCommon)
+s32 sceNpCmpNpId(const char* a, const char* b) { return np_cmp_handle(a, b); }
 
 typedef struct { u64 len; const char* type; u8 reserved[16]; } WContent;
 HLE(libSceNpWebApi)
