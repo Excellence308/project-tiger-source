@@ -11,7 +11,7 @@
     client is now in slice set 96 (the Divide)   profile: activity 164 active, XP 0
     client is now in slice set 104 (Dock 13)     profile: activity 164 active, XP 900
     the outro over                               the completed profile with the Arcadia and its
-                                                 item; 20 s later the scoreboard, 15 s later phase 7
+                                                 item; the host resends the scoreboard before phase 7
   "The outro over" is postgame5.sh's own rule: four mission steps after a cohort reads exactly zero.
   A schedule that completes the mission by a step (lab-agr-quick-then-reveal-steps.txt) has no last
   fight; its "activity 0x6e0dae89 complete" line is the cue instead, and the Breach rifle is
@@ -46,10 +46,6 @@ $log = Join-Path $dir.FullName 'postgame-watch.log'
 function Note([string]$text) { Add-Content -LiteralPath $log -Value ('{0} {1}' -f (Get-Date).ToString('HH:mm:ss'), $text) -Encoding utf8 }
 Note "watching $hostLog"
 
-# A control line is split at spaces, so its path is given in the 8.3 form.
-$fso = New-Object -ComObject Scripting.FileSystemObject
-function Get-ShortPath([string]$p) { $fso.GetFile($p).ShortPath }
-
 $post = Join-Path $Fixtures 'postgame'
 $ch = Join-Path $Fixtures 'characters'
 $need = @{
@@ -76,10 +72,14 @@ function Push-Profile([string]$file, [string]$what, [string]$item = '', [string]
     Copy-Item -LiteralPath $file -Destination (Join-Path $Staging 'profile-push.bin') -Force
     Wait-Taken (Join-Path $Staging 'profile-push.bin') 120 "profile push ($what)"
 }
-function Publish([string]$file, [string]$what) {
+function Publish-Results {
     $control = Join-Path $Staging 'ah-control.txt'
-    [IO.File]::WriteAllText($control, "clients 0x4786c0e0 $(Get-ShortPath $file)`n", [Text.Encoding]::ASCII)
-    Wait-Taken $control 120 "list ($what)"
+    Wait-Taken $control 120 'previous activity control'
+    if (Test-Path -LiteralPath $control) { throw 'Activity control still busy' }
+    $pair = "postgame 0x4786c0e0 $($need.scoreboard)`t$($need.phase7)`n"
+    [IO.File]::WriteAllText("$control.tmp", $pair, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move("$control.tmp", $control)
+    Wait-Taken $control 120 'postgame lists'
 }
 
 $state = @{ divide = $false; dock = $false; zero = $false; after = 0; quick = $false; done = $false; seen = $false }
@@ -101,6 +101,7 @@ while ($true) {
         } finally { $fs.Dispose() }
     }
     foreach ($line in $lines) {
+        $line = $line -replace '\x1b\[[0-9;]*m', ''
         if (-not $state.divide -and $line -match 'client is now in slice set 96\b') { $state.divide = $true; Note 'the Divide'; Push-Profile $need.xp0 'activity 164, XP 0' }
         if (-not $state.dock -and $line -match 'client is now in slice set 104\b') { $state.dock = $true; Note 'Dock 13'; Push-Profile $need.xp900 'activity 164, XP 900' }
         if ($line -match 'is exactly zero') { if (-not $state.zero) { Note 'the last cohort reads zero' }; $state.zero = $true }
@@ -109,17 +110,13 @@ while ($true) {
     }
     if ((($state.zero -and $state.after -ge 4) -or $state.quick) -and -not $state.done) {
         $state.done = $true
-        Start-Sleep -Seconds 5
         if ($state.quick) {
             Push-Profile $need.rifleProf 'the Breach rifle (skipped by the schedule)' $need.rifle 'd100000000000401'
             Start-Sleep -Seconds 5
         }
         Push-Profile $need.owned 'mission complete, XP 900, Arcadia owned' $need.item 'd1000000000003f1'
-        Start-Sleep -Seconds 20
-        Publish $need.scoreboard 'scoreboard'
-        Start-Sleep -Seconds 15
-        Publish $need.phase7 'phase 7'
-        Note 'post-game screens published; CONTINUE (triangle held about 3 s) leaves for the Tower'
+        Publish-Results
+        Note 'post-game lists requested; CONTINUE (triangle held about 3 s) leaves for the Tower'
     }
     if ($alive) { $state.seen = $true }
     elseif ($state.seen) { Note 'the activity host has stopped'; break }

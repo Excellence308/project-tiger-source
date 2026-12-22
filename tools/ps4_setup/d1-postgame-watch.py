@@ -8,7 +8,7 @@ set's own activity-host.log and, at each cue, brings the client's profile to the
   client is now in slice set 104 (Dock 13)     profile: activity 164 active, XP 900
   the outro over (4 mission steps after "is exactly zero", or "activity 0x6e0dae89 complete")
       [complete cue only: the Breach rifle first] mission complete, XP 900, the Arcadia owned;
-      20 s later the scoreboard list, 15 s later phase 7.
+      the host sends the scoreboard, resends it, then advances to phase 7.
 
 Two ways to reach those states:
   store off   the fixture profiles are copied to RUN/profile-push.bin (the responder adopts a pushed profile
@@ -25,13 +25,13 @@ pushed only when a source was readable and the store is off. With the store on a
 is touched either (it logs why); the lists still publish.
 One player or several: with D1_MP=1 (same sources) the set holds several players, each on their own connection and
 their own store, and each connection is its own instance of all of the above. Its states go out as `as <character>
-<command>` lines, which the store runs on that player's store alone; its lists as `clients@<connection> ...`, which
+<command>` lines, which the store runs on that player's store alone; its lists as `postgame@<connection> ...`, which
 only that connection takes. The connection comes from the `conn{s=N}` of the activity-host.log lines, its account
 from the host's `connection N is account 0x...` line, and the character from the responder's own `MP: connection
 #.. account 0x.., ..: character 0x..` line in LOGS/responder.log. A character not found is not guessed: that
 instance's store states are skipped (the lists still publish). With D1_MP off nothing changes.
 Sends no input and reads no game memory. Ends when the activity host (AH_PID) stops."""
-import os, re, shutil, sys, time
+import os, re, shutil, sys, tempfile, time
 
 ARCADIA_HASH = 2390487995  # the Arcadia's item hash, as the brief's `give` line names it
 ACTIVITY = 164             # A Guardian Rises (index)
@@ -166,17 +166,21 @@ class Watcher:
         for k, p in need.items():
             if not os.path.exists(p):
                 self.note(f'MISSING {k} : {p}; stopping'); return None
-            if ' ' in p:
-                self.note(f'path has a blank (control lines split at spaces): {p}; stopping'); return None
+            if any(ch in p for ch in '\r\n\t'):
+                self.note(f'path contains a control delimiter: {p}; stopping'); return None
         self.need = {**self.fixture_paths(), **need}
         return need
 
     def wait_taken(self, path, seconds, what):
         for _ in range(seconds):
             if not os.path.exists(path):
-                self.note(f'{what} taken'); return
+                break
             self.sleep(1)
-        self.note(f'{what} NOT taken after {seconds} s')
+        if os.path.exists(path):
+            self.note(f'{what} NOT taken after {seconds} s')
+            return False
+        self.note(f'{what} taken')
+        return True
 
     @staticmethod
     def put(src, dst):
@@ -203,8 +207,13 @@ class Watcher:
         file to take it, so a second write over an untaken file would lose the first)."""
         if not control:
             self.note(f'no store control file: {what} not sent'); return
-        self.wait_taken(control, self.taken_wait, 'the store control file')
-        self.write(control, ''.join(l + '\n' for l in lines))
+        if not self.wait_taken(control, self.taken_wait, 'the store control file'):
+            self.note(f'store still busy, {what} not sent')
+            return
+        # The reward forwarder appends kill lines to this same file. Never
+        # replace a grant that arrived while the watcher prepared its batch.
+        with open(control, 'ab', buffering=0) as f:
+            f.write(''.join(l + '\n' for l in lines).encode('ascii'))
         self.note(f'store control ({what}): ' + '; '.join(lines))
         self.wait_taken(control, self.taken_wait, f'store commands ({what})')
         self.sleep(self.settle)  # the store applies the batch after taking it, then pushes its own profile
@@ -247,15 +256,31 @@ class Watcher:
         self.push_profile(fx['rifleProf'], 'the Breach rifle (skipped by the schedule)', fx['rifle'], 'd100000000000401')
         self.sleep(5)
 
-    def publish(self, file, what, conn=None):
+    def publish_results(self, conn):
+        # Send both paths atomically. Only the host knows when a frame has
+        # actually been sent. Taking the command file only starts the encoder.
         control = os.path.join(self.run, 'ah-control.txt')
-        self.write(control, f'clients{"" if conn is None else f"@{conn}"} 0x4786c0e0 {file}\n')
-        self.wait_taken(control, self.taken_wait, f'list ({what})')
+        target = '' if conn is None else f'@{conn}'
+        pair = f"postgame{target} 0x4786c0e0 {self.need['scoreboard']}\t{self.need['phase7']}\n"
+        # Publish a complete line without replacing a different connection's
+        # pending command. The host atomically renames the file when taking it.
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.run) as tmp:
+            tmp.write(pair)
+            tmp.flush()
+            for attempt in range(self.taken_wait + 1):
+                try:
+                    os.link(tmp.name, control)
+                    break
+                except FileExistsError:
+                    if attempt == self.taken_wait:
+                        self.note(f'postgame{target} not sent, activity control still busy')
+                        return False
+                    self.sleep(1)
+        return self.wait_taken(control, self.taken_wait, 'postgame lists')
 
     def run_loop(self):
         if self.check_files() is None:
             return 3
-        need = self.need
         mp = self.mp()
         if mp:
             self.note('D1_MP=1: each connection runs its own stages, with its own store lines and lists')
@@ -314,15 +339,12 @@ class Watcher:
                     self.note('the schedule completed the mission'); st['quick'] = True
                 if ((st['zero'] and st['after'] >= 4) or st['quick']) and not st['done']:
                     st['done'] = True
-                    self.sleep(5)
                     if st['quick']:
                         self.rifle()
                     self.state('owned', who(), mp)
-                    self.sleep(20)
-                    self.publish(need['scoreboard'], 'scoreboard', conn)
-                    self.sleep(15)
-                    self.publish(need['phase7'], 'phase 7', conn)
-                    self.note('post-game screens published' + (f' to connection {conn}' if mp else '')
+                    if not self.publish_results(conn):
+                        continue
+                    self.note('post-game lists requested' + (f' for connection {conn}' if mp else '')
                               + '; CONTINUE (triangle held about 3 s) leaves for the Tower')
             if is_alive:
                 seen = True

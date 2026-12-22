@@ -1361,15 +1361,24 @@ fn cine_arm(prev: i8, next: i8, here: Option<u32>, host_moved: Option<u32>, move
 /// Builds the row codec for a bridge (on the codec's own thread).
 pub type CodecMaker = Arc<dyn Fn() -> CodecWorker + Send + Sync>;
 
-/// The enemy kills one udt 18 chain reports (the Crucible driver's classification: a chain with
-/// `player_died` is the player's own death, not a kill).
-pub(crate) fn kill_count(incidents: &IncidentCatalog, image: &[u8], n: u32) -> u32 {
+use crate::scoreboard_rows::MissionScore;
+
+/// One udt 18 chain is one event, including when Suicide and Died both match.
+/// The FNV-1 name player_created_orb matches the same incident in the 56578
+/// and 51539 catalogues. Count creation reports, never pickups or HUD lines.
+pub(crate) fn pve_counts(incidents: &IncidentCatalog, image: &[u8], n: u32) -> MissionScore {
     use crate::pvp_driver::{classify, Report};
     let names: Vec<u32> = (0..n.min(8) as usize)
         .filter_map(|k| image.get(4 + 4 * k..8 + 4 * k))
         .filter_map(|b| incidents.name_hash(u32::from_le_bytes(b.try_into().unwrap())))
         .collect();
-    classify(&names).iter().filter(|r| matches!(r, Report::Kill)).count() as u32
+    let reports = classify(&names);
+    let death = reports.contains(&Report::Died) || reports.contains(&Report::Suicide);
+    MissionScore {
+        kills: u32::from(reports.contains(&Report::Kill)),
+        deaths: u32::from(death),
+        orbs_created: u32::from(names.contains(&crate::incident_catalog::fnv1("player_created_orb"))),
+    }
 }
 
 /// Hand `kills` to the rewards for `killer` (`D1_KILL_XP`, in the forwarder).
@@ -2096,8 +2105,8 @@ struct Run {
     special_weapon_granted: bool,
     /// `D1_AH_SCRIPTS_SCOREBOARD`: kills and deaths the client reported this run (precision kills
     /// are not counted: no client incident for them is known).
-    /// Kills and deaths by player key.
-    score: HashMap<[u8; 8], (u32, u32)>,
+    /// Kills, deaths and orb creation reports by player key.
+    score: HashMap<[u8; 8], MissionScore>,
     /// The reports were not attributable to one player (logged once).
     score_unattributed_logged: bool,
     /// The scoreboard row was set at this time (the lifetime-7 spacing warning reads it).
@@ -3580,10 +3589,11 @@ impl ScriptBridge {
             return;
         }
         let Some(n) = image.get(0..4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) else { return };
+        let counts = pve_counts(&self.config.incidents, image, n);
         if self.scoreboard {
-            self.count_reports(image, n);
+            self.count_reports(image, counts);
         }
-        self.enemy_kills(image, n);
+        self.enemy_kills(image, counts.kills);
         if self.hard_wipe {
             let ids: Vec<u32> = (0..n.min(8) as usize)
                 .filter_map(|k| image.get(4 + 4 * k..8 + 4 * k).map(|b| u32::from_le_bytes(b.try_into().unwrap())))
@@ -3766,30 +3776,15 @@ impl ScriptBridge {
     /// `D1_AH_SCRIPTS_SCOREBOARD`: one udt 18 chain's kills and deaths, by the Crucible driver's
     /// classification: a kill for the player it names as the killer ([`crate::state::kill_credit`]), a death
     /// for the player who sent it. Precision kills are not counted (no client incident found).
-    fn count_reports(&mut self, image: &[u8], n: u32) {
-        use crate::pvp_driver::{classify, Report};
-        let names: Vec<u32> = (0..n.min(8) as usize)
-            .filter_map(|k| image.get(4 + 4 * k..8 + 4 * k))
-            .filter_map(|b| self.config.incidents.name_hash(u32::from_le_bytes(b.try_into().unwrap())))
-            .collect();
-        let (mut kills, mut deaths) = (0, 0);
-        for r in classify(&names) {
-            match r {
-                Report::Kill => kills += 1,
-                Report::Died | Report::Suicide => deaths += 1,
-                _ => {}
-            }
-        }
-        if kills == 0 && deaths == 0 {
-            return;
-        }
+    fn count_reports(&mut self, image: &[u8], counts: MissionScore) {
+        let MissionScore { kills, deaths, orbs_created } = counts;
         if kills > 0 {
             let killer = self.killer(image).and_then(|c| crate::scoreboard_rows::native_identity(&c.identity));
             if let (Some(killer), Some(run)) = (killer, self.run.as_mut()) {
-                run.score.entry(killer).or_default().0 += kills;
+                run.score.entry(killer).or_default().kills += kills;
             }
         }
-        if deaths == 0 {
+        if deaths == 0 && orbs_created == 0 {
             return;
         }
         let joined = self.players.len();
@@ -3803,15 +3798,16 @@ impl ScriptBridge {
             }
             return;
         };
-        run.score.entry(key).or_default().1 += deaths;
+        let score = run.score.entry(key).or_default();
+        score.deaths += deaths;
+        score.orbs_created += orbs_created;
     }
 
     /// One udt 18 chain from a PvE activity's client: its kills (the Crucible driver's
     /// classification: a chain with `player_died` is the player's own death, not a kill) go to the
     /// rewards for the character of the player it names as the killer (`D1_KILL_XP`, in the forwarder). A Crucible activity has
     /// no scripted run here: `on_incidents` returned already.
-    fn enemy_kills(&mut self, image: &[u8], n: u32) {
-        let kills = kill_count(&self.config.incidents, image, n);
+    fn enemy_kills(&mut self, image: &[u8], kills: u32) {
         if kills == 0 {
             return;
         }
@@ -4815,7 +4811,7 @@ impl ScriptBridge {
     /// incidents and the lifetime-7 change (sense49: it must reach the client at least one sensor
     /// resend, ~10 s, before the 7); kept set afterwards so a later full list carries it.
     fn send_scoreboard(rows: &mut RowTable, run: &mut Run, players: &[CharacterRef], now: Instant) {
-        use crate::pvp::{fnv1, PlayerStatsEntry, ScoreboardState, StatEntry};
+        use crate::pvp::{PlayerStatsEntry, ScoreboardState};
         if run.lifetime_state >= 7 {
             tracing::warn!("script bridge: scoreboard not sent: the lifetime is already {} (D1_AH_SCRIPTS_SCOREBOARD)", run.lifetime_state);
             return;
@@ -4827,17 +4823,16 @@ impl ScriptBridge {
             tracing::warn!("script bridge: scoreboard not sent: the world's list has no row {key} (D1_AH_SCRIPTS_SCOREBOARD)");
             return;
         };
-        let (kills, deaths) = (fnv1("kills"), fnv1("deaths"));
         let state = ScoreboardState {
             global: Vec::new(),
             notifications: Vec::new(),
             players: players
                 .iter()
                 .map(|c| {
-                    let (k, d) = crate::scoreboard_rows::native_identity(&c.identity).and_then(|i| run.score.get(&i)).copied().unwrap_or_default();
+                    let score = crate::scoreboard_rows::native_identity(&c.identity).and_then(|i| run.score.get(&i)).copied().unwrap_or_default();
                     PlayerStatsEntry {
                         character_key: player_key(c),
-                        stats: vec![StatEntry { name_hash: kills, value: f64::from(k) }, StatEntry { name_hash: deaths, value: f64::from(d) }],
+                        stats: score.stats(),
                         team: None,
                     }
                 })
@@ -4856,7 +4851,7 @@ impl ScriptBridge {
         }
         run.score_sent_at = Some(now);
         tracing::info!(
-            "⭐ script bridge: scoreboard: {} player(s), kills and deaths {:?} (D1_AH_SCRIPTS_SCOREBOARD; precision kills not counted)",
+            "⭐ script bridge: scoreboard: {} player(s), scores {:?} (D1_AH_SCRIPTS_SCOREBOARD; precision kills not counted)",
             players.len(),
             run.score.values().collect::<Vec<_>>()
         );
@@ -6446,7 +6441,8 @@ pub(crate) mod tests {
         }
         b.on_client_message(&chain(&[2079]), 165, HOST, t);
         let score = &b.run.as_ref().expect("a run").score;
-        assert_eq!((score.get(&[7; 8]), score.get(&[9; 8])), (Some(&(1, 1)), Some(&(2, 0))));
+        assert_eq!(score[&[7; 8]], MissionScore { kills: 1, deaths: 1, orbs_created: 0 });
+        assert_eq!(score[&[9; 8]], MissionScore { kills: 2, ..Default::default() });
     }
 
     #[test]
@@ -6512,7 +6508,7 @@ pub(crate) mod tests {
         assert_eq!(b.run.as_ref().map(|r| r.score.len()), Some(0));
         b.set_reporter(Some([8; 8]));
         b.on_client_message(&chain(&[2079]), 165, HOST, t);
-        assert_eq!(b.run.as_ref().map(|r| r.score.clone()), Some(HashMap::from([([8; 8], (0, 1))])));
+        assert_eq!(b.run.as_ref().map(|r| r.score.clone()), Some(HashMap::from([([8; 8], MissionScore { deaths: 1, ..Default::default() })])));
     }
 
     // ── D1_AH_SCRIPTS_INTERACTABLE: the activity flag and the placement ──
