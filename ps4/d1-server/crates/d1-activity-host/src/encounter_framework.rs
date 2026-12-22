@@ -741,6 +741,10 @@ impl Modifiers {
 pub enum Event {
     /// The script bridge entered a phase (the `@phase` row name).
     ScriptPhase(String),
+    /// The scripts were started at this later phase (`D1_AH_SCRIPTS_START_PHASE`): the encounters
+    /// before it were not played, so none of them is completed, and a wipe goes back to none of them.
+    /// A phase that opens no encounter puts the run before the next one.
+    ScriptsBeginAt(String),
     /// The client first reported a slice set.
     SliceEntered(u32),
     /// The client crossed a trigger.
@@ -996,6 +1000,21 @@ impl ActivityRun {
         self.def.encounters.iter().enumerate().skip(cur + 1).find(|(_, e)| hit(&e.begins_on)).map(|(i, _)| i)
     }
 
+    /// Where a run stands whose scripts begin at `phase`: the encounter that phase opens (and `true`), or the first one that a later
+    /// phase opens ([`ScriptRef::phases`] is their order), one past the last when none does. `None`: the definition does not know it.
+    fn begins_at(&self, phase: &str) -> Option<(usize, bool)> {
+        let opens = |p: &str| {
+            let hit = |t: &Trigger| matches!(t, Trigger::ScriptPhase(q) if q == p);
+            self.def.encounters.iter().position(|e| e.begins_on.members().iter().any(hit))
+        };
+        if let Some(j) = opens(phase) {
+            return Some((j, true));
+        }
+        let phases = &self.def.script.as_ref()?.phases;
+        let at = phases.iter().position(|p| p == phase)?;
+        Some((phases[at..].iter().find_map(|p| opens(p)).unwrap_or(self.def.encounters.len()), false))
+    }
+
     fn all_dead(&self) -> bool {
         !self.players.is_empty() && self.players.values().all(|alive| !alive)
     }
@@ -1111,6 +1130,20 @@ impl ActivityRun {
                 if let (RunState::Running { encounter, cleared }, Some(j)) = (self.state.clone(), self.def.encounter_index(&id)) {
                     if j > encounter {
                         self.advance_to(encounter, cleared, j, &mut fx);
+                    }
+                }
+            }
+            Event::ScriptsBeginAt(phase) => {
+                if let (RunState::Running { encounter, .. }, Some((j, opens))) = (self.state.clone(), self.begins_at(&phase)) {
+                    if j > encounter {
+                        if opens {
+                            self.begin(j, &mut fx);
+                        } else {
+                            // Between two encounters: the ones before are behind the run, and were not played in it.
+                            self.state = RunState::Running { encounter: j - 1, cleared: true };
+                            self.deadline = None;
+                        }
+                        self.restart_point = j.min(self.def.encounters.len() - 1);
                     }
                 }
             }
@@ -1476,6 +1509,94 @@ mod tests {
         let (run, fx) = ActivityRun::start(raid(), 42, &[1], Modifiers::default(), store, NOW);
         assert_eq!(fx[0], Effect::CheckpointRejected { character: 1, id: "renamed".into() });
         assert_eq!(run.current().map(|e| e.id.as_str()), Some("abyss"));
+    }
+
+    #[test]
+    fn a_run_whose_scripts_begin_later_does_not_complete_what_was_not_played() {
+        let mut def = (*raid()).clone();
+        def.encounters = vec![
+            enc("p0", Trigger::ScriptPhase("p0".into()), true, false),
+            enc("p1", Trigger::ScriptPhase("p1".into()), true, true),
+            enc("p2", Trigger::ScriptPhase("p2".into()), true, true),
+            enc("p3", Trigger::ScriptPhase("p3".into()), true, true),
+        ];
+        let start = || ActivityRun::start(Arc::new(def.clone()), 42, &[1], Modifiers::default(), Arc::new(MemoryCheckpointStore::new()), NOW).0;
+        let done = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::EncounterCompleted { .. })).count();
+        let mut run = start();
+        let fx = run.handle(Event::ScriptsBeginAt("p2".into()));
+        assert_eq!(begun(&fx), ["p2"]);
+        assert_eq!(done(&fx), 0, "{fx:?}");
+        let fx = run.handle(Event::ScriptPhase("p3".into()));
+        assert!(fx.contains(&Effect::EncounterCompleted { index: 2, id: "p2".into() }) && done(&fx) == 1, "{fx:?}");
+        // The same phase again (a script restart) begins nothing twice.
+        assert!(run.handle(Event::ScriptsBeginAt("p2".into())).is_empty());
+        // From the start: every encounter as it is left behind.
+        let mut run = start();
+        assert_eq!(done(&run.handle(Event::ScriptPhase("p0".into()))), 0);
+        assert_eq!(done(&run.handle(Event::ScriptPhase("p1".into()))), 1);
+    }
+
+    /// A start on a phase no encounter names (the walk down to the Gorgons), on one whose encounter keeps no checkpoint, and on the
+    /// phase after the last encounter: nothing before it is completed or paid, and a wipe goes back to none of it.
+    #[test]
+    fn a_run_whose_scripts_begin_between_two_encounters_stands_before_the_next() {
+        let mut def = (*raid()).clone();
+        def.encounters = vec![
+            enc("p0", Trigger::ScriptPhase("p0".into()), true, false),
+            enc("p1", Trigger::ScriptPhase("p1".into()), true, true),
+            enc("p2", Trigger::ScriptPhase("p2".into()), false, true),
+            enc("p3", Trigger::ScriptPhase("p3".into()), true, true),
+        ];
+        def.script = Some(ScriptRef {
+            activity: "a".into(),
+            bundle: "b".into(),
+            phases: ["intro", "p0", "p1", "walk", "p2", "p3", "outro"].map(String::from).to_vec(),
+            start_only_stub: false,
+        });
+        let start = |phase: &str| {
+            let store = Arc::new(MemoryCheckpointStore::new());
+            let mut run = ActivityRun::start(Arc::new(def.clone()), 42, &[1], Modifiers::default(), store, NOW).0;
+            let fx = run.handle(Event::ScriptsBeginAt(phase.into()));
+            (run, fx)
+        };
+        let phase = |run: &mut ActivityRun, p: &str| run.handle(Event::ScriptPhase(p.into()));
+        let behind = |fx: &[Effect]| {
+            let of = |e: &Effect| match e {
+                Effect::EncounterCompleted { id, .. } => Some(id.clone()),
+                Effect::Rewards { encounter, .. } => Some(format!("pays {encounter}")),
+                _ => None,
+            };
+            fx.iter().filter_map(of).collect::<Vec<_>>()
+        };
+        for wiped in [false, true] {
+            let (mut run, fx) = start("walk");
+            assert!(fx.is_empty(), "nothing begins on the walk: {fx:?}");
+            assert_eq!(run.restart_point(), 2);
+            let mut fx = Vec::new();
+            if wiped {
+                fx.extend(run.handle(Event::AllPlayersDead));
+                assert_eq!(run.state(), &RunState::Wiping { restart: 2 });
+                fx.extend(run.handle(Event::WipeFinished));
+            }
+            fx.extend(phase(&mut run, "p2"));
+            assert_eq!(begun(&fx), ["p2"], "once, wiped {wiped}");
+            assert!(behind(&fx).is_empty(), "{fx:?}");
+            assert_eq!(behind(&phase(&mut run, "p3")), ["p2", "pays p2"]);
+        }
+        // p2 keeps no checkpoint: a wipe in it still goes back to it, not to the first encounter.
+        let (mut run, fx) = start("p2");
+        assert_eq!((begun(&fx), run.restart_point()), (vec!["p2".to_owned()], 2));
+        run.handle(Event::AllPlayersDead);
+        assert_eq!(begun(&run.handle(Event::WipeFinished)), ["p2"]);
+        // Before the first one, and after the last.
+        let (mut run, fx) = start("intro");
+        assert!(fx.is_empty() && behind(&phase(&mut run, "p0")).is_empty());
+        let (mut run, fx) = start("outro");
+        assert!(fx.is_empty() && run.restart_point() == 3, "{fx:?}");
+        let fx = run.handle(Event::ActivityCompleted);
+        assert!(behind(&fx).iter().all(|w| w == "pays "), "the activity's own reward, no encounter's: {fx:?}");
+        // A phase the definition does not know changes nothing.
+        assert!(start("somewhere else").1.is_empty());
     }
 
     #[test]

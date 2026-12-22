@@ -266,11 +266,16 @@ _languages_cache = [None, None]      # [key of the folders it was read from, the
 
 def game_package_dirs(env):
     """([the game's packages folder, the update's], a key that changes when either changes), or (None, None) without a game folder.
-    Two stat calls only: the scan itself (about 2,000 small reads) is scan_game_languages, off the window's thread."""
+    A few stat calls only: the scan itself (about 2,000 small reads) is scan_game_languages, off the window's thread."""
     game = env.get("D1_GAME", "")
     if not game:
         return None, None
-    update = env.get("D1_UPDATE") or game.rstrip("/") + "-UPDATE"
+    update = env.get("D1_UPDATE")
+    if not update:      # <game>-UPDATE; <game>-patch (which the emulator also overlays) only when that is the one there
+        stem = game.rstrip("/")
+        update = stem + "-UPDATE"
+        if not os.path.isdir(update) and os.path.isdir(stem + "-patch"):
+            update = stem + "-patch"
     dirs = [Path(game) / "packages", Path(update) / "packages"]
     stamp = []
     for d in dirs:

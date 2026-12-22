@@ -292,6 +292,8 @@ std::wstring knownFolder(const KNOWNFOLDERID& id) {
     return out;
 }
 
+}  // namespace
+
 // The same file tools/ps4_setup/D1Paths.ps1 reads. Only its "game" folder is used (as a place to ask about, never its text).
 // packages.txt follows this "game" value, like system.txt, and not the D1_GAME environment variable.
 std::wstring gameFolderFromPathsJson() {
@@ -308,6 +310,8 @@ std::wstring gameFolderFromPathsJson() {
     const d1l::Json* g = j.find("game");
     return g && g->isString() ? widen(g->asString()) : std::wstring();
 }
+
+namespace {
 
 unsigned long long fileTimeOf(const fs::path& p, bool creationTime) {
     WIN32_FILE_ATTRIBUTE_DATA info{};

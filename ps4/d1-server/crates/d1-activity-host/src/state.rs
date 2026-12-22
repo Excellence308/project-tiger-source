@@ -3314,7 +3314,7 @@ impl ActivityInstance {
 
     fn start_spawn(&self, region: u32) -> u32 {
         self.spawn_transitions
-            .then(|| crate::spawn_transitions::start(&self.activity_name))
+            .then(|| crate::spawn_transitions::start_point(self.activity_index).or_else(|| crate::spawn_transitions::start(&self.activity_name)))
             .flatten()
             .unwrap_or_else(|| self.area_spawn(region))
     }

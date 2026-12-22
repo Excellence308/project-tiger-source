@@ -33,7 +33,7 @@
 #
 # Settings come from the environment or ~/.config/d1reimagined/mac.env (KEY=VALUE lines):
 #   D1_GAME     the base dump folder (holds eboot.bin, sce_sys, packages)
-#   D1_UPDATE   the update folder (default: $D1_GAME-UPDATE)
+#   D1_UPDATE   the update folder (default: $D1_GAME-UPDATE, or $D1_GAME-patch when only that is there)
 #   D1_SRC      the project-tiger-source checkout
 #   D1_EMU      the folder holding the built shadps4 (build-d1)
 #   D1_DATA     where generated files and run folders go (default ~/Library/Application Support/D1Reimagined)
@@ -68,6 +68,8 @@ CONF_DIR="$HOME/.config/d1reimagined"
 CONF="$CONF_DIR/mac.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
 D1_DATA="${D1_DATA:-$HOME/Library/Application Support/D1Reimagined}"
+D1_GAME="${D1_GAME:-}"; [[ "$D1_GAME" == /*[^/]/ ]] && D1_GAME="${D1_GAME%/}"
+if [[ -z "${D1_UPDATE:-}" && ! -d "${D1_GAME:-}-UPDATE" && -d "${D1_GAME:-}-patch" ]]; then D1_UPDATE="$D1_GAME-patch"; fi
 D1_UPDATE="${D1_UPDATE:-${D1_GAME:-}-UPDATE}"
 EMU_USER="$HOME/Library/Application Support/shadPS4"
 HERE="$(cd "$(dirname "$0")" && pwd)"

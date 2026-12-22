@@ -108,6 +108,7 @@ constexpr UINT kMsgChecked = WM_APP + 1;  // the file check finished
 constexpr UINT kMsgRelay = WM_APP + 2;    // the request for the servers' address finished (wParam: which request)
 constexpr UINT kMsgFriends = WM_APP + 4;  // a friends request of the web home finished (friendsReply())
 constexpr UINT kMsgAccount = WM_APP + 3;  // the request for the account (GET, or the PUT of the Guardian dialog) finished (wParam: which, lParam: 1 for a PUT)
+constexpr UINT kMsgLanguages = WM_APP + 5;  // the scan of the game's packages finished (languagesReply)
 
 // Waiting: the servers said "full" (exit 75) or "new key" (exit 76): a countdown, then the script is started again.
 enum class Phase { Choose, Checking, Starting, Playing, Waiting, Updating };
@@ -2378,6 +2379,44 @@ std::string webActivitiesWhy() {
     return "Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid.";
 }
 
+std::mutex languagesLock;
+d1l::LanguageScan languagesReply;   // the worker thread's answer (languagesLock)
+d1l::LanguageScan languageScan;     // UI thread only, as the next two
+bool languageBusy = false;
+ULONGLONG languageChecked = 0;
+constexpr ULONGLONG kLanguageCheckMs = 10000;
+
+// The game languages this copy has, from the last scan; nullopt (all offered) while unknown. No file is touched here: at most every
+// kLanguageCheckMs a worker thread looks at the game folder (it may be a network share that does not answer), scans it when it changed,
+// and posts kMsgLanguages.
+d1l::GameLanguages gameLanguages() {
+    const ULONGLONG now = GetTickCount64();
+    if (!languageBusy && (!languageChecked || now - languageChecked >= kLanguageCheckMs)) {
+        languageBusy = true;
+        languageChecked = now;
+        const HWND window = app.window;
+        try {
+            std::thread([window, last = languageScan] {
+                d1l::LanguageScan found = last;
+                try {
+                    std::wstring game = d1lw::envVar(L"D1_GAME");  // as D1Paths.ps1: the variable, then paths.json
+                    if (game.empty()) game = d1_report::gameFolderFromPathsJson();
+                    found = d1l::scanGameLanguages(game, last, [](const std::filesystem::path& p) -> unsigned long { return GetFileAttributesW(p.c_str()); });
+                } catch (...) {  // the folder could not be looked at: keep the last answer
+                }
+                {
+                    std::lock_guard<std::mutex> g(languagesLock);
+                    languagesReply = std::move(found);
+                }
+                PostMessageW(window, kMsgLanguages, 0, 0);
+            }).detach();
+        } catch (...) {
+            languageBusy = false;
+        }
+    }
+    return languageScan.languages;
+}
+
 // The home's info panels. Only the notice has an endpoint today (/api/notice); the rest stays "" (shown as not available).
 d1l::InfoSnapshot webInfo() {
     d1l::InfoSnapshot info;
@@ -2391,6 +2430,7 @@ d1l::InfoSnapshot webInfo() {
     info.teleport = saved.teleport;
     info.language = saved.language >= 0 ? saved.language : 1;
     info.activitiesWhy = webActivitiesWhy();
+    info.languages = gameLanguages();
     if (d1l_wizard::testerMode()) {  // the Setup button and the next step, worded as the ImGui home words them
         const d1l_wizard::Summary s = d1l_wizard::summary();
         info.setup = "Setup";
@@ -3012,6 +3052,12 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             message.swap(friendsReply);
         }
         if (app.webUi && !message.empty()) app.webUi->postMessageJson(message);
+        return 0;
+    }
+    case kMsgLanguages: {  // syncWebHome() sends the page the list
+        std::lock_guard<std::mutex> g(languagesLock);
+        languageScan = std::move(languagesReply);
+        languageBusy = false;
         return 0;
     }
 #endif

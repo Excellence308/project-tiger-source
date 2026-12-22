@@ -4494,6 +4494,9 @@ impl ScriptBridge {
                 if let Some(status) = self.status.as_mut() {
                     status.set_phase(index, name.as_deref());
                 }
+                let begins_here = index > 0
+                    && run.mission_phase.is_none()
+                    && self.start_phase.get(&run.activity.index) == Some(&index);
                 run.mission_phase = Some(MissionPhase {
                     index: index as i32,
                     name_hash,
@@ -4505,7 +4508,8 @@ impl ScriptBridge {
                     name.as_deref().unwrap_or("")
                 );
                 if let Some(n) = name.clone().filter(|n| !n.is_empty()) {
-                    self.framework_events.push(crate::encounter_framework::Event::ScriptPhase(n));
+                    use crate::encounter_framework::Event;
+                    self.framework_events.push(if begins_here { Event::ScriptsBeginAt(n) } else { Event::ScriptPhase(n) });
                 }
                 // F54: the live A Guardian Rises host armed the player bundle (+8, +9 = 1) 3 s after
                 // the rifle's checkpoint (527 s); our scripts' phase 3 is the rifle in hand.
@@ -5869,6 +5873,29 @@ pub(crate) mod tests {
         assert_eq!(seen, [Some(3)], "the repeated state 0 does not drag it back");
         assert_eq!(run(vec![]).0, [0, 1, 4], "unset: unchanged, no catch-up");
         assert_eq!(run(vec![(164, 5)]).0, [0, 1, 4], "another activity's entry changes nothing");
+    }
+
+    #[test]
+    fn a_later_start_phase_tells_the_framework_where_the_run_begins() {
+        use crate::encounter_framework::Event;
+        let events = |table: Vec<(u16, u32)>| {
+            let shared = Arc::new(Mutex::new(Shared::default()));
+            let activity = ScriptedActivity::parse_with(GAMEPLAY_LINE, &base(), &|_| Ok(LIST.to_string()), None).unwrap();
+            let mut b = bridge_delayed(&shared, false, false, activity, Duration::from_secs(3600));
+            b.set_start_phase(table.into_iter().collect());
+            let mut t = Instant::now();
+            b.on_client_message(&join(9), 165, HOST, t);
+            b.on_client_message(&slice(25), 165, HOST, t);
+            run_for(&mut b, &mut t, 1.0, &mut Vec::new());
+            b.apply(phase(5, "hangar"), t);
+            b.apply(phase(6, "roof"), t);
+            b.take_framework_events()
+        };
+        let entered = |n: &str| Event::ScriptPhase(n.into());
+        assert_eq!(events(vec![(165, 5)]), [Event::ScriptsBeginAt("hangar".into()), entered("roof")]);
+        // Without the knob, or with another activity's entry, the first phase is a phase like any other.
+        assert_eq!(events(vec![]), [entered("hangar"), entered("roof")]);
+        assert_eq!(events(vec![(164, 5)]), [entered("hangar"), entered("roof")]);
     }
 
     /// Plays the sidecar's side for the start-phase tests: `steps` run in order, then 4 s pass.

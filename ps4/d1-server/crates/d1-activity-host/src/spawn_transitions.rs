@@ -42,6 +42,36 @@ pub fn phase(world: &str, name_hash: u32) -> Option<u32> {
     table().iter().find(|((w, p), _)| *w == world && p.starts_with("phase:") && fnv1(&p[6..]) == name_hash).map(|(_, h)| *h)
 }
 
+/// `D1_AH_SCRIPTS_START_POINT=INDEX:HASH[,...]` (lab, beside `D1_AH_SCRIPTS_START_PHASE`): the spawn point a run that starts
+/// at a later script phase lands on, by its name's hash. Each checkpoint of a raid has its own in one and the same area
+/// (the Gorgons' start and their exit in Vault of Glass), and the area's first or unnamed set is whichever comes.
+/// It holds for the activity's landing with or without a later start phase, and only with `D1_AH_SPAWN_TRANSITIONS=1`.
+pub fn start_point(activity: u16) -> Option<u32> {
+    static T: OnceLock<HashMap<u16, u32>> = OnceLock::new();
+    T.get_or_init(|| parse_start_points(&std::env::var("D1_AH_SCRIPTS_START_POINT").unwrap_or_default())).get(&activity).copied()
+}
+
+fn parse_start_point(pair: &str) -> Option<(u16, u32)> {
+    let (index, hash) = pair.split_once(':')?;
+    let hash = hash.trim();
+    let hash = hash.strip_prefix("0x").or_else(|| hash.strip_prefix("0X")).unwrap_or(hash);
+    Some((index.trim().parse().ok()?, u32::from_str_radix(hash, 16).ok()?))
+}
+
+fn parse_start_points(text: &str) -> HashMap<u16, u32> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+        .filter_map(|pair| {
+            let entry = parse_start_point(pair);
+            if entry.is_none() {
+                tracing::warn!("D1_AH_SCRIPTS_START_POINT: {pair:?} is not ACTIVITY:HASH (a spawn point's name hash, hexadecimal): left out");
+            }
+            entry
+        })
+        .collect()
+}
+
 fn fnv1(name: &str) -> u32 {
     name.bytes().fold(UNNAMED, |h, b| h.wrapping_mul(0x0100_0193) ^ u32::from(b))
 }
@@ -54,6 +84,13 @@ pub fn area(world: &str, region: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_start_names_its_own_point() {
+        let t = parse_start_points("12:0xF8658987, 13:e2207c3b,14,x:1,15:zz");
+        assert_eq!((t.len(), t.get(&12), t.get(&13)), (2, Some(&0xF865_8987), Some(&0xE220_7C3B)));
+        assert!(parse_start_points("").is_empty());
+    }
 
     const POINTS: &str = include_str!("../../../../fixtures/56578/worlds/insertion-points.tsv");
     const SETS: &str = include_str!("../../../../fixtures/56578/worlds/slice-sets.tsv");

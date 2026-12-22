@@ -11,10 +11,14 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 #include "d1l/diag.h"
 #include "d1l/hosted.h"
 #include "d1l/report.h"
+#include "d1l/ui_bridge.h"
 #include "d1l/upload.h"
 
 namespace {
@@ -89,10 +93,94 @@ unsigned long fakeAttributes(const std::filesystem::path& p) {
     if (std::filesystem::is_directory(p, ec)) return 0x10ul;
     return p.filename().string().rfind("online", 0) == 0 ? 0x20ul | 0x00400000ul : 0x20ul;
 }
+
+// A synthetic package: only the header's locale field is filled.
+void pkg(const std::filesystem::path& file, int locale, std::size_t size = 0x140) {
+    std::filesystem::create_directories(file.parent_path());
+    std::string bytes(size, '\0');
+    if (size >= 0x24) bytes[0x22] = static_cast<char>(locale);
+    std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+void gameLanguageTests() {
+    using namespace d1l;
+    namespace fs = std::filesystem;
+    using Ids = std::vector<int>;
+    const fs::path root = fs::temp_directory_path() / ("d1l-languages-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path game = root / "s" / "CUSA00219", update = root / "s" / "CUSA00219-UPDATE";
+    const auto scan = [](const fs::path& g) { return scanGameLanguages(g, {}, fakeAttributes).languages; };
+
+    EXPECT(!scanGameLanguages({}, {}, fakeAttributes).dirs && !scan(root / "none"));
+    writeDump(game, "CUSA00219", "gd");
+    writeDump(update, "CUSA00219", "gp");
+    pkg(update / "packages" / "u.pkg", 7);
+    EXPECT(!scan(game));  // no base packages folder, whatever the update has
+    pkg(game / "packages" / "short.pkg", 0, 10);
+    pkg(game / "packages" / "note.txt", 1);
+    fs::create_directories(game / "packages" / "dir.pkg");
+    EXPECT(!scan(game));  // no whole header in the base
+    pkg(game / "packages" / "neutral.pkg", 0);
+    pkg(game / "packages" / "odd.pkg", 99);
+    EXPECT(scan(game) == Ids{17});  // neutral and unknown locales add nothing; the update counts
+    EXPECT(scan(update) == Ids{17});  // the game folder set to the update: its base is found beside it
+    pkg(game / "packages" / "a_fr.pkg", 2);
+    EXPECT((scan(update) == Ids{2, 17}));
+
+    // <game>-patch is the update when there is no <game>-UPDATE.
+    writeDump(root / "p" / "CUSA00219", "CUSA00219", "gd");
+    writeDump(root / "p" / "CUSA00219-patch", "CUSA00219", "gp");
+    pkg(root / "p" / "CUSA00219" / "packages" / "a.pkg", 1);
+    pkg(root / "p" / "CUSA00219-patch" / "packages" / "b.pkg", 4);
+    EXPECT((scan(root / "p" / "CUSA00219") == Ids{1, 4}));
+
+    // An online-only package is never opened: none in the base gives no list, one in the update only adds nothing.
+    pkg(update / "packages" / "online_de.pkg", 4);
+    EXPECT((scan(game) == Ids{2, 17}));
+    pkg(game / "packages" / "online_it.pkg", 5);
+    EXPECT(!scan(game));
+    fs::remove(game / "packages" / "online_it.pkg");
+
+    // Every locale of the header to the launcher's id (a folder that is not a dump is scanned as given).
+    const int ids[] = {1, 2, 5, 4, 3, 0, 17};
+    for (int locale = 1; locale <= 7; ++locale) {
+        const fs::path one = root / std::to_string(locale);
+        pkg(one / "packages" / "a.PKG", locale);
+        EXPECT(scan(one) == Ids{ids[locale - 1]});
+    }
+
+#ifdef _WIN32
+    {  // a package held open without sharing cannot be read: no list from the base, nothing more from the update
+        std::filebuf held;
+        EXPECT(held.open((update / "packages" / "u.pkg").c_str(), std::ios::in | std::ios::binary, _SH_DENYRW) != nullptr);
+        EXPECT(scan(game) == Ids{2});
+        held.close();
+        EXPECT(held.open((game / "packages" / "a_fr.pkg").c_str(), std::ios::in | std::ios::binary, _SH_DENYRW) != nullptr);
+        EXPECT(!scan(game));
+    }
+#endif
+
+    // The same folders are not read again, also after a failed scan; a changed folder is.
+    const LanguageScan first = scanGameLanguages(game, {}, fakeAttributes);
+    LanguageScan last{first.dirs, std::nullopt};
+    EXPECT(!scanGameLanguages(game, last, fakeAttributes).languages);
+    last.dirs->updateTime.reset();
+    EXPECT((scanGameLanguages(game, last, fakeAttributes).languages == Ids{2, 17}));
+
+    InfoSnapshot info;
+    EXPECT(!has(encodeInfoMessage(info), "languages"));
+    info.languages = Ids{};
+    EXPECT(has(encodeInfoMessage(info), "\"languages\":[]"));
+    info.languages = Ids{1, 99, 17};
+    EXPECT(has(encodeInfoMessage(info), "\"languages\":[1,17]"));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
 }  // namespace
 
 int main() {
     using namespace d1l;
+    gameLanguageTests();
 
     // --- the timeline: line format, exit codes, command line, rotation.
     {
