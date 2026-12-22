@@ -33,7 +33,7 @@ def load():
 GRID = 7
 NO_SET = 0x811C9DC5
 # nodes 0 and 1 exclude each other (set 5); node 2 is alone; 3 and 4 exclude each other (set 6)
-SETS = {"sets": [5, 5, NO_SET, 6, 6], "no_set": NO_SET}
+SETS = {"sets": [5, 5, NO_SET, 6, 6], "no_set": NO_SET, "rolls": {"3": ["multi", 1, 3], "4": ["option", 0, 5]}}
 
 
 def element(grid=GRID, active=(0, 2), content=100, slot=0xFFFF):
@@ -50,7 +50,7 @@ class Run:
     """One run of main() with the element the stand-in codec returns; .result is the JSON line,
     .out_element the element written."""
 
-    def __init__(self, tn, el, node, extra=(), subclass=False, ornaments=None, grid_tool=None):
+    def __init__(self, tn, el, node, extra=(), subclass=False, ornaments=None, grid_tool=None, kept=None, store="store-a"):
         self.tn = tn
         self.dir = tempfile.TemporaryDirectory()
         d = Path(self.dir.name)
@@ -62,6 +62,8 @@ class Run:
             mock.patch.object(tn.m, "encode", lambda tag, payload, name: (written.__setitem__(tag, bytes(payload)) or bytes(payload))),
             mock.patch.object(tn, "sets_of", lambda grid: SETS),
             mock.patch.object(tn.m, "WORK", str(d)),
+            mock.patch.object(tn, "KEPT", kept or str(d / "kept")),
+            mock.patch.object(tn.m, "_store_dir", lambda: store),
             mock.patch.object(tn.m, "ITEMS", {100: {"bucket": tn.m.SUBCLASS if subclass else -1}}),
             mock.patch.object(tn, "fixup", lambda: mock.Mock(fix=lambda kind, peer, grid, flag, active=None: b"FIXED:" + bytes(map(int, active)))),
             mock.patch.object(tn.grids, "_env", lambda: {}),
@@ -97,6 +99,24 @@ class TalentNodeTests(unittest.TestCase):
         self.assertEqual(r.active(), [1, 2])
         self.assertTrue(r.result["changed"])
         self.assertEqual(r.result["grid"], GRID)
+
+    def test_switching_back_restores_a_rolled_step(self):
+        with tempfile.TemporaryDirectory() as kept:
+            el = element(active=(0,))
+            el[0x5A] = 3
+            away = Run(self.tn, el, 1, kept=kept)
+            self.assertEqual(away.out_element[0x5A:0x5C], bytes([0, 1]))
+            # Another store's item with the same instance has nothing kept.
+            other = Run(self.tn, bytearray(away.out_element), 0, kept=kept, store="store-b")
+            self.assertEqual(other.out_element[0x5A:0x5C], bytes([1, 0]))
+            back = Run(self.tn, bytearray(away.out_element), 0, kept=kept)
+            self.assertEqual(back.out_element[0x5A:0x5C], bytes([3, 0]))
+
+    def test_a_rolled_node_takes_its_state_from_its_kind(self):
+        el = element(active=())
+        el[0x7E + 1] = 5
+        self.assertEqual(Run(self.tn, el, 3).out_element[0x5A + 3], 3)  # multi-step: 5 % 3 + 1
+        self.assertEqual(Run(self.tn, el, 4).out_element[0x5A + 4], 1)  # option: exactly 1
 
     def test_a_node_without_a_set_leaves_the_others(self):
         r = Run(self.tn, element(active=(0,)), 2)

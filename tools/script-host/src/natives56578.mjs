@@ -105,6 +105,17 @@ export function installNatives56578(bs, log) {
         return waitStateByWriter.get(self.writer)?.flow.on === true;
       });
     }
+    // was_entered(): a player monitor the client has reported anyone in since the mission started (a hard wipe forgets it).
+    // test_any_inside() is who is in it now, so a wait armed after the party ran through would never end.
+    if (!bs.nativeRegistry.lookup("was_entered")) {
+      bs.nativeRegistry.verb("was_entered", (self) => {
+        if (self.row?.typeId !== self.types.PlayerMonitor) return false;
+        const key = bs.api.itemKey(self.row.bundle, self.row.typeIndex);
+        const answer = waitStateByWriter.get(self.writer)?.entered.has(key) === true;
+        self.writer.notePoll(`${key}:was_entered`, `monitor ${key}:was_entered() -> ${answer}`);
+        return answer;
+      });
+    }
     for (const [verb, { answer, why }] of Object.entries(STUB_VERBS)) {
       if (bs.nativeRegistry.lookup(verb)) {
         continue;

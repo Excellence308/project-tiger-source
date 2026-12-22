@@ -307,3 +307,31 @@ class MacOsHostedScriptTests(unittest.TestCase):
                 self.assertIn(expect, r.stderr, (args, r.stderr))
                 for stream in (r.stdout, r.stderr):
                     self.assertNotIn("sentinel", stream)
+
+
+@unittest.skipUnless(find_bash(), "no bash to run d1-linux.sh / d1-mac.sh")
+class SettingsBeatTheProfileTests(unittest.TestCase):
+    """apply_emu_env, run for real: the player's Settings win over the profile's values on every emulator start."""
+
+    def _run(self, script: Path, settings: dict) -> dict:
+        profile = ("D1_FPS=60", "D1_PC_LAYOUT=1", "D1_MOUSE_CURSOR=1", "D1_MOUSE_BUTTONS=1", "D1_MOUSE_LOOK=1",
+                   "D1_PAD_KEEP_KEYBOARD=1", "D1_DRAW_FAST=1")
+        code = "set -u\n" + _func(script.read_text(encoding="utf-8"), "apply_emu_env") + "\n}\napply_emu_env emulator.env\nenv\n"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("D1_")}
+        env.update(settings)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "emulator.env").write_bytes("".join(line + "\n" for line in profile).encode())
+            out = subprocess.run([find_bash(), "-c", code], cwd=tmp, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return dict(line.split("=", 1) for line in out.stdout.splitlines() if line.startswith("D1_"))
+
+    def test_the_settings_win(self):
+        for script, starts in ((LINUX_SH, 1), (MAC_SH, 2)):
+            with self.subTest(script=script.name):
+                self.assertEqual(script.read_text(encoding="utf-8").count('      apply_emu_env "'), starts)
+                got = self._run(script, {"D1_FPS": "0", "D1_PC_LAYOUT": "0"})
+                self.assertEqual((got["D1_FPS"], got["D1_PC_LAYOUT"], got["D1_DRAW_FAST"]), ("0", "0", "1"))
+                for gone in ("D1_MOUSE_CURSOR", "D1_MOUSE_BUTTONS", "D1_MOUSE_LOOK", "D1_PAD_KEEP_KEYBOARD"):
+                    self.assertNotIn(gone, got)
+                got = self._run(script, {})
+                self.assertEqual((got["D1_FPS"], got["D1_PC_LAYOUT"], got["D1_MOUSE_LOOK"]), ("60", "1", "1"))

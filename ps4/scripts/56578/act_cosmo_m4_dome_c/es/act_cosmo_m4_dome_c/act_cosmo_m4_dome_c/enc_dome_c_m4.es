@@ -18,9 +18,9 @@
 # apart) and the o2 console to 0.28 once used, all the 56578 reference script's values and order;
 # the console's flicker is not written. Not written: the other thrall elements (thrall[2] to [4]),
 # the other troopers and heavies, the second thrall and landing squads
-# (sq_hive_assault_thrall_first3, sq_t2_*, sq_ds_*), the sniper squad, the spawn monitors (pm_*),
-# the wave announce sequence and action points, the squad groups and what places any of them
-# (trigger firing is never on the wire).
+# (sq_hive_assault_thrall_first3, sq_t2_*, sq_ds_*), the sniper squad, the other spawn monitors
+# (pm_*), the wave announce sequence and action points, the squad groups and what places any of
+# them (trigger firing is never on the wire).
 
 @activity_bundle("enc_dome_c_m4")
 object o_auto_door02
@@ -213,17 +213,17 @@ def begin_corridors():
 script run_corridors():
     sleep(6)
     sq_fallen_corridor01a.set_task("0x2B7C851F")
-    sleep_until(pm_refresh_corridor01.test_any_inside() or pm_corridor01d_spawn.test_any_inside() or pm_refresh_corridor02.test_any_inside() or pm_refresh_outdoor_enc01.test_any_inside() or pm_outdoor_enc_start.test_any_inside())
+    sleep_until(pm_refresh_corridor01.was_entered() or pm_corridor01d_spawn.was_entered() or pm_refresh_corridor02.was_entered() or pm_refresh_outdoor_enc01.was_entered() or pm_outdoor_enc_start.was_entered())
     sq_fallen_corridor01a.set_task("0x3063824D")
-    sleep_until(pm_corridor01c_spawn.test_any_inside() or pm_corridor01d_spawn.test_any_inside() or pm_refresh_corridor02.test_any_inside() or pm_refresh_outdoor_enc01.test_any_inside() or pm_outdoor_enc_start.test_any_inside())
+    sleep_until(pm_corridor01c_spawn.was_entered() or pm_corridor01d_spawn.was_entered() or pm_refresh_corridor02.was_entered() or pm_refresh_outdoor_enc01.was_entered() or pm_outdoor_enc_start.was_entered())
     sq_fallen_corridor01c1.set_task("0xE8837089")
     sq_fallen_corridor01d.set_task("0x79A61F55")
     sq_fallen_corridor01c1.place()
     sq_fallen_corridor01d.place()
-    sleep_until((sq_fallen_corridor02a.was_reported_alive() and sq_fallen_corridor02a.alive_count() == 0) or pm_refresh_outdoor_enc01.test_any_inside() or pm_outdoor_enc_start.test_any_inside())
+    sleep_until((sq_fallen_corridor02a.was_reported_alive() and sq_fallen_corridor02a.alive_count() == 0) or pm_refresh_outdoor_enc01.was_entered() or pm_outdoor_enc_start.was_entered())
     sq_fallen_corridor02a.set_task("0x7AA620AB")
     sq_fallen_corridor02b.set_task("0x7AA620AB")
-    sleep_until(pm_refresh_outdoor_enc01.test_any_inside() or pm_outdoor_enc_start.test_any_inside())
+    sleep_until(pm_refresh_outdoor_enc01.was_entered() or pm_outdoor_enc_start.was_entered())
     sq_fallen_corridor01a.set_task("0x2B7C851E")
     sq_fallen_corridor01b.set_task("0x2B7C851E")
     sq_fallen_corridor01c1.set_task("0x2B7C851E")
@@ -252,7 +252,7 @@ script run_corridors():
     sq_fallen_controlentrance01.place()
     sq_fallen_controlentrance_shanks.place()
     sq_fallen_controlentrance_guards.place()
-    sleep_until(pm_refresh_guards01.test_any_inside())
+    sleep_until(pm_refresh_guards01.was_entered())
     sq_fallen_controlentrance01.set_task("0x2B7C8518")
     sq_fallen_ctrlambush01.set_task("0x796C857D")
     sq_fallen_ctrlambush03.set_task("0x796C857D")

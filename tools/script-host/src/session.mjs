@@ -179,6 +179,8 @@ export class ActivitySession {
     // the world began (a hard wipe starts it again). Only incoming squad_alive messages set them, never the assist.
     this.squadDown = new Map();
     this.reportFlow = { on: false };
+    // Player monitors (item keys) the client has reported anyone in: what was_entered() answers. A hard wipe forgets them.
+    this.entered = new Set();
     // Squads the client never gave a live count but whose record state it reported (squad_state): key -> "up" after a state 2 or 3,
     // "down" after a later state 1. Only for squads with no squad_alive at all; a squad with counts is decided by its counts.
     this.stateOnly = new Map();
@@ -261,7 +263,7 @@ export class ActivitySession {
       types: this.types,
     });
     bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
-      down: this.squadDown, flow: this.reportFlow, stateOnly: this.stateOnly,
+      down: this.squadDown, entered: this.entered, flow: this.reportFlow, stateOnly: this.stateOnly,
     });
     // OPT-IN (D1_SCRIPTS_EARLY_TRIGGERS): unset, nothing is installed.
     this.earlyTriggers = options.earlyTriggers ? keepEarlyTriggers(this.runtime, (line) => this.log(line)) : undefined;
@@ -651,6 +653,7 @@ export class ActivitySession {
         break;
       case "player_monitor":
         r.reportPlayerMonitor(item(msg), Number(msg.count));
+        if (Number(msg.count) > 0) this.entered.add(this.api.itemKey(item(msg).bundle, item(msg).typeIndex));
         break;
       case "health":
         r.reportHealth(item(msg), Number(msg.current), Number(msg.max));
@@ -757,6 +760,7 @@ export class ActivitySession {
         this.squadDown.clear();
         this.stateOnly.clear();
         this.reportFlow.on = false;
+        this.entered.clear();
         this.earlyTriggers?.wiped();
         r.resetCurrentPhase();
         this.kills?.reset();

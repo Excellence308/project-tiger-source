@@ -44,7 +44,7 @@ kill_tank_generic_objective.finish()`,
       name: "phase_dock_main",
       region: START,
       short: "Skolas, the summit",
-      comment: `the dock. Four objectives: the Skolas goto, damage Skolas, the summit goto and kill the summit. The phase makes its fallen door shut (device position 0) and starts the dock table of the cliff bundle (${CLIFF}); reaching Skolas opens the door (position 1) and starts the chase table, and once Skolas is counted as gone the summit objectives follow; kill-summit ends when the summit's captain is dead, which takes the laser web down. The Ghost's lines, the music and Skolas's performances are not written (the performance rows are declared only).`,
+      comment: `the dock. Four objectives: the Skolas goto, damage Skolas, the summit goto and kill the summit. The phase makes its fallen door shut (device position 0) and starts the dock table of the cliff bundle (${CLIFF}); reaching Skolas opens the door (position 1) and starts the chase table, and once Skolas is counted as gone the summit objectives follow; kill-summit ends when the summit's captain is dead, which takes the laser web down. The Ghost's lines, the music and Skolas's performances are not written (the performance rows are declared only). Skolas counts as gone once his flee trigger fires or he is dead.`,
       objectives: ["skolas_trigger_volume_objective", "damage_skolas_generic_objective", "summit_trigger_volume_objective", "kill_summit_generic_objective"],
       decls: [["object", "fallen_door_object"]],
       encs: [CLIFF],
@@ -126,11 +126,12 @@ set_activity_complete()`,
     {
       bundle: CLIFF,
       id: 0x53a9d3d7,
-      header: `The cliff: the bundle 0x53a9d3d7 (slice set 48; no name found for it). begin_dock() puts Skolas, the flat's dregs, the cliff snipers and the summit's vandals and captain on their tasks, makes the laser web and takes it down once the summit's captain is dead; the exploder volume and the skiff volume each have a lane of their own. begin_skolas() is the chase: the pushers go, Skolas is given a pause to get away and then waited on. Not written: the performance's own steps, the skiff's flight.`,
+      header: `The cliff: the bundle 0x53a9d3d7 (slice set 48; no name found for it). begin_dock() puts Skolas, the flat's dregs, the cliff snipers and the summit's vandals and captain on their tasks, makes the laser web and takes it down once the summit's captain is dead; the exploder volume and the skiff volume each have a lane of their own. The flee trigger is armed there too, so a party that crosses it early still counts. begin_skolas() is the chase: the pushers go, and once the flee trigger has fired (inferred from its name) or Skolas is dead, whichever is first, his squad is removed and he counts as gone. Unknown: the cue the flee performance is started with (the export holds only the row's name, so it is not driven), and whether the client takes a standing Skolas out of the world on the removal (not seen in game). Not written: the teleport point sequence, the skiff's flight.`,
       body(e) {
         e.trig(
           "cliff_shank_exploder_player_trigger:cliff_shank_exploder_trigger_volume",
-          "cliff_skiff_player_trigger:cliff_skiff_trigger_volume"
+          "cliff_skiff_player_trigger:cliff_skiff_trigger_volume",
+          "skolas_flee_player_trigger:skolas_flee_trigger_volume"
         );
         e.decl("performance", "skolas_flee_performance");
         e.decl("objective", MAIN);
@@ -146,6 +147,7 @@ set_activity_complete()`,
               { put: ["skolas_squad"], task: null }, { put: arr(e, "flat_dreg_squads"), task: "flat_dreg_task" }, { put: arr(e, "cliff_shank_sniper_squads"), task: "cliff_shank_sniper_task" },
               { put: arr(e, "summit_vandal_squads"), task: "summit_vandal_task" }, { put: ["summit_captain_major_squads[0]"], task: "summit_captain_major_task" },
               { dead: ["summit_captain_major_squads[0]"] }, "laserweb_object.set_device_position(1)", ...web.slice(1).map((o) => `${o}.delete_object()`), { mark: "summit_cleared" }],
+            [{ on: "skolas_flee_player_trigger" }, { mark: "skolas_flee_crossed" }],
             [{ on: "cliff_shank_exploder_player_trigger" }, { put: arr(e, "cliff_shank_exploder_squads"), task: "cliff_shank_exploder_task" }],
             [{ on: "cliff_skiff_player_trigger" }, { put: ["cliff_skiff_squad"], task: null }, 4.2, { put: [dregs[0]], task: "cliff_dreg_task" }, 5.2, { put: arr(e, "cliff_servitor_squads"), task: "cliff_servitor_task" },
               3.8, { put: [dregs[1]], task: "cliff_dreg_task" }, 5.2, { put: [dregs[2]], task: "cliff_dreg_task" }],
@@ -154,7 +156,8 @@ set_activity_complete()`,
         const chase = flow(e, {
           entry: "begin_skolas",
           objective: MAIN,
-          lanes: [["laserweb_pusher_1_object.delete_object()", "laserweb_pusher_2_object.delete_object()", 13.5, { dead: ["skolas_squad"] }, { mark: "skolas_fled" }]],
+          lanes: [["laserweb_pusher_1_object.delete_object()", "laserweb_pusher_2_object.delete_object()", 
+            "sleep_until(skolas_flee_crossed or squads_dead([skolas_squad], []))", "skolas_squad.remove()", { mark: "skolas_fled" }]],
         });
         return `${dock}\n\n${chase}`;
       },

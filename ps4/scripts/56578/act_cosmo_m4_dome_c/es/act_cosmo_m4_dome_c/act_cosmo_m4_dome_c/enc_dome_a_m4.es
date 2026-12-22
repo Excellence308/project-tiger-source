@@ -8,9 +8,9 @@
 # Fallen front, back, sniper and anchor squads (sq_fallen_upper_front01, back01, sniper01,
 # anchors01). Which objective they belong to is ours. Written besides: the gate (o_door01),
 # created with device position 1 as the first phase starts (the 56578 reference script's value;
-# the reference does it at startup). Not written: the two player monitors
-# (pm_players_domea_upper01 and 02), the squad groups and what places any of them (trigger firing
-# is never on the wire).
+# the reference does it at startup). The squads wait for the party at pm_players_domea_upper02.
+# Not written: the other player monitor (pm_players_domea_upper01), the squad groups and what
+# places any of them (trigger firing is never on the wire).
 
 @activity_bundle("enc_dome_a_m4")
 bool upper_done = false
@@ -149,7 +149,7 @@ def begin_upper():
     run_upper_floor.wake()
 
 script run_upper_floor():
-    sleep_until(pm_players_domea_upper02.test_any_inside())
+    sleep_until(pm_players_domea_upper02.was_entered())
     sq_hive_upper01.set_task("0x185D6C4D")
     sq_hive_upper02.set_task("0x2B7C851F")
     sq_fallen_upper_front01.set_task("0xA422EB12")

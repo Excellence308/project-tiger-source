@@ -68,9 +68,33 @@ pub struct NodeDef {
     pub is_random: bool,
     pub last_step_repeats: bool,
     pub random_repurchasable: bool,
+    /// A weapon's damage node: the step it has active is the weapon's element.
+    pub damage: bool,
+    /// What the client's content rolls on this node; `None` for a fixed one.
+    pub roll: Option<NodeRoll>,
     pub steps: u16,
     pub prerequisites: Vec<u16>,
     pub exclusive_with: Vec<u16>,
+}
+
+/// A node the element rolls (`talent-grid-nodes.tsv`, from the client's content). `byte` is which of
+/// the element's 8 bytes at `+0x7E` it reads; nodes may share one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeRoll {
+    /// An option node shows option `byte % steps`, active or not, and its state byte is only ever 1
+    /// (the client walks past the steps on more). Else a multi-step node: state byte = step + 1.
+    pub option: bool,
+    pub byte: Option<u8>,
+}
+
+impl NodeDef {
+    /// The state byte of this node active at `step`.
+    pub fn state_byte(&self, step: u16) -> u8 {
+        match self.roll {
+            Some(r) if !r.option => step as u8 + 1,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +202,7 @@ pub struct Tables {
 const ITEMS: &str = include_str!("tables/items.tsv");
 const PROGRESSIONS: &str = include_str!("tables/progressions.tsv");
 const GRIDS: &str = include_str!("tables/talent_grids.tsv");
+const ROLLS: &str = include_str!("../../../../../fixtures/56578/items/talent-grid-nodes.tsv");
 const ACTIVITIES: &str = include_str!("tables/activities.tsv");
 const REWARD_DISPLAY: &str = include_str!("tables/reward_display.tsv");
 const WEEKLY_BONUS: &str = include_str!("tables/weekly_bonus.tsv");
@@ -259,6 +284,17 @@ fn parse_all() -> Tables {
         progressions.insert(d.hash, d);
     }
 
+    // Grid -> node -> roll; a grid with nothing to roll has a `-` row.
+    let mut rolls: HashMap<u32, HashMap<u16, NodeRoll>> = HashMap::new();
+    for (n, f) in rows("talent-grid-nodes.tsv", ROLLS, 4).filter(|(_, f)| f[0] != "grid") {
+        let grid = rolls.entry(num("talent-grid-nodes.tsv", n, f[0])).or_default();
+        if f[1] != "-" {
+            let byte: i8 = num("talent-grid-nodes.tsv", n, f[2]);
+            let roll = NodeRoll { option: f[3] == "option", byte: u8::try_from(byte).ok().filter(|b| *b < 8) };
+            grid.insert(num("talent-grid-nodes.tsv", n, f[1]), roll);
+        }
+    }
+
     let mut grids = HashMap::new();
     for (n, f) in rows("talent_grids.tsv", GRIDS, 4) {
         let nodes = if f[3] == "-" {
@@ -278,6 +314,8 @@ fn parse_all() -> Tables {
                         is_random: flags & 2 != 0,
                         last_step_repeats: flags & 4 != 0,
                         random_repurchasable: flags & 8 != 0,
+                        damage: flags & 16 != 0,
+                        roll: None,
                         steps: num("talent_grids.tsv", n, p[5]),
                         prerequisites: list("talent_grids.tsv", n, p[6], '.'),
                         exclusive_with: list("talent_grids.tsv", n, p[7], '.'),
@@ -285,8 +323,17 @@ fn parse_all() -> Tables {
                 })
                 .collect()
         };
+        let mut nodes: Vec<NodeDef> = nodes;
+        let hash = num("talent_grids.tsv", n, f[0]);
+        match rolls.get(&hash) {
+            Some(r) => nodes.iter_mut().for_each(|node| node.roll = r.get(&node.index).copied()),
+            None => {
+                // Not exported: nothing is rolled, so every active node is state 1.
+                tracing::warn!("talent grid {hash} is not in talent-grid-nodes.tsv; its nodes roll nothing");
+            }
+        }
         let d = GridDef {
-            hash: num("talent_grids.tsv", n, f[0]),
+            hash,
             progression: num("talent_grids.tsv", n, f[1]),
             max_grid_level: num("talent_grids.tsv", n, f[2]),
             nodes,
@@ -472,8 +519,13 @@ mod tests {
     #[test]
     fn every_item_grid_is_in_the_grid_table() {
         let t = tables();
+        let exported: std::collections::HashSet<u32> = ROLLS.lines().filter_map(|l| l.split('\t').next()?.parse().ok()).collect();
         for d in t.items.values().filter(|d| d.talent_grid != 0) {
+            assert!(exported.contains(&d.talent_grid), "grid {} is not in talent-grid-nodes.tsv", d.talent_grid);
             assert!(t.grids.contains_key(&d.talent_grid), "item {} grid {}", d.hash, d.talent_grid);
+            let g = &t.grids[&d.talent_grid];
+            // Every random multi-step node has its roll from the content.
+            assert!(g.nodes.iter().all(|n| n.roll.is_some() == (n.is_random && n.steps > 1)), "grid {}", g.hash);
         }
     }
 

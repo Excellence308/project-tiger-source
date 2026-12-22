@@ -113,9 +113,13 @@ def progressions_table(m):
     return rows
 
 
-def grids_table(m, wanted):
+WEAPON_BUCKETS = {1498876634, 2465295065, 953998645}  # primary, special, heavy
+
+
+def grids_table(m, wanted, weapons):
     """One row per talent grid; nodes as `index:row:column:gridLevel:flags:steps:prereqs:exclusiveWith`,
-    `;`-separated. flags: 1 autoUnlocks, 2 isRandom, 4 lastStepRepeats, 8 isRandomRepurchasable."""
+    `;`-separated. flags: 1 autoUnlocks, 2 isRandom, 4 lastStepRepeats, 8 isRandomRepurchasable,
+    16 a weapon's damage node (a step gives Arc, Solar or Void; subclass grids are not marked)."""
     rows = []
     for v in m['DestinyTalentGridDefinition'].values():
         if v['gridHash'] not in wanted:
@@ -126,6 +130,8 @@ def grids_table(m, wanted):
             level = steps[0]['activationRequirement']['gridLevel'] if steps else 0
             flags = (1 if n.get('autoUnlocks') else 0) | (2 if n.get('isRandom') else 0) \
                 | (4 if n.get('lastStepRepeats') else 0) | (8 if n.get('isRandomRepurchasable') else 0)
+            if v['gridHash'] in weapons and any(s.get('damageType', 0) > 1 for s in steps):
+                flags |= 16
             nodes.append(':'.join(str(x) for x in (
                 n['nodeIndex'], n.get('row', 0), n.get('column', 0), level, flags, len(steps),
                 joined(n.get('prerequisiteNodeIndexes') or [], '.'),
@@ -342,7 +348,8 @@ def main():
     wanted = {r[7] for r in items if r[7]}
     write(a.out, 'talent_grids.tsv', [src, gen, 'grid\tprogression\tmaxGridLevel\tnodes (index:row:column:'
                                       'gridLevel:flags:steps:prereqs:exclusiveWith; flags 1 auto 2 random '
-                                      '4 lastStepRepeats 8 randomRepurchasable)'], grids_table(m, wanted))
+                                      '4 lastStepRepeats 8 randomRepurchasable 16 damage)'],
+          grids_table(m, wanted, {r[7] for r in items if r[2] in WEAPON_BUCKETS}))
     write(a.out, 'activities.tsv', [src, gen, 'hash\tactivityLevel\tactivityPower\ttier\tactivityType'
                                     '\trewards (displayItem:value)'], activities_table(m))
     write(a.out, 'reward_display.tsv', [src, 'strings: d1-manifest-strings-en.json.gz sha256 ' + sha256(strings),

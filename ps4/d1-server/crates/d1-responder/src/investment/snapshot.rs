@@ -256,6 +256,10 @@ impl Snapshot {
             element[0..8].copy_from_slice(&soid.to_le_bytes());
             element[element::CONTENT..element::CONTENT + 2].copy_from_slice(&content.to_le_bytes());
         }
+        // Packages and bounty rewards: perks and element as a bought item's (`vendor::with_perks`).
+        if crate::vendors::cryptarch::engram_sources_on() && crate::vendor::takes_perks(content) && element.len() == element::BYTES {
+            crate::rewards::item_instance::fill_absent_grid(&mut element, &crate::rewards::item_instance::ExportedIndex).map_err(|e| format!("{e:#}"))?;
+        }
         self.elements.insert(soid, element);
         self.touch(Touch::Item(soid));
         Ok(soid)
@@ -389,6 +393,46 @@ pub mod tests {
 
     pub fn equip(s: &mut Snapshot, index: usize, soid: u64) {
         s.profile[EQUIPPED + 8 * index..EQUIPPED + 8 * index + 8].copy_from_slice(&soid.to_le_bytes());
+    }
+
+    /// A packaged or bounty item (`give_instance` with the bare template) has its grid: perks, and a
+    /// weapon its element.
+    #[test]
+    fn a_given_item_has_its_grid_and_element() {
+        use crate::rewards::talent_grid::GridState;
+        use crate::rewards::tables::tables;
+        use crate::rewards::Rng;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("D1_ENGRAM_SOURCES", "1");
+        let mut template = vec![0u8; element::BYTES];
+        template[element::GRID..element::GRID + 2].fill(0xFF);
+        // Event Horizon (Arc, Solar or Void on node 5), a kinetic Legendary, and a helmet.
+        let mut helmets: Vec<_> = tables().items.values()
+            .filter(|d| d.bucket == 3_448_274_439 && d.talent_grid != 0 && crate::content::item_index(d.hash).is_some())
+            .filter(|d| GridState::new(d.talent_grid, &mut Rng::new(0)).is_ok_and(|g| g.nodes.iter().any(|n| n.active)))
+            .map(|d| d.hash)
+            .collect();
+        helmets.sort_unstable();
+        for hash in [2_203_146_286, 23_851_077, helmets[0]] {
+            let mut s = snapshot();
+            s.minted = vec![0xD100_0000_0000_0701];
+            let soid = s.give_instance(crate::content::item_index(hash).unwrap(), template.clone()).unwrap();
+            let e = &s.elements[&soid];
+            assert_ne!(element::u16_at(e, element::GRID), 0xFFFF, "{hash}: no grid");
+            let want = GridState::new(tables().items[&hash].talent_grid, &mut Rng::new(soid)).unwrap();
+            assert!(want.nodes.iter().any(|n| n.active), "{hash}");
+            for (i, n) in want.nodes.iter().enumerate() {
+                assert_eq!(e[element::NODE_STATES + i] != 0, n.active, "{hash}: node {i}");
+            }
+            // Its roll bytes too.
+            for (i, b) in want.bytes.iter().enumerate() {
+                assert_eq!(e[element::STEPS + i], *b, "{hash}: byte {i}");
+            }
+            if hash == 2_203_146_286 {
+                assert_eq!(e[element::NODE_STATES + 5], want.nodes[5].step as u8 + 1);
+            }
+        }
+        std::env::remove_var("D1_ENGRAM_SOURCES");
     }
 
     #[test]

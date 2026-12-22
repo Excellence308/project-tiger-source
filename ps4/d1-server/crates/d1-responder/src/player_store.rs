@@ -3575,13 +3575,13 @@ fn collect_perk_specs(s: &Store) -> anyhow::Result<PerkSpecs> {
     // node list: the tool then reports an explicit empty perk table for it).
     let grid_spec = |el: &[u8]| -> Option<String> {
         let grid = u16::from_le_bytes(el.get(0x58..0x5A)?.try_into().ok()?);
-        let active: Vec<String> = (0..36usize).filter(|&i| el[0x5A + i] > 0).map(|i| i.to_string()).collect();
+        let active: Vec<String> = (0..36usize).filter(|&i| el[0x5A + i] > 0).map(|i| format!("{i}={}", el[0x5A + i])).collect();
         let roll_hex: String = el[0x7E..0x86].iter().map(|b| format!("{b:02x}")).collect();
         Some(format!("{grid}:{}:{roll_hex}", active.join(",")))
     };
     let stat_spec = |eq_idx: usize, el: &[u8]| -> Option<String> {
         let grid = u16::from_le_bytes(el.get(0x58..0x5A)?.try_into().ok()?);
-        let active: Vec<String> = (0..36usize).filter(|&i| el[0x5A + i] > 0).map(|i| i.to_string()).collect();
+        let active: Vec<String> = (0..36usize).filter(|&i| el[0x5A + i] > 0).map(|i| format!("{i}={}", el[0x5A + i])).collect();
         let roll_hex: String = el[0x7E..0x86].iter().map(|b| format!("{b:02x}")).collect();
         let level = i32::from_le_bytes(el.get(0x18..0x1C)?.try_into().ok()?);
         let curve_off = i16::from_le_bytes(el.get(0x20..0x22)?.try_into().ok()?);
@@ -8246,6 +8246,24 @@ mod tests {
 
     fn open(dir: &Path, src: &Sources) -> Store {
         Store::open(dir, ACCT, CHR, PROF, src).unwrap()
+    }
+
+    /// The rebuild tool's specs carry each active node's state byte: a multi-step node's step is in it.
+    #[test]
+    fn perk_specs_carry_the_state_bytes() {
+        let mut s = Store::in_memory(Identity { account: ACCT, character: CHR, profile: PROF }, &lab_sources());
+        let soid = 0xD100_0000_0000_0A77u64;
+        let mut object = vec![0u8; layout::OBJECT_BYTES];
+        let at = crate::progression::layout::EQUIPPED + 8;
+        object[at..at + 8].copy_from_slice(&soid.to_le_bytes());
+        s.chr_mut().profile_object = Some(object);
+        let mut element = vec![0u8; 184];
+        (element[0x18], element[0x58], element[0x5A + 2], element[0x7E]) = (40, 7, 3, 0xAB);
+        s.put_item(soid, &element);
+        let specs = collect_perk_specs(&s).unwrap();
+        let Some((_, Slot::Ready((perks, stats)))) = specs.armor.iter().find(|(i, _)| *i == 1) else { panic!("no helmet spec") };
+        assert_eq!(perks, "7:2=3:ab00000000000000");
+        assert_eq!(stats, "1:7:2=3:ab00000000000000:40:0");
     }
 
     /// The family-4 baseline the responder builds from these parts.

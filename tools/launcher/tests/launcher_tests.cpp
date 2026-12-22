@@ -253,6 +253,14 @@ int main() {
     EXPECT(keyNameFromVirtualKey(0x1B, false).empty() && keyNameFromVirtualKey(0x73, false).empty());
     EXPECT(keyNameFromVirtualKey(0x2E, false).empty() && keyNameFromVirtualKey(0x6B, false).empty());
     EXPECT(keyLabel("lshift") == "Left Shift" && keyLabel("q") == "Q");
+    // Side buttons and the wheel (#1369), by the names the emulator's input config reads.
+    EXPECT(keyNameFromMouse(0x020B, 1u << 16) == "sidebuttonback" && keyNameFromMouse(0x020D, 2u << 16) == "sidebuttonforward");
+    EXPECT(keyNameFromMouse(0x020A, 120u << 16) == "mousewheelup" && keyNameFromMouse(0x020A, 0xFF88u << 16) == "mousewheeldown");
+    EXPECT(keyNameFromMouse(0x020E, 120u << 16) == "mousewheelright" && keyNameFromMouse(0x0207, 0).empty());
+    EXPECT(keyLabel("sidebuttonback") == "Mouse 4" && keyLabel("mousewheeldown") == "Wheel Down");
+    keys["jump"] = "mousewheelup";
+    EXPECT(parseBindings(writeBindingsIni(keys)) == keys);
+    EXPECT(writeBindingsIni(keys).find("triangle = mousewheelup") == std::string::npos);
 
     // JSON: a config.json read, edited and written back keeps its other members and number text.
     Json cfg;

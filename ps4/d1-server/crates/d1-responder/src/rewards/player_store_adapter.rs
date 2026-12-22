@@ -195,7 +195,12 @@ impl RewardStore for Adapter<'_> {
     }
     fn put_item(&mut self, character: CharacterId, item: ItemInstance) {
         if let Some(t) = &self.element_template {
-            match write_element(t, &item, self.index) {
+            // Ships, Sparrows and shaders go without a grid, as bought ones do.
+            let mut given = item.clone();
+            if !self.index.content_index(item.item_hash).is_some_and(crate::vendor::takes_perks) {
+                given.grid = None;
+            }
+            match write_element(t, &given, self.index) {
                 Ok((mut element, mut open)) => {
                     let level = self.overlay.character_level(character);
                     if let Some(starter) = super::loot::tutorial_starter_level(item.item_hash, level, crate::content::starter_item_level()) {

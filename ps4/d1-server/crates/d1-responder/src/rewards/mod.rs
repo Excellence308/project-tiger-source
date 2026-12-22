@@ -192,7 +192,7 @@ pub const RULES: &[Rule] = &[
     rule("grid.xp_share", "Every equipped item with a grid, and the subclass, gains the full XP the character earns", "Community (that they all gain); the split is a placeholder, needs evidence", Placeholder),
     rule("kill.xp", "Each enemy kill pays the character and its equipped items 20 XP (D1_KILL_XP)", "Six live captures, 51539: 20 was the commonest amount (353 of 1008 kills), then 35 and 55. Stand-in, needs evidence: the enemy's rank is not read from the kill chain, so every kill pays 20", Placeholder),
     rule("item.element_fields", "Element 0x80801732: SOID +0x00, level +0x18, content index +0x24, XP +0x38, progression ordinal +0x44, grid index +0x58, stat values +0x98", "Client reading (ps4/design/items-and-gear.md section 2)", Verified),
-    rule("item.node_state", "Talent-grid node state (+0x5A, 36 bytes) and step selection (+0x7E)", "Layout not decoded; not written, needs evidence", Placeholder),
+    rule("item.node_state", "Talent-grid node state (+0x5A, 36 bytes) and step selection (+0x7E)", "Client reading: 0 off; a fixed node counts its steps; an option node is 1, its option its +0x7E byte % options; a multi-step node is step + 1. Never seen served, needs evidence", Placeholder),
     rule("item.stat_roll", "Armour stats roll uniformly within the item's manifest minimum and maximum", "Range: manifest; distribution: placeholder, needs evidence", Placeholder),
     rule("item.level_for_light", "The element level that gives an Attack/Defense", "Needs the client's level curves (tag 0x80A5E244); resolver supplied by the caller, needs evidence", Placeholder),
     // Grimoire

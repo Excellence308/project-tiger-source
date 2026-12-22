@@ -9,7 +9,7 @@
 # 1) and starts the chase table, and once Skolas is counted as gone the summit objectives follow;
 # kill-summit ends when the summit's captain is dead, which takes the laser web down. The Ghost's
 # lines, the music and Skolas's performances are not written (the performance rows are declared
-# only).
+# only). Skolas counts as gone once his flee trigger fires or he is dead.
 
 mission_pursuit_goto_nav skolas_trigger_volume_objective
 mission_pursuit_objective damage_skolas_generic_objective

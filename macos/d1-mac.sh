@@ -278,6 +278,22 @@ PY
     say "backups: $EMU_USER/*.d1-backup-$stamp"
 }
 
+# The profile's emulator knobs ($1). The launcher's Settings are already in the environment and win over them (an empty one is skipped).
+apply_emu_env() {
+    local n kv k v chosen=()
+    for n in D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR D1_MOUSE_LOOK_SENS D1_MOUSE_ADS_SENS \
+             D1_MOUSE_INVERT_Y D1_KBM_PROMPTS D1_PC_LAYOUT D1_MOUSE_LOOK D1_MOUSE_BUTTONS D1_MOUSE_CURSOR D1_PAD_KEEP_KEYBOARD D1_TELEPORT; do
+        [[ -n "${!n:-}" ]] && chosen+=("$n=${!n}")
+    done
+    while IFS= read -r kv; do
+        [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
+        if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
+    done < "$1"
+    for kv in ${chosen[@]+"${chosen[@]}"}; do export "$kv"; done
+    # The PC layout off takes its mouse layers with it, as on Windows (the profile turns them on).
+    [[ "${D1_PC_LAYOUT:-}" != 0 ]] || unset D1_MOUSE_CURSOR D1_MOUSE_BUTTONS D1_MOUSE_LOOK D1_PAD_KEEP_KEYBOARD D1_KBM_PROMPTS
+}
+
 cmd_run() {
     need D1_GAME; need D1_SRC; need D1_EMU
     local bin; bin="$(bin_dir)"
@@ -430,10 +446,7 @@ EOF
     apply_language
 
     ( cd "$D1_EMU"
-      while IFS= read -r kv; do
-          [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
-          if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
-      done < "$out/profile/emulator.env"
+      apply_emu_env "$out/profile/emulator.env"
       # macOS: read gamepads as HID devices (needs Terminal in Input Monitoring); Apple's Game Controller
       # framework registered an Xbox Elite Series 2 but passed none of its input. Override with SDL_JOYSTICK_MFI=1.
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"
@@ -753,11 +766,7 @@ start_emulator_hosted() {
     touch "$run/emu-started"
     apply_language
     ( cd "$D1_EMU"
-      local kv k v
-      while IFS= read -r kv; do
-          [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
-          if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
-      done < "$envfile"
+      apply_emu_env "$envfile"
       [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"   # see run: gamepads as HID devices
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done

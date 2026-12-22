@@ -316,7 +316,7 @@ pub fn resolve_target(t: &GrantTarget, own: &crate::player_store::Identity, stri
 /// item table (#322, `content::item_index`, 8,609 items), and the progression ordinals from the
 /// exported progression table. Glimmer's is the one the account's slot 308 holds when it holds
 /// one (the client's bucket table puts Glimmer at slot 308, account scope); the export agrees
-/// (869). Grid indices, curve levels and stat positions are still open (`ExportedIndex`).
+/// (869). Curve levels and stat positions are still open (`ExportedIndex`).
 pub struct ResponderIndex {
     pub glimmer: Option<u16>,
     /// `D1_DROP_LIGHT`: a created item's level is the one whose curve-0 value is its Light.
@@ -343,8 +343,8 @@ impl ClientIndex for ResponderIndex {
     fn progression_ordinal(&self, progression: u32) -> Option<u16> {
         crate::content::progression_index(progression)
     }
-    fn grid_index(&self, _: u32) -> Option<u16> {
-        None
+    fn grid_index(&self, grid: u32) -> Option<u16> {
+        crate::content::grid_index(grid)
     }
     /// With `D1_DROP_LIGHT`, the smallest level whose curve-0 value reaches `primary` (the Light
     /// the grant chose; the item's own base and quality offset are not modelled). Off: open.
@@ -1137,10 +1137,8 @@ mod tests {
         let me = s.identity().character;
         let index = ResponderIndex::from_slots(&s.record.account.slots);
         let t = tables();
-        let character_bucket = |h: u32| {
-            crate::content::item_index(h).and_then(crate::content::bucket_of).and_then(crate::vendor::bucket).is_some_and(|b| b.2 == 0)
-        };
-        let mut hashes: Vec<u32> = t.items.values().filter(|d| d.instanced && character_bucket(d.hash)).map(|d| d.hash).collect();
+        let gear = |h: u32| crate::content::item_index(h).is_some_and(crate::vendor::takes_perks);
+        let mut hashes: Vec<u32> = t.items.values().filter(|d| d.instanced && d.talent_grid != 0 && gear(d.hash)).map(|d| d.hash).collect();
         hashes.sort_unstable();
         let inst = crate::rewards::item_instance::ItemInstance::roll(0xD100_0000_0000_7002, hashes[0], 300, &mut crate::rewards::Rng::new(5)).unwrap();
         let delivered = {
@@ -1158,6 +1156,7 @@ mod tests {
         assert!((first..first + n).contains(&slot));
         let e = &s.chr().items.iter().find(|i| i.soid == inst.id).unwrap().element;
         assert_eq!(u16::from_le_bytes([e[0x24], e[0x25]]), c, "the element names the content index");
+        assert_eq!(Some(u16::from_le_bytes([e[0x58], e[0x59]])), crate::content::grid_index(t.items[&inst.item_hash].talent_grid), "and its own talent grid");
     }
 
     /// `D1_RAID_LOOT_PUSH`: an `items=` grant places an instance per instanced item (delivered

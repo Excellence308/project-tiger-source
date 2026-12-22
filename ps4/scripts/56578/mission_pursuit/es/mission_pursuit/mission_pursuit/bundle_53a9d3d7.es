@@ -6,17 +6,24 @@
 # The cliff: the bundle 0x53a9d3d7 (slice set 48; no name found for it). begin_dock() puts Skolas,
 # the flat's dregs, the cliff snipers and the summit's vandals and captain on their tasks, makes
 # the laser web and takes it down once the summit's captain is dead; the exploder volume and the
-# skiff volume each have a lane of their own. begin_skolas() is the chase: the pushers go, Skolas
-# is given a pause to get away and then waited on. Not written: the performance's own steps, the
-# skiff's flight.
+# skiff volume each have a lane of their own. The flee trigger is armed there too, so a party that
+# crosses it early still counts. begin_skolas() is the chase: the pushers go, and once the flee
+# trigger has fired (inferred from its name) or Skolas is dead, whichever is first, his squad is
+# removed and he counts as gone. Unknown: the cue the flee performance is started with (the export
+# holds only the row's name, so it is not driven), and whether the client takes a standing Skolas
+# out of the world on the removal (not seen in game). Not written: the teleport point sequence,
+# the skiff's flight.
 
 @activity_bundle(0x53a9d3d7)
 bool summit_cleared = false
+bool skolas_flee_crossed = false
 bool skolas_fled = false
 trigger_volume cliff_shank_exploder_trigger_volume
 player_trigger cliff_shank_exploder_player_trigger bind(cliff_shank_exploder_trigger_volume)
 trigger_volume cliff_skiff_trigger_volume
 player_trigger cliff_skiff_player_trigger bind(cliff_skiff_trigger_volume)
+trigger_volume skolas_flee_trigger_volume
+player_trigger skolas_flee_player_trigger bind(skolas_flee_trigger_volume)
 performance skolas_flee_performance
 objective main_objective
 object laserweb_object
@@ -117,6 +124,7 @@ def begin_dock():
     begin_dock_0.wake()
     begin_dock_1.wake()
     begin_dock_2.wake()
+    begin_dock_3.wake()
 
 script begin_dock_0():
     laserweb_object.create()
@@ -169,6 +177,11 @@ script begin_dock_0():
     summit_cleared = true
 
 script begin_dock_1():
+    skolas_flee_player_trigger.reset()
+    sleep_until(skolas_flee_player_trigger.is_triggered())
+    skolas_flee_crossed = true
+
+script begin_dock_2():
     cliff_shank_exploder_player_trigger.reset()
     sleep_until(cliff_shank_exploder_player_trigger.is_triggered())
     cliff_shank_exploder_squads[0].set_objective(main_objective)
@@ -184,7 +197,7 @@ script begin_dock_1():
     cliff_shank_exploder_squads[3].set_task("0x9C6FEEFB")
     cliff_shank_exploder_squads[3].place()
 
-script begin_dock_2():
+script begin_dock_3():
     cliff_skiff_player_trigger.reset()
     sleep_until(cliff_skiff_player_trigger.is_triggered())
     cliff_skiff_squad.set_objective(main_objective)
@@ -212,14 +225,17 @@ script begin_dock_2():
 def is_summit_cleared():
     return summit_cleared
 
+def is_skolas_flee_crossed():
+    return skolas_flee_crossed
+
 def begin_skolas():
     begin_skolas_0.wake()
 
 script begin_skolas_0():
     laserweb_pusher_1_object.delete_object()
     laserweb_pusher_2_object.delete_object()
-    sleep(13.5)
-    sleep_until(squads_dead([skolas_squad], []))
+    sleep_until(skolas_flee_crossed or squads_dead([skolas_squad], []))
+    skolas_squad.remove()
     skolas_fled = true
 
 def is_skolas_fled():

@@ -136,7 +136,7 @@ const KELL = {
     "The dialogue and music sequences and the objectives' own incoming and completion lines beyond waiting on them.",
     "The phase bundle's block, tank, cove, baby-exit, dock-exit, Skolas-ambush, music-cue and second-reveal volumes (no phase prefix), the nav points and the dock's fallen door object.",
     "The baby dock's tunnel Dregs, spider tank and third pool wave; the skiff's entry and exit points; the cliff's Shank snipers, summit Vandals and captain, teleport point, kill volumes and dock monitor; the den's skiff entry and exit points and pit announce audio.",
-    "Skolas's flee performance (declared, not driven), his squads in the cliff bundle and the cliff bundle's flee trigger.",
+    "Skolas's flee performance (declared, not driven). The cliff bundle's flee trigger is waited on; crossing it removes his squad (whether he visibly leaves is not yet seen in game).",
     "The firing areas and the squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
   ],

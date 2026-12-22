@@ -29,6 +29,9 @@ const Named kLabels[] = {
     {"apostrophe", "'"},      {"comma", ","},            {"period", "."},          {"slash", "/"},
     {"kpenter", "Numpad Enter"}, {"kpplus", "Numpad +"}, {"kpminus", "Numpad -"},  {"kpasterisk", "Numpad *"},
     {"kpslash", "Numpad /"},  {"kpperiod", "Numpad ."},
+    {"sidebuttonback", "Mouse 4"}, {"sidebuttonforward", "Mouse 5"},
+    {"mousewheelup", "Wheel Up"},  {"mousewheeldown", "Wheel Down"},
+    {"mousewheelleft", "Wheel Left"}, {"mousewheelright", "Wheel Right"},
 };
 
 // Fixed extras of the layout: {control, key, comment}.
@@ -184,6 +187,17 @@ std::string keyNameFromVirtualKey(unsigned vk, bool extended) {
     case 0x6A: return "kpasterisk";
     case 0x6F: return "kpslash";
     case 0x6E: return "kpperiod";
+    default: return {};
+    }
+}
+
+std::string keyNameFromMouse(unsigned message, unsigned long long wParam) {
+    const unsigned high = static_cast<unsigned>(wParam >> 16) & 0xFFFF;  // the X button, or the signed wheel step
+    const bool back = static_cast<short>(high) < 0;
+    switch (message) {
+    case 0x020B: case 0x020D: return high == 1 ? "sidebuttonback" : high == 2 ? "sidebuttonforward" : "";  // WM_XBUTTONDOWN, DBLCLK
+    case 0x020A: return high == 0 ? "" : back ? "mousewheeldown" : "mousewheelup";                        // WM_MOUSEWHEEL
+    case 0x020E: return high == 0 ? "" : back ? "mousewheelleft" : "mousewheelright";                     // WM_MOUSEHWHEEL
     default: return {};
     }
 }

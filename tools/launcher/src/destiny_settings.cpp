@@ -286,7 +286,7 @@ void assignKey(const std::string& key) {
     s.keys[id] = key;
 }
 
-constexpr const char* kKeysHint = "Click a key to change it, then press the new one.";
+constexpr const char* kKeysHint = "Click a key to change it, then press the new one, Mouse 4 or 5, or turn the wheel.";
 
 // --- drawing --------------------------------------------------------------------------------------------------
 // Every page draws from its top-left corner `min` downwards and returns the y of the bottom of what it drew; the card scrolls when that is
@@ -459,7 +459,7 @@ float keysPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
         const float kw = S(170);
         if (chip((std::string("##key") + std::to_string(i)).c_str(), ImVec2(x + colW - kw, cy - S(18)), ImVec2(kw, S(36)), key.c_str(), waiting)) {
             s.capturing = static_cast<int>(i);
-            s.hint = "Press the key for this action. Esc cancels.";
+            s.hint = "Press the key, Mouse 4 or 5, or turn the wheel. Esc cancels.";
         }
     }
     return min.y + S(10) + static_cast<float>(perCol) * rowH;
@@ -641,27 +641,34 @@ void preview(int tab, int capturing, bool scrolledToEnd) {
     s.pcInfo = "Sample CPU, 8 cores\nSample graphics card\nDisplay: 1920 \xC3\x97 1080 at 60 Hz";
     s.capturing = capturing;
     if (scrolledToEnd) s.scroll = 100000.0f;  // clamped to the end by draw()
-    if (capturing >= 0) s.hint = "Press the key for this action. Esc cancels.";
+    if (capturing >= 0) s.hint = "Press the key, Mouse 4 or 5, or turn the wheel. Esc cancels.";
 }
 
 bool preTranslate(const MSG& msg) {
     if (!s.open || s.capturing < 0) return false;
-    if (msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
+    const std::string mouse = d1l::keyNameFromMouse(msg.message, msg.wParam);  // consumed here, so the page does not scroll
+    if (mouse.empty() && msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN) return false;
     const bool extended = (msg.lParam & (1 << 24)) != 0;
     unsigned vk = static_cast<unsigned>(msg.wParam);
     if (vk == VK_SHIFT) vk = MapVirtualKeyW((msg.lParam >> 16) & 0xFF, MAPVK_VSC_TO_VK_EX);  // left or right
-    if (vk == VK_ESCAPE) {
+    if (mouse.empty() && vk == VK_ESCAPE) {
         s.capturing = -1;
         s.hint = kKeysHint;
     } else {
-        const std::string key = d1l::keyNameFromVirtualKey(vk, extended);
+        const std::string key = mouse.empty() ? d1l::keyNameFromVirtualKey(vk, extended) : mouse;
         if (key.empty()) {
-            s.hint = "That key cannot be used (Esc, the function keys, Delete, keypad + and - and the mouse are reserved). Press another.";
+            s.hint = "That key cannot be used (Esc, the function keys, Delete, keypad + and - and the left, right and middle mouse buttons are reserved). Press another.";
             return true;
         }
+        // The PC layout's game layer presses square for Mouse 4 and circle for Mouse 5 as well, whatever is bound here.
+        const std::string_view control = d1l::bindActions()[static_cast<size_t>(s.capturing)].control;
+        const bool alsoReload = s.pcLayout && key == "sidebuttonback" && control != "square";
+        const bool alsoCrouch = s.pcLayout && key == "sidebuttonforward" && control != "circle";
         assignKey(key);
         s.capturing = -1;
-        s.hint = kKeysHint;
+        s.hint = alsoReload   ? "Bound. In game, Mouse 4 also reloads / interacts (part of the PC layout)."
+                 : alsoCrouch ? "Bound. In game, Mouse 5 also crouches (part of the PC layout)."
+                              : kKeysHint;
     }
     return true;
 }

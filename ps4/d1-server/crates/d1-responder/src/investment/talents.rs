@@ -14,9 +14,11 @@
 //! - the cost: `rewards::placeholders::node_cost` (labelled stand-in, one live 801).
 //!
 //! **Node-state bytes** (`+0x5A`, one per node): written as the client's readers read them
-//! (`0x284E10`, `0x285050`): 0 = not active; a fixed node's byte counts its activated steps (the
-//! next step to activate is the byte's value); a random node is active with byte 1, its step taken
-//! from the step bytes (`+0x7E`, `byte % steps`). ⚠ Decoded from the readers, never seen served:
+//! (`0x284E10`, `0x285050`, `0x2827a0`): 0 = not active; a fixed node's byte counts its activated
+//! steps (the next step to activate is the byte's value). A rolled node names its own byte at
+//! `+0x7E` (`talent-grid-nodes.tsv`): an option node shows `byte % options` and is active as exactly
+//! 1; a multi-step node's active byte is its step + 1, `byte % steps` saying which it will take.
+//! ⚠ Decoded from the readers, never seen served:
 //! `item.node_state` stays a placeholder until a served item shows it.
 //!
 //! **802** selects `node` within its exclusive set (D1: switching between unlocked perks is free).
@@ -44,21 +46,26 @@ fn grid_of(def: &ItemDef) -> Option<&'static GridDef> {
     tables().grids.get(&def.talent_grid)
 }
 
-/// The grid state the element's bytes say (random nodes numbered in node order for the step bytes).
+/// The grid state the element's bytes say.
 pub(crate) fn grid_state(e: &[u8], g: &GridDef) -> GridState {
-    let mut random = 0usize;
+    let mut bytes = [0u8; el::STEP_COUNT];
+    if let Some(b) = e.get(el::STEPS..el::STEPS + el::STEP_COUNT) {
+        bytes.copy_from_slice(b);
+    }
     let nodes = g.nodes.iter().map(|n| {
         let state = e.get(el::NODE_STATES + n.index as usize).copied().unwrap_or(0);
-        let step = if n.is_random && n.steps > 1 {
-            let k = random;
-            random += 1;
-            (e.get(el::STEPS + k % el::STEP_COUNT).copied().unwrap_or(0) as u16) % n.steps
-        } else {
-            u16::from(state.saturating_sub(1)).min(n.steps.saturating_sub(1))
+        let counted = u16::from(state.saturating_sub(1)).min(n.steps.saturating_sub(1));
+        let step = match n.roll {
+            Some(r) if r.option || state == 0 => match r.byte {
+                Some(b) => u16::from(bytes[usize::from(b)]) % n.steps,
+                None if r.option => n.steps - 1,
+                None => 0,
+            },
+            _ => counted,
         };
         NodeState { step, active: state > 0 }
     }).collect();
-    GridState { grid: g.hash, xp: el::u32_at(e, el::XP), nodes }
+    GridState { grid: g.hash, xp: el::u32_at(e, el::XP), nodes, bytes }
 }
 
 /// The 801 cost of a node on this item (labelled stand-in, `grid.node_cost`).
@@ -133,9 +140,14 @@ pub fn activate(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refusal
     let costs = node_cost(t.def);
     charge(s, &costs)?;
     let mut e = t.element;
-    e[at] = if n.is_random { 1 } else { state.saturating_add(1) };
+    let byte = if n.is_random { n.state_byte(step_of(&g, n.index)) } else { state.saturating_add(1) };
+    e[at] = byte;
     s.set_element(item, e);
-    Ok(format!("node {} of grid {} -> state {} (cost {costs:?}, grid.node_cost stand-in)", n.index, t.grid.hash, if n.is_random { 1 } else { state + 1 }))
+    Ok(format!("node {} of grid {} -> state {byte} (cost {costs:?}, grid.node_cost stand-in)", n.index, t.grid.hash))
+}
+
+fn step_of(state: &GridState, index: u16) -> u16 {
+    state.nodes.get(usize::from(index)).map_or(0, |n| n.step)
 }
 
 /// `D1_TALENT_802_PRELEVELED=1`: accept an 802 for a node with no switched-off record.
@@ -173,7 +185,7 @@ pub fn change_step(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refu
         // Pre-leveled items (fixture/granted gear) carry one active node per exclusive set in the
         // element bytes and no 801 history in `investment.grid.<item>`. Unsourced: no note or
         // capture shows the live server accepting this, so it is behind D1_TALENT_802_PRELEVELED.
-        1
+        u64::from(n.state_byte(step_of(&grid_state(&e, t.grid), n.index)))
     } else {
         return Err(Refusal::new(Status::NotAvailable, format!("node {} was never activated (801 first)", n.index)));
     };
@@ -185,7 +197,7 @@ pub fn change_step(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refu
         kept.insert(x.to_string(), json!(e[xa]));
         e[xa] = 0;
     }
-    e[at] = byte.clamp(1, 255) as u8;
+    e[at] = if n.roll.is_some_and(|r| r.option) { 1 } else { byte.clamp(1, 255) as u8 };
     s.set_element(item, e);
     s.set_attribute(&grid_attr(item), Value::Object(kept));
     Ok(format!("node {} selected in grid {} (free)", n.index, t.grid.hash))
@@ -244,6 +256,39 @@ mod tests {
         if r.is_err() {
             assert_eq!(s, before);
         }
+    }
+
+    /// A multi-step node is stored as its rolled step + 1; an option node as 1, its option being its
+    /// own roll byte's.
+    #[test]
+    fn an_801_stores_each_kind_of_rolled_node() {
+        let content = crate::content::item_index(2_203_146_286).unwrap(); // Event Horizon
+        let g = item_def(content).and_then(grid_of).unwrap();
+        // Node 5 is multi-step with no byte; node 0 an option node on byte 1.
+        let mut s = funded(content, 0x401);
+        activate(&mut s, 0x401, 5).unwrap();
+        assert_eq!(s.elements[&0x401][el::NODE_STATES + 5], 1);
+        let n = &g.nodes[0];
+        assert_eq!(n.roll, Some(crate::rewards::tables::NodeRoll { option: true, byte: Some(1) }));
+        let e = s.elements.get_mut(&0x401).unwrap();
+        e[el::STEPS + 1] = 7;
+        e[el::XP..el::XP + 4].copy_from_slice(&10_000_000u32.to_le_bytes());
+        activate(&mut s, 0x401, 0).unwrap();
+        let e = &s.elements[&0x401];
+        assert_eq!(e[el::NODE_STATES], 1);
+        assert_eq!(grid_state(e, g).nodes[0], NodeState { step: 7 % n.steps, active: true });
+        // A multi-step node with a byte takes byte % steps, stored + 1.
+        let (grid, node, byte) = tables()
+            .grids
+            .values()
+            .find_map(|g| g.nodes.iter().find_map(|n| n.roll.filter(|r| !r.option).and_then(|r| r.byte).map(|b| (g, n, b))))
+            .expect("a multi-step node with a byte");
+        let mut e = vec![0u8; el::BYTES];
+        e[el::STEPS + usize::from(byte)] = 1;
+        let step = grid_state(&e, grid).nodes[usize::from(node.index)].step;
+        assert_eq!((step, node.state_byte(step)), (1, 2));
+        e[el::NODE_STATES + usize::from(node.index)] = 1;
+        assert_eq!(grid_state(&e, grid).nodes[usize::from(node.index)].step, 0, "active: the state byte says");
     }
 
     #[test]
