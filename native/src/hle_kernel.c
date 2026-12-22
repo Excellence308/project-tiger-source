@@ -1060,7 +1060,7 @@ u64 d1_mem_maps_gen(void) { return __atomic_load_n(&g_maps_gen, __ATOMIC_ACQUIRE
 
 // Lock-free page-validity bitmap covering [0, D1_GPU_VA_LIMIT) (32 GiB) at 16 KiB granularity:
 // 1 bit per page = 256 KiB total. Updated atomically under mem_lock on map/unmap/module load.
-static _Atomic u64 g_valid_bitmap[D1_GPU_PAGES / 64];
+_Atomic u64 d1_valid_bitmap[D1_GPU_PAGES / 64];
 static _Atomic int g_unaligned_maps;  // non-zero only if a valid map was not 16 KiB aligned
 
 static void valid_bitmap_set_pages(u64 p0, u64 p1) {
@@ -1070,12 +1070,12 @@ static void valid_bitmap_set_pages(u64 p0, u64 p1) {
     u64 m0 = ~0ull << (p0 & 63);
     u64 m1 = ~0ull >> (63 - (p1 & 63));
     if (w0 == w1) {
-        __atomic_fetch_or(&g_valid_bitmap[w0], m0 & m1, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&d1_valid_bitmap[w0], m0 & m1, __ATOMIC_RELEASE);
         return;
     }
-    __atomic_fetch_or(&g_valid_bitmap[w0], m0, __ATOMIC_RELEASE);
-    for (u64 wi = w0 + 1; wi < w1; wi++) __atomic_store_n(&g_valid_bitmap[wi], ~0ull, __ATOMIC_RELEASE);
-    __atomic_fetch_or(&g_valid_bitmap[w1], m1, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&d1_valid_bitmap[w0], m0, __ATOMIC_RELEASE);
+    for (u64 wi = w0 + 1; wi < w1; wi++) __atomic_store_n(&d1_valid_bitmap[wi], ~0ull, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&d1_valid_bitmap[w1], m1, __ATOMIC_RELEASE);
 }
 
 static void valid_bitmap_clear_pages(u64 p0, u64 p1) {
@@ -1085,12 +1085,12 @@ static void valid_bitmap_clear_pages(u64 p0, u64 p1) {
     u64 m0 = ~0ull << (p0 & 63);
     u64 m1 = ~0ull >> (63 - (p1 & 63));
     if (w0 == w1) {
-        __atomic_fetch_and(&g_valid_bitmap[w0], ~(m0 & m1), __ATOMIC_RELEASE);
+        __atomic_fetch_and(&d1_valid_bitmap[w0], ~(m0 & m1), __ATOMIC_RELEASE);
         return;
     }
-    __atomic_fetch_and(&g_valid_bitmap[w0], ~m0, __ATOMIC_RELEASE);
-    for (u64 wi = w0 + 1; wi < w1; wi++) __atomic_store_n(&g_valid_bitmap[wi], 0ull, __ATOMIC_RELEASE);
-    __atomic_fetch_and(&g_valid_bitmap[w1], ~m1, __ATOMIC_RELEASE);
+    __atomic_fetch_and(&d1_valid_bitmap[w0], ~m0, __ATOMIC_RELEASE);
+    for (u64 wi = w0 + 1; wi < w1; wi++) __atomic_store_n(&d1_valid_bitmap[wi], 0ull, __ATOMIC_RELEASE);
+    __atomic_fetch_and(&d1_valid_bitmap[w1], ~m1, __ATOMIC_RELEASE);
 }
 
 static void valid_bitmap_mark(u64 s, u64 e) {
@@ -1224,7 +1224,7 @@ int d1_mem_valid(u64 addr, u64 len) {
         u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
         u64 p1 = last >> D1_GPU_PAGE_SHIFT;
         if (__builtin_expect(p0 == p1, 1)) {
-            u64 w = __atomic_load_n(&g_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+            u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
             if ((w >> (p0 & 63)) & 1) return 1;
             if (__builtin_expect(!__atomic_load_n(&g_unaligned_maps, __ATOMIC_ACQUIRE), 1)) return 0;
         } else {
@@ -1234,12 +1234,12 @@ int d1_mem_valid(u64 addr, u64 len) {
             int ok = 1;
             if (w0 == w1) {
                 u64 m = m0 & m1;
-                ok = (__atomic_load_n(&g_valid_bitmap[w0], __ATOMIC_RELAXED) & m) == m;
+                ok = (__atomic_load_n(&d1_valid_bitmap[w0], __ATOMIC_RELAXED) & m) == m;
             } else {
-                if ((__atomic_load_n(&g_valid_bitmap[w0], __ATOMIC_RELAXED) & m0) != m0) ok = 0;
+                if ((__atomic_load_n(&d1_valid_bitmap[w0], __ATOMIC_RELAXED) & m0) != m0) ok = 0;
                 for (u64 wi = w0 + 1; ok && wi < w1; wi++)
-                    if (__atomic_load_n(&g_valid_bitmap[wi], __ATOMIC_RELAXED) != ~0ull) ok = 0;
-                if (ok && (__atomic_load_n(&g_valid_bitmap[w1], __ATOMIC_RELAXED) & m1) != m1) ok = 0;
+                    if (__atomic_load_n(&d1_valid_bitmap[wi], __ATOMIC_RELAXED) != ~0ull) ok = 0;
+                if (ok && (__atomic_load_n(&d1_valid_bitmap[w1], __ATOMIC_RELAXED) & m1) != m1) ok = 0;
             }
             if (ok) return 1;
             if (__builtin_expect(!__atomic_load_n(&g_unaligned_maps, __ATOMIC_ACQUIRE), 1)) return 0;

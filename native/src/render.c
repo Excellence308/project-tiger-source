@@ -11,6 +11,7 @@ void d1_gpu_frame_stats(void);
 // logs what the next steps need: display buffer tiling and the texture formats in use.
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <sched.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -33,11 +34,52 @@ static u64 g_unflat_shaders, g_flat_shaders;
 static u64 g_draws, g_drawable, g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_summary_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread int g_render_batch_depth;
+static inline void render_lock(void) { if (!g_render_batch_depth) pthread_mutex_lock(&g_lock); }
+static inline void render_unlock(void) { if (!g_render_batch_depth) pthread_mutex_unlock(&g_lock); }
 static _Atomic u64 g_code_epoch = 1;
 static _Atomic int g_summary_due;
 
 extern u64 d1_mem_maps_gen(void);
 extern void d1_log_flush(void);
+
+static int enabled(void);
+
+// Batch-scoped locking for the d1 GPU thread. Strict lock hierarchy everywhere:
+//   cq_lock -> D.m -> render.c:g_lock -> vk.lock -> mem_lock
+// d1_render_summary() (on d1:status/exit) acquires g_summary_lock -> g_lock and NEVER D.m.
+void d1_render_batch_begin(void) {
+    if (!enabled()) return;
+    if (++g_render_batch_depth == 1) {
+        d1_draw_batch_begin();
+        pthread_mutex_lock(&g_lock);
+    }
+}
+void d1_render_batch_end(void) {
+    if (!g_render_batch_depth) return;
+    if (--g_render_batch_depth == 0) {
+        pthread_mutex_unlock(&g_lock);
+        d1_draw_batch_end();
+    }
+}
+int d1_render_batch_pause(void) {
+    if (g_render_batch_depth != 1) return 0;
+    g_render_batch_depth = 0;
+    pthread_mutex_unlock(&g_lock);
+    d1_draw_batch_end();
+    return 1;
+}
+void d1_render_batch_resume(void) {
+    d1_draw_batch_begin();
+    pthread_mutex_lock(&g_lock);
+    g_render_batch_depth = 1;
+}
+void d1_render_batch_yield(void) {
+    if (d1_render_batch_pause()) {
+        sched_yield();
+        d1_render_batch_resume();
+    }
+}
 
 void d1_render_bump_code_epoch(void) {
     atomic_fetch_add_explicit(&g_code_epoch, 1, memory_order_release);
@@ -57,7 +99,7 @@ static u32 code_length(u64 addr, int fetch) {
     const u32* p = (const u32*)addr;
     u64 i = 0;
     for (; i < 1 << 16; ) {
-        if (!d1_mem_valid(addr + i * 4, 16)) return 0;
+        if (!d1_mem_valid_fast(addr + i * 4, 16)) return 0;
         GcnInst in;
         if (gcn_decode(p + i, 4, &in)) return 0;
         i += in.dwords;
@@ -79,13 +121,16 @@ int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
     for (int l = 0; l < r->nlevels; l++) {
         u64 a = p + r->offs[l];
         if (l == r->nlevels - 1) {
-            if (!d1_mem_valid(a, dwords * 4ull)) return -1;
-            d1_render_dma_read(a, out, dwords * 4ull);
+            u64 len = (u64)dwords * 4ull;
+            if (!d1_mem_valid_fast(a, len)) return -1;
+            if (__builtin_expect(!d1_draw_ndma, 1)) memcpy(out, (const void*)(uintptr_t)a, len);
+            else d1_render_dma_read(a, out, len);
             return 0;
         }
-        if (!d1_mem_valid(a, 8)) return -1;
+        if (!d1_mem_valid_fast(a, 8)) return -1;
         u64 pv;
-        d1_render_dma_read(a, &pv, 8);
+        if (__builtin_expect(!d1_draw_ndma, 1)) memcpy(&pv, (const void*)(uintptr_t)a, 8);
+        else d1_render_dma_read(a, &pv, 8);
         p = pv & 0xffffffffffull;
     }
     return -1;
@@ -155,7 +200,7 @@ static void code_samples(u64 addr, u32 n, u32* out, int k) {
 static int code_same(const ShaderEnt* e) {
     u32 s[16], f[4];
     if (!e->dwords) return 1;
-    if (!d1_mem_valid(e->addr, e->dwords * 4ull) || (e->fetch && e->fdwords && !d1_mem_valid(e->fetch, e->fdwords * 4ull))) return 0;
+    if (!d1_mem_valid_fast(e->addr, e->dwords * 4ull) || (e->fetch && e->fdwords && !d1_mem_valid_fast(e->fetch, e->fdwords * 4ull))) return 0;
     code_samples(e->addr, e->dwords, s, 16);
     if (memcmp(s, e->chk, sizeof s)) return 0;
     if (e->fetch && e->fdwords) {
@@ -338,7 +383,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
     DescCache dcache;
     dcache.valid[0] = 0;
     dcache.valid[1] = 0;
-    pthread_mutex_lock(&g_lock);
+    render_lock();
     g_draws++;
     g_frame_draws++;
     u64 vs = sh_addr(sh, 0x48), ps = sh_addr(sh, 0x08);
@@ -347,7 +392,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
     u32 vs_nuser = (sh[0x48 + 3] >> 1) & 0x1f;
     u64 fetch = 0;
     if (vs_nuser >= 2) fetch = vs_user[0] | (u64)(vs_user[1] & 0xff) << 32;
-    if (fetch && !d1_mem_valid(fetch, 16)) fetch = 0;
+    if (fetch && !d1_mem_valid_fast(fetch, 16)) fetch = 0;
     ShaderEnt *ve = NULL, *pe = NULL;
     int ok = 1;
     if (vs) { ve = translate(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL, &dcache); ok &= ve && ve->status == ST_OK; }
@@ -367,7 +412,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
                    di, (info >> 2) & 0x1f, (info >> 8) & 7, attrib & 0x1f, info, attrib, ctx[0x319]);
         }
     }
-    pthread_mutex_unlock(&g_lock);
+    render_unlock();
     if (ok && drawinfo) d1_draw_execute(ctx, sh, uc, ve, pe, drawinfo, &dcache);
 }
 
@@ -385,12 +430,12 @@ void d1_render_tex_census(const u32* sh) {
     GcnShaderIn in = {.stage = GCN_STAGE_PS, .code = (const u32*)ps, .code_dwords = n, .desc = desc_value, .desc_ctx = &dc};
     GcnShaderOut out;
     if (gcn_translate(&in, &out)) return;
-    pthread_mutex_lock(&g_lock);
+    render_lock();
     for (int i = 0; i < out.nimages; i++) {
         u32 t[8];
         if (!desc_value(&dc, &out.images[i].ref, 8, t)) note_texture(t);
     }
-    pthread_mutex_unlock(&g_lock);
+    render_unlock();
     gcn_translate_free(&out);
 }
 
@@ -509,7 +554,7 @@ void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect) {
         if (!rc) return;
     }
     u32 nx = sh[0x207] & 0xffff, ny = sh[0x208] & 0xffff, nz = sh[0x209] & 0xffff;
-    pthread_mutex_lock(&g_lock);
+    render_lock();
     g_dispatches++;
     if (!indirect) g_dispatch_groups += (u64)gx * gy * gz;
     int i;
@@ -522,7 +567,7 @@ void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect) {
     }
     if (i < 512 && i < g_ncs) g_cs[i].uses++;
     save_dispatch(sh, pgm, gx, gy, gz, indirect);
-    pthread_mutex_unlock(&g_lock);
+    render_unlock();
 }
 void d1_draw_stats(void);
 
@@ -530,7 +575,7 @@ void d1_render_frame(void) {
     if (!enabled()) return;
     d1_render_bump_code_epoch();
     d1_draw_frame();
-    pthread_mutex_lock(&g_lock);
+    render_lock();
     g_last_draws = g_frame_draws;
     g_last_drawable = g_frame_drawable;
     g_frame_draws = g_frame_drawable = 0;
@@ -540,7 +585,7 @@ void d1_render_frame(void) {
         last = now;
         atomic_store_explicit(&g_summary_due, 1, memory_order_release);
     }
-    pthread_mutex_unlock(&g_lock);
+    render_unlock();
 }
 
 void d1_render_poll_summary(void) {

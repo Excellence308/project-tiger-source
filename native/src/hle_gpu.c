@@ -104,12 +104,15 @@ static void write_mem(u64 addr, u64 value, int bytes) {
 // GPU batch (so it lands right after the draws), the batch is submitted without waiting, and the
 // interrupt follows once the GPU is done. D1_SYNC_IRQ=1: the GPU thread waits instead, as before.
 static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id) {
-    int taken = n && d1_mem_valid(addr, n) && d1_render_label_write(addr, &v, n);
+    int taken = n && d1_mem_valid_fast(addr, n) && d1_render_label_write(addr, &v, n);
     u64 tv = d1_render_flush_async();
+    // Never hold the batch lock across blocking GPU waits or IRQ queue backpressure.
+    int paused = d1_render_batch_pause();
     if (!tv) {  // the waiting way
         d1_render_flush_why(1);
         if (n && !taken) write_mem(addr, v, n);
         irq(irq_id);
+        if (paused) d1_render_batch_resume();
         return;
     }
     if (n && !taken) {  // couldn't go into the batch: wait here, so the write stays in order
@@ -118,6 +121,7 @@ static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id) {
         tv = 0;
     }
     irq_after(tv, irq_id);
+    if (paused) d1_render_batch_resume();
 }
 
 // data_sel: 0 none, 1 32-bit, 2 64-bit, 3 GPU clock, 4 perf counter
@@ -136,7 +140,7 @@ static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_
         signal_after_gpu(addr, v, n, irq_id);
         return;
     }
-    if (n && !(d1_mem_valid(addr, n) && d1_render_label_write(addr, &v, n))) write_mem(addr, v, n);
+    if (n && !(d1_mem_valid_fast(addr, n) && d1_render_label_write(addr, &v, n))) write_mem(addr, v, n);
 }
 
 #define OP_NOP 0x10
@@ -166,7 +170,8 @@ static u32 g_ctx[0x400], g_sh[0x400], g_uc[0x1000];
 // output on (CB_COLOR_CONTROL normal, copy ROP), viewport transform on, full-size scissors.
 static void default_state(void) {
     static int done;
-    if (done++) return;
+    if (__builtin_expect(done, 1)) return;
+    done = 1;
     g_ctx[0x202] = 0x00cc0010;  // CB_COLOR_CONTROL
     g_ctx[0x206] = 0x0000043f;  // PA_CL_VTE_CNTL
     g_ctx[0x081] = 0x80000000;  // PA_SC_WINDOW_SCISSOR_TL (window offset disable)
@@ -178,19 +183,42 @@ static void default_state(void) {
 static u64 g_index_base;
 static u32 g_index_size = 2, g_instances = 1;
 u64 d1_ps_link_gen = 1;
-static void set_regs(u32* file, u32 nfile, u32 base, const u32* b, u32 count) {
+static inline void set_regs(u32* file, u32 nfile, const u32* b, u32 count) {
     u32 off = b[0] & 0xffff;
-    for (u32 i = 0; i < count; i++) // count = body dwords - 1 = register values
-        if (off + i < nfile) file[off + i] = b[1 + i];
-    // Dirty-track SPI_PS_INPUT_CNTL_0..31 (0x191..0x1B0) and SPI_PS_INPUT_ENA/ADDR (0x1B3..0x1B4)
-    if (file == g_ctx && off < 0x1B5 && off + count > 0x191) d1_ps_link_gen++;
-    (void)base;
+    if (__builtin_expect(off >= nfile, 0)) return;
+    u32 n = count;
+    if (__builtin_expect(off + n > nfile, 0)) n = nfile - off;
+    if (n == 1) file[off] = b[1];
+    else if (n == 2) { file[off] = b[1]; file[off + 1] = b[2]; }
+    else if (n) memcpy(file + off, b + 1, (size_t)n * 4);
+}
+static inline void dump_const_ram(const u32* b) {
+    u32 off = b[0] & 0xffff, n = b[1] & 0x7fff;
+    u64 addr = b[2] | ((u64)b[3] << 32);
+    u64 bytes = (u64)n * 4ull;
+    if (__builtin_expect(off + bytes <= CE_RAM_BYTES && d1_mem_valid_fast(addr, bytes), 1)) {
+        if (__builtin_expect(d1_draw_ndma != 0, 0) && d1_render_dma_overlap(addr, bytes))
+            d1_render_flush_why(3);  // a GPU copy would land on top later
+        if (d1_render_ce_dump(addr, g_ce_ram + off, bytes) || !d1_render_cp_write(addr, g_ce_ram + off, bytes))
+            memcpy((void*)addr, g_ce_ram + off, bytes);
+    }
+}
+static int g_tex_census_on = -1;
+static inline void exec_draw(u32 op, const u32* b) {
+    if (__builtin_expect(d1_draw_has_waiters(), 0)) d1_render_batch_yield();
+    DrawInfo di = {.op = op, .index_size = g_index_size, .instances = g_instances};
+    if (op == 0x2D) di.count = b[0];
+    else if (op == 0x27) { di.index_addr = b[1] | ((u64)(b[2] & 0xffff) << 32); di.count = b[3]; }
+    else { di.index_addr = g_index_base + (u64)b[1] * g_index_size; di.count = b[2]; }
+    if (di.index_addr && !d1_mem_valid_fast(di.index_addr, (u64)di.count * di.index_size)) di.index_addr = 0, di.count = 0;
+    if (__builtin_expect(di.count != 0, 1)) d1_render_draw(g_ctx, g_sh, g_uc, &di);
+    if (__builtin_expect(g_tex_census_on < 0, 0)) g_tex_census_on = getenv("D1_TEX_CENSUS") != NULL;
+    if (__builtin_expect(g_tex_census_on != 0, 0)) d1_render_tex_census(g_sh);
 }
 
-// One packet's side effects. Returns the number of dwords consumed by a nested indirect buffer
-// to enter (via *ib, *ib_n), or 0.
+// One packet's side effects (cold/medium-frequency opcodes; hottest PM4 packets are inlined
+// directly in stream_run()). Sets *ib / *ib_n on nested indirect buffers.
 static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32** ib, u64* ib_n) {
-    default_state();
     switch (op) {
     case OP_EOP: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
@@ -211,7 +239,7 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
         u32 dst_sel = (b[0] >> 8) & 0xf;
         u64 addr = b[1] | ((u64)b[2] << 32);
         u32 n = count >= 2 ? count - 2 : 0;
-        if ((dst_sel == 5 || dst_sel == 2) && d1_mem_valid(addr, n * 4ull) && !d1_render_cp_write(addr, b + 3, n * 4ull)) {
+        if ((dst_sel == 5 || dst_sel == 2) && d1_mem_valid_fast(addr, n * 4ull) && !d1_render_cp_write(addr, b + 3, n * 4ull)) {
             memcpy((void*)addr, b + 3, n * 4ull);
             d1_render_bump_code_epoch();
         }
@@ -221,60 +249,32 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
         u32 dst_sel = (b[0] >> 20) & 3, src_sel = (b[0] >> 29) & 3;
         u64 src = b[1] | ((u64)b[2] << 32), dst = b[3] | ((u64)b[4] << 32);
         u32 nbytes = b[5] & 0x1fffff;
-        if ((dst_sel == 0 || dst_sel == 3) && nbytes && d1_mem_valid(dst, nbytes)) {
+        if ((dst_sel == 0 || dst_sel == 3) && nbytes && d1_mem_valid_fast(dst, nbytes)) {
             // into the batch as a GPU copy, in order with the draws (no stop)
             if (src_sel == 2 && d1_render_dma(dst, 0, nbytes, 1, b[1])) break;
-            if ((src_sel == 0 || src_sel == 3) && d1_mem_valid(src, nbytes) && d1_render_dma(dst, src, nbytes, 0, 0)) break;
+            if ((src_sel == 0 || src_sel == 3) && d1_mem_valid_fast(src, nbytes) && d1_render_dma(dst, src, nbytes, 0, 0)) break;
         }
         if (dst_sel == 0 || dst_sel == 3) d1_render_flush_why(3);  // copies may read what draws wrote
         if (dst_sel == 0 || dst_sel == 3) {
-            if (src_sel == 2 && d1_mem_valid(dst, nbytes)) { // fill with a constant dword
+            if (src_sel == 2 && d1_mem_valid_fast(dst, nbytes)) { // fill with a constant dword
                 for (u32 k = 0; k + 4 <= nbytes; k += 4) *(u32*)(dst + k) = b[1];
                 d1_render_bump_code_epoch();
-            } else if ((src_sel == 0 || src_sel == 3) && d1_mem_valid(dst, nbytes) && d1_mem_valid(src, nbytes)) {
+            } else if ((src_sel == 0 || src_sel == 3) && d1_mem_valid_fast(dst, nbytes) && d1_mem_valid_fast(src, nbytes)) {
                 memmove((void*)dst, (void*)src, nbytes);
                 d1_render_bump_code_epoch();
             }
         }
         break;
     }
-    case OP_WRITE_CONST_RAM: {
-        u32 off = b[0] & 0xffff, n = count; // count = body dwords - 1 = data dwords
-        if (off + n * 4ull <= CE_RAM_BYTES) memcpy(g_ce_ram + off, b + 1, n * 4ull);
-        break;
-    }
-    case OP_DUMP_CONST_RAM: {
-        u32 off = b[0] & 0xffff, n = b[1] & 0x7fff;
-        u64 addr = b[2] | ((u64)b[3] << 32);
-        if (off + n * 4ull <= CE_RAM_BYTES && d1_mem_valid(addr, n * 4ull)) {
-            if (d1_render_dma_overlap(addr, n * 4ull)) d1_render_flush_why(3);  // a GPU copy would land on top later
-            if (d1_render_ce_dump(addr, g_ce_ram + off, n * 4ull) || !d1_render_cp_write(addr, g_ce_ram + off, n * 4ull))
-                memcpy((void*)addr, g_ce_ram + off, n * 4ull);
-        }
-        break;
-    }
     case OP_LOAD_CONST_RAM: {
         u64 addr = b[0] | ((u64)b[1] << 32);
         u32 n = b[2] & 0x7fff, off = b[3] & 0xffff;
-        if (off + n * 4ull <= CE_RAM_BYTES && d1_mem_valid(addr, n * 4ull)) d1_render_dma_read(addr, g_ce_ram + off, n * 4ull);
+        if (off + n * 4ull <= CE_RAM_BYTES && d1_mem_valid_fast(addr, n * 4ull)) d1_render_dma_read(addr, g_ce_ram + off, n * 4ull);
         break;
     }
-    case 0x69: set_regs(g_ctx, 0x400, 0xA000, b, count); break;   // SET_CONTEXT_REG
-    case 0x76: set_regs(g_sh, 0x400, 0x2C00, b, count); break;    // SET_SH_REG
-    case 0x79: set_regs(g_uc, 0x1000, 0xC000, b, count); break;   // SET_UCONFIG_REG
     case 0x26: g_index_base = b[0] | ((u64)(b[1] & 0xffff) << 32); break;  // INDEX_BASE
     case 0x2A: g_index_size = (b[0] & 3) == 1 ? 4 : 2; break;                 // INDEX_TYPE
     case 0x2F: g_instances = b[0] ? b[0] : 1; break;                          // NUM_INSTANCES
-    case 0x27: case 0x2D: case 0x35: {                                       // draws
-        DrawInfo di = {.op = op, .index_size = g_index_size, .instances = g_instances};
-        if (op == 0x2D) di.count = b[0];
-        else if (op == 0x27) { di.index_addr = b[1] | ((u64)(b[2] & 0xffff) << 32); di.count = b[3]; }
-        else { di.index_addr = g_index_base + (u64)b[1] * g_index_size; di.count = b[2]; }
-        if (di.index_addr && !d1_mem_valid(di.index_addr, (u64)di.count * di.index_size)) di.index_addr = 0, di.count = 0;
-        if (di.count) d1_render_draw(g_ctx, g_sh, g_uc, &di);
-        d1_render_tex_census(g_sh);
-        break;
-    }
     case 0x15: d1_render_dispatch(g_sh, b[0], b[1], b[2], 0); break;  // DISPATCH_DIRECT
     case 0x16: d1_render_dispatch(g_sh, 0, 0, 0, 1); break;           // DISPATCH_INDIRECT
     case OP_IB:
@@ -300,7 +300,7 @@ typedef struct {
 
 static void stream_init(Stream* s, const u32* cb, u64 n, int kind, u64 irq_id) {
     s->depth = 0; s->kind = kind; s->irq_id = irq_id;
-    s->f[0].cb = cb; s->f[0].n = (cb && d1_mem_valid((u64)cb, n * 4)) ? n : 0; s->f[0].i = 0;
+    s->f[0].cb = cb; s->f[0].n = (cb && d1_mem_valid_fast((u64)cb, n * 4)) ? n : 0; s->f[0].i = 0;
     if (s->f[0].n) d1_draw_note_stream((u64)cb, n * 4);
     if (s->f[0].n && d1_capture_active()) d1_capture_begin_stream(cb, n, kind, 0);
 }
@@ -312,54 +312,103 @@ enum { RUN_DONE, RUN_BLOCKED, RUN_YIELD };
 
 // Execute packets until the stream ends or must wait for the other engine.
 static int stream_run(Stream* s, Sync* y) {
+    int cap = d1_capture_active();
     while (s->depth >= 0) {
         typeof(s->f[0])* f = &s->f[s->depth];
-        if (f->i >= f->n) { s->depth--; continue; }
-        u32 h = f->cb[f->i];
-        u32 type = h >> 30;
-        if (type == 2) { f->i++; continue; }
-        u32 count = (h >> 16) & 0x3fff;
-        u64 len = (u64)count + 2;
-        if (type != 3) { f->i += len; continue; }
-        if (f->i + len > f->n) { f->i = f->n; continue; }
-        const u32* b = f->cb + f->i + 1;
-        u32 op = (h >> 8) & 0xff;
-        if (y) {
-            if (op == OP_WAIT_ON_CE && !y->ce_done && y->ce <= y->de) return RUN_BLOCKED;
-            if (op == OP_WAIT_ON_DE_DIFF && y->ce - y->de >= (b[0] ? b[0] : 1)) return RUN_BLOCKED;
-            if (op == OP_INC_CE) y->ce++;
-            if (op == OP_INC_DE) y->de++;
+        const u32* cb = f->cb;
+        u64 i = f->i, n = f->n;
+        while (i < n) {
+            u32 h = cb[i];
+            u32 type = h >> 30;
+            if (__builtin_expect(type != 3, 0)) {
+                if (type == 2) { i++; continue; }
+                i += (u64)((h >> 16) & 0x3fff) + 2;
+                continue;
+            }
+            u32 count = (h >> 16) & 0x3fff;
+            u64 len = (u64)count + 2;
+            if (__builtin_expect(i + len > n, 0)) { i = n; break; }
+            const u32* b = cb + i + 1;
+            u32 op = (h >> 8) & 0xff;
+            if (y && __builtin_expect(op >= 0x84 && op <= 0x88, 0)) {
+                if (op == OP_WAIT_ON_CE && !y->ce_done && y->ce <= y->de) { f->i = i; return RUN_BLOCKED; }
+                if (op == OP_WAIT_ON_DE_DIFF && y->ce - y->de >= (b[0] ? b[0] : 1)) { f->i = i; return RUN_BLOCKED; }
+                if (op == OP_INC_CE) y->ce++;
+                else if (op == OP_INC_DE) y->de++;
+            }
+            i += len;
+            switch (op) {
+            case OP_NOP:
+                break;
+            case 0x76:  // SET_SH_REG
+                set_regs(g_sh, 0x400, b, count);
+                break;
+            case 0x69: {  // SET_CONTEXT_REG
+                set_regs(g_ctx, 0x400, b, count);
+                u32 off = b[0] & 0xffff;
+                if (__builtin_expect(off < 0x1B5 && off + count > 0x191, 0)) d1_ps_link_gen++;
+                break;
+            }
+            case 0x79:  // SET_UCONFIG_REG
+                set_regs(g_uc, 0x1000, b, count);
+                break;
+            case OP_WRITE_CONST_RAM: {
+                u32 off = b[0] & 0xffff;
+                u64 bytes = (u64)count * 4ull;
+                if (__builtin_expect(off + bytes <= CE_RAM_BYTES, 1)) memcpy(g_ce_ram + off, b + 1, bytes);
+                break;
+            }
+            case OP_DUMP_CONST_RAM:
+                dump_const_ram(b);
+                break;
+            case 0x27:
+            case 0x2D:
+            case 0x35:
+                exec_draw(op, b);
+                break;
+            default: {
+                const u32* ib = NULL; u64 ib_n = 0;
+                exec_packet(op, count, b, s->irq_id, &ib, &ib_n);
+                if (__builtin_expect(cap, 0)) d1_capture_packet(s->kind, op, b, count + 1);
+                // The CE runs at most one draw ahead of the DE: a valid hardware schedule, and the one in
+                // which a table it dumps is never overwritten before the draw that reads it.
+                if (y && op == OP_INC_CE && s->kind == CAP_CCB && y->ce > y->de) { f->i = i; return RUN_YIELD; }
+                if (__builtin_expect(ib != NULL, 0) && s->depth < 4 && d1_mem_valid_fast((u64)ib, ib_n * 4)) {
+                    f->i = i;
+                    s->depth++;
+                    s->f[s->depth].cb = ib; s->f[s->depth].n = ib_n; s->f[s->depth].i = 0;
+                    d1_draw_note_stream((u64)ib, ib_n * 4);
+                    if (__builtin_expect(cap, 0)) d1_capture_begin_stream(ib, ib_n, s->kind, s->depth);
+                    goto next_frame;
+                }
+                continue;
+            }
+            }
+            if (__builtin_expect(cap, 0)) d1_capture_packet(s->kind, op, b, count + 1);
         }
-        f->i += len;
-        const u32* ib = NULL; u64 ib_n = 0;
-        exec_packet(op, count, b, s->irq_id, &ib, &ib_n);
-        if (d1_capture_active()) d1_capture_packet(s->kind, op, b, count + 1);
-        // The CE runs at most one draw ahead of the DE: a valid hardware schedule, and the one in
-        // which a table it dumps is never overwritten before the draw that reads it.
-        if (y && op == OP_INC_CE && s->kind == CAP_CCB && y->ce > y->de) return RUN_YIELD;
-        if (ib && s->depth < 4 && d1_mem_valid((u64)ib, ib_n * 4)) {
-            s->depth++;
-            s->f[s->depth].cb = ib; s->f[s->depth].n = ib_n; s->f[s->depth].i = 0;
-            d1_draw_note_stream((u64)ib, ib_n * 4);
-            if (d1_capture_active()) d1_capture_begin_stream(ib, ib_n, s->kind, s->depth);
-        }
+        f->i = i;
+        s->depth--;
+    next_frame:;
     }
     return RUN_DONE;
 }
 
 // A graphics submission: the DE stream with its optional CE stream, interleaved by counters.
 static void process_pair(const u32* dcb, u64 dn, const u32* ccb, u64 cn) {
+    default_state();
     Stream de, ce;
     Sync y = {0, 0, 0};
     stream_init(&ce, ccb, cn, CAP_CCB, 0x40);
     stream_init(&de, dcb, dn, CAP_DCB, 0x40);
     if (!ce.f[0].n) y.ce_done = 1;
+    d1_render_batch_begin();
     for (int guard = 0; guard < 1 << 22; guard++) {
         int c = y.ce_done ? RUN_DONE : stream_run(&ce, &y);
         if (c == RUN_DONE) y.ce_done = 1;
         int d = stream_run(&de, &y);
         if (d == RUN_DONE) {
             if (!y.ce_done) stream_run(&ce, NULL); // let the CE finish its side effects
+            d1_render_batch_end();
             return;
         }
         if (c == RUN_BLOCKED && d == RUN_BLOCKED) { // both truly waiting on each other
@@ -369,13 +418,17 @@ static void process_pair(const u32* dcb, u64 dn, const u32* ccb, u64 cn) {
             y.ce_done = 1;
         }
     }
+    d1_render_batch_end();
 }
 
 // A stream with no partner engine (compute rings, single command buffers).
 static void process(const u32* cb, u64 ndw, int depth, u64 irq_id) {
+    default_state();
     Stream s;
     stream_init(&s, cb, ndw, irq_id == 0x40 ? CAP_DCB : CAP_COMPUTE, irq_id);
+    d1_render_batch_begin();
     stream_run(&s, NULL);
+    d1_render_batch_end();
 }
 
 // Fill a reserved command-buffer region with one NOP packet so the stream stays parseable.
