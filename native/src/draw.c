@@ -11146,7 +11146,7 @@ static int cs_ensure_state(void) {
     }
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, BIND_CS_COUNT, b};
     if (vkCreateDescriptorSetLayout(D.dev, &dl, NULL, &D.cs_dsl) != VK_SUCCESS) { D.cs_ready = -1; return -1; }
-    VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
+    VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 160};
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &D.cs_dsl, 1, &pcr};
     if (vkCreatePipelineLayout(D.dev, &pli, NULL, &D.cs_pl) != VK_SUCCESS) { D.cs_ready = -1; return -1; }
     VkDescriptorPoolSize ps[4] = {
@@ -11317,14 +11317,17 @@ int d1_draw_dispatch_compute(const D1ComputeDispatch* disp) {
 
     struct {
         u64 table;
-        u32 user[16];
-        u64 flat;
+        u32 user[32];
+        u64 vs_flat;
+        u64 ps_flat;
     } cs_push;
     _Static_assert(sizeof cs_push == GCN_CS_PUSH_SIZE, "compute push constant size mismatch");
     cs_push.table = D.table_dev;
     if (cs_user) memcpy(cs_push.user, cs_user, 64);
     else memset(cs_push.user, 0, 64);
-    cs_push.flat = disp->flat_bda;
+    memset(&cs_push.user[16], 0, 64);
+    cs_push.vs_flat = disp->flat_bda;
+    cs_push.ps_flat = 0;
 
     vkCmdBindPipeline(D.cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(D.cb, VK_PIPELINE_BIND_POINT_COMPUTE, D.cs_pl, 0, 1, &ds, 0, NULL);

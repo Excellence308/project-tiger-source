@@ -1319,13 +1319,11 @@ static int run_copy_kernel(const u32* sh) {
     return d1_draw_copy_rect(&u[4], (const u32*)dp, k[2], k[3], k[0], k[1], k[4], k[5]);
 }
 
-// Weak fallback so standalone builds link before draw.c wires Vulkan compute execution.
+// Weak fallback so standalone tests without draw.c still link cleanly.
 #ifndef D1_DRAW_DISPATCH_COMPUTE_DEFINED
 __attribute__((weak))
-int d1_draw_dispatch_compute(const u32* sh, ShaderEnt* cs, const ComputeInfo* ci) {
-    (void)sh;
-    (void)cs;
-    (void)ci;
+int d1_draw_dispatch_compute(const D1ComputeDispatch* disp) {
+    (void)disp;
     return -1;
 }
 #endif
@@ -1359,8 +1357,35 @@ void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect) {
     save_dispatch(sh, pgm, gx, gy, gz, indirect);
     render_unlock();
     if (ce && ce->status == ST_OK) {
-        ComputeInfo ci = {gx, gy, gz, nx ? nx : 1u, ny ? ny : 1u, nz ? nz : 1u, rsrc1, rsrc2, indirect};
-        if (!d1_draw_dispatch_compute(sh, ce, &ci)) return;
+        GcnResource cs_imgs[STAGE_MAX_RES], cs_stor[STAGE_MAX_RES];
+        int ncs_img = 0, ncs_stor = 0;
+        for (int k = 0; k < ce->nimages && k < STAGE_MAX_RES; k++) {
+            if (ce->images[k].is_storage) {
+                if (ncs_stor < STAGE_MAX_RES) cs_stor[ncs_stor++] = ce->images[k];
+            } else {
+                if (ncs_img < STAGE_MAX_RES) cs_imgs[ncs_img++] = ce->images[k];
+            }
+        }
+        D1ComputeDispatch disp = {
+            .spirv = ce->spirv,
+            .spirv_words = ce->spirv_words,
+            .shader_key = ce->addr ^ ce->link ^ ce->sig,
+            .sh = sh,
+            .user = &sh[0x240],
+            .gx = gx,
+            .gy = gy,
+            .gz = gz,
+            .indirect = indirect,
+            .images = cs_imgs,
+            .nimages = ncs_img,
+            .storage = cs_stor,
+            .nstorage = ncs_stor,
+            .samplers = ce->samplers,
+            .nsamplers = ce->nsamplers,
+            .writes_guest_mem = 1,
+        };
+        (void)rsrc1;
+        if (!d1_draw_dispatch_compute(&disp)) return;
     }
     if (!indirect && is_copy_kernel(pgm)) {
         static int logged;

@@ -14,8 +14,11 @@ static u32 ctx[1024], sh[1024], table[32];
 static u32 vs_code[2][64] __attribute__((aligned(256)));
 static u32 ps_code[4][64] __attribute__((aligned(256)));
 static u32 cs_code[2][64] __attribute__((aligned(256)));
-static ShaderEnt *last_vs, *last_ps, *last_cs;
-static ComputeInfo last_ci;
+static ShaderEnt *last_vs, *last_ps;
+static D1ComputeDispatch last_disp;
+static GcnResource last_cs_imgs[STAGE_MAX_RES], last_cs_stor[STAGE_MAX_RES];
+static const uint32_t* last_cs_spirv;
+static size_t last_cs_words;
 static int draw_count, compute_count;
 _Atomic u64 d1_valid_bitmap[D1_GPU_PAGES / 64];
 u64 d1_ps_link_gen, d1_draw_dma_lo, d1_draw_dma_hi;
@@ -60,11 +63,21 @@ void d1_draw_execute(const u32* c, const u32* s, const u32* uc, ShaderEnt* v, Sh
     last_ps = p;
     draw_count++;
 }
-int d1_draw_dispatch_compute(const u32* s, ShaderEnt* cs, const ComputeInfo* ci) {
-    (void)s;
-    assert(cs && cs->status == ST_OK && cs->spirv && ci);
-    last_cs = cs;
-    last_ci = *ci;
+int d1_draw_dispatch_compute(const D1ComputeDispatch* disp) {
+    assert(disp && disp->spirv && disp->spirv_words);
+    last_disp = *disp;
+    if (disp->nimages > 0 && disp->images) {
+        int n = disp->nimages < STAGE_MAX_RES ? disp->nimages : STAGE_MAX_RES;
+        memcpy(last_cs_imgs, disp->images, (size_t)n * sizeof last_cs_imgs[0]);
+        last_disp.images = last_cs_imgs;
+    }
+    if (disp->nstorage > 0 && disp->storage) {
+        int n = disp->nstorage < STAGE_MAX_RES ? disp->nstorage : STAGE_MAX_RES;
+        memcpy(last_cs_stor, disp->storage, (size_t)n * sizeof last_cs_stor[0]);
+        last_disp.storage = last_cs_stor;
+    }
+    last_cs_spirv = disp->spirv;
+    last_cs_words = disp->spirv_words;
     compute_count++;
     return 0;
 }
@@ -490,30 +503,31 @@ static void test_compute_shader_and_dispatch(void) {
     sh[0x241] = 0;
 
     d1_render_dispatch(sh, 16, 16, 1, 0);
-    assert(compute_count == 1 && last_cs != NULL);
-    ShaderEnt* cs_8x8_flt = last_cs;
-    assert(last_ci.gx == 16 && last_ci.gy == 16 && last_ci.nx == 8 && last_ci.ny == 8 && last_ci.nz == 1);
-    validate_spirv(cs_8x8_flt->spirv, cs_8x8_flt->spirv_words, "cs_dispatch_8x8_flt");
+    assert(compute_count == 1 && last_cs_spirv != NULL);
+    const uint32_t* cs_8x8_flt = last_cs_spirv;
+    assert(last_disp.gx == 16 && last_disp.gy == 16 && last_disp.nimages == 1 && last_disp.nstorage == 1);
+    assert(last_disp.images[0].binding == BIND_CS_IMG && last_disp.storage[0].binding == BIND_CS_STORAGE);
+    validate_spirv(last_cs_spirv, last_cs_words, "cs_dispatch_8x8_flt");
 
     // Second identical dispatch hits the cache!
     d1_render_dispatch(sh, 32, 16, 1, 0);
-    assert(compute_count == 2 && last_cs == cs_8x8_flt);
+    assert(compute_count == 2 && last_cs_spirv == cs_8x8_flt);
 
     // Changing local size (8x8x1 -> 16x4x1) creates a distinct cached compute shader!
     sh[0x207] = 16;
     sh[0x208] = 4;
     d1_render_dispatch(sh, 8, 32, 1, 0);
-    assert(compute_count == 3 && last_cs != cs_8x8_flt);
-    ShaderEnt* cs_16x4_flt = last_cs;
-    assert(has_local_size(cs_16x4_flt->spirv, cs_16x4_flt->spirv_words, 16, 4, 1));
-    validate_spirv(cs_16x4_flt->spirv, cs_16x4_flt->spirv_words, "cs_dispatch_16x4_flt");
+    assert(compute_count == 3 && last_cs_spirv != cs_8x8_flt);
+    const uint32_t* cs_16x4_flt = last_cs_spirv;
+    assert(has_local_size(last_cs_spirv, last_cs_words, 16, 4, 1));
+    validate_spirv(last_cs_spirv, last_cs_words, "cs_dispatch_16x4_flt");
 
     // Changing dst T# from float to UINT creates a distinct image_sig variant!
     table[8 + 1] = 4u << 26;
     d1_render_dispatch(sh, 8, 32, 1, 0);
-    assert(compute_count == 4 && last_cs != cs_16x4_flt);
-    assert(last_cs->images[1].is_int == 1);
-    validate_spirv(last_cs->spirv, last_cs->spirv_words, "cs_dispatch_16x4_uint");
+    assert(compute_count == 4 && last_cs_spirv != cs_16x4_flt);
+    assert(last_disp.storage[0].is_int == 1);
+    validate_spirv(last_cs_spirv, last_cs_words, "cs_dispatch_16x4_uint");
 
     // Compute shader with dynamic EXEC mask (bounds check via v_cmpx_lt_u32) guarding
     // ds_write_b32, image_store, and buffer_store_dword.

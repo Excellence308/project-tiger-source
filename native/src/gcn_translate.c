@@ -890,8 +890,15 @@ static int image_res(T* t, unsigned srsrc, int is_storage) {
     GcnImageFormat format = gcn_image_format(desc_query(t, &r, 8, d) ? NULL : d);
     uint32_t type = format.type, is_int = format.is_int;
     i = o->nimages++;
+    int bind_idx = i;
+    if (t->cs) {
+        int cnt = 0;
+        for (int j = 0; j < i; j++)
+            if (o->images[j].is_storage == stor) cnt++;
+        bind_idx = stor ? (16 + cnt) : cnt;
+    }
     o->images[i] = (GcnResource){
-        .binding = t->in->image_binding_base + i,
+        .binding = t->in->image_binding_base + bind_idx,
         .ref = r,
         .type = type,
         .is_int = (int)is_int,

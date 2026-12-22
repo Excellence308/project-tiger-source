@@ -81,7 +81,7 @@ int d1_draw_crop_uv(void);        // dynamically uniform 2D UV crop for partial 
 #define BIND_CS_SMP 32
 #define BIND_CS_SSBO 48
 #define BIND_CS_COUNT 64
-#define GCN_CS_PUSH_SIZE 80
+#define GCN_CS_PUSH_SIZE 152
 
 typedef struct {
     const uint32_t* spirv;       // translated SPIR-V compute module words
