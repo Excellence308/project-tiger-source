@@ -9,7 +9,14 @@ import { describe, it } from "node:test";
 import { IncidentTable, KNOWN_56578 } from "../src/incidents.mjs";
 import { missingNativeOf } from "../src/natives56578.mjs";
 import { scriptsDirFromEnv } from "../src/scripts.mjs";
-import { LIFETIME_WIRE_PHASE, lifetimeWirePhase, types56578 } from "../src/types56578.mjs";
+import {
+  LIFETIME_WIRE_PHASE,
+  lifetimeWirePhase,
+  RUNTIME_LIFETIME_ACTIVE,
+  RUNTIME_LIFETIME_CINEMATIC_HOLD,
+  types56578,
+} from "../src/types56578.mjs";
+import { ActivitySession } from "../src/session.mjs";
 import { SYNTHETIC_TSV } from "./synthetic.mjs";
 
 describe("lifetime wire phase", () => {
@@ -80,5 +87,120 @@ describe("script folder per activity", () => {
     assert.equal(scriptsDirFromEnv(env, "act_b"), "base");
     assert.equal(scriptsDirFromEnv(env), "base");
     assert.equal(scriptsDirFromEnv({}, "act_a"), undefined);
+  });
+});
+
+describe("cinematic-hold VM/host lockstep", () => {
+  function makeStubSession(endKind) {
+    const lifetimeItem = { bundle: 0x4786c0e0, typeId: 16, typeIndex: 3 };
+    const cine0 = { bundle: 0x2fe7dbe6, typeId: 6, typeIndex: 0 };
+    const cine1 = { bundle: 0x2fe7dbe6, typeId: 6, typeIndex: 1 };
+    const vmLifetime = { joinFlag: true, state: 0 };
+    const s = Object.create(ActivitySession.prototype);
+    s.api = {
+      fnv1: (str) => str.length,
+      itemKey: (b, idx) => `${b}:${idx}`,
+      sliceRegionHash: (str) => str.length,
+    };
+    s.activity = {
+      phases: [
+        { name: "phase0", slice: "s0" },
+        { name: "phase1", slice: "s1" },
+        { name: "phase2", slice: "s2" },
+      ],
+    };
+    s.phaseRowOf = new Map();
+    s.endKind = endKind;
+    s.changes = [];
+    s.out = [];
+    s.playingCinematics = new Set();
+    s.lifetime = undefined;
+    s.lifetimeItem = undefined;
+    s.lifetimeState = undefined;
+    s.phaseStartedInStep = false;
+    s.cinematicStartedInStep = false;
+    s.endedSent = false;
+    s.hardWipeArmed = false;
+    s.allDead = false;
+    s.runtime = {
+      activityEnded: false,
+      allPlayersDead: false,
+      hardWipeArmed: false,
+      itemState: { lifetime: () => vmLifetime },
+      objects: [],
+      phaseIndex: 0,
+      world: { at: () => ({ lifetime: vmLifetime }) },
+      writer: {
+        // Mimics BullShcript's dedup: only emits a lifetime change when vmLifetime.state changes.
+        lifetimeState: (item, next) => {
+          if (vmLifetime.state !== next) {
+            vmLifetime.state = next;
+            s.changes.push({ item, kind: "lifetime", state: { ...vmLifetime } });
+          }
+        },
+      },
+    };
+    return { cine0, cine1, lifetimeItem, s, vmLifetime };
+  }
+
+  it("releases cinematic hold in lockstep with the VM on a gameplay phase and re-holds on a later cinematic", () => {
+    const { cine0, cine1, lifetimeItem, s, vmLifetime } = makeStubSession("gameplay");
+
+    // Phase 0 plays cine0 and enters cinematic hold (3 -> wire 4).
+    s.runtime.phaseIndex = 0;
+    s.phaseStarted("phase0");
+    s.runtime.writer.lifetimeState(lifetimeItem, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    s.changes.push({ item: cine0, kind: "cinematic", state: { playing: { startedAt: 10 } } });
+    s.collect();
+    const out0 = s.flush();
+    assert.equal(vmLifetime.state, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    assert.equal(s.lifetime, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    assert.equal(out0[0].changes.find((c) => c.kind === "lifetime").wire.phase, 4);
+
+    // cine0 finishes and Phase 1 begins with no cinematic playing -> VM + wire exit hold 3 -> 2 (wire 3).
+    s.changes.push({ item: cine0, kind: "cinematic", state: {} });
+    s.runtime.phaseIndex = 1;
+    s.phaseStarted("phase1");
+    s.collect();
+    const out1 = s.flush();
+    assert.equal(vmLifetime.state, RUNTIME_LIFETIME_ACTIVE, "VM lifetime exited cinematic hold");
+    assert.equal(s.lifetime, RUNTIME_LIFETIME_ACTIVE);
+    const lt1 = out1[0].changes.find((c) => c.kind === "lifetime");
+    assert.ok(lt1, "wire emitted lifetime 4 -> 3 row");
+    assert.equal(lt1.state.state, RUNTIME_LIFETIME_ACTIVE);
+    assert.equal(lt1.wire.phase, 3);
+
+    // Phase 2 starts a later cinematic (cine1) -> VM sees 2 !== 3 and re-enters hold (wire 4).
+    s.runtime.phaseIndex = 2;
+    s.phaseStarted("phase2");
+    s.runtime.writer.lifetimeState(lifetimeItem, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    s.changes.push({ item: cine1, kind: "cinematic", state: { playing: { startedAt: 99 } } });
+    s.collect();
+    const out2 = s.flush();
+    assert.equal(vmLifetime.state, RUNTIME_LIFETIME_CINEMATIC_HOLD, "VM re-entered hold for later cinematic");
+    assert.equal(s.lifetime, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    const lt2 = out2[0].changes.find((c) => c.kind === "lifetime");
+    assert.ok(lt2, "wire re-emitted lifetime 3 -> 4 for the later phase cinematic");
+    assert.equal(lt2.wire.phase, 4);
+  });
+
+  it("keeps cinematic hold across phases for cinematic-only activities", () => {
+    const { cine0, lifetimeItem, s, vmLifetime } = makeStubSession("cinematic");
+    s.runtime.writer.lifetimeState(lifetimeItem, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    s.changes.push({ item: cine0, kind: "cinematic", state: { playing: { startedAt: 10 } } });
+    s.collect();
+    s.flush();
+
+    s.changes.push({ item: cine0, kind: "cinematic", state: {} });
+    s.runtime.phaseIndex = 1;
+    s.phaseStarted("phase1");
+    s.collect();
+    const out = s.flush();
+    assert.equal(vmLifetime.state, RUNTIME_LIFETIME_CINEMATIC_HOLD);
+    assert.equal(
+      out.filter((m) => m.type === "rows").flatMap((m) => m.changes).filter((c) => c.kind === "lifetime").length,
+      0,
+      "cinematic-only activity stays in hold"
+    );
   });
 });

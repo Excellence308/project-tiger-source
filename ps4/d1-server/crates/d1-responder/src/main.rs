@@ -58,6 +58,7 @@ mod discord_status; // D1_DISCORD_STATUS_FILE: sign-on / orbit for the emulator'
 mod character_user_data; // D1_CHARACTER_USER_DATA: investment 702's character data (seen items), kept and served in the profile
 mod account_user_data; // D1_ACCOUNT_USER_DATA: investment 701's account data, kept and served back
 mod oracle_proc; // D1_ORACLE_SERVE: one long-running d1-oracle instead of a process per call
+mod perks; // native Rust perk, subclass ability, and derived armor stat derivation
 mod player_store;
 mod progression;
 mod vendor;
@@ -1106,6 +1107,7 @@ async fn deliver_pushes(
     conv: &mut d1_bap::BapConversation,
     server_seq: &mut u32,
     family4_version: &mut Option<u32>,
+    local_pushes: &mut std::collections::VecDeque<player_store::SessionPush>,
 ) {
     use tokio::io::AsyncWriteExt;
     // `D1_QUEST_STARTER`: the starter quest's grant or swap (the deletion, the new item, the
@@ -1146,17 +1148,98 @@ async fn deliver_pushes(
             }
         }
     }
+    // In-process per-session pushes (`tokio::sync::mpsc`): delivered immediately without disk
+    // polling. A push that fails to seal or write is pushed back to the front and never dropped.
+    while let Some(item) = local_pushes.pop_front() {
+        match item {
+            player_store::SessionPush::Wake => continue,
+            player_store::SessionPush::Profile { payload, item: sidecar } => {
+                let version = family4_version.unwrap_or(0).wrapping_add(1);
+                let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
+                let prof_soid = env_soid("D1_PROFILE_SOID", 0xD100_0000_0000_0201);
+                let valid_item = sidecar.as_ref().and_then(|(soid, el)| {
+                    if el.is_empty() {
+                        warn!("      ⛔ profile push (in-proc): empty item element; profile goes alone");
+                        None
+                    } else if !player_store::element_fits(*soid, el, player_store::element_instance) {
+                        warn!("      ⛔ profile push (in-proc): item does not fit {soid:#x}; profile goes alone");
+                        None
+                    } else {
+                        Some((*soid, el.as_slice()))
+                    }
+                });
+                let b = match valid_item {
+                    Some((soid, element)) => d1_bap::loot::item_grant_delta(
+                        acct, version, soid, element, Some((prof_soid, &payload))),
+                    None => d1_bap::loot::profile_delta(acct, version, prof_soid, &payload),
+                };
+                let mut sent = false;
+                match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, *server_seq, &b) {
+                    Ok(push) => {
+                        let sn = nonces.peek(d1_bap::Direction::ServerToClient);
+                        if let Ok(f) = d1_bap::seal_channel_frame(key, sn, &push) {
+                            nonces.advance(d1_bap::Direction::ServerToClient);
+                            if sock.write_all(&f).await.is_ok() {
+                                warn!("      ⭐⭐ PROFILE PUSH (async): {}B{} as family-4 delta version {version}, seq {server_seq}",
+                                      payload.len(),
+                                      valid_item.map(|(s, e)| format!(" + item {s:#018x} {}B", e.len())).unwrap_or_default());
+                                *family4_version = Some(version);
+                                *server_seq += 1;
+                                vendor::note_profile_pushed(payload.clone());
+                                player_store::note_profile_delivered(&payload, valid_item);
+                                sent = true;
+                            } else {
+                                warn!("      [conv] ⛔ profile push (async): socket write failed; kept for retry");
+                            }
+                        }
+                    }
+                    Err(e) => warn!("      [conv] ⛔ profile push (async) REFUSED by the push accept-set: {e}"),
+                }
+                if !sent {
+                    local_pushes.push_front(player_store::SessionPush::Profile { payload, item: sidecar });
+                    break;
+                }
+            }
+            player_store::SessionPush::Account { payload } => {
+                let version = family4_version.unwrap_or(0).wrapping_add(1);
+                let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
+                let wire = account_user_data::serve(payload.clone());
+                let b = d1_bap::loot::account_delta(acct, version, &wire);
+                let mut sent = false;
+                match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, *server_seq, &b) {
+                    Ok(push) => {
+                        let sn = nonces.peek(d1_bap::Direction::ServerToClient);
+                        if let Ok(f) = d1_bap::seal_channel_frame(key, sn, &push) {
+                            nonces.advance(d1_bap::Direction::ServerToClient);
+                            if sock.write_all(&f).await.is_ok() {
+                                warn!("      ⭐⭐ ACCOUNT PUSH (async): {}B as family-4 delta version {version}, seq {server_seq}",
+                                      payload.len());
+                                *family4_version = Some(version);
+                                *server_seq += 1;
+                                player_store::note_account_delivered(&payload);
+                                sent = true;
+                            } else {
+                                warn!("      [conv] ⛔ account push (async): socket write failed; kept for retry");
+                            }
+                        }
+                    }
+                    Err(e) => warn!("      [conv] ⛔ account push (async) REFUSED by the push accept-set: {e}"),
+                }
+                if !sent {
+                    local_pushes.push_front(player_store::SessionPush::Account { payload });
+                    break;
+                }
+            }
+        }
+    }
+    // Backward-compatible external CLI file push ingestion (`D1_PROFILE_PUSH_FILE`):
+    // NEVER rename or drop the file (or its `.item`) until the socket write succeeds.
     if let Some(path) = player_store::profile_push_file() { // stream O3: this player's own file
         if let Ok(payload) = std::fs::read(&path) {
-            let _ = std::fs::rename(&path, path.with_extension("sent"));
-            vendor::note_profile_pushed(payload.clone());
             let version = family4_version.unwrap_or(0).wrapping_add(1);
             let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
             let prof_soid = env_soid("D1_PROFILE_SOID", 0xD100_0000_0000_0201);
-            // Optional item in the same delta: `<file>.item` (a client-encoded
-            // family-4/3 inventory element) and `<file>.soid` (its instance
-            // SOID, hex), e.g. a mission reward the new profile owns or equips.
-            let item = take_push_item(&path);
+            let item = peek_push_item(&path);
             let b = match &item {
                 Some((soid, element)) => d1_bap::loot::item_grant_delta(
                     acct, version, *soid, element, Some((prof_soid, &payload))),
@@ -1168,6 +1251,11 @@ async fn deliver_pushes(
                     if let Ok(f) = d1_bap::seal_channel_frame(key, sn, &push) {
                         nonces.advance(d1_bap::Direction::ServerToClient);
                         if sock.write_all(&f).await.is_ok() {
+                            let _ = std::fs::rename(&path, path.with_extension("sent"));
+                            if item.is_some() {
+                                mark_push_item_sent(&path);
+                            }
+                            vendor::note_profile_pushed(payload.clone());
                             warn!("      ⭐⭐ PROFILE PUSH: {} ({}B{}) as family-4 delta version {version}, seq {server_seq}",
                                   path.display(), payload.len(),
                                   item.as_ref().map(|(s, e)| format!(" + item {s:#018x} {}B", e.len())).unwrap_or_default());
@@ -1175,6 +1263,8 @@ async fn deliver_pushes(
                             *server_seq += 1;
                             player_store::note_profile_delivered(
                                 &payload, item.as_ref().map(|(s, e)| (*s, e.as_slice())));
+                        } else {
+                            warn!("      [conv] ⛔ profile push {}: socket write failed; file kept for retry", path.display());
                         }
                     }
                 }
@@ -1182,15 +1272,12 @@ async fn deliver_pushes(
             }
         }
     }
-    // `D1_ACCOUNT_PUSH_FILE=<path>`: the same for the ACCOUNT object
-    // (a client-encoded 0x80801803 payload), e.g. changed currencies.
+    // `D1_ACCOUNT_PUSH_FILE=<path>`: backward-compatible external CLI account push;
+    // never rename the file until `sock.write_all` succeeds.
     if let Some(path) = player_store::account_push_file() { // stream O3: this player's own file
         if let Ok(payload) = std::fs::read(&path) {
-            let _ = std::fs::rename(&path, path.with_extension("sent"));
             let version = family4_version.unwrap_or(0).wrapping_add(1);
             let acct = env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
-            // D1_ACCOUNT_USER_DATA: the wire copy carries the kept user data; the store
-            // is told the payload as it was (so a later run with the knob off serves it clean).
             let wire = account_user_data::serve(payload.clone());
             let b = d1_bap::loot::account_delta(acct, version, &wire);
             match conv.push_with_sequence(d1_bap::TYPE_QUEUEZ_OBJECT, *server_seq, &b) {
@@ -1199,11 +1286,14 @@ async fn deliver_pushes(
                     if let Ok(f) = d1_bap::seal_channel_frame(key, sn, &push) {
                         nonces.advance(d1_bap::Direction::ServerToClient);
                         if sock.write_all(&f).await.is_ok() {
+                            let _ = std::fs::rename(&path, path.with_extension("sent"));
                             warn!("      ⭐⭐ ACCOUNT PUSH: {} ({}B) as family-4 delta version {version}, seq {server_seq}",
                                   path.display(), payload.len());
                             *family4_version = Some(version);
                             *server_seq += 1;
                             player_store::note_account_delivered(&payload);
+                        } else {
+                            warn!("      [conv] ⛔ account push {}: socket write failed; file kept for retry", path.display());
                         }
                     }
                 }
@@ -1221,9 +1311,10 @@ async fn deliver_pushes(
         let peer_type = ROSTER_INSTANCE_TYPES.iter().find(|&&(k, _)| k == (0, 1)).map(|&(_, t)| t);
         let mut bodies = Vec::new();
         if let Some(t) = peer_type {
-            bodies.push((0u32, t, card_key, peer));
+            bodies.push((0u32, t, card_key, peer.clone()));
         }
-        bodies.push((3u32, d1_bap::CHARACTER_INSTANCE_TYPE, chr, character));
+        bodies.push((3u32, d1_bap::CHARACTER_INSTANCE_TYPE, chr, character.clone()));
+        let mut all_ok = true;
         for (family, instance_type, object_key, payload) in bodies {
             let version = next_loadout_version(family);
             let mut b = d1_bap::queuez_family_header_versioned(family, acct, 1, version, d1_bap::QUEUEZ_FLAG_DELTA);
@@ -1239,11 +1330,24 @@ async fn deliver_pushes(
                         if sock.write_all(&f).await.is_ok() {
                             warn!("      ⭐⭐ EQUIP LOADOUT PUSH: family {family} delta version {version} ({}B), seq {server_seq}", payload.len());
                             *server_seq += 1;
+                        } else {
+                            all_ok = false;
+                            break;
                         }
+                    } else {
+                        all_ok = false;
+                        break;
                     }
                 }
-                Err(e) => warn!("      [conv] ⛔ equip loadout family {family} delta REFUSED by the push accept-set: {e}"),
+                Err(e) => {
+                    warn!("      [conv] ⛔ equip loadout family {family} delta REFUSED by the push accept-set: {e}");
+                    all_ok = false;
+                    break;
+                }
             }
+        }
+        if !all_ok {
+            player_store::requeue_loadout_push(peer, card_key, character);
         }
     }
     // Another player's gear changed: the games that follow its peer card get the new one.
@@ -4236,29 +4340,73 @@ async fn main() -> Result<()> {
                                     // once on the next inbound frame, by which point the client's tick
                                     // has certainly stored state 2.
                                     let mut resend_families: Vec<(u32, u64)> = Vec::new();
+                                    let mut push_rx: Option<player_store::PushReceiver> = None;
+                                    let mut local_pushes: std::collections::VecDeque<player_store::SessionPush> =
+                                        std::collections::VecDeque::new();
                                     loop {
-                                        // ⭐ R2 NEEDS A CLOCK. `drain` can only synthesise a reply
-                                        // for an aged head when something calls it, and before this
-                                        // the only caller was "a frame arrived". A client that is
-                                        // waiting on us sends nothing - which is precisely the state
-                                        // where the deadline matters - so the timeout is what makes
-                                        // R2 a mechanism instead of a comment.
-                                        let read = tokio::time::timeout(tick, sock.read(&mut buf)).await;
-                                        match read {
-                                            Err(_elapsed) => {
-                                                // A push that is ready goes now, not at the next echo (up
-                                                // to 5 s away): an equip used to wait for it. Only once the
-                                                // family-4 baseline is in (as the echo path requires) and
-                                                // while no reply is outstanding.
+                                        // ⭐ R2 NEEDS A CLOCK + IMMEDIATE ASYNC PUSH WAKEUP.
+                                        // `tokio::select!` wakes immediately on inbound TCP bytes,
+                                        // on an in-process per-session push (`push_rx`), or on the
+                                        // `tick` timer (for R2 deadline drains and external CLI disk
+                                        // push files).
+                                        enum LoopEvent {
+                                            Read(std::io::Result<usize>),
+                                            Push(Option<player_store::SessionPush>),
+                                            Tick,
+                                        }
+                                        let ev = tokio::select! {
+                                            r = sock.read(&mut buf) => LoopEvent::Read(r),
+                                            p = async {
+                                                match push_rx.as_mut() {
+                                                    Some(rx) => rx.recv().await,
+                                                    None => std::future::pending().await,
+                                                }
+                                            } => LoopEvent::Push(p),
+                                            _ = tokio::time::sleep(tick) => LoopEvent::Tick,
+                                        };
+                                        match ev {
+                                            LoopEvent::Push(maybe_push) => {
+                                                if let Some(p) = maybe_push {
+                                                    if !matches!(p, player_store::SessionPush::Wake) {
+                                                        local_pushes.push_back(p);
+                                                    }
+                                                }
+                                                if let Some(rx) = push_rx.as_mut() {
+                                                    while let Ok(more) = rx.try_recv() {
+                                                        if !matches!(more, player_store::SessionPush::Wake) {
+                                                            local_pushes.push_back(more);
+                                                        }
+                                                    }
+                                                }
                                                 if push_on_idle()
                                                     && echo_delivered
                                                     && family4_version.is_some()
                                                     && conv.is_idle()
                                                     && players::is_primary(conn_index, PRIMARY_BAP_CONNECTION.load(Ordering::SeqCst))
-                                                    && player_store::push_waiting()
                                                 {
                                                     if let Some((key, nonces)) = chan.as_mut() {
-                                                        deliver_pushes(&mut sock, key, nonces, &mut conv, &mut server_seq, &mut family4_version).await;
+                                                        deliver_pushes(&mut sock, key, nonces, &mut conv, &mut server_seq, &mut family4_version, &mut local_pushes).await;
+                                                    }
+                                                }
+                                                continue;
+                                            }
+                                            LoopEvent::Tick => {
+                                                if let Some(rx) = push_rx.as_mut() {
+                                                    while let Ok(more) = rx.try_recv() {
+                                                        if !matches!(more, player_store::SessionPush::Wake) {
+                                                            local_pushes.push_back(more);
+                                                        }
+                                                    }
+                                                }
+                                                if push_on_idle()
+                                                    && echo_delivered
+                                                    && family4_version.is_some()
+                                                    && conv.is_idle()
+                                                    && players::is_primary(conn_index, PRIMARY_BAP_CONNECTION.load(Ordering::SeqCst))
+                                                    && (!local_pushes.is_empty() || player_store::push_waiting())
+                                                {
+                                                    if let Some((key, nonces)) = chan.as_mut() {
+                                                        deliver_pushes(&mut sock, key, nonces, &mut conv, &mut server_seq, &mut family4_version, &mut local_pushes).await;
                                                     }
                                                 }
                                                 if fifo && !conv.is_idle() {
@@ -4274,11 +4422,25 @@ async fn main() -> Result<()> {
                                                 }
                                                 continue;
                                             }
-                                            Ok(Ok(0)) => {
+                                            LoopEvent::Read(Ok(0)) => {
+                                                let pk = push_rx.as_ref().map(|r| r.key()).unwrap_or_else(player_store::current_push_key);
+                                                drop(push_rx);
+                                                while let Some(p) = local_pushes.pop_front() {
+                                                    player_store::enqueue_push(pk, p);
+                                                }
                                                 warn!("    BAP TCP peer closed after {total}B");
                                                 return;
                                             }
-                                            Ok(Ok(nread)) => {
+                                            LoopEvent::Read(Err(e)) => {
+                                                let pk = push_rx.as_ref().map(|r| r.key()).unwrap_or_else(player_store::current_push_key);
+                                                drop(push_rx);
+                                                while let Some(p) = local_pushes.pop_front() {
+                                                    player_store::enqueue_push(pk, p);
+                                                }
+                                                warn!("    BAP TCP read error after {total}B: {e}");
+                                                return;
+                                            }
+                                            LoopEvent::Read(Ok(nread)) => {
                                                 total += nread;
                                                 pending.extend_from_slice(&buf[..nread]);
                                                 // Drain every COMPLETE frame this read made available.
@@ -4336,8 +4498,18 @@ async fn main() -> Result<()> {
                                                             if inner_type == Some(d1_bap::TYPE_QUEUEZ_REGISTER_REQUEST) {
                                                                 let prev = PRIMARY_BAP_CONNECTION.swap(conn_index, Ordering::SeqCst);
                                                                 players::note_register(conn_index); // stream O3: each player's own primary
+                                                                let want_key = player_store::current_push_key();
+                                                                if push_rx.as_ref().map(|r| r.key()) != Some(want_key) {
+                                                                    push_rx = Some(player_store::subscribe_pushes(want_key));
+                                                                }
                                                                 if prev != conn_index {
                                                                     warn!("    ⭐ BAP connection #{conn_index} sent queuez_register - it is now the PRIMARY (was #{prev})");
+                                                                }
+                                                            } else if let Some(ref rx) = push_rx {
+                                                                // Under D1_MP=1, 503 sign-on binds this connection to its player after queuez_register.
+                                                                let want_key = player_store::current_push_key();
+                                                                if rx.key() != want_key {
+                                                                    push_rx = Some(player_store::subscribe_pushes(want_key));
                                                                 }
                                                             }
                                                             // ⭐⭐ ENQUEUE FIRST, BEFORE ANY HANDLER RUNS.
@@ -6128,7 +6300,14 @@ async fn main() -> Result<()> {
                                                                 && (inner_type == Some(d1_bap::TYPE_ECHO_REQUEST) || investment_104)
                                                                 && family4_version.is_some()
                                                             {
-                                                                deliver_pushes(&mut sock, key, nonces, &mut conv, &mut server_seq, &mut family4_version).await;
+                                                                if let Some(rx) = push_rx.as_mut() {
+                                                                    while let Ok(more) = rx.try_recv() {
+                                                                        if !matches!(more, player_store::SessionPush::Wake) {
+                                                                            local_pushes.push_back(more);
+                                                                        }
+                                                                    }
+                                                                }
+                                                                deliver_pushes(&mut sock, key, nonces, &mut conv, &mut server_seq, &mut family4_version, &mut local_pushes).await;
                                                                 echo_delivered = true;
                                                             }
 
@@ -6390,7 +6569,6 @@ async fn main() -> Result<()> {
                                                 }
                                                 } // while pending - next complete frame
                                             }
-                                            Ok(Err(e)) => { warn!("    BAP TCP read error: {e}"); return }
                                         }
                                     }
                                 }), conn_span));
@@ -6459,11 +6637,11 @@ impl Drop for SaveOnClose {
     }
 }
 
-/// The item beside a profile push (`<push>.item`, a client-encoded family-4/3 element, and
-/// `<push>.soid`, its instance SOID in hex), taken for delivery: renamed to `.item.sent`. An empty
-/// element is never delivered or stored, since the client cannot build the item: it is set aside
-/// as `.item.empty` and the profile goes alone.
-fn take_push_item(path: &std::path::Path) -> Option<(u64, Vec<u8>)> {
+/// Read and validate the item beside a profile push (`<push>.item` and `<push>.soid`) WITHOUT
+/// renaming `.item` to `.item.sent` yet: callers call [`mark_push_item_sent`] ONLY after the
+/// socket write succeeds, so a failed write never drops the item. Invalid (empty or mismatched)
+/// items are still moved aside immediately so the profile can proceed alone.
+fn peek_push_item(path: &std::path::Path) -> Option<(u64, Vec<u8>)> {
     let element = std::fs::read(path.with_extension("item")).ok()?;
     if element.is_empty() {
         let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.empty"));
@@ -6472,15 +6650,23 @@ fn take_push_item(path: &std::path::Path) -> Option<(u64, Vec<u8>)> {
     }
     let text = std::fs::read_to_string(path.with_extension("soid")).ok()?;
     let soid = u64::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()?;
-    // Taken before it is checked: the writer waits one second for the file to go, and decoding can take longer.
-    let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.sent"));
-    // Another instance's element never goes out, or into the store, under this key.
     if !player_store::element_fits(soid, &element, player_store::element_instance) {
-        let _ = std::fs::rename(path.with_extension("item.sent"), path.with_extension("item.mismatch"));
+        let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.mismatch"));
         warn!("      ⛔ profile push: the item beside it is not {soid:#x}'s element; the profile goes alone");
         return None;
     }
     Some((soid, element))
+}
+
+fn mark_push_item_sent(path: &std::path::Path) {
+    let _ = std::fs::rename(path.with_extension("item"), path.with_extension("item.sent"));
+}
+
+#[cfg(test)]
+fn take_push_item(path: &std::path::Path) -> Option<(u64, Vec<u8>)> {
+    let item = peek_push_item(path)?;
+    mark_push_item_sent(path);
+    Some(item)
 }
 
 #[cfg(test)]
@@ -6495,6 +6681,9 @@ mod tests {
         assert_eq!(super::take_push_item(&push), None, "an empty element goes nowhere");
         assert!(push.with_extension("item.empty").exists() && !push.with_extension("item").exists());
         std::fs::write(push.with_extension("item"), [1u8, 2, 3]).unwrap();
+        assert_eq!(super::peek_push_item(&push), Some((0xd100_0000_0001_0018, vec![1, 2, 3])));
+        assert!(push.with_extension("item").exists(), "peek must NOT rename .item before the socket write succeeds");
+        assert!(!push.with_extension("item.sent").exists());
         assert_eq!(super::take_push_item(&push), Some((0xd100_0000_0001_0018, vec![1, 2, 3])));
         assert!(push.with_extension("item.sent").exists());
         let _ = std::fs::remove_dir_all(&dir);

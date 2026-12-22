@@ -1053,14 +1053,28 @@ impl RowEncoders {
                     2 => 3,
                     _ => return with_a(TAG_PLAYER_OBJECTIVE, d1_oracle::sensor_objective::cleared()),
                 };
-                let nav = state
+                let nav_entry = state
                     .get("navPoints")
                     .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .and_then(|p| p.get("ref"))
-                    .and_then(map);
+                    .and_then(|a| a.first());
+                let nav = nav_entry.and_then(|p| p.get("ref")).and_then(map);
                 let nav = if self.objective_no_nav { None } else { nav };
-                let image = match nav {
+                // Build 56578 (`FUN_0010d950`) reads +0x4C as a slice-set bubble index; writing
+                // `ctx.machine` there crashed at `eboot+0x3458d3` when that bubble was unloaded.
+                // Populate +0x4C only when the objective/nav data explicitly supplies a real
+                // bubble index (unless suppressed by `D1_AH_OBJECTIVE_NO_PATH_HINT=1`); otherwise
+                // default safely to `u32::MAX` (`0xFFFFFFFF`, no bubble path hint).
+                let explicit_bubble = nav_entry
+                    .and_then(|p| p.get("bubble").or_else(|| p.get("bubbleIndex")).or_else(|| p.get("bubble_index")))
+                    .or_else(|| state.get("bubble").or_else(|| state.get("bubbleIndex")))
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                let bubble_hint = if self.objective_no_path_hint {
+                    u32::MAX
+                } else {
+                    explicit_bubble.unwrap_or(u32::MAX)
+                };
+                let mut image = match nav {
                     Some(n) if n.index >= 0 => {
                         let mut image =
                             match d1_oracle::sensor_objective::visible(n.group, n.index as u16, ctx.machine) {
@@ -1075,16 +1089,12 @@ impl RowEncoders {
                         let mut image = d1_oracle::sensor_objective::cleared();
                         image[0] = mode;
                         image[0x40] = 1;
-                        put_u32(&mut image, 0x4C, u32::from(ctx.machine));
                         image[0x5C..0x60].copy_from_slice(&1f32.to_le_bytes());
                         put_ref(&mut image, 0x60, None);
                         image
                     }
                 };
-                let mut image = image;
-                if self.objective_no_path_hint {
-                    put_u32(&mut image, 0x4C, u32::MAX);
-                }
+                put_u32(&mut image, 0x4C, bubble_hint);
                 // `progress: {current, total}`: the objective's counter ("Mesh Layers Deactivated 1/3"). Build 56578:
                 // the HUD entry (0x40b29b) takes its current value from state +0x30 and its total from +0x34 (i32).
                 if let Some(pr) = state.get("progress").filter(|p| !p.is_null()) {
@@ -1878,9 +1888,10 @@ mod tests {
         let active = e.encode(k, "playerObjective", &json!({"state": 2, "navPoints": [{"ref": {"bundle": 0x992B, "typeId": 0x2C, "typeIndex": 52}, "x": 0, "y": 0, "z": 0}]}), None, CTX, &map);
         let mut want = d1_oracle::sensor_objective::visible(0xFFFF_992B, 52, 14).unwrap();
         want[0] = 3;
+        want[0x4C..0x50].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(image(&active), want);
         let incoming = e.encode(k, "playerObjective", &json!({"state": 1, "navPoints": []}), None, CTX, &map);
-        assert_eq!((image(&incoming)[0], image(&incoming)[0x40], u32_at(image(&incoming), 0x4C)), (1, 1, Some(14)));
+        assert_eq!((image(&incoming)[0], image(&incoming)[0x40], u32_at(image(&incoming), 0x4C)), (1, 1, Some(u32::MAX)));
         let done = e.encode(k, "playerObjective", &json!({"state": 3, "navPoints": []}), None, CTX, &map);
         assert_eq!(image(&done), d1_oracle::sensor_objective::cleared());
     }
@@ -1933,24 +1944,32 @@ mod tests {
     #[test]
     fn the_no_path_hint_knob_sends_no_bubble_and_keeps_the_nav_point() {
         // #1073: the waypoint entry's +0x4C is the client's path bubble index; 0xFFFFFFFF skips its registry read.
+        // By default +0x4C is always u32::MAX (never ctx.machine), unless the objective/nav data explicitly
+        // provides a bubble index (which D1_AH_OBJECTIVE_NO_PATH_HINT=1 still suppresses).
         let k = RowKey { group: 0x992B_B471, kind: 32, index: 7 };
         let with_nav = json!({"state": 2, "navPoints": [{"ref": {"bundle": 0x992B, "typeId": 0x2C, "typeIndex": 52}, "x": 0, "y": 0, "z": 0}]});
+        let with_bubble = json!({"state": 2, "navPoints": [{"ref": {"bundle": 0x992B, "typeId": 0x2C, "typeIndex": 52}, "bubble": 7, "x": 0, "y": 0, "z": 0}]});
         let without = json!({"state": 2, "navPoints": []});
-        let mut off = RowEncoders::new();
-        off.set_objective_no_path_hint(false);
-        let mut on = RowEncoders::new();
-        on.set_objective_no_path_hint(true);
-        let a = image(&off.encode(k, "playerObjective", &with_nav, None, CTX, &map)).to_vec();
-        let b = image(&on.encode(k, "playerObjective", &with_nav, None, CTX, &map)).to_vec();
-        assert_eq!(&a[0x4C..0x50], &u32::from(CTX.machine).to_le_bytes(), "off: the machine id, as before");
-        assert_eq!(&b[0x4C..0x50], &u32::MAX.to_le_bytes(), "on: no bubble hint");
-        let mut rest = a.clone();
+        let mut default_enc = RowEncoders::new();
+        default_enc.set_objective_no_path_hint(false);
+        let mut suppressed = RowEncoders::new();
+        suppressed.set_objective_no_path_hint(true);
+        let a = image(&default_enc.encode(k, "playerObjective", &with_nav, None, CTX, &map)).to_vec();
+        let b = image(&suppressed.encode(k, "playerObjective", &with_nav, None, CTX, &map)).to_vec();
+        assert_eq!(&a[0x4C..0x50], &u32::MAX.to_le_bytes(), "default: safe u32::MAX, never ctx.machine");
+        assert_eq!(&b[0x4C..0x50], &u32::MAX.to_le_bytes(), "no_path_hint=true: still u32::MAX");
+        assert_eq!(a, b, "default and no_path_hint=true match when no explicit bubble is given");
+        let with_b = image(&default_enc.encode(k, "playerObjective", &with_bubble, None, CTX, &map)).to_vec();
+        assert_eq!(&with_b[0x4C..0x50], &7u32.to_le_bytes(), "explicit nav bubble populates +0x4C");
+        let sup_b = image(&suppressed.encode(k, "playerObjective", &with_bubble, None, CTX, &map)).to_vec();
+        assert_eq!(&sup_b[0x4C..0x50], &u32::MAX.to_le_bytes(), "no_path_hint=true suppresses even an explicit bubble");
+        let mut rest = with_b.clone();
         rest[0x4C..0x50].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(b, rest, "on: only +0x4C differs; the nav ref at +0x60 and the mode stay");
-        let p = image(&on.encode(k, "playerObjective", &without, None, CTX, &map)).to_vec();
-        assert_eq!(&p[0x4C..0x50], &u32::MAX.to_le_bytes(), "an objective with no nav point gets no hint either");
+        assert_eq!(sup_b, rest, "only +0x4C differs; the nav ref at +0x60 and the mode stay");
+        let p = image(&default_enc.encode(k, "playerObjective", &without, None, CTX, &map)).to_vec();
+        assert_eq!(&p[0x4C..0x50], &u32::MAX.to_le_bytes(), "an objective with no nav point gets safe u32::MAX too");
         let done = json!({"state": 3, "navPoints": []});
-        assert_eq!(image(&on.encode(k, "playerObjective", &done, None, CTX, &map)), d1_oracle::sensor_objective::cleared(), "finished stages still clear");
+        assert_eq!(image(&default_enc.encode(k, "playerObjective", &done, None, CTX, &map)), d1_oracle::sensor_objective::cleared(), "finished stages still clear");
     }
 
     #[test]

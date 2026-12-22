@@ -93,6 +93,7 @@ it names unlicensed paths). Where this document differs, the difference is marke
 | `interaction` | `names[]` (hashes) | interaction incidents | |
 | `loot` | `materials[]` (hashes) | gather incidents | |
 | `hard_wipe` | none | the membership hard-wipe handshake completed | the running phase resets (`resetCurrentPhase`) |
+| `release_cinematic_hold` | none | host fallback when a gameplay phase starts without a playing cinematic | transitions the VM lifetime row out of cinematic hold (`3 -> 2`, wire `4 -> 3`) so a later phase cinematic re-enters hold |
 | `sandbox` | `args[]` (the words after `sandbox` in a control line) | `D1_SANDBOX=1` (#1150): `phase N`, `place SQUAD [COUNT]`, `clear SQUAD\|all`, `trigger NAME`, `list` | the named step, through BullShcript's own phase jump and row actions; a bad word logs one `sandbox:` line and changes nothing (`scale` stays in the host) |
 | `snapshot` | none | debugging | answers `snapshot` with BullShcript's `debugSnapshot()` |
 | `end` | none | the instance closes | answers `bye`; the process exits |
@@ -119,6 +120,7 @@ The activity host does not send `squad_kill` or `kill` today. With `D1_SCRIPTS_K
 | `extra_bundles` | `[]` | more bundles to load as stand-ins, by name or hash, or `"guess"` (see below) |
 | `incidents_path` | `ps4/fixtures/56578/incidents-56578.tsv` if present | the incident catalogue |
 | `phase_index` | 0 | start at a later phase (resume, debugging) |
+| `end_kind` | none | `"gameplay"` or `"cinematic"`; when `"gameplay"`, releasing cinematic hold (`3 -> 2`, wire `4 -> 3`) on a new phase with no playing cinematic runs in lockstep with the VM so later phase cinematics re-enter hold |
 | `tick_hz` | 10 | script ticks per second |
 | `seed` | 1 | the scripts' random seed |
 | `log` | none | `"lua"` sends every Lua note as `log` |

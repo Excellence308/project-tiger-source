@@ -1428,6 +1428,79 @@ impl Store {
         true
     }
 
+    /// Synchronous sign-on loadout invariant enforcement (`D1_SIGNON_LOADOUT_REPAIR`, on unless "0"):
+    /// runs directly at store open instead of spawning a 2-minute polling loop. Backfills the
+    /// Arcadia ship once (if `D1_MISSION1_SHIP_GRANT=1`, activity 164 completed, no ship held),
+    /// drops foreign-class subclasses, equips held-but-unequipped ship (0x0C) and primary weapon
+    /// (0x02), and re-seals legacy opened engrams. Marks `profile_stale = true` when anything changed
+    /// so the caller re-encodes and saves before serving the first sign-on response.
+    pub fn enforce_loadout_invariants_at_signon(&mut self, oracle: &str, template: Option<&[u8]>) -> bool {
+        if !crate::vendor::signon_loadout_repair_enabled() {
+            return false;
+        }
+        let mut object = match self.chr().profile_object.clone() {
+            Some(o) => o,
+            None => {
+                let Some(payload) = self.chr().profile.clone() else { return false };
+                match crate::vendor::decode_object(oracle, "0x80801743", &payload, &crate::vendor::unique_name("signon-invariants")) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        tracing::warn!("      ⛔ player store: stored profile did not decode for sign-on loadout invariants ({e:#})");
+                        return false;
+                    }
+                }
+            }
+        };
+        let completed_agr = self.chr().completions.contains_key(&164);
+        let stored_items: Vec<(u64, Vec<u8>)> = self
+            .chr()
+            .items
+            .iter()
+            .map(|i| (i.soid, i.element.clone()))
+            .collect();
+        let mut next_soid = self
+            .record
+            .account
+            .next_item_soid
+            .unwrap_or(FIRST_ITEM_SOID);
+        let backfill = crate::rewards::mission1_ship_grant_enabled();
+        let report = match crate::vendor::enforce_profile_invariants_in_store(
+            &mut object,
+            backfill,
+            completed_agr,
+            &stored_items,
+            &mut next_soid,
+            template,
+            |item| Ok(crate::vendor::encode(oracle, "0x80801732", item, &crate::vendor::unique_name("signon-item"))?.0),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("      ⛔ player store: sign-on loadout invariant enforcement failed ({e:#})");
+                return false;
+            }
+        };
+        if report.changes.is_empty() {
+            return false;
+        }
+        self.record.account.next_item_soid = Some(next_soid);
+        for (soid, wire) in &report.added_items {
+            self.put_item(*soid, wire);
+        }
+        if !report.dropped_items.is_empty() {
+            self.chr_mut()
+                .items
+                .retain(|i| !report.dropped_items.contains(&i.soid));
+        }
+        let c = self.chr_mut();
+        c.profile_object = Some(object);
+        c.profile_stale = true;
+        tracing::warn!(
+            "      ⭐⭐ SIGN-ON LOADOUT INVARIANTS (synchronous): {}",
+            report.changes.join("; ")
+        );
+        true
+    }
+
     /// Sign-on: an emblem the character holds but has not equipped (equipped[12] empty: an emblem
     /// given before emblems could be equipped) is equipped, the first one the emblem bucket holds.
     /// The profile is decoded for it only when the summary shows no emblem equipped and no object is
@@ -2172,6 +2245,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                 );
                 s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots")));
                 s.apply_character_user_data_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-user-data")));
+                s.enforce_loadout_invariants_at_signon(&oracle, template.as_deref());
                 if s.chr().profile_stale {
                     match reencode(&mut s) {
                         Ok(()) => tracing::warn!("      💾 the stored profile was edited since it was encoded: re-encoded"),
@@ -2190,7 +2264,6 @@ fn global() -> Option<&'static Mutex<Store>> {
                     start_control(path);
                 }
                 start_periodic_save(cfg.save_every);
-                crate::vendor::repair_loadout_after_signon(None);
                 Some(Mutex::new(s))
             }
             Err(e) => {
@@ -2313,21 +2386,20 @@ fn open_other(dir: &Path, id: &Identity) -> Option<&'static Mutex<Store>> {
             let oracle = crate::vendor::oracle_path();
             let light = s.clear_light_override_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-light-other")));
             let slots = s.unlock_slots_at_signon(|p| crate::vendor::decode_object(&oracle, "0x80801743", p, &crate::vendor::unique_name("signon-slots-other")));
-            if light || slots {
+            let template = std::env::var_os("D1_VENDOR_ITEM_TEMPLATE").and_then(|p| std::fs::read(p).ok());
+            let invariants = s.enforce_loadout_invariants_at_signon(&oracle, template.as_deref());
+            if light || slots || invariants || s.chr().profile_stale {
                 if let Err(e) = reencode(&mut s) {
                     tracing::warn!("      ⛔ player store: re-encoding '{player}' after the sign-on edits failed ({e:#}); serving the last encoding");
                 }
             }
-            if s.record.player != player {
+            if s.record.player != player || invariants {
                 s.record.player = player.clone();
                 let _ = s.save(&format!("player {player}"));
             }
             tracing::warn!("      💾 player store: '{player}' ({:#x}) opened beside the responder's own player (D1_MP=1)", id.account);
             let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
             map.insert(id.account, m);
-            // The sign-on loadout repair global() runs for the responder's own player (a held,
-            // unequipped ship or primary). It runs on its own thread, after this lock is released.
-            crate::vendor::repair_loadout_after_signon(Some(*id));
             Some(m)
         }
         Err(e) => {
@@ -3236,10 +3308,8 @@ fn write_card_level(char_obj: &mut [u8], level: Option<u32>, light: Option<u32>)
     }
 }
 
-/// Current player's key for per-player loadout pushes, generations and rebuild bookkeeping: 0 for
-/// the responder's own player (including work with no player context, as a bare thread has), the
-/// account only for another player. The same rule as [`current_store`], so a push queued on a
-/// thread with no context for the primary is found by the connection task that takes it.
+/// Current player's key for per-player loadout pushes, generations, push channel, and rebuild
+/// bookkeeping: 0 for the responder's own player, the account SOID for any other player.
 fn player_push_key() -> u64 {
     match crate::players::current() {
         Some(id) if crate::players::current_is_other() => id.account,
@@ -3247,15 +3317,166 @@ fn player_push_key() -> u64 {
     }
 }
 
+/// Map an account SOID to its push-bus key (0 for the responder's own player, else the account).
+pub fn push_key_for_account(account: u64) -> u64 {
+    if account == crate::players::primary().account {
+        0
+    } else {
+        account
+    }
+}
+
+/// Push key for the current task/thread context.
+pub fn current_push_key() -> u64 {
+    player_push_key()
+}
+
+/// An in-process push item sent directly over a BAP session's `tokio::sync::mpsc` channel,
+/// waking the connection task immediately via `tokio::select!` with zero filesystem polling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionPush {
+    Profile { payload: Vec<u8>, item: Option<(u64, Vec<u8>)> },
+    Account { payload: Vec<u8> },
+    Wake,
+}
+
+#[derive(Default)]
+struct PushBus {
+    next_session_id: u64,
+    senders: std::collections::HashMap<u64, (u64, tokio::sync::mpsc::UnboundedSender<SessionPush>)>,
+    backlog: std::collections::HashMap<u64, std::collections::VecDeque<SessionPush>>,
+}
+
+fn push_bus() -> &'static Mutex<PushBus> {
+    static BUS: OnceLock<Mutex<PushBus>> = OnceLock::new();
+    BUS.get_or_init(Default::default)
+}
+
+/// Per-session receiver registered with the in-process push bus. Dropping it unregisters the
+/// session and preserves any unread pushes in the per-player backlog so reconnects never lose them.
+pub struct PushReceiver {
+    key: u64,
+    session_id: u64,
+    rx: tokio::sync::mpsc::UnboundedReceiver<SessionPush>,
+}
+
+impl PushReceiver {
+    pub async fn recv(&mut self) -> Option<SessionPush> {
+        self.rx.recv().await
+    }
+
+    pub fn try_recv(&mut self) -> Result<SessionPush, tokio::sync::mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+}
+
+impl Drop for PushReceiver {
+    fn drop(&mut self) {
+        let mut bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+        if bus.senders.get(&self.key).is_some_and(|(id, _)| *id == self.session_id) {
+            bus.senders.remove(&self.key);
+        }
+        let mut unread = std::collections::VecDeque::new();
+        while let Ok(item) = self.rx.try_recv() {
+            if !matches!(item, SessionPush::Wake) {
+                unread.push_back(item);
+            }
+        }
+        if !unread.is_empty() {
+            let entry = bus.backlog.entry(self.key).or_default();
+            while let Some(item) = unread.pop_back() {
+                entry.push_front(item);
+            }
+        }
+    }
+}
+
+/// Subscribe a BAP connection task to immediate in-process pushes for `push_key`. Any pushes
+/// queued while no session was attached are immediately drained into the returned channel.
+pub fn subscribe_pushes(push_key: u64) -> PushReceiver {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+    bus.next_session_id = bus.next_session_id.wrapping_add(1).max(1);
+    let session_id = bus.next_session_id;
+    if let Some(mut queued) = bus.backlog.remove(&push_key) {
+        while let Some(item) = queued.pop_front() {
+            let _ = tx.send(item);
+        }
+    }
+    bus.senders.insert(push_key, (session_id, tx));
+    PushReceiver { key: push_key, session_id, rx }
+}
+
+/// Whether a live BAP session task is subscribed for `push_key`.
+pub fn has_push_subscriber(push_key: u64) -> bool {
+    push_bus()
+        .lock()
+        .is_ok_and(|bus| bus.senders.get(&push_key).is_some_and(|(_, tx)| !tx.is_closed()))
+}
+
+/// Enqueue a push for `push_key`, waking its BAP session task immediately if attached, or
+/// buffering it in the per-player backlog otherwise.
+pub fn enqueue_push(push_key: u64, item: SessionPush) {
+    let mut bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, tx)) = bus.senders.get(&push_key) {
+        if tx.send(item.clone()).is_ok() {
+            return;
+        }
+        bus.senders.remove(&push_key);
+    }
+    if !matches!(item, SessionPush::Wake) {
+        bus.backlog.entry(push_key).or_default().push_back(item);
+    }
+}
+
+/// Wake the BAP session task for `account` (if connected) so it delivers pending state immediately.
+pub fn wake_player(account: u64) {
+    let pk = push_key_for_account(account);
+    let bus = push_bus().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, tx)) = bus.senders.get(&pk) {
+        let _ = tx.send(SessionPush::Wake);
+    }
+}
+
+/// Record a payload as sent by the responder itself (so `note_profile_delivered` does not re-decode it).
+fn note_own_push_payload(pk: u64, payload: &[u8]) {
+    let mut own = OWN_INPROC_PUSHES.lock().unwrap_or_else(|e| e.into_inner());
+    let sent = own.entry(pk).or_default();
+    *sent = [std::mem::take(&mut sent[1]), payload.to_vec()];
+}
+
+static OWN_INPROC_PUSHES: Mutex<BTreeMap<u64, [Vec<u8>; 2]>> = Mutex::new(BTreeMap::new());
+
+/// Deliver an account payload for the current player: over the in-process `mpsc` channel whenever
+/// a BAP session is attached (zero disk I/O), falling back to `D1_ACCOUNT_PUSH_FILE` only when no
+/// session is attached and the file knob is set.
+pub(crate) fn publish_account_bytes(payload: &[u8]) -> anyhow::Result<()> {
+    let pk = player_push_key();
+    if has_push_subscriber(pk) {
+        enqueue_push(pk, SessionPush::Account { payload: payload.to_vec() });
+        return Ok(());
+    }
+    if let Some(p) = account_push_file() {
+        write_push_file(&p, payload)?;
+    } else {
+        enqueue_push(pk, SessionPush::Account { payload: payload.to_vec() });
+    }
+    Ok(())
+}
+
 /// Per-player peer card and character object an equip or perk rebuild changed, waiting for that
-/// player's next echo to push them as family-0 and family-3 deltas: (peer card, key, character).
+/// player's connection to push them as family-0 and family-3 deltas: (peer card, key, character).
 fn loadout_pushes() -> &'static Mutex<std::collections::HashMap<u64, (Vec<u8>, u64, Vec<u8>)>> {
     static P: OnceLock<Mutex<std::collections::HashMap<u64, (Vec<u8>, u64, Vec<u8>)>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 /// Per-player monotonic loadout generation counter, bumped on every equip (403) and talent change
-/// (801/802) so a delayed background perk rebuild never overwrites a newer equip or character switch.
+/// (801/802) so a concurrent perk rebuild never overwrites a newer equip or character switch.
 fn loadout_generations() -> &'static Mutex<std::collections::HashMap<u64, u64>> {
     static G: OnceLock<Mutex<std::collections::HashMap<u64, u64>>> = OnceLock::new();
     G.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
@@ -3281,14 +3502,27 @@ fn queue_loadout_push(peer: Vec<u8>, key: u64, character: Vec<u8>) -> anyhow::Re
         .lock()
         .map_err(|_| anyhow::anyhow!("poisoned"))?
         .insert(pk, (peer, key, character));
+    enqueue_push(pk, SessionPush::Wake);
     crate::players::card_changed();
     Ok(())
 }
 
-/// Whether anything waits to be pushed: the profile or account push file, or an equip's loadout.
+/// Put a loadout push back if the socket write failed so it is never dropped.
+pub fn requeue_loadout_push(peer: Vec<u8>, key: u64, character: Vec<u8>) {
+    let pk = player_push_key();
+    if let Ok(mut map) = loadout_pushes().lock() {
+        map.entry(pk).or_insert((peer, key, character));
+    }
+}
+
+/// Whether anything waits to be pushed: in-process backlog, external CLI push files, or loadout.
 pub fn push_waiting() -> bool {
     let pk = player_push_key();
-    profile_push_file().is_some_and(|p| p.exists())
+    let has_backlog = push_bus()
+        .lock()
+        .is_ok_and(|b| b.backlog.get(&pk).is_some_and(|q| !q.is_empty()));
+    has_backlog
+        || profile_push_file().is_some_and(|p| p.exists())
         || account_push_file().is_some_and(|p| p.exists())
         || loadout_pushes().lock().is_ok_and(|p| p.contains_key(&pk))
         || crate::investment::starter_quest::waiting()
@@ -3476,21 +3710,22 @@ pub fn follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::char
     let subclass = ready.iter().find(|r| r.2 == 0).map(|r| &r.3);
     let mut table_note = String::new();
     // Rebuild subclass ability rows (+0x40..+0x194), all 4 sandbox perk tables (+0x798..+0x838),
-    // and derived armor stats (+0x838..+0x8B8) when opted in via `D1_LIVE_PERK_REBUILD=1`.
-    // Snapshot specs under the lock, then run Python outside the lock with a bounded timeout.
+    // and derived armor stats (+0x838..+0x8B8) natively in Rust when opted in via `D1_LIVE_PERK_REBUILD=1`.
     if live_perk_rebuild_enabled() && ready.iter().any(|r| matches!(r.2, 0..=8 | 11 | 16)) {
+        let armor_opts = std::env::var("D1_ARMOR_ABILITY_OPTIONS").as_deref() == Ok("1");
         let rebuilt = m
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))
-            .and_then(|s| collect_perk_specs(&s))
-            .and_then(|sp| run_rebuild_perks(&sp, PERK_REBUILD_TIMEOUT).map(|r| (sp, r)));
-        let applied = rebuilt.and_then(|(sp, result)| apply_perk_result(&result, &sp, &mut peer_obj, Some(&mut char_obj)));
+            .and_then(|s| collect_native_perk_specs(&s))
+            .and_then(|sp| {
+                crate::perks::derive_native(&sp, &crate::perks::ContentCacheLoader, armor_opts)
+                    .map(|d| (sp, d))
+            });
+        let applied = rebuilt.and_then(|(sp, derived)| apply_derived_perks(&derived, &sp, &mut peer_obj, Some(&mut char_obj)));
         match applied {
             Ok(n) => table_note.push_str(&format!(", {n} active perks")),
             Err(e) => {
-                tracing::warn!("      ⛔ equip: perk rebuild skipped ({e:#})");
-                // A warm rebuild on the worker follows, so the new item's perks still arrive.
-                request_perk_rebuild(std::time::Duration::ZERO);
+                tracing::warn!("      ⛔ equip: native perk rebuild skipped ({e:#})");
                 if let Some(element) = subclass {
                     match subclass_abilities_for(element, &peer_obj) {
                         Ok(rebuilt) => {
@@ -3589,7 +3824,181 @@ struct PerkSpecs {
 /// Equipment entries that feed the character perks and the derived stats.
 const PERK_ARMOR_ENTRIES: [usize; 7] = [16, 1, 2, 3, 4, 5, 11];
 
+/// Snapshot equipped item grid/roll/level inputs directly from `s.chr()` for native Rust perk
+/// and derived armor stat computation (no CLI strings, no `python3` subprocess).
+fn collect_native_perk_specs(s: &Store) -> anyhow::Result<crate::perks::NativePerkSpecs> {
+    use crate::perks::{ItemGridInput, NativePerkSpecs, SlotInput, StatItemInput};
+    let profile = s
+        .chr()
+        .profile_object
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no decoded profile_object"))?;
+    let items = &s.chr().items;
+
+    let decode_equipped = |eq_idx: usize| -> SlotInput<Vec<u8>> {
+        let at = crate::progression::layout::EQUIPPED + 8 * eq_idx;
+        let Some(raw) = profile.get(at..at + 8) else { return SlotInput::Failed };
+        let soid = u64::from_le_bytes(raw.try_into().unwrap_or([0; 8]));
+        if soid == 0 {
+            return SlotInput::Empty;
+        }
+        let Some(item) = items.iter().find(|i| i.soid == soid) else { return SlotInput::Failed };
+        let wire = &item.element;
+        let el = if wire.len() == 184 {
+            wire.clone()
+        } else {
+            match d1_rsat::decode(ITEM_ELEMENT_TAG, wire) {
+                Ok(d) => d.object,
+                Err(_) => return SlotInput::Failed,
+            }
+        };
+        if el.len() < 0x86 {
+            return SlotInput::Failed;
+        }
+        SlotInput::Ready(el)
+    };
+
+    let grid_input = |el: &[u8]| -> Option<ItemGridInput> {
+        let grid = u16::from_le_bytes(el.get(0x58..0x5A)?.try_into().ok()?);
+        let active: Vec<(usize, u8)> = (0..36usize)
+            .filter_map(|i| (el[0x5A + i] > 0).then_some((i, el[0x5A + i])))
+            .collect();
+        let roll: [u8; 8] = el.get(0x7E..0x86)?.try_into().ok()?;
+        Some(ItemGridInput { grid, active, roll })
+    };
+
+    let simple = |eq_idx: usize| -> SlotInput<ItemGridInput> {
+        match decode_equipped(eq_idx) {
+            SlotInput::Empty => SlotInput::Empty,
+            SlotInput::Failed => SlotInput::Failed,
+            SlotInput::Ready(el) => grid_input(&el).map_or(SlotInput::Failed, SlotInput::Ready),
+        }
+    };
+
+    let armor = PERK_ARMOR_ENTRIES
+        .iter()
+        .map(|&eq_idx| {
+            let slot = match decode_equipped(eq_idx) {
+                SlotInput::Empty => SlotInput::Empty,
+                SlotInput::Failed => SlotInput::Failed,
+                SlotInput::Ready(el) => match (
+                    grid_input(&el),
+                    el.get(0x18..0x1C).and_then(|b| b.try_into().ok()).map(i32::from_le_bytes),
+                    el.get(0x20..0x22).and_then(|b| b.try_into().ok()).map(i16::from_le_bytes),
+                ) {
+                    (Some(grid), Some(level), Some(curve_off)) => {
+                        SlotInput::Ready(StatItemInput { eq_idx, grid, level, curve_off })
+                    }
+                    _ => SlotInput::Failed,
+                },
+            };
+            (eq_idx, slot)
+        })
+        .collect();
+
+    Ok(NativePerkSpecs {
+        subclass: simple(0),
+        primary: simple(6),
+        special: simple(7),
+        heavy: simple(8),
+        armor,
+    })
+}
+
+/// Apply natively derived perks, subclass abilities, and armor stats into decoded `peer_obj`
+/// (`f0t1`) and optionally `char_obj` (`f3`), failing closed per slot/table just like
+/// [`apply_perk_result`].
+fn apply_derived_perks(
+    derived: &crate::perks::DerivedPerks,
+    specs: &crate::perks::NativePerkSpecs,
+    peer_obj: &mut [u8],
+    char_obj: Option<&mut [u8]>,
+) -> anyhow::Result<usize> {
+    use crate::perks::SlotInput;
+    let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+    anyhow::ensure!(peer_obj.len() >= 0x8B8, "the peer view is {} bytes, short of the perk and stat tables", peer_obj.len());
+    if let Some(co) = char_obj.as_deref() {
+        anyhow::ensure!(co.len() >= 0x8B8 + shift, "the character object is {} bytes, short of the perk and stat tables", co.len());
+    }
+    let mut peer = peer_obj.to_vec();
+    let mut count = 0usize;
+
+    let put_table = |buf: &mut [u8], offset: usize, cap: usize, perks: &[u16]| {
+        for k in 0..cap {
+            let p = perks.get(k).copied().unwrap_or(256);
+            buf[offset + 2 * k..offset + 2 * k + 2].copy_from_slice(&p.to_le_bytes());
+        }
+        perks.len()
+    };
+
+    if let (SlotInput::Ready(_), Some(rows)) = (&specs.subclass, &derived.rows) {
+        for (idx, row, words) in rows {
+            let at = 0x40 + 68 * idx;
+            peer[at] = *row;
+            for (k, w) in words.iter().enumerate() {
+                peer[at + 4 + 4 * k..at + 8 + 4 * k].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+    }
+
+    let char_ok = !matches!(specs.subclass, SlotInput::Failed)
+        && specs.armor.iter().all(|(_, s)| !matches!(s, SlotInput::Failed));
+    if char_ok {
+        count += put_table(&mut peer, 0x798, 32, &derived.char_perks);
+    } else {
+        tracing::warn!("      ⛔ perks: an equipped subclass/armor item did not decode; the character perk table stays as it was");
+    }
+    for (name, slot, got, offset) in [
+        ("primary", &specs.primary, &derived.primary, 0x7D8usize),
+        ("special", &specs.special, &derived.special, 0x7F8),
+        ("heavy", &specs.heavy, &derived.heavy, 0x818),
+    ] {
+        match (slot, got) {
+            (SlotInput::Ready(_), Some(perks)) => count += put_table(&mut peer, offset, 16, perks),
+            (SlotInput::Ready(_), None) => anyhow::bail!("native perk rebuild returned no {name} perk table"),
+            (SlotInput::Empty, _) => {
+                put_table(&mut peer, offset, 16, &[]);
+            }
+            (SlotInput::Failed, _) => tracing::warn!("      ⛔ perks: the {name} weapon did not decode; its perk table stays as it was"),
+        }
+    }
+
+    let armor_failed = specs.armor.iter().any(|(_, s)| matches!(s, SlotInput::Failed));
+    let equipped: Vec<usize> = specs
+        .armor
+        .iter()
+        .filter(|(_, s)| matches!(s, SlotInput::Ready(_)))
+        .map(|(i, _)| *i)
+        .collect();
+    if armor_failed {
+        tracing::warn!("      ⛔ perks: an armor item did not decode; the derived stats stay as they were");
+    } else if !equipped.is_empty() {
+        if equipped.iter().all(|i| derived.derived.contains(i)) {
+            for (stat_key, val) in &derived.stats {
+                let slot = (0..16usize)
+                    .find(|&i| peer[0x838 + 8 * i] == *stat_key)
+                    .or_else(|| (0..16usize).find(|&i| peer[0x838 + 8 * i] == 0xFF))
+                    .ok_or_else(|| anyhow::anyhow!("no stat record free for stat {stat_key}"))?;
+                let off = 0x838 + 8 * slot;
+                peer[off] = *stat_key;
+                peer[off + 1..off + 4].fill(0);
+                peer[off + 4..off + 8].copy_from_slice(&val.to_le_bytes());
+            }
+        } else {
+            tracing::warn!("      ⛔ perks: native perk rebuild did not derive every equipped armor item; the derived stats stay as they were");
+        }
+    }
+
+    peer_obj.copy_from_slice(&peer);
+    if let Some(co) = char_obj {
+        co[0x40 + shift..0x194 + shift].copy_from_slice(&peer[0x40..0x194]);
+        co[0x798 + shift..0x8B8 + shift].copy_from_slice(&peer[0x798..0x8B8]);
+    }
+    Ok(count)
+}
+
 /// Snapshot equipped item grid/roll/level CLI arguments from `s.chr()` while the store lock is held.
+#[cfg(test)]
 fn collect_perk_specs(s: &Store) -> anyhow::Result<PerkSpecs> {
     let profile = s
         .chr()
@@ -3965,17 +4374,19 @@ fn commit_perk_rebuild(
 }
 
 /// Rebuild active perks, subclass ability rows, and derived armor stats in `f0t1` + `character`
-/// for the current player (`current_store()`). Releases the store lock while Python and the codec
-/// run, and discards the result if a newer equip or character switch occurred in the meantime.
+/// natively in Rust for the current player (`current_store()`). Releases the store lock while
+/// reading/deriving and encoding, and discards the result if a newer equip or character switch
+/// occurred in the meantime.
 pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
     anyhow::ensure!(live_perk_rebuild_enabled(), "D1_LIVE_PERK_REBUILD is off");
     let m = current_store().ok_or_else(|| anyhow::anyhow!("no store"))?;
     let oracle = crate::vendor::oracle_path();
+    let armor_opts = std::env::var("D1_ARMOR_ABILITY_OPTIONS").as_deref() == Ok("1");
     let (orig_char, orig_gen, specs, peer_at, key, peer_bytes, char_bytes, stored) = {
         let s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
         let orig_char = s.character_soid();
         let orig_gen = current_loadout_generation();
-        let specs = collect_perk_specs(&s)?;
+        let specs = collect_native_perk_specs(&s)?;
         let (peer_at, key, peer_bytes) = s
             .chr()
             .roster
@@ -3990,10 +4401,10 @@ pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
         let (char_bytes, stored) = character_or_derived(&s, &oracle)?;
         (orig_char, orig_gen, specs, peer_at, key, peer_bytes, char_bytes, stored)
     };
-    let result = run_rebuild_perks(&specs, PERK_REBUILD_TIMEOUT)?;
+    let derived = crate::perks::derive_native(&specs, &crate::perks::ContentCacheLoader, armor_opts)?;
     let mut peer_obj = decoded(&oracle, PEER_TAG, &peer_bytes)?;
     let mut char_obj = decoded(&oracle, CARD_TAG, &char_bytes)?;
-    let count = apply_perk_result(&result, &specs, &mut peer_obj, Some(&mut char_obj))?;
+    let count = apply_derived_perks(&derived, &specs, &mut peer_obj, Some(&mut char_obj))?;
     let peer_enc = crate::vendor::encode(&oracle, PEER_TAG, &peer_obj, &crate::vendor::unique_name("perks"))?.0;
     let char_enc = crate::vendor::encode(&oracle, CARD_TAG, &char_obj, &crate::vendor::unique_name("perks"))?.0;
     remember_decoded(PEER_TAG, &peer_enc, &peer_obj);
@@ -4004,9 +4415,9 @@ pub fn rebuild_equipped_perks_and_queue_push() -> anyhow::Result<String> {
     Ok(format!("{count} active sandbox perks pushed to peer view"))
 }
 
-/// Stand-in delay before the activity-join rebuild: unverified, chosen so the rebuilt peer view is
-/// pushed after the join's own state settles. Only a lab run can say what the right moment is.
-pub const PERK_JOIN_DELAY: std::time::Duration = std::time::Duration::from_secs(12);
+/// Join-time perk rebuild runs immediately (zero artificial delay): native Rust derivation
+/// completes in-process without spawning `python3 rebuild_perks.py`.
+pub const PERK_JOIN_DELAY: std::time::Duration = std::time::Duration::ZERO;
 
 #[derive(Default)]
 struct RebuildSlot {
@@ -4063,15 +4474,14 @@ fn finish_rebuild_round(seen: u64) -> bool {
     }
 }
 
-/// Ask for the current player's perks to be rebuilt and pushed after `delay` (a no-op when
-/// `D1_LIVE_PERK_REBUILD` is off). At most one worker thread runs per player: a request while one
-/// runs replaces the pending one, and the worker reruns once with the newest state.
+/// Rebuild the current player's perks and push synchronously when `delay` is zero (no background
+/// thread or sleep needed with native Rust derivation), or on a coalesced worker if a non-zero
+/// delay is explicitly requested. A no-op when `D1_LIVE_PERK_REBUILD` is off.
 pub fn request_perk_rebuild(delay: std::time::Duration) {
     if !live_perk_rebuild_enabled() || !note_rebuild_request(delay) {
         return;
     }
-    let who = crate::players::current();
-    std::thread::spawn(move || {
+    let run_loop = |who: Option<Identity>| {
         // A panic must not leave this player's worker flag set for good.
         struct Clear(Option<Identity>);
         impl Drop for Clear {
@@ -4089,14 +4499,20 @@ pub fn request_perk_rebuild(delay: std::time::Duration) {
                 continue; // a newer request replaced this pending one
             }
             match rebuild_equipped_perks_and_queue_push() {
-                Ok(what) => tracing::warn!("      ⭐⭐ PERKS REBUILT: {what}"),
+                Ok(what) => tracing::warn!("      ⭐⭐ PERKS REBUILT (native): {what}"),
                 Err(e) => tracing::warn!("      ⛔ perks rebuild skipped: {e:#}"),
             }
             if finish_rebuild_round(seen) {
                 break;
             }
         });
-    });
+    };
+    let who = crate::players::current();
+    if delay.is_zero() {
+        run_loop(who);
+    } else {
+        std::thread::spawn(move || run_loop(who));
+    }
 }
 
 /// The Python that runs `D1_TALENT_NODE_TOOL`: `D1_PYTHON` when set and not empty, else `python` on
@@ -4417,12 +4833,34 @@ fn push_writer(push: &Path) -> &'static Mutex<()> {
     WRITERS.lock().unwrap_or_else(|e| e.into_inner()).entry(push.to_path_buf()).or_insert_with(|| Box::leak(Box::new(Mutex::new(()))))
 }
 
-/// [`write_push`] with one new item: its encoded element and SOID beside the push
-/// (`.item`, `.soid`), as a purchase writes them (`vendor::publish`).
+/// [`write_push`] with one new item: delivers immediately over the current player's in-process
+/// `tokio::sync::mpsc` channel when a BAP session is subscribed (zero disk I/O, zero 120s sleep),
+/// falling back to `D1_PROFILE_PUSH_FILE` only when no session is attached and the file knob is set.
 pub fn write_push_with_item(encoded: &[u8], item: Option<(u64, &[u8])>) -> anyhow::Result<()> {
+    let pk = player_push_key();
+    if has_push_subscriber(pk) {
+        note_own_push_payload(pk, encoded);
+        enqueue_push(
+            pk,
+            SessionPush::Profile {
+                payload: encoded.to_vec(),
+                item: item.map(|(soid, el)| (soid, el.to_vec())),
+            },
+        );
+        return Ok(());
+    }
     if let Some(push) = profile_push_file() {
         let _one = push_writer(&push).lock().unwrap_or_else(|e| e.into_inner());
         write_push_locked(&push, encoded, item)?;
+    } else {
+        note_own_push_payload(pk, encoded);
+        enqueue_push(
+            pk,
+            SessionPush::Profile {
+                payload: encoded.to_vec(),
+                item: item.map(|(soid, el)| (soid, el.to_vec())),
+            },
+        );
     }
     Ok(())
 }
@@ -4488,11 +4926,7 @@ pub fn push_account(what: &str) -> anyhow::Result<()> {
     // sign-in settings push at 10:51:01 on 14 Nov resolved the character and left the select screen
     // with no pick). The store keeps the full account.
     let pushed = payload.clone();
-    if let Some(p) = account_push_file() {
-        write_push_file(&p, &pushed)?;
-    } else {
-        tracing::warn!("      ⚠ {what}: D1_ACCOUNT_PUSH_FILE is unset: the account is saved but not pushed");
-    }
+    publish_account_bytes(&pushed)?;
     let mut s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     s.record.account.payload = Some(payload);
     s.save(&format!("{what}: account pushed"))
@@ -6414,12 +6848,19 @@ fn decode_later(payload: Vec<u8>, follow_equips: bool) {
     }));
 }
 
-/// A profile push the client received (`D1_PROFILE_PUSH_FILE`, with its optional item).
+/// A profile push the client received (via the in-process push channel or `D1_PROFILE_PUSH_FILE`).
 pub fn note_profile_delivered(payload: &[u8], item: Option<(u64, &[u8])>) {
     let mut decode = false;
+    let pk = player_push_key();
     // The responder's own push: the store has this profile, or a newer one saved while the push waited.
-    let own = profile_push_file()
+    let own_inproc = OWN_INPROC_PUSHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&pk)
+        .is_some_and(|sent| sent.iter().any(|s| s == payload));
+    let own_file = profile_push_file()
         .is_some_and(|p| OWN_PUSHES.lock().unwrap_or_else(|e| e.into_inner()).get(&p).is_some_and(|sent| sent.iter().any(|s| s == payload)));
+    let own = own_inproc || own_file;
     with("profile push", |s| {
         decode = !own && s.set_profile(payload, "push");
         if let Some((soid, element)) = item {
@@ -6651,12 +7092,26 @@ fn note_vendor(c: VendorCommit) {
     with("vendor", |s| s.commit_vendor(c));
 }
 
-/// Save a vendor change, then push it: a profile alone goes out as the store has it, so it must be saved first.
-/// The writer lock is held from the save on, so no other push can name a bought item before the item is sent.
+/// Save a vendor change, then push it: delivers immediately over the player's in-process
+/// `tokio::sync::mpsc` channel whenever a BAP session is attached (zero disk polling, zero 120s
+/// wait). Falls back to `D1_PROFILE_PUSH_FILE` only when no session is attached and the file knob
+/// is set.
 pub fn commit_and_push(c: VendorCommit) {
-    let Some(push) = profile_push_file() else { return note_vendor(c) };
-    let _one = push_writer(&push).lock().unwrap_or_else(|e| e.into_inner());
+    let pk = player_push_key();
     let (payload, added, what) = (c.profile_payload.clone(), c.added.clone(), c.what.clone());
+    if has_push_subscriber(pk) {
+        note_vendor(c);
+        note_own_push_payload(pk, &payload);
+        enqueue_push(pk, SessionPush::Profile { payload, item: added });
+        return;
+    }
+    let Some(push) = profile_push_file() else {
+        note_vendor(c);
+        note_own_push_payload(pk, &payload);
+        enqueue_push(pk, SessionPush::Profile { payload, item: added });
+        return;
+    };
+    let _one = push_writer(&push).lock().unwrap_or_else(|e| e.into_inner());
     note_vendor(c);
     if let Err(e) = write_push_locked(&push, &payload, added.as_ref().map(|(soid, element)| (*soid, element.as_slice()))) {
         tracing::warn!("      ⛔ {what}: saved, but its push was not written ({e:#}); it is served at the next sign-on");
@@ -12168,5 +12623,94 @@ content_index	stats
         assert_eq!((content(0), content(1), content(5), content(9)), (100, 101, 105, 109));
         assert_eq!((content(6), content(7), content(8)), (206, 207, 208));
         assert_eq!(grant_list_for_class(&own, &grant, 0, false), grant);
+    }
+
+    #[test]
+    fn in_process_push_channel_wakes_immediately_and_isolates_players() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let key_a = 0xD101_0000_0007_1001u64;
+            let key_b = 0xD101_0000_0007_2001u64;
+            let mut rx_a = subscribe_pushes(key_a);
+            let mut rx_b = subscribe_pushes(key_b);
+            assert!(has_push_subscriber(key_a));
+            assert!(has_push_subscriber(key_b));
+
+            // Push for A wakes A immediately without touching disk or waking B.
+            enqueue_push(key_a, SessionPush::Account { payload: b"acct-a".to_vec() });
+            enqueue_push(key_a, SessionPush::Profile { payload: b"prof-a".to_vec(), item: Some((0x99, b"item-a".to_vec())) });
+            enqueue_push(key_b, SessionPush::Account { payload: b"acct-a".to_vec() }); // identical bytes for B
+
+            let got_a1 = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a.recv())
+                .await
+                .expect("A woke immediately")
+                .unwrap();
+            let got_a2 = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a.recv())
+                .await
+                .expect("A received second FIFO push")
+                .unwrap();
+            let got_b1 = tokio::time::timeout(std::time::Duration::from_millis(50), rx_b.recv())
+                .await
+                .expect("B woke immediately")
+                .unwrap();
+            assert_eq!(got_a1, SessionPush::Account { payload: b"acct-a".to_vec() });
+            assert_eq!(got_a2, SessionPush::Profile { payload: b"prof-a".to_vec(), item: Some((0x99, b"item-a".to_vec())) });
+            assert_eq!(got_b1, SessionPush::Account { payload: b"acct-a".to_vec() });
+
+            // Unread pushes survive a disconnect/reconnect in FIFO order.
+            enqueue_push(key_a, SessionPush::Profile { payload: b"pending-1".to_vec(), item: None });
+            drop(rx_a);
+            assert!(!has_push_subscriber(key_a));
+            let mut rx_a2 = subscribe_pushes(key_a);
+            let replayed = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a2.recv())
+                .await
+                .expect("reconnected session gets buffered push")
+                .unwrap();
+            assert_eq!(replayed, SessionPush::Profile { payload: b"pending-1".to_vec(), item: None });
+        });
+    }
+
+    #[test]
+    fn native_apply_derived_perks_updates_f0t1_and_f3_consistently_with_zero_join_delay() {
+        assert_eq!(PERK_JOIN_DELAY, std::time::Duration::ZERO);
+        let (mut peer, mut char_obj) = fresh_objects();
+        let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+        let specs = crate::perks::NativePerkSpecs {
+            subclass: crate::perks::SlotInput::Ready(crate::perks::ItemGridInput { grid: 10, active: vec![(0, 1)], roll: [0; 8] }),
+            primary: crate::perks::SlotInput::Ready(crate::perks::ItemGridInput { grid: 20, active: vec![(0, 1)], roll: [0; 8] }),
+            special: crate::perks::SlotInput::Empty,
+            heavy: crate::perks::SlotInput::Empty,
+            armor: vec![(
+                1,
+                crate::perks::SlotInput::Ready(crate::perks::StatItemInput {
+                    eq_idx: 1,
+                    grid: crate::perks::ItemGridInput { grid: 30, active: vec![(0, 1)], roll: [0; 8] },
+                    level: 60,
+                    curve_off: 0,
+                }),
+            )],
+        };
+        let mut opt_words = [0u32; 16];
+        opt_words[0] = 0x1122_3344;
+        let derived = crate::perks::DerivedPerks {
+            rows: Some(vec![(0, 7, opt_words)]),
+            char_perks: vec![42, 77],
+            primary: Some(vec![202]),
+            special: None,
+            heavy: None,
+            stats: vec![(1, 400), (5, 95)],
+            derived: vec![1],
+        };
+        let count = apply_derived_perks(&derived, &specs, &mut peer, Some(&mut char_obj)).unwrap();
+        assert_eq!(count, 3, "2 char perks + 1 primary perk");
+        assert_eq!(peer[0x40], 7);
+        assert_eq!(u16_at(&peer, 0x798), 42);
+        assert_eq!(u16_at(&peer, 0x79A), 77);
+        assert_eq!(u16_at(&peer, 0x7D8), 202);
+        assert_eq!(u16_at(&peer, 0x7F8), 256, "empty special slot cleared to 256 sentinel");
+        assert_eq!(stat_of(&peer, 0x838, 1), Some(400));
+        assert_eq!(stat_of(&peer, 0x838, 5), Some(95));
+        assert_eq!(&char_obj[0x40 + shift..0x194 + shift], &peer[0x40..0x194], "f3 mirrors f0t1 ability rows");
+        assert_eq!(&char_obj[0x798 + shift..0x8B8 + shift], &peer[0x798..0x8B8], "f3 mirrors f0t1 perks & stats");
     }
 }

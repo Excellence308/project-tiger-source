@@ -140,6 +140,7 @@ export class Sidecar {
       bundles,
       defaultObjective: defaultObjectiveEnv(env),
       defaultTask: defaultTaskEnv(env),
+      endKind: msg.end_kind,
       nearestOrders,
       emit: (m) => this.send(m),
       extraBundles,

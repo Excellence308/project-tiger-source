@@ -39,6 +39,8 @@ export function lifetimeWirePhase(runtimeState) {
   return wire === undefined ? null : wire;
 }
 
+export const RUNTIME_LIFETIME_ACTIVE = 2;
+export const RUNTIME_LIFETIME_CINEMATIC_HOLD = 3;
 export const RUNTIME_LIFETIME_ENDED = 6;
 
 // A script member's native type, as a script spells it, to the row type its

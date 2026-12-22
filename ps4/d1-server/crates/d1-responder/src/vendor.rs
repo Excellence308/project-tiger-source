@@ -142,16 +142,22 @@ fn refund_object(records: &[RefundRecord]) -> Vec<u8> {
     o
 }
 
-fn state() -> &'static Mutex<Option<State>> {
-    static S: OnceLock<Mutex<Option<State>>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(load().map_err(|e| tracing::warn!("      vendor purchases off: {e}")).ok()))
+fn state() -> Option<&'static Mutex<State>> {
+    static S: OnceLock<Option<Mutex<State>>> = OnceLock::new();
+    S.get_or_init(|| {
+        load()
+            .map(Mutex::new)
+            .map_err(|e| tracing::warn!("      vendor purchases off: {e}"))
+            .ok()
+    })
+    .as_ref()
 }
 
-/// Whether there is no vendor state, for the connection's own thread. Never waits: a publish holds the
-/// lock while it waits for this connection to deliver, so waiting here froze both (17 Dec, a reward of
-/// two items). A held lock counts as on: the op's own thread takes the lock and looks again.
+/// Whether there is no vendor state (`D1_VENDOR_SALES` unset or failed to load).
+/// Lock-free: `state()` initializes once to `Option<Mutex<State>>`, so callers never touch the
+/// state mutex just to check whether vendor purchases are enabled.
 fn off() -> bool {
-    state().try_lock().is_ok_and(|s| s.is_none())
+    state().is_none()
 }
 
 /// The first item instance a purchase mints, when the player store has no later one.
@@ -527,10 +533,44 @@ pub(crate) fn spawn_as_player(f: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || crate::players::run_as(who, f));
 }
 
-/// Encode the account (only the intended fields, plus the inventory) and write both push files,
-/// then write the change through to the player store (when on): `what` is the change, `removed` a
-/// destroyed instance.
-fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>) -> anyhow::Result<()> {
+/// Per-account deduplication of outgoing account pushes: keyed by account SOID so Player A's
+/// account push never suppresses Player B's push (even when both hold identical wallets/payloads).
+#[derive(Default)]
+struct AccountPushDedup {
+    last_by_account: BTreeMap<u64, Vec<u8>>,
+}
+
+impl AccountPushDedup {
+    /// Returns true if `payload` differs from the last account payload pushed for `account_soid`
+    /// and records it as the latest for that account.
+    fn should_push(&mut self, account_soid: u64, payload: &[u8]) -> bool {
+        if self.last_by_account.get(&account_soid).map(Vec::as_slice) == Some(payload) {
+            return false;
+        }
+        self.last_by_account.insert(account_soid, payload.to_vec());
+        true
+    }
+}
+
+fn account_push_dedup() -> &'static Mutex<AccountPushDedup> {
+    static DEDUP: OnceLock<Mutex<AccountPushDedup>> = OnceLock::new();
+    DEDUP.get_or_init(Default::default)
+}
+
+/// Encoded outputs of a vendor state mutation, ready to commit and push without holding `state()`.
+struct PreparedPublish {
+    account_soid: u64,
+    account_payload: Vec<u8>,
+    commit: crate::player_store::VendorCommit,
+}
+
+/// Encode the account and profile snapshots while `st` is locked, without performing any push I/O.
+fn prepare_publish(
+    st: &State,
+    sidecar: Option<(u64, Vec<u8>)>,
+    what: &str,
+    removed: Option<u64>,
+) -> anyhow::Result<PreparedPublish> {
     let account = account_payload(&st.oracle, &st.account, &st.account_instances, &st.refunds)?;
     // D1_LIGHT_FROM_GEAR: the pushed profile carries no stat override (Light follows the gear).
     let mut object = st.profile.clone();
@@ -538,30 +578,44 @@ fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Opt
         crate::player_store::clear_stat_override(&mut object);
     }
     let (profile, _) = encode(&st.oracle, "0x80801743", &object, "profile")?;
-    // Stream O3: the player's own push files (player_store::player_file).
-    if let Some(p) = crate::player_store::account_push_file() {
-        // An equip changes no account field: an account equal to the last one pushed is not sent
-        // again (it cost a codec run and a push per swap).
-        static LAST: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-        let mut last = LAST.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
-        if last.as_deref() != Some(account.as_slice()) {
-            crate::player_store::write_push_file(&p, &account)?;
-            *last = Some(account.clone());
-        }
+    let account_soid = account_ids()[0];
+    Ok(PreparedPublish {
+        account_soid,
+        account_payload: account.clone(),
+        commit: crate::player_store::VendorCommit {
+            profile_payload: profile,
+            profile_object: st.profile.clone(),
+            account_payload: account,
+            slots: st.account.clone(),
+            slot_instances: st.account_instances.clone(),
+            next_item_soid: st.next_soid,
+            refunds: st.refunds.clone(),
+            added: sidecar,
+            removed,
+            what: what.to_string(),
+        },
+    })
+}
+
+/// Commit to the player store and enqueue pushes onto the current player's async push channel
+/// (falling back to disk files only when no in-process session is attached and the file knob is set).
+/// Must be called WITHOUT holding `state().lock()`.
+fn deliver_publish(prepared: PreparedPublish) -> anyhow::Result<()> {
+    let send_account = account_push_dedup()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?
+        .should_push(prepared.account_soid, &prepared.account_payload);
+    if send_account {
+        crate::player_store::publish_account_bytes(&prepared.account_payload)?;
     }
-    crate::player_store::commit_and_push(crate::player_store::VendorCommit {
-        profile_payload: profile,
-        profile_object: st.profile.clone(),
-        account_payload: account,
-        slots: st.account.clone(),
-        slot_instances: st.account_instances.clone(),
-        next_item_soid: st.next_soid,
-        refunds: st.refunds.clone(),
-        added: sidecar,
-        removed,
-        what: what.to_string(),
-    });
+    crate::player_store::commit_and_push(prepared.commit);
     Ok(())
+}
+
+/// Encode and deliver a publish in one call (used by offline tests).
+#[cfg(test)]
+fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>) -> anyhow::Result<()> {
+    deliver_publish(prepare_publish(st, sidecar, what, removed)?)
 }
 
 /// The account object's inventory (`0x80800FE6`, field [6]) for `slots` and their instances: every
@@ -590,16 +644,21 @@ pub(crate) fn account_inventory(slots: &BTreeMap<u16, (u16, u32)>, instances: &B
 /// [`publish`] and the player store's own account push (`player_store::push_account`, stream O2:
 /// the store on, the vendor state off) both build it here.
 pub(crate) fn account_payload(oracle: &str, slots: &BTreeMap<u16, (u16, u32)>, instances: &BTreeMap<u16, u64>, refunds: &[RefundRecord]) -> anyhow::Result<Vec<u8>> {
-    // The same player's same wallet encodes to the same payload: keep the last one (a codec run is seconds).
-    static LAST: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
+    // Per-account cache so Player A and Player B never evict each other.
+    static CACHE: OnceLock<Mutex<BTreeMap<u64, (String, Vec<u8>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let acct = account_ids()[0];
     let key = account_key(slots, instances, refunds);
-    if let Some((k, payload)) = LAST.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.as_ref() {
+    if let Some((k, payload)) = cache.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.get(&acct) {
         if *k == key {
             return Ok(payload.clone());
         }
     }
     let payload = account_payload_uncached(oracle, slots, instances, refunds)?;
-    *LAST.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = Some((key, payload.clone()));
+    cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("poisoned"))?
+        .insert(acct, (key, payload.clone()));
     Ok(payload)
 }
 
@@ -635,24 +694,21 @@ fn account_payload_uncached(oracle: &str, slots: &BTreeMap<u16, (u16, u32)>, ins
 
 /// Whether the vendor state is on (`D1_VENDOR_SALES` and its inputs loaded).
 pub fn active() -> bool {
-    state().lock().map(|s| s.is_some()).unwrap_or(false)
+    state().is_some()
 }
 
 /// The profile object the vendor state serves (None when it is off).
 pub fn current_profile() -> Option<Vec<u8>> {
-    state().lock().ok()?.as_ref().map(|s| s.profile.clone())
+    state()?.lock().ok().map(|s| s.profile.clone())
 }
 
 /// Keep the purchase state's profile equal to the profile the client last received: decode each
 /// pushed profile payload (`D1_PROFILE_PUSH_FILE`, e.g. the post-mission completion) with the client's
 /// codec and adopt it, so `D1_VENDOR_PROFILE_OBJ` only has to match the profile served at boot.
 pub fn note_profile_pushed(payload: Vec<u8>) {
-    if off() {
-        return;
-    }
+    let Some(m) = state() else { return };
     spawn_as_player(move || {
-        let Ok(mut guard) = state().lock() else { return };
-        let Some(st) = guard.as_mut() else { return };
+        let Ok(mut st) = m.lock() else { return };
         let decoded = (|| -> anyhow::Result<Vec<u8>> {
             let o = decode_object(&st.oracle, "0x80801743", &payload, "pushed-profile")?;
             anyhow::ensure!(o.len() == st.profile.len(), "decoded {} bytes, expected {}", o.len(), st.profile.len());
@@ -671,46 +727,48 @@ pub fn note_profile_pushed(payload: Vec<u8>) {
 /// The player store's wallet changed outside a vendor request (a reward grant from the activity
 /// host, `player_store::run_grant`): take its slots and vault instances, its edited profile object
 /// (stacks and items a grant put in character buckets, stream O2) and the new instances' decoded
-/// elements, and publish the account and profile the way a purchase does, so the client receives
-/// them and the next purchase starts from them. Each instance goes out as its own push (a push
-/// carries one item, `D1_PROFILE_PUSH_FILE`'s `.item` / `.soid`), the next once the client took the
-/// last. Returns false when the vendor state is off (`D1_VENDOR_SALES` unset): the caller pushes
-/// through the player store instead (`player_store::push_account`).
+/// elements, and enqueue the account and profile pushes in FIFO order onto the player's async
+/// push channel (without holding `state()` across any wait). Returns false when the vendor state
+/// is off (`D1_VENDOR_SALES` unset): the caller pushes through the player store instead.
 pub fn adopt_store_state(slots: BTreeMap<u16, (u16, u32)>, instances: BTreeMap<u16, u64>, profile: Option<Vec<u8>>, items: Vec<(u64, Vec<u8>)>, what: &str) -> bool {
-    let Ok(mut guard) = state().lock() else { return false };
-    let Some(st) = guard.as_mut() else {
-        return false;
+    let Some(m) = state() else { return false };
+    let prepared: Vec<(Option<u64>, anyhow::Result<PreparedPublish>)> = {
+        let Ok(mut st) = m.lock() else { return false };
+        // Stream O3: start from this player's own record (a grant for another player runs as them),
+        // so an unchanged profile is theirs, not the state's last one.
+        if let Err(e) = sync_from_store(&mut st) {
+            tracing::warn!("      ⛔ {what}: {e:#}; the store pushes instead");
+            return false;
+        }
+        st.account = slots;
+        st.account_instances = instances;
+        if let Some(p) = profile.filter(|p| p.len() == st.profile.len()) {
+            st.profile = p;
+        }
+        if let Some(max) = items.iter().map(|(soid, _)| *soid + 1).max() {
+            st.next_soid = st.next_soid.max(max);
+        }
+        let mut sidecars: Vec<Option<(u64, Vec<u8>)>> = Vec::new();
+        for (soid, element) in items {
+            match encode(&st.oracle, "0x80801732", &element, &unique_name("grant-item")) {
+                Ok((e, _)) => sidecars.push(Some((soid, e))),
+                Err(e) => tracing::warn!("      ⛔ {what}: item {soid:#x} did not encode ({e:#}); it reaches the client with the next profile only"),
+            }
+        }
+        if sidecars.is_empty() {
+            sidecars.push(None);
+        }
+        sidecars
+            .into_iter()
+            .map(|sidecar| {
+                let soid = sidecar.as_ref().map(|s| s.0);
+                (soid, prepare_publish(&st, sidecar, what, None))
+            })
+            .collect()
     };
-    // Stream O3: start from this player's own record (a grant for another player runs as them),
-    // so an unchanged profile is theirs, not the state's last one.
-    if let Err(e) = sync_from_store(st) {
-        tracing::warn!("      ⛔ {what}: {e:#}; the store pushes instead");
-        return false;
-    }
-    st.account = slots;
-    st.account_instances = instances;
-    if let Some(p) = profile.filter(|p| p.len() == st.profile.len()) {
-        st.profile = p;
-    }
-    if let Some(max) = items.iter().map(|(soid, _)| *soid + 1).max() {
-        st.next_soid = st.next_soid.max(max);
-    }
-    let mut sidecars: Vec<Option<(u64, Vec<u8>)>> = Vec::new();
-    for (soid, element) in items {
-        match encode(&st.oracle, "0x80801732", &element, &unique_name("grant-item")) {
-            Ok((e, _)) => sidecars.push(Some((soid, e))),
-            Err(e) => tracing::warn!("      ⛔ {what}: item {soid:#x} did not encode ({e:#}); it reaches the client with the next profile only"),
-        }
-    }
-    if sidecars.is_empty() {
-        sidecars.push(None);
-    }
-    for (i, sidecar) in sidecars.into_iter().enumerate() {
-        if i > 0 {
-            crate::player_store::wait_for_push_taken();
-        }
-        let soid = sidecar.as_ref().map(|s| s.0);
-        match publish(st, sidecar, what, None) {
+    // Lock is released before committing and pushing: zero lock-across-wait deadlock risk.
+    for (soid, item) in prepared {
+        match item.and_then(deliver_publish) {
             Ok(()) => tracing::warn!("      ⭐ {what}: account and profile pushed{}", soid.map(|s| format!(" with item {s:#x}")).unwrap_or_default()),
             Err(e) => tracing::warn!("      ⛔ {what}: the push failed: {e:#}"),
         }
@@ -720,45 +778,49 @@ pub fn adopt_store_state(slots: BTreeMap<u16, (u16, u32)>, instances: BTreeMap<u
 
 /// Handle a 901 request body off the conversation's task: the oracle calls take seconds.
 pub fn on_buy(req: Vec<u8>) {
-    if off() {
-        return;
-    }
+    let Some(m) = state() else { return };
     spawn_as_player(move || {
-        let mut guard = match state().lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let Some(st) = guard.as_mut() else { return };
-        if let Err(e) = sync_from_store(st) {
-            tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
-            return;
-        }
-        let result = (|| -> anyhow::Result<String> {
-            let (vendor, sale, stamp) = decode_request(&st.oracle, &req)?;
-            // ⭐ Stream I (D1_SOCIAL=1): the manifest's rules, decodes, bounties and Armsday.
-            if crate::social_hooks::enabled() {
-                return social_buy(st, vendor, sale, stamp);
+        let prepared = {
+            let Ok(mut st) = m.lock() else { return };
+            if let Err(e) = sync_from_store(&mut st) {
+                tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
+                return;
             }
-            let (what, sidecar) = apply(st, vendor, sale)?;
-            // The refund record the client's refund screen needs (account field [20]).
-            let s = &st.sales[&(vendor, sale)];
-            let window = refund_window_for_item(s.vendor_hash, Some(s.item));
-            let note = match window {
-                Some(window) => {
-                    st.refunds.push(RefundRecord {
-                        vendor, sale, item: s.item, instance: sidecar.as_ref().map(|x| x.0).unwrap_or(0),
-                        costs: s.costs.iter().map(|&(content, quantity, _)| (content, quantity)).collect(),
-                        bought: stamp, expires: stamp.saturating_add(window),
-                    });
-                    format!("refund record until {:#x} (bought at {stamp:#x})", stamp.saturating_add(window))
+            (|| -> anyhow::Result<(String, PreparedPublish, bool)> {
+                let (vendor, sale, stamp) = decode_request(&st.oracle, &req)?;
+                // ⭐ Stream I (D1_SOCIAL=1): the manifest's rules, decodes, bounties and Armsday.
+                if crate::social_hooks::enabled() {
+                    let (what, pub_item) = social_buy_prepare(&mut st, vendor, sale, stamp)?;
+                    return Ok((what, pub_item, true));
                 }
-                None => format!("vendor {:#x} refunds nothing (refund-policies.tsv): no refund record", s.vendor_hash),
-            };
-            publish(st, sidecar, &format!("purchase: {what}"), None)?;
-            Ok(format!("{what}; {note}"))
-        })();
+                let (what, sidecar) = apply(&mut st, vendor, sale)?;
+                // The refund record the client's refund screen needs (account field [20]).
+                let s = st.sales[&(vendor, sale)].clone();
+                let window = refund_window_for_item(s.vendor_hash, Some(s.item));
+                let note = match window {
+                    Some(window) => {
+                        st.refunds.push(RefundRecord {
+                            vendor, sale, item: s.item, instance: sidecar.as_ref().map(|x| x.0).unwrap_or(0),
+                            costs: s.costs.iter().map(|&(content, quantity, _)| (content, quantity)).collect(),
+                            bought: stamp, expires: stamp.saturating_add(window),
+                        });
+                        format!("refund record until {:#x} (bought at {stamp:#x})", stamp.saturating_add(window))
+                    }
+                    None => format!("vendor {:#x} refunds nothing (refund-policies.tsv): no refund record", s.vendor_hash),
+                };
+                let pub_item = prepare_publish(&st, sidecar, &format!("purchase: {what}"), None)?;
+                Ok((format!("{what}; {note}"), pub_item, false))
+            })()
+        };
+        let result = prepared.and_then(|(what, pub_item, is_social)| {
+            deliver_publish(pub_item)?;
+            if is_social {
+                crate::social_hooks::bridge_progressions();
+            }
+            Ok(what)
+        });
         match result {
-            Ok(what) => tracing::warn!("      ⭐⭐ VENDOR PURCHASE APPLIED: {what}; pushes written"),
+            Ok(what) => tracing::warn!("      ⭐⭐ VENDOR PURCHASE APPLIED: {what}; pushes queued"),
             Err(e) => tracing::warn!("      ⛔ vendor purchase NOT applied: {e}"),
         }
     });
@@ -920,58 +982,60 @@ impl Drop for DoneOnDrop {
 
 /// Handle a 403 request body: equip the item in the purchase state's profile and push it.
 pub fn on_equip(req: Vec<u8>) {
-    if off() {
-        return;
-    }
+    let Some(m) = state() else { return };
     let account = crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
     let ticket = take_equip(account);
     spawn_as_player(move || {
-        // A profile push already waiting for the client (e.g. the item manager's grant) goes first:
-        // reading the store before it lands would push a profile without it after it (a grant that
-        // appeared and then vanished, 13 November).
-        crate::player_store::wait_for_push_taken();
-        let Ok(mut guard) = state().lock() else { return };
-        let Some(st) = guard.as_mut() else { return };
-        if let Err(e) = sync_from_store(st) {
-            tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
-            return;
-        }
         let superseded = || equips(account, |e| e.latest) != ticket;
-        if equips(account, |e| e.done) > ticket {
-            tracing::warn!("      equip #{ticket} dropped: a newer equip was applied first");
-            return;
-        }
-        let _done = DoneOnDrop(account, ticket);
-        let result = (|| -> anyhow::Result<(String, u64)> {
-            let instance = match quick_instance(&req, &st.profile) {
-                Some(i) => i,
-                None => decode_instance(&st.oracle, &req)?,
-            };
-            if superseded() && !crate::social_hooks::enabled() {
-                let mut profile = st.profile.clone();
-                let what = apply_equip(&mut profile, instance)?;
-                st.profile = profile;
-                anyhow::bail!("{what}: overtaken by a newer equip, which pushes the profile");
+        let prepared = {
+            let Ok(mut st) = m.lock() else { return };
+            if let Err(e) = sync_from_store(&mut st) {
+                tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
+                return;
             }
-            // ⭐ Stream I (D1_SOCIAL=1): the game's equip rules (one exotic, class gear).
-            if crate::social_hooks::enabled() {
-                let what = with_wire_store(st, |w, _| { let chr = w.character.id; crate::inventory_ops::equip(w, crate::tables::tables(), chr, instance).map_err(|e| e.to_string()) })?;
-                publish(st, None, &format!("equip: {what}"), None)?;
-                return Ok((what, instance));
+            if equips(account, |e| e.done) > ticket {
+                tracing::warn!("      equip #{ticket} dropped: a newer equip was applied first");
+                return;
             }
-            let mut profile = st.profile.clone();
-            let what = apply_equip(&mut profile, instance)?;
-            st.profile = profile;
-            publish(st, None, &format!("equip: {what}"), None)?;
-            Ok((what, instance))
-        })();
-        match result {
-            Ok((what, instance)) => {
-                tracing::warn!("      ⭐⭐ EQUIP APPLIED: {what}; profile push written");
+            let _done = DoneOnDrop(account, ticket);
+            (|| -> anyhow::Result<(String, u64, PreparedPublish, Option<(u16, usize)>)> {
+                let instance = match quick_instance(&req, &st.profile) {
+                    Some(i) => i,
+                    None => decode_instance(&st.oracle, &req)?,
+                };
+                if superseded() && !crate::social_hooks::enabled() {
+                    let mut profile = st.profile.clone();
+                    let what = apply_equip(&mut profile, instance)?;
+                    st.profile = profile;
+                    anyhow::bail!("{what}: overtaken by a newer equip, which pushes the profile");
+                }
+                // ⭐ Stream I (D1_SOCIAL=1): the game's equip rules (one exotic, class gear).
+                let what = if crate::social_hooks::enabled() {
+                    with_wire_store(&mut st, |w, _| {
+                        let chr = w.character.id;
+                        crate::inventory_ops::equip(w, crate::tables::tables(), chr, instance).map_err(|e| e.to_string())
+                    })?
+                } else {
+                    let mut profile = st.profile.clone();
+                    let what = apply_equip(&mut profile, instance)?;
+                    st.profile = profile;
+                    what
+                };
+                let entry = equipped_entry(&st.profile, instance);
+                let pub_item = prepare_publish(&st, None, &format!("equip: {what}"), None)?;
+                Ok((what, instance, pub_item, entry))
+            })()
+        };
+        match prepared.and_then(|(what, instance, pub_item, entry)| {
+            deliver_publish(pub_item)?;
+            Ok((what, instance, entry))
+        }) {
+            Ok((what, instance, entry)) => {
+                tracing::warn!("      ⭐⭐ EQUIP APPLIED: {what}; profile push queued");
                 // The Guardian in the world follows the peer card and character object, not the
-                // profile: with the store on, they follow the equip too (pushed on the next echo).
+                // profile: with the store on, they follow the equip too (waking the session immediately).
                 if crate::player_store::enabled() && !superseded() {
-                    if let Some((content, index)) = equipped_entry(&st.profile, instance) {
+                    if let Some((content, index)) = entry {
                         spawn_as_player(move || match crate::player_store::follow_equip(instance, content, index) {
                             Ok(w) => tracing::warn!("      ⭐⭐ EQUIP LOADOUT: {w}"),
                             Err(e) => tracing::warn!("      ⛔ equip: the in-world loadout did not follow ({e:#}); it follows at the next sign-on"),
@@ -1094,23 +1158,25 @@ fn dismantle_request(st: &mut State, req: &[u8]) -> anyhow::Result<(String, u64)
 
 /// Handle a 402 request body: dismantle the item in the purchase state's profile and push it.
 pub fn on_item_action(req: Vec<u8>) {
-    if off() {
-        return;
-    }
+    let Some(m) = state() else { return };
     spawn_as_player(move || {
-        let Ok(mut guard) = state().lock() else { return };
-        let Some(st) = guard.as_mut() else { return };
-        if let Err(e) = sync_from_store(st) {
-            tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
-            return;
-        }
-        let result = (|| -> anyhow::Result<String> {
-            let (what, instance) = dismantle_request(st, &req)?;
-            publish(st, None, &format!("dismantle: {what}"), Some(instance))?;
+        let prepared = {
+            let Ok(mut st) = m.lock() else { return };
+            if let Err(e) = sync_from_store(&mut st) {
+                tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
+                return;
+            }
+            (|| -> anyhow::Result<(String, PreparedPublish)> {
+                let (what, instance) = dismantle_request(&mut st, &req)?;
+                let pub_item = prepare_publish(&st, None, &format!("dismantle: {what}"), Some(instance))?;
+                Ok((what, pub_item))
+            })()
+        };
+        match prepared.and_then(|(what, pub_item)| {
+            deliver_publish(pub_item)?;
             Ok(what)
-        })();
-        match result {
-            Ok(what) => tracing::warn!("      ⭐⭐ DISMANTLE APPLIED: {what}; pushes written"),
+        }) {
+            Ok(what) => tracing::warn!("      ⭐⭐ DISMANTLE APPLIED: {what}; pushes queued"),
             Err(e) => tracing::warn!("      ⛔ dismantle NOT applied: {e}"),
         }
     });
@@ -1149,15 +1215,14 @@ fn with_wire_store<T>(st: &mut State, f: impl FnOnce(&mut crate::store::WireStor
     Ok(out)
 }
 
-/// A 901 through `vendors::purchase::buy`: the sold item's element (an instance) is built from the
-/// item template as `apply` does.
-fn social_buy(st: &mut State, vendor: u8, sale: u16, stamp: u64) -> anyhow::Result<String> {
+/// A 901 through `vendors::purchase::buy`: prepares the mutated state and its `PreparedPublish`
+/// while `st` is locked, so delivery runs outside the state mutex.
+fn social_buy_prepare(st: &mut State, vendor: u8, sale: u16, stamp: u64) -> anyhow::Result<(String, PreparedPublish)> {
     // The refund window of this sale's item (stream O2: per sale, as the manifest's refund
     // policy lists items, not per vendor; `refund_window_for_item`).
     let opts = crate::social_hooks::buy_options(sale_refund_window(st.sales.get(&(vendor, sale))));
-    // All or nothing: the same shape as `give_item`, so a failed element encode or push leaves no
-    // ghost item and no spent SOID. (TODO: the side store `with_wire_store` hands back, bounty and
-    // Armsday counters, is not put back by this.)
+    // All or nothing: the same shape as `give_item`, so a failed element encode leaves no
+    // ghost item and no spent SOID.
     let before = Snapshot::of(st);
     let r = social_buy_apply(st, vendor, sale, stamp, opts);
     if r.is_err() {
@@ -1182,7 +1247,7 @@ fn with_perks(content: u16, (soid, wire): (u64, Vec<u8>)) -> (u64, Vec<u8>) {
     }
 }
 
-fn social_buy_apply(st: &mut State, vendor: u8, sale: u16, stamp: u64, opts: crate::vendors::purchase::BuyOptions) -> anyhow::Result<String> {
+fn social_buy_apply(st: &mut State, vendor: u8, sale: u16, stamp: u64, opts: crate::vendors::purchase::BuyOptions) -> anyhow::Result<(String, PreparedPublish)> {
     let p = with_wire_store(st, |w, sales| {
         let m = crate::social_hooks::market(sales);
         let chr = w.character.id;
@@ -1207,9 +1272,8 @@ fn social_buy_apply(st: &mut State, vendor: u8, sale: u16, stamp: u64, opts: cra
     } else {
         None
     };
-    publish(st, sidecar.map(|s| with_perks(p.item.content, s)), &format!("purchase: {}", p.what), None)?;
-    crate::social_hooks::bridge_progressions();
-    Ok(p.what)
+    let pub_item = prepare_publish(st, sidecar.map(|s| with_perks(p.item.content, s)), &format!("purchase: {}", p.what), None)?;
+    Ok((p.what, pub_item))
 }
 
 /// `give HASH [QTY]` on the purchase state: the item is delivered by `vendors::purchase::give` (the
@@ -1304,16 +1368,23 @@ fn build_give(st: &mut State, hash: u32, quantity: u32, enc: impl FnOnce(&[u8]) 
 /// history entry is `give HASH`). Needs the purchase state (`D1_VENDOR_SALES`). Nothing is kept in
 /// the state unless the element encoded.
 pub fn give_item(hash: u32, quantity: u32) -> anyhow::Result<String> {
-    let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
-    let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("the purchase state is off (D1_VENDOR_SALES): give delivers the way a purchase does"))?;
-    sync_from_store(st)?;
-    let oracle = st.oracle.clone();
-    let before = Snapshot::of(st);
-    let (what, sidecar) = build_give(st, hash, quantity, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))?;
-    if let Err(e) = publish(st, sidecar, &format!("give {hash}"), None) {
-        before.restore(st);
-        return Err(e);
-    }
+    let m = state().ok_or_else(|| anyhow::anyhow!("the purchase state is off (D1_VENDOR_SALES): give delivers the way a purchase does"))?;
+    let (what, pub_item) = {
+        let mut st = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        sync_from_store(&mut st)?;
+        let oracle = st.oracle.clone();
+        let before = Snapshot::of(&st);
+        let built = build_give(&mut st, hash, quantity, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))
+            .and_then(|(what, sidecar)| Ok((what, prepare_publish(&st, sidecar, &format!("give {hash}"), None)?)));
+        match built {
+            Ok(pair) => pair,
+            Err(e) => {
+                before.restore(&mut st);
+                return Err(e);
+            }
+        }
+    };
+    deliver_publish(pub_item)?;
     Ok(what)
 }
 
@@ -1472,111 +1543,179 @@ enum Outcome {
     Done(Vec<(u64, u16, usize)>, Option<[u8; d1_bap::character_lifecycle::LOOK_BYTES]>),
 }
 
-/// How often and how many times the repair waits for the store's profile and the purchase state.
-const REPAIR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
-const REPAIR_ATTEMPTS: u32 = 24;
+/// Synchronous sign-on profile invariant enforcement for [`crate::player_store::Store`]:
+/// backfills the Arcadia jumpship (when `backfill && completed_agr` and no ship is held), removes
+/// foreign-class subclasses, equips any held-but-unequipped ship (0x0C) and primary weapon (0x02),
+/// and re-seals any legacy opened engrams. Returns a summary, any newly created/updated item
+/// elements `(soid, encoded_element)`, and any dropped foreign subclass instance SOIDs.
+pub(crate) struct StoreInvariantReport {
+    pub changes: Vec<String>,
+    pub added_items: Vec<(u64, Vec<u8>)>,
+    pub dropped_items: Vec<u64>,
+}
 
-/// `D1_SIGNON_LOADOUT_REPAIR` (on unless "0"; on by design, it repairs saved records): a saved Guardian
-/// that finished A Guardian Rises before the first-ship award existed has no ship, and one whose primary
-/// was never equipped shows no ship in orbit and the Ghost in hand in the world. Called from the store's
-/// initialisation, so it runs once per store open: on the hosted server every session starts a fresh
-/// responder, so that is every sign-in there; elsewhere it is once per responder start, not per
-/// sign-on. Returns at once; a background thread, as the store's own player (the knobs' one, not
-/// whoever's connection opened the store), waits for the store (its first read waits for that
-/// initialisation to return) and retries every 5 s up to 2 min until the store holds a profile and
-/// the purchase state (`D1_VENDOR_SALES`) is up, then, under the locks and publish a `give` and a live
-/// equip use: backfills the Arcadia once (`D1_MISSION1_SHIP_GRANT`, activity 164 completed, no ship
-/// held), equips a held-but-unequipped ship and primary in the profile and publishes once. Whatever the
-/// profile then equips for them is followed into the in-world loadout
-/// ([`crate::player_store::follow_equips`]) when the stored peer card does not already name it, so a
-/// follow that failed earlier is retried by the next run. A card of another class gets the Guardian's
-/// look first ([`crate::player_store::peer_card_look_fix`]), in the same write.
-///
-/// Also run for `who` when the first ship is given, so it shows in orbit without a new sign-in.
+pub(crate) fn enforce_profile_invariants_in_store(
+    profile: &mut [u8],
+    backfill_arcadia: bool,
+    completed_agr: bool,
+    stored_items: &[(u64, Vec<u8>)],
+    next_item_soid: &mut u64,
+    template: Option<&[u8]>,
+    enc: impl Fn(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<StoreInvariantReport> {
+    let mut report = StoreInvariantReport {
+        changes: Vec::new(),
+        added_items: Vec::new(),
+        dropped_items: Vec::new(),
+    };
+    // 1. Backfill Arcadia jumpship once if A Guardian Rises (164) is completed and no ship is held.
+    if backfill_arcadia && completed_agr && !holds_ship(profile) {
+        if let (Some(tpl), Some(ci)) = (
+            template,
+            crate::content::item_index(crate::rewards::ARCADIA_CLASS_JUMPSHIP),
+        ) {
+            if !crate::rewards::arcadia_already_held(
+                ci,
+                [],
+                stored_items.iter().map(|(soid, e)| (*soid, e.as_slice())),
+            ) {
+                if let Some((first, n, 0)) = bucket(0x0C) {
+                    if let Some(slot) = (first..first + n).find(|s| profile_entry(profile, *s).0 == 0xFFFF) {
+                        let soid = (*next_item_soid).max(FIRST_PURCHASE_SOID);
+                        let (soid, wire) = item_sidecar(tpl, soid, ci, &enc)?;
+                        *next_item_soid = soid + 1;
+                        let e = PROFILE_SLOTS + 32 * usize::from(slot);
+                        profile[e..e + 2].copy_from_slice(&ci.to_le_bytes());
+                        profile[e + 8..e + 16].copy_from_slice(&soid.to_le_bytes());
+                        profile[e + 0x10..e + 0x14].copy_from_slice(&1u32.to_le_bytes());
+                        report.added_items.push((soid, wire));
+                        report.changes.push(format!("Arcadia given ({soid:#x} in slot {slot})"));
+                    }
+                }
+            }
+        }
+    }
+    // 2. Drop foreign-class subclasses when class is corroborated by equipped gear.
+    match crate::player_store::repair_foreign_subclasses(profile) {
+        crate::player_store::SubclassRepair::Clean => {}
+        crate::player_store::SubclassRepair::Uncertain(line) => tracing::warn!("      {line}"),
+        crate::player_store::SubclassRepair::Dropped(class, items) => {
+            for d in &items {
+                tracing::warn!("      ⭐⭐ SIGN-ON REPAIR SUBCLASS: content {} is class {}'s, the Guardian is class {}: removed", d.content, d.item_class, class);
+                report.changes.push(format!("subclass {} (class {}) removed from a class {} Guardian", d.content, d.item_class, class));
+                if d.instance != 0 {
+                    report.dropped_items.push(d.instance);
+                }
+            }
+        }
+    }
+    // 3. Equip held-but-unequipped ship (0x0C) and primary weapon (0x02).
+    for (instance, content, index) in equip_held_unequipped(profile) {
+        report.changes.push(format!("{instance:#x} (content {content}) equipped at index {index}"));
+    }
+    // 4. Re-seal legacy opened engrams so a Cryptarch accepts them.
+    if let Some(tpl) = template {
+        for (at, soid, sealed) in opened_engrams(profile) {
+            let (soid, wire) = item_sidecar(tpl, soid, sealed, &enc)?;
+            profile[at..at + 2].copy_from_slice(&sealed.to_le_bytes());
+            report.added_items.push((soid, wire));
+            report.changes.push(format!("engram {soid:#x} sealed again ({sealed})"));
+        }
+    }
+    Ok(report)
+}
+
+/// Public entry for `loadout_to_follow` so `player_store::Store` can align the peer card at open.
+pub(crate) fn loadout_entries_to_follow(
+    profile: &[u8],
+    reclass: bool,
+    peer: impl Fn(usize) -> Option<(u64, u16)>,
+) -> Vec<(u64, u16, usize)> {
+    loadout_to_follow(profile, reclass, peer)
+}
+
+/// `D1_SIGNON_LOADOUT_REPAIR` (on unless "0"): synchronously enforces loadout invariants for `who`
+/// (Arcadia ship / primary weapon equipped, foreign subclasses removed, opened engrams re-sealed,
+/// in-world peer card aligned) with zero background polling threads or 2-minute sleep loops.
+/// Store-open enforcement runs synchronously inside `player_store::Store::enforce_loadout_invariants_at_signon`;
+/// this entry point handles mid-session repairs (e.g. immediately after `give` awards the Arcadia).
 pub fn repair_loadout_after_signon(who: Option<crate::player_store::Identity>) {
     if !signon_loadout_repair_enabled() {
         return;
     }
-    std::thread::spawn(move || {
-        crate::players::run_as(who, || {
-            let mut why = String::new();
-            for attempt in 0..REPAIR_ATTEMPTS {
-                if attempt > 0 {
-                    std::thread::sleep(REPAIR_RETRY);
-                }
-                match repair_loadout() {
-                    Ok(Outcome::Nothing) => return,
-                    Ok(Outcome::NotReady(w)) => why = w,
-                    Ok(Outcome::Done(follow, look)) => {
-                        match crate::player_store::follow_equips(&follow, look) {
-                            Ok(w) => tracing::warn!("      ⭐⭐ SIGN-ON REPAIR LOADOUT: {w}"),
-                            Err(e) => tracing::warn!("      ⛔ sign-on repair: the in-world loadout did not follow ({e:#}); the next store open tries again"),
-                        }
-                        return;
-                    }
-                    Err(e) => {
-                        tracing::warn!("      ⛔ sign-on loadout repair failed: {e:#}");
-                        return;
-                    }
-                }
-            }
-            tracing::warn!("      sign-on loadout repair not run: {why}");
-        })
+    crate::players::run_as(who, || match repair_loadout() {
+        Ok(Outcome::Nothing) | Ok(Outcome::NotReady(_)) => {}
+        Ok(Outcome::Done(follow, look)) => match crate::player_store::follow_equips(&follow, look) {
+            Ok(w) => tracing::warn!("      ⭐⭐ SIGN-ON REPAIR LOADOUT: {w}"),
+            Err(e) => tracing::warn!("      ⛔ sign-on repair: the in-world loadout did not follow ({e:#})"),
+        },
+        Err(e) => tracing::warn!("      ⛔ sign-on loadout repair failed: {e:#}"),
     });
 }
 
-/// One attempt of [`repair_loadout_after_signon`], under the state lock.
+/// Synchronous loadout repair using the vendor state and player store, never holding `state()`
+/// across push delivery or waiting on filesystem polling.
 fn repair_loadout() -> anyhow::Result<Outcome> {
-    // The first store read waits for the store's initialisation and is None when the store is off.
     let Some(has_profile) = crate::player_store::view(|s| s.chr().profile_object.is_some() || s.chr().profile.is_some()) else {
-        tracing::warn!("      sign-on loadout repair not run: the player store is off (D1_STORE)");
         return Ok(Outcome::Nothing);
     };
     if !has_profile {
         return Ok(Outcome::NotReady("the store holds no profile yet".into()));
     }
-    // A profile push already waiting for the client goes first, as for an equip.
-    crate::player_store::wait_for_push_taken();
-    let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
-    let Some(st) = guard.as_mut() else {
+    let Some(m) = state() else {
         return Ok(Outcome::NotReady("the purchase state is off (D1_VENDOR_SALES)".into()));
     };
-    sync_from_store(st)?;
-    // Read the record only now, with the state lock held and the push taken: a live award or a grant
-    // that landed during the wait is seen, so the Arcadia is never given twice.
-    let record = crate::player_store::view(|s| Record {
-        completed: s.chr().completions.contains_key(&SIGNON_BACKFILL_ACTIVITY),
-        stored: s.chr().items.iter().map(|i| (i.soid, i.element.clone())).collect(),
-    })
-    .ok_or_else(|| anyhow::anyhow!("the player store went away"))?;
-    let backfill = crate::rewards::mission1_ship_grant_enabled();
-    let oracle = st.oracle.clone();
-    let before = Snapshot::of(st);
-    if let Some(r) = repair_state(st, backfill, &record, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))? {
-        let what = format!("sign-on repair: {}", r.what);
-        if let Err(e) = publish(st, r.sidecar, &what, None) {
-            before.restore(st);
-            return Err(e);
+    let (publishes, dropped, profile) = {
+        let mut st = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        sync_from_store(&mut st)?;
+        let record = crate::player_store::view(|s| Record {
+            completed: s.chr().completions.contains_key(&SIGNON_BACKFILL_ACTIVITY),
+            stored: s.chr().items.iter().map(|i| (i.soid, i.element.clone())).collect(),
+        })
+        .ok_or_else(|| anyhow::anyhow!("the player store went away"))?;
+        let backfill = crate::rewards::mission1_ship_grant_enabled();
+        let oracle = st.oracle.clone();
+        let mut publishes = Vec::new();
+        let mut dropped = Vec::new();
+        let before = Snapshot::of(&st);
+        if let Some(r) = repair_state(&mut st, backfill, &record, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))? {
+            let what = format!("sign-on repair: {}", r.what);
+            match prepare_publish(&st, r.sidecar, &what, None) {
+                Ok(p) => {
+                    publishes.push((what, p));
+                    dropped.extend(r.dropped);
+                }
+                Err(e) => {
+                    before.restore(&mut st);
+                    return Err(e);
+                }
+            }
         }
-        if !r.dropped.is_empty() {
-            crate::player_store::remove_stored_items(&r.dropped);
+        // Opened engrams handed out until December 2026 become the sealed ones, which a Cryptarch takes.
+        for (at, soid, sealed) in opened_engrams(&st.profile) {
+            let before = Snapshot::of(&st);
+            st.profile[at..at + 2].copy_from_slice(&sealed.to_le_bytes());
+            let what = format!("sign-on repair: engram {soid:#x} sealed again ({sealed})");
+            let done = item_sidecar(&st.template, soid, sealed, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))
+                .and_then(|sc| prepare_publish(&st, Some(sc), &what, None));
+            match done {
+                Ok(p) => publishes.push((what, p)),
+                Err(e) => {
+                    before.restore(&mut st);
+                    return Err(e);
+                }
+            }
         }
-        tracing::warn!("      ⭐⭐ {what}; profile push written");
+        (publishes, dropped, st.profile.clone())
+    };
+    // Deliver outside the `state()` mutex.
+    for (what, p) in publishes {
+        deliver_publish(p)?;
+        tracing::warn!("      ⭐⭐ {what}; profile push queued");
     }
-    // Opened engrams handed out until December 2026 become the sealed ones, which a Cryptarch takes.
-    for (at, soid, sealed) in opened_engrams(&st.profile) {
-        let before = Snapshot::of(st);
-        st.profile[at..at + 2].copy_from_slice(&sealed.to_le_bytes());
-        let done = item_sidecar(&st.template, soid, sealed, |item| Ok(encode(&oracle, "0x80801732", item, "item")?.0))
-            .and_then(|sc| publish(st, Some(sc), &format!("sign-on repair: engram {soid:#x} sealed again ({sealed})"), None));
-        if let Err(e) = done {
-            before.restore(st);
-            return Err(e);
-        }
-        tracing::warn!("      ⭐⭐ SIGN-ON REPAIR ENGRAM: {soid:#x} is content {sealed} now, which a Cryptarch takes");
+    if !dropped.is_empty() {
+        crate::player_store::remove_stored_items(&dropped);
     }
-    let profile = st.profile.clone();
-    drop(guard);
     // Outside the locks: which entries the stored peer card does not name yet.
     let look = crate::player_store::peer_card_look_fix(&profile);
     let follow = loadout_to_follow(&profile, look.is_some(), crate::player_store::peer_equipped_entry);
@@ -1602,26 +1741,29 @@ const SIGNON_BACKFILL_ACTIVITY: u16 = 164;
 
 /// The 404/405/902/903/905 services: decode, apply, publish.
 pub(crate) fn on_social(id: u16, req: Vec<u8>) {
-    if off() {
-        return;
-    }
+    let Some(m) = state() else { return };
     spawn_as_player(move || {
-        let Ok(mut guard) = state().lock() else { return };
-        let Some(st) = guard.as_mut() else { return };
-        if let Err(e) = sync_from_store(st) {
-            tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
-            return;
-        }
-        let oracle = st.oracle.clone();
-        let result = (|| -> anyhow::Result<String> {
-            let op = crate::social_hooks::decode(id, &oracle, &req)?;
-            let what = with_wire_store(st, |w, sales| crate::social_hooks::apply(w, sales, op))?;
-            publish(st, None, &what, None)?;
+        let prepared = {
+            let Ok(mut st) = m.lock() else { return };
+            if let Err(e) = sync_from_store(&mut st) {
+                tracing::warn!("      ⛔ vendor op NOT applied: {e:#}");
+                return;
+            }
+            let oracle = st.oracle.clone();
+            (|| -> anyhow::Result<(String, PreparedPublish)> {
+                let op = crate::social_hooks::decode(id, &oracle, &req)?;
+                let what = with_wire_store(&mut st, |w, sales| crate::social_hooks::apply(w, sales, op))?;
+                let pub_item = prepare_publish(&st, None, &what, None)?;
+                Ok((what, pub_item))
+            })()
+        };
+        let result = prepared.and_then(|(what, pub_item)| {
+            deliver_publish(pub_item)?;
             crate::social_hooks::bridge_progressions();
             Ok(what)
-        })();
+        });
         match result {
-            Ok(what) => tracing::warn!("      ⭐⭐ SOCIAL ({id}) APPLIED: {what}; pushes written"),
+            Ok(what) => tracing::warn!("      ⭐⭐ SOCIAL ({id}) APPLIED: {what}; pushes queued"),
             Err(e) => tracing::warn!("      ⛔ social ({id}) NOT applied: {e}"),
         }
     });
@@ -1705,19 +1847,81 @@ mod tests {
 
     use super::*;
 
-    /// A publish holds the state while it waits for the connection to deliver: the connection's calls
-    /// must come back meanwhile.
+    /// `off()` and `note_profile_pushed()` never wait on `state()` (lock-free `Option<Mutex<State>>`),
+    /// and delivering a publish never holds any global state mutex across socket/channel I/O.
     #[test]
     fn the_connection_never_waits_for_a_publish() {
-        let held = state().lock().unwrap_or_else(|e| e.into_inner());
+        let held = state().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let (done, back) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let _ = off();
             note_profile_pushed(Vec::new());
             done.send(()).unwrap();
         });
         let came_back = back.recv_timeout(std::time::Duration::from_secs(5));
         drop(held);
         came_back.expect("note_profile_pushed waited for the state");
+    }
+
+    /// Per-player account push deduplication: Player A's push must never suppress Player B's
+    /// identical push, while Player A's duplicate push is suppressed until their payload changes.
+    #[test]
+    fn account_push_dedup_is_scoped_per_player() {
+        let mut dedup = AccountPushDedup::default();
+        let player_a = 0xD100_0000_0000_0001u64;
+        let player_b = 0xD101_0000_0000_1001u64;
+        let payload = b"identical-account-payload";
+
+        assert!(dedup.should_push(player_a, payload), "Player A's first push goes out");
+        assert!(!dedup.should_push(player_a, payload), "Player A's identical repeat is suppressed");
+        assert!(dedup.should_push(player_b, payload), "Player B's identical push is NOT suppressed by Player A");
+        assert!(!dedup.should_push(player_b, payload), "Player B's own repeat is suppressed");
+        assert!(dedup.should_push(player_a, b"updated-wallet"), "Player A's changed payload goes out");
+        assert!(!dedup.should_push(player_b, payload), "Player A's update does not disturb Player B's state");
+    }
+
+    /// Synchronous store invariant enforcement equips held-but-unequipped ship & primary and
+    /// backfills Arcadia when A Guardian Rises (164) is completed without any background polling loop.
+    #[test]
+    fn enforce_profile_invariants_in_store_backfills_and_equips_synchronously() {
+        let mut profile = st(0).profile;
+        // Hold a primary weapon in bucket 0x02 (unequipped), and no ship yet.
+        let primary_slot = bucket(0x02).unwrap().0 as usize;
+        let primary_soid = 0xD100_0000_0000_0901u64;
+        let e = PROFILE_SLOTS + 32 * primary_slot;
+        profile[e..e + 2].copy_from_slice(&3598u16.to_le_bytes());
+        profile[e + 8..e + 16].copy_from_slice(&primary_soid.to_le_bytes());
+        profile[e + 0x10..e + 0x14].copy_from_slice(&1u32.to_le_bytes());
+
+        let tpl = vec![0u8; 0x30];
+        let mut next_soid = 0xD100_0000_0000_0A00u64;
+        let report = enforce_profile_invariants_in_store(
+            &mut profile,
+            true,
+            true,
+            &[],
+            &mut next_soid,
+            Some(&tpl),
+            |raw| Ok(raw.to_vec()),
+        )
+        .unwrap();
+
+        assert_eq!(report.added_items.len(), 1, "Arcadia jumpship backfilled");
+        let ship_soid = report.added_items[0].0;
+        assert_eq!(ship_soid, 0xD100_0000_0000_0A00);
+        assert_eq!(next_soid, 0xD100_0000_0000_0A01);
+        let ship_eq_at = EQUIPPED + 8 * equipped_index(0x0C).unwrap();
+        let primary_eq_at = EQUIPPED + 8 * equipped_index(0x02).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(profile[ship_eq_at..ship_eq_at + 8].try_into().unwrap()),
+            ship_soid,
+            "backfilled Arcadia is equipped immediately"
+        );
+        assert_eq!(
+            u64::from_le_bytes(profile[primary_eq_at..primary_eq_at + 8].try_into().unwrap()),
+            primary_soid,
+            "held primary weapon is equipped immediately"
+        );
     }
 
     #[test]

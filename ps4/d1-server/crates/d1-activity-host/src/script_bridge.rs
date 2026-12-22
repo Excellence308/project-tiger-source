@@ -178,6 +178,11 @@ pub enum HostMsg {
         /// `D1_AH_SCRIPTS_START_PHASE` (lab): start at this phase ordinal; omitted by default.
         #[serde(skip_serializing_if = "Option::is_none")]
         phase_index: Option<u32>,
+        /// `"gameplay"` or `"cinematic"` (`EndKind`): lets the sidecar release cinematic hold
+        /// (3 -> 2, wire 4 -> 3) in lockstep with the VM when a gameplay phase starts without a
+        /// playing cinematic, while cinematic-only activities hold until results.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        end_kind: Option<String>,
     },
     Start,
     Tick { now: u64 },
@@ -216,6 +221,9 @@ pub enum HostMsg {
     /// `D1_AH_HARD_WIPE`: the membership hard-wipe handshake completed (tools/script-host PROTOCOL.md
     /// `hard_wipe`); the sidecar resets the running phase (`resetCurrentPhase`) and places its objects anew.
     HardWipe,
+    /// Synchronise the sidecar VM out of cinematic hold (3 -> 2, wire 4 -> 3) if the host released
+    /// hold on a gameplay phase entry (fallback when a sidecar did not already emit the transition).
+    ReleaseCinematicHold,
     /// `D1_SANDBOX=1`: one `sandbox` control line for the running mission (`phase N`, `place SQUAD [COUNT]`, `clear SQUAD|all`,
     /// `trigger NAME`, `list`), the words after `sandbox`; the sidecar checks them and logs why it refused one.
     Sandbox { args: Vec<String> },
@@ -4048,6 +4056,10 @@ impl ScriptBridge {
                         incidents_path: self.config.incidents_path.clone(),
                         tick_hz: TICK_HZ,
                         phase_index: self.start_phase.get(&run.activity.index).copied(),
+                        end_kind: Some(match run.activity.end {
+                            EndKind::Gameplay => "gameplay",
+                            EndKind::Cinematic => "cinematic",
+                        }.into()),
                     };
                     match link.send(&hello) {
                         Ok(()) => {
@@ -4695,15 +4707,12 @@ impl ScriptBridge {
                     );
                     run.arrival = Some(Arrival::Moving { region: r, since: now });
                 }
-                // The cinematic hold ends with the phase that held it (F35). BullShcript puts the
-                // lifetime in the hold when a phase's cinematic plays and never takes it out (only
-                // a script's set_state does; A Guardian Rises' never sets active), so run agr1 sat
-                // at 4 in the highway with no player. The live host went 4 → 3 as the intro phase
-                // ended: cinematics finished 473.3 s and 522.8 s, active 527.9 s. A playable
-                // activity whose new phase begins with no cinematic playing goes active; a
-                // cinematic-only one (the reveal) keeps the hold to its end (4, 6, 8).
-                // ⚠ The runtime itself still believes it is in the hold, so a later phase cinematic
-                // is not re-held on the wire.
+                // The cinematic hold ends with the phase that held it (F35). With `end_kind`
+                // passed in `hello`, the sidecar transitions both the VM and the wire 3 -> 2
+                // (wire 4 -> 3) before emitting `phase`. If an older/external sidecar did not
+                // emit that row change, transition here and notify the sidecar via
+                // `release_cinematic_hold` so the VM and host stay in lockstep and a later phase
+                // cinematic is re-held on the wire.
                 if run.lifetime_state == 4
                     && run.activity.end == EndKind::Gameplay
                     && self.encoders.playing_cinematics().is_empty()
@@ -4713,6 +4722,11 @@ impl ScriptBridge {
                     );
                     run.lifetime_state = 3;
                     run.lifetime_unsent = true;
+                    if let Some(link) = run.link.as_mut() {
+                        if let Err(e) = link.send(&HostMsg::ReleaseCinematicHold) {
+                            tracing::warn!("script bridge: release_cinematic_hold send failed: {e}");
+                        }
+                    }
                 }
                 if index == 0 {
                     // A script restart (a wipe, a new pass through phase 0): the initial state applies again.
@@ -5860,9 +5874,10 @@ pub(crate) mod tests {
         );
         let hello = host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), activity: "cine_reveal".into(),
-            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None,
+            bundles_path: None, incidents_path: Some("i.tsv".into()), tick_hz: TICK_HZ, phase_index: None, end_kind: None,
         });
         assert_eq!(hello, r#"{"type":"hello","proto":1,"build":"56578","activity":"cine_reveal","incidents_path":"i.tsv","tick_hz":10}"#);
+        assert_eq!(host_line(&HostMsg::ReleaseCinematicHold), r#"{"type":"release_cinematic_hold"}"#);
     }
 
     #[test]
@@ -5881,7 +5896,7 @@ pub(crate) mod tests {
     fn start_phase_hello_json_and_region() {
         let hello = |p| host_line(&HostMsg::Hello {
             proto: 1, build: "56578".into(), activity: "a".into(),
-            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p,
+            bundles_path: None, incidents_path: None, tick_hz: TICK_HZ, phase_index: p, end_kind: None,
         });
         assert_eq!(hello(None), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10}"#);
         assert_eq!(hello(Some(5)), r#"{"type":"hello","proto":1,"build":"56578","activity":"a","tick_hz":10,"phase_index":5}"#);
@@ -10199,5 +10214,54 @@ pub(crate) mod tests {
         }
         b.teleport_finished(26, t0 + Duration::from_secs(2));
         assert_eq!(b.run.as_ref().unwrap().list_slice, Some(26));
+    }
+
+    /// Synchronized cinematic-hold exit and re-entry on a later phase cinematic:
+    /// 1) `hello` carries `end_kind: "gameplay"` for gameplay activities;
+    /// 2) when the sidecar exits hold (`3 -> 2`, wire `4 -> 3`) on Phase 1, the bridge enters 3
+    ///    without sending a redundant `release_cinematic_hold`, and a later Phase 2 cinematic
+    ///    cleanly re-enters hold (`3 -> 4`) on the wire;
+    /// 3) if an external/legacy sidecar skips emitting `4 -> 3`, the bridge transitions to 3 AND
+    ///    sends `HostMsg::ReleaseCinematicHold` so the sidecar VM stays in lockstep.
+    #[test]
+    fn cinematic_hold_exit_and_later_reentry_stay_in_lockstep() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut b = bridge_with(&shared, false, false, GAMEPLAY_LINE);
+        let mut t = Instant::now();
+        let mut wire = Vec::new();
+        b.on_client_message(&join(7), 165, HOST, t);
+        run_for(&mut b, &mut t, 0.5, &mut wire);
+        assert!(
+            matches!(&shared.lock().unwrap().sent[0], HostMsg::Hello { end_kind: Some(k), .. } if k == "gameplay"),
+            "hello advertises end_kind=gameplay: {:?}",
+            shared.lock().unwrap().sent[0]
+        );
+
+        // Phase 0 cinematic enters hold (4).
+        b.apply(SidecarMsg::Rows { changes: vec![lifetime(3), playing(0, true)] }, t);
+        assert_eq!(b.run.as_ref().unwrap().lifetime_state, 4);
+
+        // Synchronized sidecar finishes cine0, emits lifetime 2 (wire 3), then phase 1.
+        b.apply(SidecarMsg::Rows { changes: vec![playing(0, false), lifetime(2)] }, t);
+        b.apply(phase(1, "gameplay_phase"), t);
+        assert_eq!(b.run.as_ref().unwrap().lifetime_state, 3);
+        assert!(
+            !shared.lock().unwrap().sent.contains(&HostMsg::ReleaseCinematicHold),
+            "sidecar already transitioned 4 -> 3; no fallback sync message needed"
+        );
+
+        // Later Phase 2 starts a second cinematic -> cleanly re-enters hold (4) on the wire.
+        b.apply(SidecarMsg::Rows { changes: vec![lifetime(3), playing(1, true)] }, t);
+        b.apply(phase(2, "mid_mission_cine"), t);
+        assert_eq!(b.run.as_ref().unwrap().lifetime_state, 4);
+
+        // Fallback check: cine1 ends and a legacy sidecar sends phase 3 without a lifetime row.
+        b.apply(SidecarMsg::Rows { changes: vec![playing(1, false)] }, t);
+        b.apply(phase(3, "post_cine_gameplay"), t);
+        assert_eq!(b.run.as_ref().unwrap().lifetime_state, 3);
+        assert!(
+            shared.lock().unwrap().sent.contains(&HostMsg::ReleaseCinematicHold),
+            "fallback release notifies the sidecar VM via release_cinematic_hold"
+        );
     }
 }
