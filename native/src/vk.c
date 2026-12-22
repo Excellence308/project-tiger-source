@@ -52,6 +52,8 @@ static struct {
     u32 sc_n;
     int srgb;
     VkPresentModeKHR present_mode;
+    u64 next_acquire_rebuild;
+    VkResult acquire_err;
     // per-frame
     VkCommandPool pool;
     VkCommandBuffer cb[2];
@@ -139,20 +141,40 @@ static int make_swapchain(void) {
         .oldSwapchain = old};
     if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
         ci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-    CK(vkCreateSwapchainKHR(vk.dev, &ci, NULL, &vk.sc));
+    // Passing oldSwapchain retires it even when creation fails. Never
+    // acquire from the retired handle or publish a partially built chain.
+    VkSwapchainKHR next = VK_NULL_HANDLE;
+    VkResult created = vkCreateSwapchainKHR(vk.dev, &ci, NULL, &next);
+    vk.sc = VK_NULL_HANDLE;
     if (old) {
         vkDeviceWaitIdle(vk.dev);
         vkDestroySwapchainKHR(vk.dev, old, NULL);
     }
+    if (created != VK_SUCCESS) {
+        d1_log("[vk] swapchain creation failed: %d", created);
+        return -1;
+    }
     vk.sc_extent = ext;
     d1_log("[vk] swapchain %ux%u", ext.width, ext.height);
     vk.sc_n = 8;
-    if (vkGetSwapchainImagesKHR(vk.dev, vk.sc, &vk.sc_n, vk.sc_img) < 0) return -1;
-    for (u32 i = 0; i < vk.sc_n; i++) {
-        if (vk.sc_done[i]) vkDestroySemaphore(vk.dev, vk.sc_done[i], NULL);
-        VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        CK(vkCreateSemaphore(vk.dev, &si, NULL, &vk.sc_done[i]));
+    if (vkGetSwapchainImagesKHR(vk.dev, next, &vk.sc_n, vk.sc_img) < 0) {
+        vkDestroySwapchainKHR(vk.dev, next, NULL);
+        return -1;
     }
+    for (u32 i = 0; i < vk.sc_n; i++) {
+        if (vk.sc_done[i]) {
+            vkDestroySemaphore(vk.dev, vk.sc_done[i], NULL);
+            vk.sc_done[i] = VK_NULL_HANDLE;
+        }
+        VkSemaphoreCreateInfo si = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        VkResult sr = vkCreateSemaphore(vk.dev, &si, NULL, &vk.sc_done[i]);
+        if (sr != VK_SUCCESS) {
+            d1_log("[vk] swapchain semaphore creation failed: %d", sr);
+            vkDestroySwapchainKHR(vk.dev, next, NULL);
+            return -1;
+        }
+    }
+    vk.sc = next;
     return 0;
 }
 
@@ -1006,6 +1028,7 @@ static int win_init(void) {
     return 0;
 }
 
+static int present_frame(u64 addr, u32 w, u32 h, u32 pitch);
 // Called on the main thread once the window exists.
 int d1_vk_init(void* window) {
     vk.window = window;
@@ -1014,8 +1037,10 @@ int d1_vk_init(void* window) {
         d1_log("[vk] Vulkan setup failed; the game keeps running without a picture (D1_GPU=null for the info screen)");
         return -1;
     }
+    // Map the Wayland surface before handing exclusive use of the swapchain
+    // and its acquire semaphores to the video thread.
+    present_frame(0, 0, 0, 0);
     __atomic_store_n(&vk.ready, 1, __ATOMIC_RELEASE);
-    d1_vk_present(0, 0, 0, 0);  // a first (black) frame, so Wayland shows the window
     return 0;
 }
 int d1_vk_ready(void) { return __atomic_load_n(&vk.ready, __ATOMIC_ACQUIRE); }
@@ -1217,8 +1242,51 @@ void d1_vk_stats(void) {
            pt_fence * k, pt_acq * k, pt_lock * k, pt_rec * k, pt_pres * k);
     pt_fence = pt_acq = pt_lock = pt_rec = pt_pres = pt_n = 0;
 }
+static int rebuild_for_present(void) {
+    d1_draw_lock();  // lock order: draw lock, then queue lock
+    pthread_mutex_lock(&vk.lock);
+    int result = make_swapchain();
+    pthread_mutex_unlock(&vk.lock);
+    d1_draw_unlock();
+    return result;
+}
+
+// Image release can stop entirely during a compositor handoff. Limit the
+// wait, then retry this flip once with fresh images. VK_TIMEOUT leaves the
+// acquire semaphore unsignaled. Never wait on WSI with renderer locks held.
+static VkResult acquire_frame(int f, u32* idx) {
+    const u64 timeout = 100000000ull;  // 100 ms, independent of the FPS cap
+    VkResult r = vkAcquireNextImageKHR(vk.dev, vk.sc, timeout, vk.acquired[f], VK_NULL_HANDLE, idx);
+    if (r != VK_TIMEOUT && r != VK_NOT_READY) return r;
+    u64 now = pns();
+    u32 w, h;
+    // Occluded/minimized/hidden surfaces may stay unavailable while SDL still
+    // reports a non-zero pixel size. Don't churn swapchains while hidden or
+    // rebuild on every timeout during a prolonged compositor stall.
+    if (now < vk.next_acquire_rebuild || d1_input_window_hidden() || d1_input_window_pixels(&w, &h) || !w || !h)
+        return r;
+    vk.next_acquire_rebuild = now + 1000000000ull;
+    d1_log("[vk] image acquisition timed out, rebuilding swapchain");
+    if (rebuild_for_present()) return r;
+    return vkAcquireNextImageKHR(vk.dev, vk.sc, timeout, vk.acquired[f], VK_NULL_HANDLE, idx);
+}
+
+static void log_acquire_result(VkResult r) {
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) {
+        vk.acquire_err = VK_SUCCESS;
+        return;
+    }
+    if (vk.acquire_err != r) {
+        d1_log("[vk] acquire failed: %d", r);
+        vk.acquire_err = r;
+    }
+}
+
 int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     if (!d1_vk_ready()) return -1;
+    return present_frame(addr, w, h, pitch);
+}
+static int present_frame(u64 addr, u32 w, u32 h, u32 pitch) {
     u64 q0 = pns();
     // Waiting for the previous present and for a swapchain image happens before taking the
     // locks: holding the draw lock here would stop the GPU thread from recording meanwhile.
@@ -1228,28 +1296,27 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     {   // the window changed size (fullscreen, a resize): Wayland doesn't say so through the
         // swapchain, so compare with the window and make a new one
         u32 ww, wh;
-        if (vk.sc_extent.width && d1_input_window_pixels(&ww, &wh) == 0 && (ww != vk.sc_extent.width || wh != vk.sc_extent.height)) {
+        if (!vk.sc) {
+            if (rebuild_for_present()) return -1;
+        } else if (vk.sc_extent.width && d1_input_window_pixels(&ww, &wh) == 0 && (ww != vk.sc_extent.width || wh != vk.sc_extent.height)) {
             VkSurfaceCapabilitiesKHR caps;
-            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps) == VK_SUCCESS && caps.currentExtent.width == 0xFFFFFFFF) {
-                d1_draw_lock();
-                pthread_mutex_lock(&vk.lock);
-                make_swapchain();
-                pthread_mutex_unlock(&vk.lock);
-                d1_draw_unlock();
-            }
+            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps) == VK_SUCCESS && caps.currentExtent.width == 0xFFFFFFFF)
+                rebuild_for_present();
         }
     }
+    if (!vk.sc) return -1;
     u64 q1 = pns();
     u32 idx;
-    VkResult r = vkAcquireNextImageKHR(vk.dev, vk.sc, UINT64_MAX, vk.acquired[f], VK_NULL_HANDLE, &idx);
+    VkResult r = acquire_frame(f, &idx);
     u64 q2 = pns();
     d1_draw_lock();  // lock order: draw lock, then queue lock
     pthread_mutex_lock(&vk.lock);
     u64 q3 = pns(), q4 = q3;
     pt_fence += q1 - q0; pt_acq += q2 - q1; pt_lock += q3 - q2;
     int rc = -1;
+    log_acquire_result(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { make_swapchain(); goto out; }
-    if (r && r != VK_SUBOPTIMAL_KHR) { d1_log("[vk] acquire failed: %d", r); goto out; }
+    if (r && r != VK_SUBOPTIMAL_KHR) goto out;
     sync_memory();
     vkResetFences(vk.dev, 1, &vk.fence[f]);
     VkCommandBuffer cb = vk.cb[f];

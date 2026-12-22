@@ -89,9 +89,18 @@ static void* pad;
 static bool (*pSDL_SetWindowFullscreen)(void*, bool);
 static bool (*pSDL_GetWindowSizeInPixels)(void*, int*, int*);
 static bool (*pSDL_GetWindowSize)(void*, int*, int*);
+static u64 (*pSDL_GetWindowFlags)(void*);
 static int local_url_port(const char* e);
 static bool (*pSDL_OpenURL)(const char*);
 static int fullscreen;
+static int window_hidden;
+// SDL_WINDOW_OCCLUDED (0x4) | SDL_WINDOW_HIDDEN (0x8) | SDL_WINDOW_MINIMIZED (0x40)
+#define D1_SDL_WINDOW_UNVISIBLE (0x04ull | 0x08ull | 0x40ull)
+static void update_window_hidden(void) {
+    int h = !window || (pSDL_GetWindowFlags && (pSDL_GetWindowFlags(window) & D1_SDL_WINDOW_UNVISIBLE) != 0);
+    __atomic_store_n(&window_hidden, h, __ATOMIC_RELAXED);
+}
+int d1_input_window_hidden(void) { return __atomic_load_n(&window_hidden, __ATOMIC_RELAXED); }
 // The window's size in pixels (the swapchain follows it; Wayland leaves it to the application)
 int d1_input_window_pixels(u32* w, u32* h) {
     int iw = 0, ih = 0;
@@ -126,6 +135,7 @@ static int load_sdl(void) {
     pSDL_SetWindowFullscreen = dlsym(sdl, "SDL_SetWindowFullscreen");
     pSDL_GetWindowSizeInPixels = dlsym(sdl, "SDL_GetWindowSizeInPixels");
     pSDL_GetWindowSize = dlsym(sdl, "SDL_GetWindowSize");
+    pSDL_GetWindowFlags = dlsym(sdl, "SDL_GetWindowFlags");
     pSDL_OpenURL = dlsym(sdl, "SDL_OpenURL");
     pSDL_WaitEventTimeout = dlsym(sdl, "SDL_WaitEventTimeout");
     {
@@ -524,6 +534,7 @@ int d1_input_loop(volatile int* game_running) {
 shown:
     pSDL_ShowWindow(window);
     pSDL_RaiseWindow(window);
+    update_window_hidden();
 
     d1_log("[input] window open. F10: settings (keys, mouse, frame rate, FSR, field of view, volume). "
            "WASD move, mouse look, Space jump, Shift sprint, Ctrl crouch, R reload / E interact, C melee, Q grenade, "
@@ -538,6 +549,7 @@ shown:
             }
             handle_event(ev);
         }
+        update_window_hidden();
         if (d1_ui_exit_requested()) { d1_log("[input] exit from the F10 panel"); d1_exit_summary(0); }
         if (d1_ui_take_fullscreen_request()) set_fullscreen(!fullscreen);
         {
