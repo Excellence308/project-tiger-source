@@ -24,7 +24,7 @@ shaders are translated to SPIR-V, textures are untiled and uploaded, and the pic
 upscaled with FSR 1. Sound plays through SDL3. The game runs at 30 or 60 Hz (with fixes for
 recoil, jumping and the ground probes at 60), keyboard and mouse work alongside a controller, and
 F10 opens a settings panel. Known problems: native 1440p (use FSR instead), some squares in
-the picture, and the minimap / some HUD textures.
+the picture and minimap glitches on earlier builds. Please recheck the fog and HUD across GPUs.
 
 On Windows (21 Dec): it builds with MinGW-w64 (`build-win.ps1`), renders the title screen through
 Vulkan, and reaches Orbit on Our servers through the relay. The Windows launcher runs it with Settings >
@@ -351,7 +351,13 @@ shaders (`src/draw.c`). What works and what doesn't yet:
   buffer the game flips is shown in the window. A texture whose address is a render target
   samples that image, so post-processing works.
 - **Other textures** are read from game memory, untiled on the CPU and uploaded (BC formats stay
-  compressed). Macro-tiled mode 14 (the minimap and some HUD textures) isn't right yet.
+  compressed). Mode 14 uses the Liverpool macro-tile layout for the minimap and some HUD
+  textures. Small mip levels fall back to micro-tiles. The layout tests in
+  [test_gcn_tile14.py](../tests/test_gcn_tile14.py) use synthetic data.
+- **SDR brightness** uses the gamma applied by VideoOut. With FSR the final sharpening
+  pass applies the curve. At native resolution a neutral setting bypasses the extra pass.
+  Run `make check-display` to check staging and compare synthetic Vulkan output at several
+  gamma settings.
 - **State:** blending, depth test/write, culling, viewport and scissor, depth clears. Rect lists
   (full-screen passes) go through a small generated geometry shader, quad lists become triangles.
 - **Timing:** draws run when the game could see their results: at end-of-pipe signals, at the
@@ -390,7 +396,8 @@ Settings (environment variables):
 ## Frame capture (graphics groundwork)
 
 Press **F12** in the window to capture the next frame's GPU work, or set `D1_CAPTURE_FRAME=N`
-to capture frame N. Captures go to `~/.local/share/d1native/captures/<time>-f<frame>/`
+to capture frame N. On Linux the client's SIGUSR1 handler can also request a capture.
+Keep all captures private. The default directory is `~/.local/share/d1native/captures/<time>-f<frame>/`
 (or `D1_CAPTURE_DIR`):
 
 - `summary.txt`: packet counts, the frame's passes (render-target changes) and shader counts
