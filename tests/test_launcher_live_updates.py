@@ -36,12 +36,12 @@ def _stub(name):
     return m
 
 
-def load():
+def load(path=ROOT / "linux" / "d1-launcher.py"):
     saved = {k: sys.modules.get(k) for k in ("PyQt6", "PyQt6.QtCore", "PyQt6.QtGui", "PyQt6.QtNetwork", "PyQt6.QtWidgets")}
     for k in saved:
         sys.modules[k] = _stub(k)
     try:
-        spec = importlib.util.spec_from_file_location("d1_launcher_under_test", ROOT / "linux" / "d1-launcher.py")
+        spec = importlib.util.spec_from_file_location("d1_launcher_under_test", path)
         mod = importlib.util.module_from_spec(spec)
         argv = sys.argv
         sys.argv = [argv[0]]
