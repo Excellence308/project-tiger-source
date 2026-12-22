@@ -536,7 +536,7 @@ impl PublicRowLinks {
         e.owner = owner;
     }
 
-    /// The bridge produced `row` for `key`, a key its own list does not name.
+    /// The bridge produced `row` for `key`: a key its own list does not name, or a console's.
     pub fn route_row(&self, mission_host: u64, owner: usize, key: RowKey, row: &Row) {
         let mut m = self.lock();
         let e = m.entry(mission_host).or_default();
@@ -2328,6 +2328,8 @@ pub struct ScriptBridge {
     /// `D1_AH_SCRIPTS_INTERACTABLE`: this bridge's place in the process-wide interaction link
     /// (the host id it is registered under, and its queue of hashes public instances deliver).
     interaction_link: Option<(u64, InteractionQueue)>,
+    /// The consoles and filters routed to the public instances: every later value of theirs follows.
+    routed_consoles: std::collections::BTreeSet<RowKey>,
     /// `D1_AH_SCRIPTS_READY_ON_SENSE`: a player is ready at the client's second, changed
     /// player-row sense (the scripts still start after the cushion unless `start_on_sense`).
     ready_on_sense: bool,
@@ -2588,6 +2590,7 @@ impl ScriptBridge {
             world_bubbles: None,
             host_id: 0,
             interaction_link: None,
+            routed_consoles: Default::default(),
             ready_on_sense: on(ready_on_sense_knob()),
             start_on_sense: on(start_on_sense_knob()),
             ready_link: None,
@@ -4463,7 +4466,11 @@ impl ScriptBridge {
                     .map(|i| RowKey { group: run.activity.group_of(i.bundle), kind: i.type_id, index: i.type_index })
                     .collect();
                 for k in groups {
-                    self.rows.reset(k);
+                    if self.rows.reset(k) && self.routed_consoles.contains(&k) {
+                        if let (Some(row), Some((mh, q))) = (self.rows.get(&k), self.interaction_link.as_ref()) {
+                            public_row_links().route_row(*mh, Arc::as_ptr(q) as usize, k, row);
+                        }
+                    }
                 }
             }
             SidecarMsg::Phase { index, name, name_hash, slice_hash, region } => {
@@ -5043,6 +5050,11 @@ impl ScriptBridge {
                 let console = key.kind == crate::row_encoders::KIND_OBJECT_FILTER
                     || (key.kind == crate::row_encoders::KIND_OBJECT
                         && c.state.get("interactable").is_some_and(|i| !i.is_null()));
+                // A reset's value has no interactable: one that was routed stays routed (a wipe).
+                let console = self.encoders.interactable() && (console || self.routed_consoles.contains(&key));
+                if console {
+                    self.routed_consoles.insert(key);
+                }
                 let route = (self.encoders.interactable() && (console || !self.rows.is_listed(&key))).then(|| row.clone());
                 // Never a lifetime-group row: the run's own lifetime record stays in this bridge.
                 let to_ambient = self
@@ -9437,6 +9449,17 @@ pub(crate) mod tests {
         prop.state = serde_json::json!({"incarnation": 1, "present": true});
         b.apply(SidecarMsg::Rows { changes: vec![prop] }, t);
         assert!(p.take_routed_delta().is_empty());
+
+        // A wipe takes the console back: by a fresh object without an interactable, or by a cleared row.
+        let object = |d: Vec<d1_oracle::sensor::SensorClientRef>| d.iter().any(|c| (c.name_i8, c.name_sub) == (4, 52));
+        let mut back = placement_change();
+        back.state = serde_json::json!({"incarnation": 2, "present": true});
+        b.apply(SidecarMsg::Rows { changes: vec![back] }, t);
+        assert!(object(p.take_routed_delta()), "the fresh object");
+        b.apply(placement_and_filter(), t);
+        assert!(object(p.take_routed_delta()), "armed again");
+        b.apply(SidecarMsg::RowsCleared { items: vec![placement_change().item] }, t);
+        assert!(object(p.take_routed_delta()), "the cleared console");
     }
 
     #[test]
