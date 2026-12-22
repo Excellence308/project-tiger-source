@@ -342,7 +342,7 @@ class Host(unittest.TestCase):
             self.assertEqual((after["saved"], after["error"]), (True, ""))
             lines = conf.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines[:2], ["# mine", "D1_LAUNCHER_LANGUAGE=4"])
-            self.assertFalse([x for x in lines if x.startswith(("D1_WIDTH", "D1_HEIGHT"))])
+            self.assertLessEqual({"D1_LAUNCHER_WIDTH=2560", "D1_WIDTH=2560", "D1_LAUNCHER_HEIGHT=1440", "D1_HEIGHT=1440", "D1_FPS60=1"}, set(lines))     # both names
             w.load_settings.assert_called_once()             # the older Settings window must not save the old values back
             w.apply_render_size.assert_called_once()
 

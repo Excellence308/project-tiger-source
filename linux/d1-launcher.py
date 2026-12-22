@@ -3392,7 +3392,7 @@ class Launcher(QMainWindow):
 
     def ui_save_display(self, act):
         old = read_env()
-        upd = {**bridge.display_to_env(act), **{older: "" for _new, older in SETTING_NAMES}}
+        upd = with_older_names(bridge.display_to_env(act))
         try:
             write_env(upd)
         except OSError as e:
