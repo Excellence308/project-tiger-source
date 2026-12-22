@@ -122,6 +122,12 @@ WEB_MISSING = ("The Windows launcher's screen needs PyQt6-WebEngine (Fedora: pyt
 SETTING_NAMES = (("D1_LAUNCHER_FPS60", "D1_FPS60"), ("D1_LAUNCHER_WIDTH", "D1_WIDTH"), ("D1_LAUNCHER_HEIGHT", "D1_HEIGHT"))
 
 
+def with_older_names(upd):
+    """`upd` with the older names set to the same values, so a launcher from before the shared names, started on the same file, keeps the
+    settings. The new names win when the two differ (read_env, and adopt_setting_names in d1-linux.sh)."""
+    return {**upd, **{older: upd[new] for new, older in SETTING_NAMES if new in upd}}
+
+
 def read_env():
     vals = {}
     if CONF.is_file():
@@ -136,8 +142,10 @@ def read_env():
             except ValueError:
                 vals[k.strip()] = v.strip()
     for new, old in SETTING_NAMES:
-        if not vals.get(new) and vals.get(old):
+        if not vals.get(new) and vals.get(old) and (old != "D1_FPS60" or vals[old] == "1"):      # (the older switch is on only as 1)
             vals[new] = vals[old]                  # a settings file from before the shared names
+    if vals.get("D1_LAUNCHER_FPS60", "") not in ("", "0"):
+        vals["D1_LAUNCHER_FPS60"] = "1"            # anything but 0 is on, as d1-linux.sh and the Windows launcher read it
     if REL:
         own = vals.get("D1_USE_OWN") == "1"      # developers: keep their own source and emulator
         put = vals.setdefault if own else vals.__setitem__
@@ -4099,8 +4107,6 @@ class Launcher(QMainWindow):
                     upd[k] = "" if w.isChecked() else "0"
                 else:
                     upd[k] = "1" if w.isChecked() else ""
-        for _new, older in SETTING_NAMES:
-            upd[older] = ""                             # the shared names are written; the older Linux ones leave the file
         if REL and upd.get("D1_USE_OWN") != "1":
             # the bundled source and emulator are found by themselves: keep old paths out of linux.env
             for k in ("D1_SRC", "D1_EMU", "D1_EMU_BIN", "D1_SERVER_BIN"):
@@ -4124,7 +4130,7 @@ class Launcher(QMainWindow):
                     QMessageBox.warning(self, "Settings", "Sensitivity must be a number such as 1.0.")
                     return
         upd["D1_CREATE_GUARDIAN"] = ""                  # the old "Guardian on This PC" choice: creation is always offered now
-        write_env(upd)
+        write_env(with_older_names(upd))
         self.load_what_works()
         self.say(f"settings saved to {CONF}")
         self.set_banner("Settings saved.", "ok")

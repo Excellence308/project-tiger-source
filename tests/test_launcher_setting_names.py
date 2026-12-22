@@ -67,10 +67,26 @@ class LauncherNames(unittest.TestCase):
         env = launcher_read_env("D1_LAUNCHER_WIDTH=1280\nD1_WIDTH=2560\n")
         self.assertEqual(env["D1_LAUNCHER_WIDTH"], "1280")
 
-    def test_settings_are_saved_under_the_new_names_and_the_old_ones_leave_the_file(self):
-        self.assertIn('for _new, older in SETTING_NAMES:\n            upd[older] = ""', LAUNCHER)
-        self.assertIn('self.f["D1_LAUNCHER_FPS60"] = Switch()', LAUNCHER)
-        self.assertIn('upd["D1_LAUNCHER_WIDTH"], upd["D1_LAUNCHER_HEIGHT"]', LAUNCHER)
+    def test_the_60hz_switch_reads_the_same_in_the_launcher_and_in_the_script(self):
+        for text in ("D1_LAUNCHER_FPS60=yes", "D1_LAUNCHER_FPS60=1", "D1_LAUNCHER_FPS60=0", "D1_LAUNCHER_FPS60=", "D1_FPS60=1", "D1_FPS60=yes", "D1_FPS60=0",
+                     "D1_LAUNCHER_FPS60=0\nD1_FPS60=1", "D1_LAUNCHER_FPS60=\nD1_FPS60=1", ""):
+            on = launcher_read_env(text + "\n").get("D1_LAUNCHER_FPS60") == "1"       # what the switch shows
+            if BASH:
+                env = dict(line.split("=", 1) for line in text.splitlines())
+                self.assertEqual(on, script_sees(env)[0] == "1", repr(text))        # client_patch takes the 60 Hz patch for 1 only
+        self.assertEqual(launcher_read_env("D1_LAUNCHER_FPS60=yes\n")["D1_LAUNCHER_FPS60"], "1")
+
+    def test_a_save_writes_both_names_so_an_older_launcher_keeps_the_settings(self):
+        ns = {}
+        exec(LAUNCHER[LAUNCHER.index("SETTING_NAMES = ("):LAUNCHER.index("def read_env(")], ns)
+        saved = ns["with_older_names"]({"D1_LAUNCHER_FPS60": "1", "D1_LAUNCHER_WIDTH": "2560", "D1_LAUNCHER_HEIGHT": "1440", "D1_FPS": "120"})
+        for new, old in NAMES:
+            self.assertEqual(saved[old], saved[new], old)
+        self.assertEqual(saved["D1_FPS"], "120")
+        off = ns["with_older_names"]({"D1_LAUNCHER_FPS60": "", "D1_LAUNCHER_WIDTH": "", "D1_LAUNCHER_HEIGHT": ""})
+        self.assertTrue(all(off[old] == "" for _new, old in NAMES))            # off and the default size remove both lines: the old one cannot bring it back
+        self.assertEqual(ns["with_older_names"]({"D1_GAME": "x"}), {"D1_GAME": "x"})      # a write of something else touches neither
+        self.assertIn("write_env(with_older_names(upd))", LAUNCHER)
 
 
 class SameNamesAsWindows(unittest.TestCase):
