@@ -104,8 +104,14 @@ static uint32_t find_mem(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFla
 
 static GcnFlat g_flat[2][GCN_MAX_FLAT];
 static int g_nflat[2];
+static int opt_flatten(void) { return getenv("D1_NO_FLATTEN") == NULL; }
+static int opt_direct_flat(void) { return opt_flatten() && getenv("D1_NO_DIRECT_FLAT") == NULL; }
+static int opt_direct_vsharp(void) { return getenv("D1_NO_DIRECT_VSHARP") == NULL; }
+
 static VkShaderModule module(VkDevice dev, int stage, const uint32_t* code, int n) {
-    GcnShaderIn in = {.stage = stage, .code = code, .code_dwords = (size_t)n, .ps_input_ena = 0x302, .flatten = getenv("FLAT") != NULL};
+    GcnShaderIn in = {.stage = stage, .code = code, .code_dwords = (size_t)n, .ps_input_ena = 0x302,
+                      .flatten = opt_flatten(), .direct_flat = opt_direct_flat(),
+                      .direct_vsharp = opt_direct_vsharp()};
     GcnShaderOut out;
     if (gcn_translate(&in, &out) || out.unsupported) {
         fprintf(stderr, "translate failed: %s %s\n", out.error, out.unsupported_list);
@@ -117,7 +123,8 @@ static VkShaderModule module(VkDevice dev, int stage, const uint32_t* code, int 
         fclose(f);
     }
     if (stage <= 1) { memcpy(g_flat[stage], out.flat, sizeof out.flat); g_nflat[stage] = out.nflat; }
-    if (in.flatten) printf("stage %d: %d flattened loads, %d left in memory\n", stage, out.nflat, out.unflat_loads);
+    if (in.flatten) printf("stage %d: %d flattened loads, %d left in memory (direct_flat=%d direct_vsharp=%d)\n",
+                           stage, out.nflat, out.unflat_loads, in.direct_flat, in.direct_vsharp);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, out.spirv_words * 4, out.spirv};
     VkShaderModule m;
     CK(vkCreateShaderModule(dev, &ci, 0, &m));
@@ -153,8 +160,11 @@ int main(int argc, char** argv) {
     vkGetDeviceQueue(dev, 0, 0, &q);
     if (argc > 1) return compile_capture(dev, argv[1]);
 
-    // "guest memory": one buffer, guest address 0x1000 = start of the buffer
-    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, 4096,
+    // "guest memory": one 32 KiB buffer:
+    //   [0x0000..0x0fff] = guest VA 0x1000 (page 0): vsdata, PSTABLE V#, flat blocks
+    //   [0x4000..0x4fff] = guest VA 0x5000 (page 1): psdata (0x4000) and zero trap (0x4800)
+    //   [0x6000..0x7fff] = GPU page table
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, 32768,
                               VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
     VkBuffer gbuf;
     CK(vkCreateBuffer(dev, &bci, 0, &gbuf));
@@ -167,10 +177,11 @@ int main(int argc, char** argv) {
     CK(vkAllocateMemory(dev, &mai, 0, &gmem));
     CK(vkBindBufferMemory(dev, gbuf, gmem, 0));
     float* g;
-    CK(vkMapMemory(dev, gmem, 0, 4096, 0, (void**)&g));
+    CK(vkMapMemory(dev, gmem, 0, 32768, 0, (void**)&g));
+    memset(g, 0, 32768);
     float vsdata[4] = {0.25f, 0.5f, 0.75f, 1.0f}, psdata[4] = {2, 2, 2, 1};
     memcpy(g, vsdata, 16);
-    memcpy(g + 4, psdata, 16);
+    memcpy((char*)g + 0x4000, psdata, 16);
     VkBufferDeviceAddressInfo bai = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, 0, gbuf};
     uint64_t gaddr = vkGetBufferDeviceAddress(dev, &bai);
 
@@ -248,23 +259,34 @@ int main(int argc, char** argv) {
     vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     uint8_t push[GCN_PUSH_SIZE] = {0};
-    // page table at guest buffer offset 2048 (only page 0 is used): device = guest + (gaddr - 0x1000)
-    uint64_t* table = (uint64_t*)((char*)g + 2048);
-    memset(table, 0, 2048);
-    table[0] = gaddr - 0x1000;  // guest 0x1000 = buffer start
-    uint64_t table_addr = gaddr + 2048;
+    // page table at guest buffer offset 0x6000: device = guest + table[guest >> 14]
+    uint64_t* table = (uint64_t*)((char*)g + 0x6000);
+    memset(table, 0, 8192);
+    table[0] = gaddr - 0x1000;  // page 0: guest 0x1000 = buffer start
+    uint64_t ps_dev = gaddr + 0x4000;
+    int direct_vsharp = opt_direct_vsharp() && ps_dev + 16 < (1ull << 47);
+    uint32_t vsharp[4] = {0x5000, 0, 16, 0};
+    if (direct_vsharp) {
+        // Point page 1 at zeros (0x4800) so only a genuine direct-BDA load reads psdata (2.0f).
+        table[1] = (gaddr + 0x4800) - 0x5000;
+        vsharp[0] = (uint32_t)ps_dev;
+        vsharp[1] = (uint32_t)((ps_dev >> 32) & 0x7fffu) | 0x8000u;
+    } else {
+        table[1] = ps_dev - 0x5000;  // page 1: guest 0x5000 = buffer offset 0x4000
+    }
+    uint64_t table_addr = gaddr + 0x6000;
     memcpy(push, &table_addr, 8);
     uint32_t vs_user[2] = {0x1000, 0};
-    uint32_t ps_user[8] = {0, 0, 0, 0, 0x1010, 0, 16, 0};  // s[4:7] = V# for guest 0x1010
+    uint32_t ps_user[8] = {0, 0, 0, 0, vsharp[0], vsharp[1], vsharp[2], vsharp[3]};  // s[4:7] = V# for psdata
     if (getenv("PSTABLE")) {  // the V# comes from a table at guest 0x1020 instead
-        uint32_t vs[4] = {0x1010, 0, 16, 0};
-        memcpy((char*)g + 0x20, vs, 16);
+        memcpy((char*)g + 0x20, vsharp, 16);
         memset(ps_user, 0, sizeof ps_user);
         ps_user[0] = 0x1020;
     }
     memcpy(push + GCN_PUSH_VS_USER, vs_user, sizeof vs_user);
     memcpy(push + GCN_PUSH_PS_USER, ps_user, sizeof ps_user);
     // flattened loads: fill each stage's block as the renderer does (single-level refs here)
+    int direct_flat = opt_direct_flat();
     for (int st_ = 0; st_ < 2; st_++) {
         const uint32_t* user = st_ ? ps_user : vs_user;
         uint64_t blk = 0x1000 + 1024 + st_ * 256;  // guest address of the block
@@ -275,7 +297,8 @@ int main(int argc, char** argv) {
             uint64_t a = p + f->ref.offs[f->ref.nlevels - 1];
             memcpy(bp + f->at, (char*)g + (a - 0x1000), f->dwords * 4);
         }
-        if (g_nflat[st_]) memcpy(push + (st_ ? GCN_PUSH_PS_FLAT : GCN_PUSH_VS_FLAT), &blk, 8);
+        uint64_t blk_push = direct_flat ? (gaddr + (blk - 0x1000)) : blk;
+        if (g_nflat[st_]) memcpy(push + (st_ ? GCN_PUSH_PS_FLAT : GCN_PUSH_VS_FLAT), &blk_push, 8);
     }
     vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, GCN_PUSH_SIZE, push);
     vkCmdDraw(cb, 3, 1, 0, 0);
@@ -365,7 +388,8 @@ static int compile_capture(VkDevice dev, const char* dir) {
         size_t nd = 0;
         uint32_t* code = loadf(p, &nd);
         if (!code) continue;
-        GcnShaderIn in = {.stage = ps ? GCN_STAGE_PS : GCN_STAGE_VS, .code = code, .code_dwords = nd, .ps_input_ena = 0x302};
+        GcnShaderIn in = {.stage = ps ? GCN_STAGE_PS : GCN_STAGE_VS, .code = code, .code_dwords = nd, .ps_input_ena = 0x302,
+                          .direct_vsharp = opt_direct_vsharp()};
         GcnShaderOut out;
         n++;
         if (gcn_translate(&in, &out)) { printf("%s: translate failed\n", e->d_name); free(code); continue; }

@@ -33,6 +33,7 @@ typedef struct {
     int sampler_binding_base;   // ... of the first sampler (default 0 = GCN_MAX_RES)
     int flatten;                // scalar loads through user-data pointers read a per-draw copy (see GcnFlat)
     int direct_flat;            // vs_flat/ps_flat push constants hold direct 64-bit Vulkan device addresses (skip mem_xlate)
+    int direct_vsharp;          // V# descriptors with bit 47 (w1 & 0x8000) set hold direct 47-bit Vulkan device addresses
     int promote_1d_to_2d;       // emit Dim2D/Dim2D_Array for GCN 1D/1D_ARRAY (type 8/12) images
     int crop_uv;                // emit dynamically uniform per-slot 2D UV crop via push constants (GCN_PUSH_CROP_SIZE)
 } GcnShaderIn;
@@ -71,6 +72,8 @@ typedef struct {
     uint32_t flat_dwords;
     uint16_t flat_vsharp[GCN_MAX_FLAT_VSHARP];  // block dwords that start a buffer descriptor (V#)
     int nflat_vsharp;
+    uint16_t raw_user_mask;     // bit k (0..15): emitted SPIR-V may read initial push.user[k]
+    uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
     int unflat_loads;       // scalar loads still read from game memory (address not known)
     int unsupported;        // instructions that were not translated
     char unsupported_list[512];

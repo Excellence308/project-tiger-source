@@ -23,6 +23,8 @@ typedef struct ShaderEnt {
     int nflat, nvsh, unflat;
     u32 flat_dwords;
     uint16_t vsh[GCN_MAX_FLAT_VSHARP];
+    uint16_t raw_user_mask;     // bit k (0..15): emitted SPIR-V may read initial push.user[k]
+    uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
     // samples of the code it was made from: the game loads shaders into memory it reuses, so a
     // later shader at the same address must not get this translation
     u32 chk[16], fchk[4];
@@ -33,10 +35,11 @@ typedef struct ShaderEnt {
     struct ShaderEnt* canon;  // the same code translated before at another address: its module is shared
     void* module;  // VkShaderModule, made on first draw
 } ShaderEnt;
-int d1_draw_flatten(void);  // shaders are translated with flattened loads
-int d1_draw_direct_flat(void);  // flattened loads use direct 64-bit Vulkan device addresses
-int d1_draw_promote_1d(void);   // 1D/1D_ARRAY images promoted to 2D/2D_ARRAY
-int d1_draw_crop_uv(void);      // dynamically uniform 2D UV crop for partial target reads
+int d1_draw_flatten(void);        // shaders are translated with flattened loads
+int d1_draw_direct_flat(void);    // flattened loads use direct 64-bit Vulkan device addresses
+int d1_draw_direct_vsharp(void);  // V# descriptors carry direct 47-bit Vulkan device addresses (bit 47 flag)
+int d1_draw_promote_1d(void);     // 1D/1D_ARRAY images promoted to 2D/2D_ARRAY
+int d1_draw_crop_uv(void);        // dynamically uniform 2D UV crop for partial target reads
 
 // binding layout of the one descriptor set every draw uses
 #define BIND_VS_IMG 0

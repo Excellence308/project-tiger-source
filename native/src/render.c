@@ -297,6 +297,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
                       .sampler_binding_base = stage == GCN_STAGE_PS ? BIND_PS_SMP : BIND_VS_SMP,
                       .flatten = d1_draw_flatten(),
                       .direct_flat = d1_draw_direct_flat(),
+                      .direct_vsharp = d1_draw_direct_vsharp(),
                       .promote_1d_to_2d = d1_draw_promote_1d(),
                       .crop_uv = d1_draw_crop_uv()};
     if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
@@ -331,6 +332,8 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
         e->flat_dwords = out.flat_dwords;
         memcpy(e->vsh, out.flat_vsharp, sizeof e->vsh);
         e->nvsh = out.nflat_vsharp;
+        e->raw_user_mask = out.raw_user_mask;
+        e->user_vsharp_mask = out.user_vsharp_mask;
         e->unflat = out.unflat_loads;
         g_unflat_shaders += out.unflat_loads > 0;
         g_flat_shaders += out.nflat > 0;
