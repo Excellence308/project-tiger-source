@@ -135,6 +135,10 @@ pub fn open<S: PlayerStore + Clone>(
             light = guardian_decode_light(basis, tier, seed);
         }
     }
+    if crate::content::drop_light_enabled() {
+        let level = crate::player_store::level_now().unwrap_or(40);
+        light = crate::content::band_drop_light(content, light, level, crate::player_store::gear_light_now);
+    }
     let item = Item::instanced(content, soid, light);
     let slot = store::give(work, Owner::Character(chr), bucket, item.clone(), 1)
         .map_err(|e| Refusal { status: Status::NoInventorySpace, why: e })?;

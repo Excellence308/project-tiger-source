@@ -271,6 +271,68 @@ pub const DEVICE_ARMED: [(i32, i32, f32); 3] = [(0, 0, 1.0), (0, 0, 0.0), (1, 0,
 /// `0x80802140` of an object's command list, 20 bytes: `+0` i8 mode (1 = enabled for the filter's
 /// players, 2 = disabled), `+4` the filter row's reference, `+0xC` i32, `+0x10` bool.
 pub const TAG_INTERACTABLE_COMMAND: u32 = 0x8080_2140;
+/// An object's timer command (#1343): the clock a timed object (a mine to disarm, a sync plate) shows.
+/// Layout from build 56578's descriptor (`schemas.tsv` / `fields.tsv`): `0x808027E9`, 36 bytes, is
+/// a bool (active) at +0, the timer struct `0x80800AB3` at +4 and a bool at +0x20; `0x80800AB3`, 28 bytes,
+/// is a bool (running), five i32 (min, max, offset, base, start tick) and an f32 (rate). The client shows
+/// `offset + (now - start) x rate` clamped to min..max (56578 `0x52D2D0`), the struct the timer row and the
+/// player objective carry too. It rides as one typed value in the object's command list (count at +0x20,
+/// the value at +0x30, its payload at +0x40; see [`set_device_command`]). Field order and use: this
+/// build's own codec, run on the payloads of a private live capture (Xbox 360 build 51539, the type tag
+/// supplied by us), reads (0, max, offset, max - offset, start, rate) from them; an earlier reading by hand
+/// took each int's presence bit for part of its value. Only behind `D1_AH_SCRIPTS_OBJECT_COUNTDOWN`
+/// ([`object_countdown_knob`]).
+pub const TAG_COUNTDOWN_COMMAND: u32 = 0x8080_27E9;
+
+/// `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` (only `1` is on, #1343): an object's `countdown` state goes out as
+/// its countdown command; off, the state is ignored and the object goes out as before.
+pub fn object_countdown_knob() -> bool {
+    std::env::var("D1_AH_SCRIPTS_OBJECT_COUNTDOWN").is_ok_and(|v| v.trim() == "1")
+}
+
+/// An object timer's fields, in udt 5 stamp ticks (`script_bridge::TICK_HZ`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectTimer {
+    pub active: bool,
+    pub running: bool,
+    /// The whole length; the minimum is 0.
+    pub max: u32,
+    /// The time gone by at `start`.
+    pub offset: u32,
+    pub start: u32,
+    /// 1 counts on, -1 back, 0 stands still.
+    pub rate: f32,
+}
+
+/// Write an object timer's 36-byte `0x808027E9` payload at `at` (see [`TAG_COUNTDOWN_COMMAND`]).
+fn put_timer_payload(image: &mut [u8], at: usize, t: ObjectTimer) {
+    let offset = t.offset.min(t.max);
+    image[at] = u8::from(t.active);
+    image[at + 4] = u8::from(t.running);
+    put_u32(image, at + 0x0C, t.max);
+    put_u32(image, at + 0x10, offset);
+    put_u32(image, at + 0x14, t.max - offset);
+    put_u32(image, at + 0x18, t.start);
+    image[at + 0x1C..at + 0x20].copy_from_slice(&t.rate.to_le_bytes());
+}
+
+/// Write an object's countdown (#1343, [`TAG_COUNTDOWN_COMMAND`]) into its image as its only command:
+/// (0, max, 0, max, start, 1.0) running, (0, max, elapsed, left, stop, 0.0) once `stopped` after
+/// `elapsed` seconds.
+pub fn set_countdown_command(image: &mut [u8], seconds: f64, start: u32, stopped: Option<f64>) {
+    if image.len() < 0x64 {
+        return;
+    }
+    let ticks = |s: f64| (s * f64::from(crate::script_bridge::TICK_HZ)).round().max(0.0) as u32;
+    let max = ticks(seconds);
+    let gone = stopped.map_or(0, |s| ticks(s).min(max));
+    let end = 0x70.min(image.len());
+    image[0x30..end].fill(0);
+    put_u32(image, 0x20, 1);
+    put_u32(image, 0x30, TAG_COUNTDOWN_COMMAND);
+    let rate = if stopped.is_some() { 0.0 } else { 1.0 };
+    put_timer_payload(image, 0x40, ObjectTimer { active: true, running: true, max, offset: gone, start: start + gone, rate });
+}
 /// A predicate of an object filter: the players holding an activity flag. 8 bytes: `+0` i8 value,
 /// `+4` the flag's raw u32 name hash.
 pub const TAG_FLAG_PREDICATE: u32 = 0x8080_0952;
@@ -940,7 +1002,7 @@ impl RowEncoders {
                 if let Some(e) = expect(KIND_OBJECT) {
                     return e;
                 }
-                let known: &[&str] = if self.interactable { &["incarnation", "present", "device", "interactable"] } else { &["incarnation", "present", "device"] };
+                let known: &[&str] = if self.interactable { &["incarnation", "present", "device", "interactable", "countdown"] } else { &["incarnation", "present", "device", "countdown"] };
                 self.note_fields(kind, state, known);
                 // D1_AH_SCRIPTS_INTERACTABLE: the placement's mission-interactable command, from
                 // the script's own set_enabled_player_filter / set_disabled_player_filter.
@@ -1000,6 +1062,12 @@ impl RowEncoders {
                         channels[2] = (revision as i32, 0, position as f32);
                         set_device_command(&mut image, channels);
                     }
+                } else if let Some((cd, seconds)) = state.get("countdown").filter(|c| !c.is_null() && object_countdown_knob()).and_then(|c| c.get("seconds").and_then(Value::as_f64).map(|s| (c, s))) {
+                    // A countdown (#1343, TAG_COUNTDOWN_COMMAND): one command, 0x808027E9 at +0x30, its payload at
+                    // +0x40 (set_countdown_command), in the host's udt 5 stamp ticks (script_bridge::TICK_HZ).
+                    let start = cd.get("startTick").and_then(Value::as_u64).map_or(ctx.stamp_tick, |t| t as u32);
+                    let stopped = cd.get("stopped").filter(|s| !s.is_null()).map(|s| s.get("elapsed").and_then(Value::as_f64).unwrap_or(0.0));
+                    set_countdown_command(&mut image, seconds, start, stopped);
                 } else if object_empty_command() && image.len() >= 0x34 && u32_at(&image, 0x20) == Some(0) {
                     // F52 (A/B, D1_AH_OBJECT_EMPTY_COMMAND=1): every Breach object the live host sent
                     // (the seven tripwires among them, 581 s) had one command of no type: count 1
@@ -1587,6 +1655,23 @@ mod tests {
             &image(&ob)[0x20..0x64],
             &hex("010000000000000000000000000000009a27808000000000000000000000000000000000000000000000803f00000000000000000000000001000000000000000000803f")
         );
+        // #1343: off, a countdown state changes nothing; on, a countdown of 30 s (a test length) from stamp
+        // tick 200: count 1, the command 0x808027E9, the timer (0, 300, 0, 300, 200, 1.0); stopped 12 s in:
+        // (0, 300, 120, 180, 320, 0.0).
+        let plain = e.encode(RowKey { group: 1, kind: 4, index: 4 }, "object", &json!({"incarnation": 1, "present": true}), None, CTX, &no_map);
+        let with = e.encode(RowKey { group: 1, kind: 4, index: 4 }, "object", &json!({"incarnation": 1, "present": true, "countdown": {"seconds": 30}}), None, CTX, &no_map);
+        if !object_countdown_knob() {
+            assert_eq!(image(&with), image(&plain), "off: what existing activities send is unchanged");
+        }
+        let mut i = image(&plain).to_vec();
+        i.resize(i.len().max(0x70), 0);
+        set_countdown_command(&mut i, 30.0, 200, None);
+        assert_eq!((u32_at(&i, 0x20), u32_at(&i, 0x30), i[0x40], i[0x44]), (Some(1), Some(TAG_COUNTDOWN_COMMAND), 1, 1));
+        assert_eq!((u32_at(&i, 0x48), u32_at(&i, 0x4C), u32_at(&i, 0x50), u32_at(&i, 0x54), u32_at(&i, 0x58)), (Some(0), Some(300), Some(0), Some(300), Some(200)));
+        assert_eq!(&i[0x5C..0x60], &1.0f32.to_le_bytes());
+        set_countdown_command(&mut i, 30.0, 200, Some(12.0));
+        assert_eq!((u32_at(&i, 0x50), u32_at(&i, 0x54), u32_at(&i, 0x58)), (Some(120), Some(180), Some(320)));
+        assert_eq!(&i[0x5C..0x60], &0.0f32.to_le_bytes());
         let plain = e.encode(RowKey { group: 1, kind: 4, index: 3 }, "object", &json!({"incarnation": 1, "present": true}), None, CTX, &no_map);
         assert_eq!(&image(&plain)[0..0x0C], &hex("010000000000000001000000"), "no device, +4 stays 0");
 

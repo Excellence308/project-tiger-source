@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\cosmo_portal_1\cosmo_portal_1\cosmo_portal_1_mission2.esp
+#
+# Phase 2, phase01: the refinery. The laser grid stands. A goto objective, with the trash squads
+# at their volume and the Fallen and Hive playfight at theirs (both also released by reaching the
+# objective, so a skipped volume cannot hang the phase); then the second objective, which has no
+# trigger of its own, ends at the central volume (pt_refinery_central01, the capture's order). The
+# trash and playfight squads are placed and not waited on. Ending the second objective there is
+# ours.
+
+cosmo_portal_1_goto_nav obj_s1_phase01_m1
+cosmo_portal_1_objective obj_s1_phase01_m2
+encounter_handle enc_refinery_portal1
+trigger_volume tv_wake_trash01
+player_trigger pt_wake_trash01 bind(tv_wake_trash01)
+trigger_volume tv_wake_playfight01
+player_trigger pt_wake_playfight01 bind(tv_wake_playfight01)
+trigger_volume tv_refinery_central01
+player_trigger pt_refinery_central01 bind(tv_refinery_central01)
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pt_refinery_central01.reset()  # armed before the lines: a fast party may pass the volume during them
+    enc_refinery_portal1.raise_grid()
+    obj_s1_phase01_m1.announce()
+    pt_wake_trash01.reset()
+    sleep_until(pt_wake_trash01.is_triggered() or obj_s1_phase01_m1.reached())
+    enc_refinery_portal1.place_trash()
+    pt_wake_playfight01.reset()
+    sleep_until(pt_wake_playfight01.is_triggered() or obj_s1_phase01_m1.reached())
+    enc_refinery_portal1.place_playfight()
+    sleep_until(obj_s1_phase01_m1.reached())
+    obj_s1_phase01_m1.finish()
+    obj_s1_phase01_m2.announce()
+    sleep_until(pt_refinery_central01.is_triggered())
+    obj_s1_phase01_m2.finish()

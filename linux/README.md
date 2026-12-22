@@ -128,14 +128,13 @@ A folder for the run, with every log, is under `$D1_DATA/runs/`. Press X at the 
 ./linux/d1-linux.sh hosted           # Orbit; or: hosted mission1 [ACTIVITY], hosted tower, hosted together
 ```
 
-`hosted together` is Play together (beta), the Windows launcher's `Start-D1Session.ps1 -Session together`: Orbit in the shared server set,
-where the testers invite each other from the game's own roster. You start there with a copy of your Guardian; what you earn there stays there.
+Our servers are multiplayer only: in the launcher every Play on them is `hosted together`, the Windows launcher's
+`Start-D1Session.ps1 -Session together`, so you have one Guardian there. It is Orbit in the shared server set, where the testers invite each
+other from the game's own roster; a Tower, Mission 1 or activity pick starts the same. Only the Test server keeps the other sessions.
 The relay client runs with `--session together` and says, before `ready`, which address and Guardian name you have in the set
 (`d1-relay: peer address=10.78.0.<1-12> player=<NAME>`). The script hands the address to the emulator as `D1_NET_SELF` and signs in
 with that name; neither is printed. If the line is missing or not that shape, or the relay does not know the session, the start stops with
-"Our servers can't do Play together yet. Turn it off in Settings to play on your own." It needs the emulator build that ships with 0.1.29.
-In the launcher it is Settings > Servers > Play together (beta) (`D1_LAUNCHER_PLAY_TOGETHER`, off by default, Our servers only): with it on,
-Play on Orbit starts `together`; the missions, strikes and the Tower are unchanged. This is offline-tested only (see the PR).
+"Our servers can't do Play together yet. Try again later." It needs the emulator build that ships with 0.1.29. This is offline-tested only.
 
 `hosted tower` is the Windows launcher's Tower session: on our servers the Tower is Mission 1's own start (the hosted set plays
 a short Mission 1, then Activity Rewards, hold CONTINUE, Tower North). The Windows launcher gives the relay `--session tower`
@@ -219,10 +218,10 @@ would rather not change it, build the emulator from the `d1` branch and use the 
 A Linux release zip is the normal release with the Windows-only parts swapped for Linux ones (`linux/LINUX-RELEASE.md`): the
 emulator is `bin/linux/shadPS4.AppImage` and the servers are in `bin/linux/servers/`. When `linux/` sits next to a
 `RELEASE.txt` and a `bin/linux/` folder, `d1-linux.sh` uses those and needs only `D1_GAME`; `D1_USE_OWN=1` keeps your own settings
-instead. `d1-launcher.py`, a Qt window laid out like the Windows launcher, runs the same commands. The home screen has the Play card ("Automatic": A Guardian Rises
+instead. `d1-launcher.py`, a Qt window laid out like the Windows launcher, runs the same commands. The home screen has the Play card ("Automatic" on This PC: A Guardian Rises
 then the Tower until the first story has been through, then Orbit; the marker is `~/.config/d1reimagined/first-playthrough.txt`, an ISO date written when
 the emulator log shows the Tower), the "What works now" card (`tools/launcher/what-works.txt` of the release) and a row of buttons: **Options**, **Setup**
-(with how many checks pass), **Copy report** (keys and addresses removed), **Send report...**, **Items**, **Missions & strikes**, **Known issues** and
+(with how many checks pass), **Copy report** (keys and addresses removed), **Send report...**, **Items**, **Known issues** and
 **Diagnostics** (pick a run, open its folder, clean up, check for updates). The gear opens Options too. Enter plays from the home screen.
 
 - **Send report...** sends a bug report to the project after you press **Send**
@@ -263,7 +262,7 @@ the emulator log shows the Tower), the "What works now" card (`tools/launcher/wh
 - **Options** (Display, Controls, Servers, Advanced) writes `~/.config/d1reimagined/linux.env`. Display: render size, window mode, frame rate target,
   Keep game speed with its lowest frame rate, the frame counter, the 60 Hz option and the **F10 test teleport** (testing only: a Teleport forward
   button in the game's F10 panel, for getting past stuck doors while testing missions; it sets `D1_TELEPORT=1`). Controls: the PC layout, keyboard prompts, invert Y and the mouse
-  sensitivities. Servers: Our servers or This PC, where Play starts (Automatic, Orbit, Mission 1, Tower), the tester key, your Guardian name and
+  sensitivities. Servers: Our servers or This PC, where Play starts on This PC and the Test server (Automatic, Orbit, Mission 1, Tower), the tester key, your Guardian name and
   **Start over as a new Guardian** (removes the marker). On This PC the game's own character creation always opens at
   sign-in until a Guardian exists (race, gender, class: Titan, Hunter or Warlock, and the look), and the Guardian is saved between sessions with its class's
   starting gear (the responder's `D1_CREATE_IF_NEW`, set by `d1-linux.sh` for every This PC run; the old "Guardian on This PC" choice and
@@ -276,7 +275,7 @@ the emulator log shows the Tower), the "What works now" card (`tools/launcher/wh
   with a Run button, and **Set up everything**.
 - On the project's servers Play first asks for your account: the Guardian name other players see (and "Start fresh" or "Jump in" the first time), as the
   Windows launcher does; Options > Servers > Change name... changes it.
-- **Missions & strikes** (our servers only; experimental) lists the story missions, strikes and raids of `tools/launcher/activities.tsv` and plays the
+- **Missions & strikes** (Test server only, a pick starts there; experimental) lists the story missions, strikes and raids of `tools/launcher/activities.tsv` and plays the
   chosen one: `d1-linux.sh hosted mission1 INDEX`. It does not touch the first-story marker.
 - **Items** on This PC starts `tools/item_manager/item_manager.py` with the launcher's own `python3` (the tool needs nothing else)
   and opens its page, `http://127.0.0.1:8777`, in your browser: look at and change what your Guardian carries while the game runs (`d1-linux.sh

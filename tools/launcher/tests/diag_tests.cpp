@@ -738,6 +738,9 @@ int main() {
             EXPECT(t == fatalExplanation(noisy) && has(t, "sku_config.txt") && has(t, "Copy it again from your own dump in binary mode"));
             EXPECT(!has(t, kKey) && !has(t, kAddress) && !has(t, "someone") && !has(t, "Kernel") && !has(t, "disk full"));
         }
+        // the emulator could not get the game's memory: told as such, for both of Windows' reasons
+        for (const char* reason : {"Insufficient system resources exist to complete the requested service.", "The paging file is too small for this operation to complete."})
+            EXPECT(has(fatalExplanation(std::string("[Debug] <Critical> (shadPS4:Main) address_space.cpp:205 Impl: Assertion Failed!\n") + reason + "\r\n", true), "Close other programs"));
         // specific before generic, in either order in the log
         for (const std::string& log : {ud2 + sku, sku + ud2}) EXPECT(windowFailureText("", "", "", "log.txt", true, true, none, log) == fatalExplanation(log) && has(fatalExplanation(log), "sku_config.txt"));
         EXPECT(has(windowFailureText("", "", "", "log.txt", true, false, none, ud2), "The game stopped itself after an error."));

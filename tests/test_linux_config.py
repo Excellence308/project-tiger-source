@@ -284,6 +284,14 @@ class EmulatorConfigCreationTests(unittest.TestCase):
         self.assert_default_users_schema(portable_user / "users.json")
         cfg = json.loads((portable_user / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["D1Video"], {"width": 2560, "height": 1440})
+        # what the F10 panel saved survives the next start, at either size
+        cfg["D1Video"]["fov"] = 90
+        (portable_user / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        for size, want in ((("2560", "1440"), {"width": 2560, "height": 1440, "fov": 90}), (("1920", "1080"), {"fov": 90})):
+            r = self.run_sh(LINUX_SH, "config", D1_EMU=emu_dir.as_posix(), D1_WIDTH=size[0], D1_HEIGHT=size[1])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cfg = json.loads((portable_user / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["D1Video"], want)
 
 
 if __name__ == "__main__":

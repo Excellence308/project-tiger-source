@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The project's own scripts for four Destiny 1 strikes (ps4/scripts/56578/cosmo_portal_2,
+// The project's own scripts for five Destiny 1 strikes (ps4/scripts/56578/cosmo_portal_1, cosmo_portal_2,
 // mars_portal_1, mars_portal_2, venus_portal_2): each compiles on its own, its bundle
 // names are the ones the content's group ids are the FNV-1 of, and, against the private
 // content export, it runs offline from phase 0 to activity_complete with the lab assist
@@ -30,6 +30,25 @@ const SCRIPTS = resolve(HERE, "../../../ps4/scripts/56578");
 // order the strike plays them with the region each plays in, the encounter bundles (the
 // file name of each is its bundle name) and the slice set each region name must be.
 const STRIKES = [
+  {
+    world: "cosmo_portal_1",
+    title: "The Devils' Lair",
+    phaseBundle: "cosmo_portal1_activity",
+    start: ["rocketyard", "phase00"],
+    phases: [
+      ["phase00", "rocketyard"],
+      ["phase01", "refinery"],
+      ["phase02", "refinery"],
+      ["phase03", "refinery"],
+      ["phase04", "blast"],
+      ["phase05", "ship"],
+      ["phase06", "ship"],
+      ["phase07", "ship"],
+    ],
+    encounters: { enc_refinery_portal1: 0x4c63792c, enc_blast_portal1: 0x634863c2, enc_ship_portal1: 0xfe8501fa },
+    regions: { rocketyard: 160, refinery: 152, blast: 16, ship: 168 },
+    minMembers: 80,
+  },
   {
     world: "cosmo_portal_2",
     title: "The Will of Crota",

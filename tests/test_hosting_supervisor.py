@@ -638,6 +638,7 @@ class SetRunDryRun(unittest.TestCase):
 
     def test_together_imports_each_players_guardian_unless_fresh(self):
         env, _, _ = self.run_set('together')
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '0')   # or everyone would share one account
         self.assertTrue(env['D1_STORE_IMPORT'].endswith('1.players.tsv'), env['D1_STORE_IMPORT'])
         env, _, _ = self.run_set('together', flags=['together-fresh.on'])
         self.assertEqual(env['D1_STORE_IMPORT'], '')   # Our servers' own Guardians: no copy of the Test server's
@@ -647,6 +648,7 @@ class SetRunDryRun(unittest.TestCase):
         self.assertEqual(env['D1_STORE'], '1')
         self.assertEqual(env['D1_CREATE_IF_NEW'], '1')
         self.assertEqual(env['D1_STORE_PLAYER'], 'talice')
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '1')   # their save whatever name their game reports
         self.assertIn('store: on dir=', log)
         self.assertIn('would start:', out)
         self.assertNotIn('leak-from-your-shell', (self.t / 'logs' / 'talice' / 's1' / 'server-environment.txt').read_text(encoding='utf-8'))
@@ -693,6 +695,7 @@ class SetRunDryRun(unittest.TestCase):
     def test_a_picked_mission_runs_store_off_and_armed_from_sign_in(self):
         self.completed(True)
         env, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on'])
+        self.assertEqual(env['D1_MP_ONE_PLAYER'], '1')   # no store here, but the pick's Guardian is prepared for one account
         self.assertEqual(env['D1_AH_ACTIVITY_REMAP'], '164:168')
         self.assertNotIn('D1_STORE', env)
         self.assertEqual(env['D1_LOOT_GRANT_AT_SIGNIN'], '0x827dbaf0')
@@ -746,6 +749,16 @@ class SetRunDryRun(unittest.TestCase):
         self.assertNotIn('starts in orbit', self.run_set('mission1', activity='12', flags=flags)[1])   # a raid: not on the map
         self.completed(False)   # a new Guardian: A Guardian Rises first
         self.assertNotIn('starts in orbit', self.run_set('mission1', activity='168', flags=flags)[1])
+
+    def test_a_tower_set_starts_in_orbit_with_the_saved_guardian(self):
+        flags = ['store-lab.on', 'store-saved-orbit.on', 'pick-orbit.on', 'new-guardian-orbit.on']
+        self.completed(True)
+        env, log, _ = self.run_set('tower', flags=flags)
+        self.assertIn('tower: this set starts in orbit', log)
+        self.assertIn('orbit: script overlay', log)
+        self.assertEqual(env['D1_STORE'], '1')
+        self.completed(False)   # a new Guardian: A Guardian Rises first
+        self.assertIn('plays A Guardian Rises first', self.run_set('tower', flags=flags)[1])
 
     def test_an_orbit_set_can_make_a_new_guardian(self):
         saved = ['store-lab.on', 'store-saved-orbit.on', 'pick-orbit.on']

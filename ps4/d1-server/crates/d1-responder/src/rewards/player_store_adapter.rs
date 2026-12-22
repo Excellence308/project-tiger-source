@@ -72,7 +72,7 @@ impl<'a> Adapter<'a> {
             let p = tables().progressions.get(&CHARACTER_LEVEL)?;
             Some(level_for_xp(p, u32::try_from(xp).unwrap_or(u32::MAX), 0))
         });
-        let mut overlay = MemoryStore::with_character(id.account, id.character, class_type, level.unwrap_or(0));
+        let mut overlay = MemoryStore::with_character(id.account, id.character, class_type, level.unwrap_or(40)); // unknown: nothing level-gated below 40
         overlay.now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let in_store = tables()
             .items
@@ -135,6 +135,9 @@ impl RewardStore for Adapter<'_> {
     fn character_level(&self, character: CharacterId) -> u32 {
         self.overlay.character_level(character)
     }
+    fn gear_light(&self) -> Option<u32> {
+        self.store.gear_light()
+    }
 
     fn quantity(&self, owner: Owner, item: u32) -> u32 {
         match self.index.content_index(item) {
@@ -193,7 +196,14 @@ impl RewardStore for Adapter<'_> {
     fn put_item(&mut self, character: CharacterId, item: ItemInstance) {
         if let Some(t) = &self.element_template {
             match write_element(t, &item, self.index) {
-                Ok((element, open)) => {
+                Ok((mut element, mut open)) => {
+                    let level = self.overlay.character_level(character);
+                    if let Some(starter) = super::loot::tutorial_starter_level(item.item_hash, level, crate::content::starter_item_level()) {
+                        use crate::investment::snapshot::element as el;
+                        el::set_i32(&mut element, el::LEVEL, starter);
+                        element[el::CURVE_OFFSET..el::CURVE_OFFSET + 2].fill(0);
+                        open.retain(|o| *o != "level (+0x18)");
+                    }
                     match self.bucket_for(item.item_hash) {
                         Some((c, b)) => match self.store.deliver_instance(c, b, item.id, &element) {
                             Ok(slot) => {

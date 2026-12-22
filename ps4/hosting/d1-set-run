@@ -80,6 +80,12 @@ if [[ $D1R_SESSION == mission1 && $labdirect == 0 ]] && d1h_flag_lab pick-orbit 
   log "pick ${D1R_ACTIVITY:-none}: saved Guardian, so this set starts in orbit (the Director picks the mission)"
   D1R_SESSION=orbit; D1R_ACTIVITY=
 fi
+# The Tower set has none of orbit's cutscene steps, so a saved Guardian who flew from it to the Tower met a black screen:
+# with pick-orbit it is an orbit set too, and the Tower is picked on the Director.
+if [[ $D1R_SESSION == tower ]] && d1h_flag_lab pick-orbit; then
+  log "tower: this set starts in orbit (the Director flies to the Tower)"
+  D1R_SESSION=orbit
+fi
 # Playing together: one orbit set for everybody who picks the relay's `together` session. Its store is its own
 # (D1H_STORE_ROOT/together); each player starts there from a copy of their own Guardian (D1_STORE_IMPORT, the list d1-slot writes).
 together=0; [[ $D1R_SESSION == together ]] && { together=1; D1R_SESSION=orbit; }
@@ -319,10 +325,15 @@ if [[ ${pickstoreoff:-} == 1 ]] && ! d1h_flag pick-arm.off; then
     fi
   fi
 fi
+if [[ $together != 1 ]]; then
+  # One tester's own set, with a store or without: the prepared Guardian is theirs whatever name their game reports.
+  echo D1_MP_ONE_PLAYER=1 > "$RUN/one-player.env"
+  merge_env "$RUN/one-player.env"
+fi
 if [[ $together == 1 ]]; then
   # The set's own player name comes first in the store and takes the fixtures' identity; nobody signs in with it.
   printf '%s\n' D1_STORE=1 "D1_STORE_DIR=$D1R_STORE_DIR" D1_STORE_PLAYER=together-host "D1_STORE_CONTROL=$RUN/store-control.txt" \
-    "D1_STORE_IMPORT=$D1H_ENV_DIR/$slot.players.tsv" D1_MP=1 D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 \
+    "D1_STORE_IMPORT=$D1H_ENV_DIR/$slot.players.tsv" D1_MP=1 D1_MP_ONE_PLAYER=0 D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 \
     D1_SOCIAL=1 D1_SOCIAL_STOCK=0 "D1_SHADNET_PUSH=$D1R_LOOP_ADDR:31316" D1_MM_MIN_PLAYERS= D1_MM_START_WAIT_S= > "$RUN/together.env"
   # friends.on: the roster lists each player's friends (the website's list, written by d1-friends-sync), not everyone. Off
   # until players can add friends from the launcher, or every roster would be empty.

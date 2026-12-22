@@ -86,7 +86,7 @@ Or use the launcher: `./Play-Native.sh` (next section) does all of this from a w
 `./Play-Native.sh` opens **Project Tiger: Native**, the Project Tiger Linux launcher (from release
 0.1.27, `linux/d1-launcher.py`) ported to d1native, in red. It needs python3 and PyQt6
 (`sudo dnf install python3-pyqt6`). Everything the original does is there: Setup, Play on our
-servers or This PC, Missions & strikes, the item manager, the Guardian name, Diagnostics and
+servers or This PC, the item manager, the Guardian name, Diagnostics and
 release updates. What's different:
 
 - **The game is d1native.** The servers, relay, patches and start script come from a Project
@@ -251,9 +251,9 @@ leaves out the patches whose names contain any of those texts. The lab-orbit pat
 includes a fix for the Graphics Heartbeat crash, and turns on Destiny's retail log on stdout:
 the lines without a `[...]` prefix.
 
-## Multiplayer: shadNet and Play together (beta)
+## Multiplayer: shadNet and the shared set (beta)
 
-Project Tiger 0.1.29's **Play together** puts testers on one shared server set. They see each
+Our servers put testers on one shared server set. They see each
 other in the roster, invite each other from the game's own menu, and launch missions as a
 fireteam. Destiny's managed session is the PSN Session web API over HTTP. Its invitations
 arrive as web API push events over shadNet, and the games talk to each other over UDP through
@@ -284,12 +284,11 @@ the relay. NpMatching2 is not used. d1native does its side of this:
     (UDP 2001, 2002 and 3074).
   - Every HTTP request carries `X-D1-Net-Self: 10.78.0.N`.
   - `D1_NET_PEER_NET=127.n` moves the block on this PC.
-- **Starting it**: in the launcher, Settings > Servers > **Play together (beta)**
-  (`D1_LAUNCHER_PLAY_TOGETHER=1` in linux.env). Play (orbit) then starts `hosted together`.
-  The release's `d1-linux.sh` has no `together` session on Linux yet, so the launcher's start
-  script adds one: the session name, the relay's peer line (exporting `D1_NET_SELF` and that
-  player's name) and the Windows launcher's message when the server can't do it. Missions and
-  the Tower are unchanged.
+- **Starting it**: our servers are multiplayer only, so every Play on them in the launcher
+  starts `hosted together`, and you have one Guardian there. A release's `d1-linux.sh` without a
+  `together` session gets one added by the launcher's start script: the session name, the relay's
+  peer line (exporting `D1_NET_SELF` and that player's name) and the message when the server
+  can't do it.
 
 Tested here against the project's `shadnet-server`:
 - sign-in, token, both push kinds, the invitation event, the multipart invitation request and

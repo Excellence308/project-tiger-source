@@ -269,6 +269,9 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
             if let Some(f) = activities {
                 state = state.with_activities_file(f).map_err(anyhow::Error::msg)?;
             }
+            if let Some(p) = std::env::var_os("D1R_PAUSE_FILE").filter(|v| !v.is_empty()) {
+                state = state.with_pause_file(p.into());
+            }
             if let Some(port) = items_port {
                 tracing::info!(port, "items stream offered");
                 state = state.with_items_port(port);

@@ -9,7 +9,7 @@
 //!
 //! `D1_AH_SENSE_ALL_TYPES=1` (default off; `ps4/profiles/full-game.env` turns it on, #804) makes
 //! the decoder resolve every typed-value descriptor type, not only
-//! `d1_oracle::sensor::TYPED_VALUE_TYPES`, so an entry carrying types outside that list decodes.
+//! `d1_oracle::sensor::typed_value_types()`, so an entry carrying types outside that list decodes.
 //!
 //! `D1_AH_SENSE_NATIVE=1` (default off; not a profile knob) decodes the frames with the native
 //! `d1-rsat` decoder instead of Unicorn, and hands a body whose descriptor tag the native side does
@@ -226,7 +226,7 @@ trait OracleBackend {
 
 /// [`OracleBackend`] over `d1_oracle::ObjectOracle`, built exactly as the non-native path builds
 /// it (`d1_oracle::sensor_sense::SenseDecoder`): `D1_AH_SENSE_ALL_TYPES=1` resolves every
-/// descriptor (`with_all_types`), otherwise `TYPED_VALUE_TYPES` plus the learned types.
+/// descriptor (`with_all_types`), otherwise `typed_value_types()` plus the learned types.
 struct UnicornBackend {
     all_types: bool,
     oracles: HashMap<u32, (BTreeSet<u32>, d1_oracle::ObjectOracle)>,
@@ -256,7 +256,7 @@ impl OracleBackend for UnicornBackend {
             let oracle = if self.all_types {
                 d1_oracle::ObjectOracle::with_all_types(tag)
             } else {
-                let mut list: Vec<u32> = d1_oracle::sensor::TYPED_VALUE_TYPES.to_vec();
+                let mut list: Vec<u32> = d1_oracle::sensor::typed_value_types().to_vec();
                 let extra: Vec<u32> = learned.iter().copied().filter(|t| !list.contains(t)).collect();
                 list.extend(extra);
                 d1_oracle::ObjectOracle::with_types(tag, &list)

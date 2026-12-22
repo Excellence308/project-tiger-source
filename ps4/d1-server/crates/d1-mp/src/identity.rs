@@ -249,6 +249,12 @@ impl IdentityRegistry {
         Ok(())
     }
 
+    /// `online_id` also names `account`, whoever it is bound to (a server with one player, whose game may
+    /// report another name than the server knows them by).
+    pub fn alias(&mut self, online_id: OnlineId, account: AccountSoid) {
+        self.by_name.insert(online_id, account);
+    }
+
     /// Read `name=soid,name=soid` (soid decimal or `0x` hex), as `D1_MP_ACCOUNTS` carries it.
     pub fn bind_spec(&mut self, spec: &str) -> Result<usize, IdentityError> {
         let mut n = 0;
@@ -358,6 +364,18 @@ mod tests {
         assert_eq!((a, b), (AccountSoid(0xD101_0000_0000_1001), AccountSoid(0xD101_0000_0000_2001)));
         assert_eq!(allocated_character(1), CharacterSoid(0xD101_0000_0000_1101));
         assert_eq!(r.online_id_of(b), Some(&id("GuardianB")));
+    }
+
+    #[test]
+    fn an_alias_signs_on_as_the_account_it_names() {
+        let (mut r, own) = (IdentityRegistry::new(), AccountSoid(0xD100_0000_0000_0001));
+        let (name, other) = (OnlineId::new("Guardian-A").unwrap(), OnlineId::new("D1Guardian").unwrap());
+        r.bind(name.clone(), own).unwrap();
+        r.account_for(&other); // seen before: it had an account of its own
+        r.alias(other.clone(), own);
+        assert_eq!(r.sign_on(ConnectionId(1), &other).unwrap(), own);
+        assert_eq!(r.online_id_of(own), Some(&name), "the account keeps its name");
+        assert!(r.sign_on(ConnectionId(2), &name).is_err(), "still one live connection per account");
     }
 
     #[test]

@@ -257,7 +257,7 @@ fn reset_grid(element: &mut [u8], index: &dyn ClientIndex) -> Result<()> {
     Ok(())
 }
 
-/// `D1_ITEM_GRIDS_ON_SERVE=1`: serve fixture items with their talent grid filled in.
+/// `D1_ITEM_GRIDS_ON_SERVE=1`: weapons and armour held without a talent grid get it as they are served.
 pub fn grids_on_serve() -> bool {
     std::env::var("D1_ITEM_GRIDS_ON_SERVE").is_ok_and(|v| v == "1")
 }
@@ -270,12 +270,16 @@ pub fn served_with_grid(wire: Vec<u8>) -> Vec<u8> {
     if !grids_on_serve() {
         return wire;
     }
-    with_grid(wire)
+    or_as_it_is(fill_wire(&wire, true), wire)
 }
 
 /// [`served_with_grid`] without the knob (`D1_ENGRAM_SOURCES` gives a decoded item its grid).
 pub fn with_grid(wire: Vec<u8>) -> Vec<u8> {
-    match fill_wire(&wire) {
+    or_as_it_is(fill_wire(&wire, false), wire)
+}
+
+fn or_as_it_is(filled: Result<Option<(Vec<u8>, Vec<&'static str>)>>, wire: Vec<u8>) -> Vec<u8> {
+    match filled {
         Ok(Some((filled, open))) => {
             tracing::warn!("      D1_ITEM_GRIDS_ON_SERVE: item given its grid ({} -> {} B); open: {}", wire.len(), filled.len(), open.join(", "));
             filled
@@ -288,8 +292,11 @@ pub fn with_grid(wire: Vec<u8>) -> Vec<u8> {
     }
 }
 
-fn fill_wire(wire: &[u8]) -> Result<Option<(Vec<u8>, Vec<&'static str>)>> {
+fn fill_wire(wire: &[u8], gear_only: bool) -> Result<Option<(Vec<u8>, Vec<&'static str>)>> {
     let mut image = d1_rsat::decode(ELEMENT_TAG, wire)?.object;
+    if gear_only && !crate::vendor::takes_perks(u16::from_le_bytes([image[0x24], image[0x25]])) {
+        return Ok(None);
+    }
     if d1_rsat::encode(ELEMENT_TAG, &image)?.payload != wire {
         bail!("the element does not re-encode to the served bytes");
     }
@@ -610,7 +617,7 @@ mod tests {
         };
         assert!(Path::new(&eboot).is_file());
         let wire = std::fs::read(Path::new(&repo).join("ps4/fixtures/56578/characters/grants/khvostov-3598.bin")).unwrap();
-        let (filled, open) = fill_wire(&wire).unwrap().expect("the served khvostov has no grid, its definition has one");
+        let (filled, open) = fill_wire(&wire, true).unwrap().expect("the served khvostov has no grid, its definition has one");
         assert_ne!(filled, wire);
         assert!(!open.contains(&"talent grid index (+0x58)"));
         let before = d1_rsat::decode(ELEMENT_TAG, &wire).unwrap().object;
@@ -632,7 +639,7 @@ mod tests {
             assert!(filled_field || before[at] == after[at], "byte {at:#x} changed");
         }
         // Idempotent: a filled item is served as it is.
-        assert!(fill_wire(&filled).unwrap().is_none());
+        assert!(fill_wire(&filled, true).unwrap().is_none());
     }
 
     /// The quest-step element writes its four fields and nothing else; a weapon's or armour's
@@ -640,6 +647,7 @@ mod tests {
     /// byte for byte.
     #[test]
     fn a_quest_step_element_differs_from_the_template_in_three_fields_and_gear_is_unchanged() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()); // D1_ITEM_LEVEL_CAP must stay unset
         let mut template = vec![0x5Au8; ELEMENT_BYTES];
         template[0x44..0x46].copy_from_slice(&7u16.to_le_bytes());
         let q = quest_step_element(&template, 0xD100_0000_0000_0901, 7855).unwrap();

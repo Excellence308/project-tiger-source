@@ -33,6 +33,10 @@ NO_SET = 0x811C9DC5
 ABILITY_LIST, PERK_LIST = 0x808018E8, 0x80804628
 NODE_SIZE = 0x40
 SLOTS = 5
+# 56578: the defaults for 0x80805513 repeat 0x8080196C five times with byte 0 set
+# to 0xFF. The client skips that row in all five option lookups (0x288BA4..0x288C59).
+# Row zero is a real ability (Stormtrance).
+NO_ABILITY = 0xFF
 
 
 def entry(tag):
@@ -137,15 +141,15 @@ def abilities(grid, active=None):
                 for k in range(count):
                     e = at + 16 * k
                     option, target, row, slot = u32(d, e), d[e + 4], d[e + 0xB], u32(d, e + 0xC)
-                    if row != 0xFF and slot < SLOTS:
+                    if row != NO_ABILITY and slot < SLOTS:
                         rows.setdefault(slot, row)
-                    if option != NO_SET:
+                    if option != NO_SET and target != NO_ABILITY:
                         options.append((option, target))   # an option names the row it applies to
             elif ltag == PERK_LIST:
                 perks += [p for p in struct.unpack_from(f'<{count}H', d, at) if p != 256]
     slots = []
     for s in range(SLOTS):
-        row = rows.get(s, 0)
+        row = rows.get(s, NO_ABILITY)
         slots.append({'slot': s, 'row': row, 'options': [f'{o:#010x}' for o, r in options if r == row]})
     return {'grid': grid, 'definition': f'{tag:#010x}', 'nodes': len(nodes), 'active_nodes': active,
             'slots': slots, 'perks': perks}

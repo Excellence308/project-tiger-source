@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\cosmo_portal_1\cosmo_portal_1\cosmo_portal_1_mission5.esp
+#
+# Phase 5, phase04: the tank. One player objective; the fight starts at the phase's own volume
+# (pt_play_s01_x100_s01_x110, the first trigger of the capture in this region) and the objective
+# is done when the Devil Walker (sq_tank) is dead. The door of the phase is then opened (when it
+# opens is ours).
+
+cosmo_portal_1_objective obj_s1_phase04_m1
+object o_cosmo_strike01_door01
+encounter_handle enc_blast_portal1
+trigger_volume tv_play_s01_x100_s01_x110
+player_trigger pt_play_s01_x100_s01_x110 bind(tv_play_s01_x100_s01_x110)
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    pt_play_s01_x100_s01_x110.reset()  # armed before the lines
+    obj_s1_phase04_m1.announce()
+    # the party can pass the volume during phase03's completion line, before this phase can arm it: the wait is bounded
+    sleep_until_timeout(pt_play_s01_x100_s01_x110.is_triggered(), 30)  # open value: ours
+    enc_blast_portal1.begin_tank()
+    sleep_until(enc_blast_portal1.tank_cleared())
+    obj_s1_phase04_m1.finish()
+    o_cosmo_strike01_door01.create()
+    o_cosmo_strike01_door01.set_device_position(1)

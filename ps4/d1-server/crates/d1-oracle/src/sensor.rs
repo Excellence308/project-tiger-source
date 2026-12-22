@@ -93,6 +93,22 @@ pub const TAG_AUTHORITY: u32 = 0x8080_0CF7;
 /// bool cell to `0x80800004` and the int cell (`0x28DBD70`) to `0x80800007`; a bool entry is 66 bits
 /// and round-trips byte-identical (notes/ps4-56578-ghost-option-2026-11-08.md).
 pub const TYPED_VALUE_TYPES: &[u32] = &[0x8080_279A, 0x8080_1732, 0x8080_0004, 0x8080_0007];
+/// `0x808027E9`: an object's countdown command (bool, the timer `0x80800AB3`, bool; 56578
+/// descriptor), which the activity host writes only behind `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` (#1343).
+pub const COUNTDOWN_COMMAND_TYPE: u32 = 0x8080_27E9;
+
+/// The typed value types a sensor value's codec resolves: [`TYPED_VALUE_TYPES`], plus
+/// [`COUNTDOWN_COMMAND_TYPE`] when `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` is `1` (#1343; read once).
+pub fn typed_value_types() -> &'static [u32] {
+    static TYPES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    TYPES.get_or_init(|| {
+        let mut t = TYPED_VALUE_TYPES.to_vec();
+        if std::env::var("D1_AH_SCRIPTS_OBJECT_COUNTDOWN").is_ok_and(|v| v.trim() == "1") {
+            t.push(COUNTDOWN_COMMAND_TYPE);
+        }
+        t
+    })
+}
 /// Entries in the authority table: 65 blocks of 12 bytes after a `u32`.
 pub const AUTHORITY_BLOCKS: usize = 65;
 
@@ -386,7 +402,7 @@ impl EntryCodecs {
         use std::collections::hash_map::Entry;
         match self.values.entry(tag) {
             Entry::Occupied(e) => Ok(e.into_mut()),
-            Entry::Vacant(v) => Ok(v.insert(ObjectOracle::with_types(tag, TYPED_VALUE_TYPES)?)),
+            Entry::Vacant(v) => Ok(v.insert(ObjectOracle::with_types(tag, typed_value_types())?)),
         }
     }
 

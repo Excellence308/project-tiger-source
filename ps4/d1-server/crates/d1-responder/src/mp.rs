@@ -159,6 +159,11 @@ pub fn note_request(conn: u64, plain: &[u8]) {
         if s.identity.session(c).is_some() {
             return;
         }
+        // One tester's own server: whatever name their game reports (the launcher's default when it has none),
+        // the save is theirs, not a new empty one filed under that name.
+        if crate::env_flag("D1_MP_ONE_PLAYER", false) {
+            s.identity.alias(me.clone(), d1_mp::identity::AccountSoid(crate::players::primary().account));
+        }
         match s.sign_on(c, &me, now_ms()) {
             Ok((account, fireteam)) => {
                 // Stream O3: the connection's whole identity (account, character, profile), so everything

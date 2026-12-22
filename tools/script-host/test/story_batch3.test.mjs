@@ -75,6 +75,7 @@ const STRIKES = [
       `${C2}03_dome_c.obj_m2_o4a`,
       `${C2}04_dome_c.obj_m2_o4b`,
     ],
+    lastPhaseCap: 30, // the Fallen tap: its destruction is never reported here
     encounters: { enc_dome_c_m2: 0x85639451, bundle_51f665ba: 0x51f665ba, bundle_6071a5f0: 0x6071a5f0, bundle_96268dc5: 0x96268dc5 },
     regions: { delta_s: 56, delta_n: 48, dry_sea: 88, dome_c: 72 },
     minMembers: 8,
@@ -312,11 +313,16 @@ for (const strike of STRIKES) {
       assert.deepEqual(ready.unresolved, [], "every member binds to a row of the content");
 
       let completeAt;
+      let lastPhaseAt;
       const phaseAt = [];
       for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
         const out = session.handle({ now: tick, type: "tick" });
         take(out);
-        for (const m of out) if (m.type === "phase") phaseAt.push(`${m.name} ${Math.round(session.runtime.now)}`);
+        for (const m of out) {
+          if (m.type !== "phase") continue;
+          lastPhaseAt = session.runtime.now;
+          phaseAt.push(`${m.name} ${Math.round(lastPhaseAt)}`);
+        }
         if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
           completeAt = session.runtime.now;
         }
@@ -331,6 +337,11 @@ for (const strike of STRIKES) {
       assert.ok(completeAt !== undefined, "activity_complete");
       assert.ok(completeAt <= LIMIT_SECONDS, `activity_complete within ${LIMIT_SECONDS} script seconds (at ${completeAt})`);
       assert.ok(messages.some((m) => m.type === "ended"), "the lifetime ends the game");
+      if (strike.lastPhaseCap) {
+        // the script's own cap ends the last step (a lab assist would have released it sooner, at ASSIST_SECONDS)
+        const took = completeAt - lastPhaseAt;
+        assert.ok(took >= strike.lastPhaseCap && took < strike.lastPhaseCap + 5, `the last phase ended on its cap (${took} s)`);
+      }
       console.log(`# ${world}: phases began at (script s) ${phaseAt.join(", ")}; activity_complete at ${Math.round(completeAt)} s, ${session.assistList().length} assists`);
 
       const logs = messages.filter((m) => m.type === "log").map((m) => m.text);

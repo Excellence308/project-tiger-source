@@ -72,7 +72,7 @@ no network setup, no game-data preparation and no PowerShell install (`bin\pwsh`
    the Missions & strikes list) starts the session `together`, the shared server set where testers invite each other from the game's own
    roster. The test server (`D1_TEST_RELAY_URL`) keeps its own session choices. The relay client's `d1-relay: peer address=10.78.0.<n>
    player=<NAME>` line gives the game its address (`D1_NET_SELF`) and Guardian name; a relay that prints none stops the start with "Our
-   servers can't do Play together yet."
+   servers can't do Play together yet. Try again later."
 
 ## First run on this PC's own servers (local mode)
 
@@ -191,7 +191,7 @@ grows or a spinner turns).
   (`requesting activity host startup [activity HASH(0xdf283afb) (activity_index=1,`), then the next `Entering state 'activity:in_world'`. Counting in_world lines is not the rule: the way there has three. A missing
   or damaged marker means the first story is offered again. **Settings > Servers > Start over as a new Guardian** (after a confirm: "Play will start A Guardian Rises again on this PC. Your Guardian and progress on our servers are kept.") deletes it. There is no button that replays A Guardian Rises on its own, as in the original game: it is played again by creating a new Guardian in an empty character slot, and the Play card says so after the first story. First run, in order: Setup (game data), the account name ("the name other players see, like your PSN name"; on our servers the first Play does not start the game until the servers have a name for the tester: no name opens the Create dialog, and a rate limit, a pause or no connection shows the message with Retry; after the first playthrough Play goes on as before. A This PC session has no name step: its session never takes a name; the tester terms are not a step: the first Play with no answer shows them, in `start()` in `src/destiny_main.cpp`), then Play. The card
   says which one Play will do. Under the cards: **Options**, **Setup** (tester release, with "N of M" once checked), the two report buttons
-  (tester release) and **Known issues** (the project's docs/KNOWN-ISSUES.md page in the browser). The command-line starts below
+  (tester release) and **Known issues** (the project's docs/KNOWN-ISSUES.md page in the browser). A tester release also has **Items**, **Missions & strikes** and, on Our servers, **Test server** (Orbit on the Test server); a Missions & strikes pick plays on the Test server too, and there Items opens This PC's item manager, as the web home's Test tools do. The command-line starts below
   (`--orbit`, `--mission1`, `--tower`, `--activity`) are unchanged and do not touch the marker rules (a mission1 start does write it). The footer shows the build, the Discord status
   (`D1_DISCORD` in `launcher.env`) and the keys. Keys: Enter plays, Tab walks Play, Options, the status pill and the gear.
 - **Setup**: two columns. Left: the first-time-setup text, the primary button (**Set up everything**, **Install PowerShell 7** One more check, added by the launcher itself, looks at the chosen game folder's `sku_config.txt` (the update folder's copy when the dump has one). The game itself checks only the file's first two header words and its signature, so a missing file, or one that does not start with `01 00 00 00 00 00 00 00`, stops a start (row `sku_file`: "sku_config.txt in your game folder is damaged or missing ..."). A size the format cannot have (264 bytes plus blocks of 16), or a file that exists but could not be read, is only a warning row (`sku_size`) that never blocks. No hash is kept. A second warning row, `old_network`, appears only on our servers with a current emulator when the hosts file still holds the whole block the old network setup wrote: it says the block is no longer needed and can stop other games signing in, and its **Remove it** button runs `d1-lab-net-remove.cmd` as administrator (only on that click). It never blocks either. With no paths.json, or none that names a game folder, the row is left out (the script's own game checks already say so). The crash text for a log with `failed to validate signature` gives the same sku_config text; a guest `ud2` trap says "The game stopped itself after an error." There is no automatic relaunch after a crash, so no relaunch limit.
@@ -280,13 +280,13 @@ The sessions, and the scripts behind each (all in `tools/launcher/Start-D1Sessio
   (`d1-agr-run.ps1 -Hosted`) with `-RelaySession tower` and mission1's profile (`session-base.env`). The relay's own set for
   "tower" decides what the servers serve; the local schedule, unlock list and world table that branch builds are inputs
   `d1-agr-run.ps1` requires and the hosted servers do not read. No node, tiger or bundle export is needed on the PC.
-- **Missions & strikes** (tester release, our servers only; the home screen's **Missions & strikes** button opens the picker and is greyed out on This PC; the command line is `--activity <index>`):
+- **Missions & strikes** (tester release, the Test server only; the home screen's **Missions & strikes** button opens the picker and is greyed out on This PC; the command line is `--activity <index>`):
   `Start-D1Session.ps1 -Session mission1 -Activity <index>`, with the index from `tools/launcher/activities.tsv` (index, kind, name,
   game identifier, unlock flags for the operator, how the lab played it). Valid only with mission1 on hosted servers; else the script
   stops with a message. It passes `-RelayActivity <index>` down to `Start-D1ContainedBoot.ps1`, which gives the relay client
   `--activity <index>`; the Discord status is the activity's name; a bug report's session line reads `mission1 activity <index>`.
   With This PC servers it is refused (a tester release lacks the content export and scripts table).
-  A mission picked here has no Orbit to go on to (the Activity Rewards screen's hold-triangle wants it). On every route the launcher stays reachable
+  The pick starts on the Test server (the shared set of Our servers has no activity choice). A mission picked here has no Orbit to go on to (the Activity Rewards screen's hold-triangle wants it). On every route the launcher stays reachable
   while the game runs: it is minimised, not hidden (taskbar, Alt+Tab), and its Playing screen shows a hint and an **End session** button (plus **Items**
   on Our servers). End session stops the session's
   processes like Cancel does (the job and the tracked process ids, the config files put back) and returns to the menu (#808).

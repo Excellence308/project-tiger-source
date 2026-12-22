@@ -1067,6 +1067,12 @@ impl PublicHost {
         encode(None, clients)
     }
 
+    /// A frame of `table` alone (a social space's shared cast); the caller stamps it, `init = 0`.
+    pub fn encode_authority(&self, table: d1_oracle::sensor::SensorAuthority) -> Result<Vec<u8>, String> {
+        let encode = self.personal.as_ref().ok_or("no encoder on this public host")?;
+        encode(Some(table), &[])
+    }
+
     /// Serve each joining client its own frame (F32): the join grant and its player record, from
     /// `lists` through `encode`.
     pub fn with_personal_frames(mut self, lists: &[PublicRegionList], encode: PersonalEncoder) -> Self {
