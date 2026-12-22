@@ -5037,7 +5037,13 @@ impl ScriptBridge {
                 let objective = (key.kind == crate::row_encoders::KIND_SQUAD).then(|| squad_objective(&row)).flatten();
                 // D1_AH_SCRIPTS_INTERACTABLE: a row this bridge's list does not name goes on to the
                 // public instances beside it, which may list it (the live public host served it).
-                let route = (self.encoders.interactable() && !self.rows.is_listed(&key)).then(|| row.clone());
+                // So does a console (a placement with an interactable) and its filter when the list
+                // does name them: one armed after the client entered the public area is listed on
+                // both sides, and without this the public instance kept its bare row (#1551).
+                let console = key.kind == crate::row_encoders::KIND_OBJECT_FILTER
+                    || (key.kind == crate::row_encoders::KIND_OBJECT
+                        && c.state.get("interactable").is_some_and(|i| !i.is_null()));
+                let route = (self.encoders.interactable() && (console || !self.rows.is_listed(&key))).then(|| row.clone());
                 // Never a lifetime-group row: the run's own lifetime record stays in this bridge.
                 let to_ambient = self
                     .ambient
@@ -9406,6 +9412,30 @@ pub(crate) mod tests {
         let mut other = placement_change();
         other.item.type_index = 53;
         b.apply(SidecarMsg::Rows { changes: vec![other] }, t);
+        assert!(p.take_routed_delta().is_empty());
+    }
+
+    /// #1551: a console armed while the client stands in the public area is in the mission's list too.
+    #[test]
+    fn a_console_both_lists_name_reaches_the_public_instance() {
+        const MISSION: u64 = 0xD1A0_0000_0000_7F06;
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (mut b, t) = routing_bridge(&shared, MISSION, true);
+        let group = b.run.as_ref().expect("run").activity.group_of(PLACED);
+        let (mut p, _) = routed_public(MISSION, group, true);
+        let bare = |kind, index| (RowKey { group, kind, index }, Row { has_a: true, has_b: false, a: None, b: None });
+        b.rows.relist(vec![bare(4, 51), bare(4, 52), bare(0x21, 71)], &[]);
+        assert!(b.rows().is_listed(&RowKey { group, kind: 4, index: 52 }), "the mission's own list names it");
+
+        b.apply(placement_and_filter(), t);
+        let names: Vec<_> = p.take_routed_delta().iter().map(|c| (c.name_i8, c.name_sub)).collect();
+        assert_eq!(names, vec![(4, 52), (0x21, 71)], "the console and its filter");
+
+        // A listed object that is no console stays the mission's own.
+        let mut prop = placement_change();
+        prop.item.type_index = 51;
+        prop.state = serde_json::json!({"incarnation": 1, "present": true});
+        b.apply(SidecarMsg::Rows { changes: vec![prop] }, t);
         assert!(p.take_routed_delta().is_empty());
     }
 
