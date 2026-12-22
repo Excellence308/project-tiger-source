@@ -115,9 +115,10 @@ check-settings: build/settings_test
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	cp d1native-emu.sh "$$tmp/"; cp $< "$$tmp/d1native"; \
 	for phase in save reload; do \
-	    env -i PATH="$$PATH" HOME="$$tmp" D1_FPS=60 D1_FPS60=1 D1_USER_NAME=test \
+	    env -i PATH="$$PATH" HOME="$$tmp" D1_GAMEMODE=0 D1_FPS=60 D1_FPS60=1 D1_USER_NAME=test \
 	        SETTINGS_TEST=$$phase bash "$$tmp/d1native-emu.sh" -g "$$tmp/eboot.bin"; \
 	done
+	bash tools/gamemode_test.sh
 
 build/settings_test: tools/settings_test.c src/settings.c src/ui.c src/settings.h src/ui.h src/d1.h
 	@mkdir -p build

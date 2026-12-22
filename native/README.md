@@ -418,6 +418,7 @@ Settings (environment variables):
   missing from the picture, but the game stalls on new shaders. Off by default.
 - `D1_NO_PIPELINE_CACHE=1`: don't load or save compiled pipelines in `~/.cache/d1native/pipelines.bin`.
 - `D1_HLE_TRACE=1`: every X press writes a `[trace]` report to the log 6 s later, listing the system functions the game started calling after the press (for finding what a menu action waits on). Costs some frame rate.
+- `D1_GAMEMODE=0`: skip wrapping `d1native` in `gamemoderun` in `d1native-emu.sh` (GameMode is requested automatically when `gamemoderun` is available).
 
 - `D1_CAPTURE_ALL_TEX=1`: a frame capture (F12) saves every texture the frame samples (up to 1 GB), not just a few of each kind. Captures stay on your machine.
 - Vulkan validation: with `vulkan-validation-layers` installed, `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` makes the driver report misuse in the log (slow; for diagnosis only).

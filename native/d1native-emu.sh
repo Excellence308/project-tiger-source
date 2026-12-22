@@ -52,4 +52,14 @@ if [[ ! -x "$here/d1native" ]]; then
     make -C "$here" ${names:+NAMES="$names"} || { echo "d1native-emu: the build failed (see above)"; exit 1; }
 fi
 echo "d1native-emu: game $upd (base $base), patch ${D1_PATCHES:-none}, guest IP ${D1_GUEST_IP:-10.77.0.2}"
+# Only wrap the client. An outer gamemoderun may already have added the
+# library by name or path to the space- or colon-separated preload list.
+gamemode_preload='(^|[/:[:space:]])libgamemodeauto\.so(\.[0-9]+)*($|[:[:space:]])'
+if [[ ${D1_GAMEMODE:-1} != 0 && ! ${LD_PRELOAD:-} =~ $gamemode_preload ]]; then
+    if runner="$(type -P gamemoderun)" && [[ -x "$runner" ]]; then
+        echo "d1native-emu: requesting GameMode via gamemoderun"
+        exec "$runner" "$here/d1native" "$upd"
+    fi
+    echo "d1native-emu: gamemoderun unavailable, continuing without GameMode"
+fi
 exec "$here/d1native" "$upd"
