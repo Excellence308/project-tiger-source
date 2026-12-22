@@ -2634,7 +2634,19 @@ pub fn grant_equipment(grant_peer: &[u8]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> 
         .ok_or_else(|| anyhow::anyhow!("the character object is short"))?
         .copy_from_slice(&list);
     // The stored cards are what a level-up sends again: they carry the new weapon's stats.
-    let attacks = store_attacks(&s);
+    let mut attacks = store_attacks(&s);
+    if weapon_attack_enabled() {
+        for slot in 0..PEER_WEAPON_TABLES.len() {
+            let e = PEER_EQUIPMENT_AT + PEER_EQUIPMENT_STRIDE * (6 + slot);
+            if let Some(soid) = peer_obj.get(e..e + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())) {
+                if !attacks.contains_key(&soid) {
+                    if let Some(a) = item_attack_by_soid(&s, soid) {
+                        attacks.insert(soid, a);
+                    }
+                }
+            }
+        }
+    }
     finish_weapon_tables(&mut peer_obj, 0, &attacks);
     finish_weapon_tables(&mut char_obj, shift, &attacks);
     let (peer, character) = std::thread::scope(|t| {
@@ -3152,18 +3164,36 @@ fn set_table_attack(table: &mut [u8], attack: u32) {
     }
 }
 
+/// The stored item `soid`'s Attack from its decoded element, when held.
+fn item_attack_by_soid(s: &Store, soid: u64) -> Option<u32> {
+    if soid == 0 {
+        return None;
+    }
+    let wire = &s.chr().items.iter().find(|i| i.soid == soid)?.element;
+    element_attack(&d1_rsat::decode(ITEM_ELEMENT_TAG, wire).ok()?.object)
+}
+
+/// The character's decoded profile (`0x80801743`): the cached `profile_object`, or `profile`
+/// decoded in-process while an async `decode_later` after `set_profile` has not landed yet.
+fn store_profile_object(s: &Store) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if let Some(obj) = s.chr().profile_object.as_deref() {
+        return Some(std::borrow::Cow::Borrowed(obj));
+    }
+    let wire = s.chr().profile.as_deref()?;
+    d1_rsat::decode(0x8080_1743, wire).ok().map(|d| std::borrow::Cow::Owned(d.object))
+}
+
 /// Each stored item's Attack by SOID, for [`card_with_level`]. Empty with `D1_WEAPON_ATTACK` off.
 fn store_attacks(s: &Store) -> std::collections::HashMap<u64, u32> {
     if !weapon_attack_enabled() {
         return Default::default();
     }
-    let Some(profile) = s.chr().profile_object.as_ref() else { return Default::default() };
+    let Some(profile) = store_profile_object(s) else { return Default::default() };
     (6..9)
         .filter_map(|i| {
             let at = crate::progression::layout::EQUIPPED + 8 * i;
             let soid = u64::from_le_bytes(profile.get(at..at + 8)?.try_into().ok()?);
-            let wire = &s.chr().items.iter().find(|i| i.soid == soid)?.element;
-            Some((soid, element_attack(&d1_rsat::decode(ITEM_ELEMENT_TAG, wire).ok()?.object)?))
+            Some((soid, item_attack_by_soid(s, soid)?))
         })
         .collect()
 }
@@ -5897,9 +5927,9 @@ fn store_gear_light(s: &Store) -> Option<u32> {
     if !light_from_gear() {
         return None;
     }
-    let profile = s.chr().profile_object.as_ref()?;
+    let profile = store_profile_object(s)?;
     let items = &s.chr().items;
-    gear_light(profile, |soid| {
+    gear_light(&profile, |soid| {
         let wire = &items.iter().find(|i| i.soid == soid)?.element;
         d1_rsat::decode(ITEM_ELEMENT_TAG, wire).ok().map(|d| d.object)
     })
@@ -10791,6 +10821,150 @@ mod tests {
         let character = d1_rsat::decode(tag(CARD_TAG), &character).unwrap().object;
         assert_eq!(&peer[table..table + WEAPON_TABLE_BYTES], &want[..], "peer view");
         assert_eq!(&character[table + shift..table + shift + WEAPON_TABLE_BYTES], &want[..], "character");
+    }
+
+    /// A loot grant that replaced `profile` via `set_profile` clears `profile_object` until
+    /// `decode_later` lands. `grant_equipment` (and a following `set_card_level`) must still
+    /// resolve the picked-up weapon's Attack and gear Light immediately instead of leaving
+    /// Attack at 0 on the pickup cards.
+    #[test]
+    fn loot_grant_cards_keep_attack_and_light_before_async_profile_decode() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let d = tempdir("pickup-async-decode");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let tag = |t: &str| u32::from_str_radix(&t[2..], 16).unwrap();
+        let entry = PEER_EQUIPMENT_AT + 64 * 6;
+        let table = PEER_WEAPON_TABLES[0];
+        let card = m.lock().unwrap().chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).unwrap().payload.clone();
+        let mut peer = d1_rsat::decode(tag(PEER_TAG), &card).unwrap().object;
+        peer[entry + 8..entry + 12].fill(0xFF);
+        peer[table..table + WEAPON_TABLE_BYTES].fill(0);
+        let empty = d1_rsat::encode(tag(PEER_TAG), &peer).unwrap().payload;
+        for c in m.lock().unwrap().chr_mut().roster.iter_mut().filter(|c| c.name.starts_with("f0t1-")) {
+            c.payload = empty.clone();
+        }
+        write_equipment_entry(&mut peer[entry..entry + 64], 0xD100_0000_0000_0401, 3598, 19, 2364);
+        let (attack, want_light) = {
+            let mut s = m.lock().unwrap();
+            let mut item = d1_rsat::decode(ITEM_ELEMENT_TAG, &s.chr().items[0].element).unwrap().object;
+            item[..8].copy_from_slice(&0xD100_0000_0000_0401u64.to_le_bytes());
+            item[0x24..0x26].copy_from_slice(&3598u16.to_le_bytes());
+            let item = at_item_level(&d1_rsat::encode(ITEM_ELEMENT_TAG, &item).unwrap().payload, 1).unwrap();
+            s.put_item(0xD100_0000_0000_0401, &item);
+            let mut profile = match s.chr().profile_object.clone() {
+                Some(p) => p,
+                None => d1_rsat::decode(0x8080_1743, s.chr().profile.as_deref().unwrap()).unwrap().object,
+            };
+            let at = crate::progression::layout::EQUIPPED + 8 * 6;
+            profile[at..at + 8].copy_from_slice(&0xD100_0000_0000_0401u64.to_le_bytes());
+            let expected_light = gear_light(&profile, |soid| {
+                let wire = &s.chr().items.iter().find(|i| i.soid == soid)?.element;
+                d1_rsat::decode(ITEM_ELEMENT_TAG, wire).ok().map(|d| d.object)
+            })
+            .expect("lab fixture profile has computable gear Light");
+            let encoded_profile = d1_rsat::encode(0x8080_1743, &profile).unwrap().payload;
+            // Exact state left by `note_loot_grant` before `decode_later` finishes:
+            assert!(s.set_profile(&encoded_profile, "loot"));
+            assert!(s.chr().profile_object.is_none());
+            (element_attack(&d1_rsat::decode(ITEM_ELEMENT_TAG, &item).unwrap().object).unwrap(), expected_light)
+        };
+        assert!(attack > 0, "a level 1 weapon has Attack");
+        let saved_atk = std::env::var_os("D1_WEAPON_ATTACK");
+        let saved_light = std::env::var_os("D1_LIGHT_FROM_GEAR");
+        std::env::set_var("D1_WEAPON_ATTACK", "1");
+        std::env::set_var("D1_LIGHT_FROM_GEAR", "1");
+        let picked = grant_equipment(&d1_rsat::encode(tag(PEER_TAG), &peer).unwrap().payload);
+        let leveled = set_card_level(2);
+        let pushed = take_loadout_push();
+        TEST_STORE.with(|t| t.set(None));
+        match saved_atk {
+            Some(v) => std::env::set_var("D1_WEAPON_ATTACK", v),
+            None => std::env::remove_var("D1_WEAPON_ATTACK"),
+        }
+        match saved_light {
+            Some(v) => std::env::set_var("D1_LIGHT_FROM_GEAR", v),
+            None => std::env::remove_var("D1_LIGHT_FROM_GEAR"),
+        }
+        let (pick_peer, pick_char) = picked.unwrap();
+        leveled.unwrap();
+        let (lvl_peer, _, lvl_char) = pushed.expect("the level-up's cards");
+        let mut want = vec![0u8; WEAPON_TABLE_BYTES];
+        write_weapon_table(&mut want, &fixture_weapon_stats(3598).unwrap());
+        set_table_attack(&mut want, attack);
+        let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+        for (label, p_bytes, c_bytes) in [("pickup", pick_peer, pick_char), ("level-up", lvl_peer, lvl_char)] {
+            let p = d1_rsat::decode(tag(PEER_TAG), &p_bytes).unwrap().object;
+            let c = d1_rsat::decode(tag(CARD_TAG), &c_bytes).unwrap().object;
+            assert_eq!(&p[table..table + WEAPON_TABLE_BYTES], &want[..], "{label} peer view");
+            assert_eq!(&c[table + shift..table + shift + WEAPON_TABLE_BYTES], &want[..], "{label} character");
+            assert_eq!(p[PEER_LIGHT_AT..PEER_LIGHT_AT + 4], want_light.to_le_bytes(), "{label} peer light");
+        }
+    }
+
+    /// Even when a loot grant delivers no profile update (only `put_item`), `grant_equipment`
+    /// resolves the newly equipped weapon's Attack from the stored item element.
+    #[test]
+    fn grant_equipment_sets_weapon_attack_without_profile_update() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let d = tempdir("pickup-no-profile");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let tag = |t: &str| u32::from_str_radix(&t[2..], 16).unwrap();
+        let entry = PEER_EQUIPMENT_AT + 64 * 6;
+        let table = PEER_WEAPON_TABLES[0];
+        let card = m.lock().unwrap().chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).unwrap().payload.clone();
+        let mut peer = d1_rsat::decode(tag(PEER_TAG), &card).unwrap().object;
+        peer[entry + 8..entry + 12].fill(0xFF);
+        peer[table..table + WEAPON_TABLE_BYTES].fill(0);
+        let empty = d1_rsat::encode(tag(PEER_TAG), &peer).unwrap().payload;
+        for c in m.lock().unwrap().chr_mut().roster.iter_mut().filter(|c| c.name.starts_with("f0t1-")) {
+            c.payload = empty.clone();
+        }
+        write_equipment_entry(&mut peer[entry..entry + 64], 0xD100_0000_0000_0401, 3598, 19, 2364);
+        let attack = {
+            let mut s = m.lock().unwrap();
+            let mut item = d1_rsat::decode(ITEM_ELEMENT_TAG, &s.chr().items[0].element).unwrap().object;
+            item[..8].copy_from_slice(&0xD100_0000_0000_0401u64.to_le_bytes());
+            item[0x24..0x26].copy_from_slice(&3598u16.to_le_bytes());
+            let item = at_item_level(&d1_rsat::encode(ITEM_ELEMENT_TAG, &item).unwrap().payload, 1).unwrap();
+            s.put_item(0xD100_0000_0000_0401, &item);
+            // Deliberately keep profile's primary slot empty (`0`) and clear `profile_object`.
+            let mut profile = match s.chr().profile_object.clone() {
+                Some(p) => p,
+                None => d1_rsat::decode(0x8080_1743, s.chr().profile.as_deref().unwrap()).unwrap().object,
+            };
+            let at = crate::progression::layout::EQUIPPED + 8 * 6;
+            profile[at..at + 8].fill(0);
+            let encoded_profile = d1_rsat::encode(0x8080_1743, &profile).unwrap().payload;
+            s.set_profile(&encoded_profile, "loot");
+            element_attack(&d1_rsat::decode(ITEM_ELEMENT_TAG, &item).unwrap().object).unwrap()
+        };
+        let saved = std::env::var_os("D1_WEAPON_ATTACK");
+        std::env::set_var("D1_WEAPON_ATTACK", "1");
+        let picked = grant_equipment(&d1_rsat::encode(tag(PEER_TAG), &peer).unwrap().payload);
+        TEST_STORE.with(|t| t.set(None));
+        match saved {
+            Some(v) => std::env::set_var("D1_WEAPON_ATTACK", v),
+            None => std::env::remove_var("D1_WEAPON_ATTACK"),
+        }
+        let (pick_peer, pick_char) = picked.unwrap();
+        let mut want = vec![0u8; WEAPON_TABLE_BYTES];
+        write_weapon_table(&mut want, &fixture_weapon_stats(3598).unwrap());
+        set_table_attack(&mut want, attack);
+        let shift = CHARACTER_EQUIPMENT_AT - PEER_EQUIPMENT_AT;
+        let p = d1_rsat::decode(tag(PEER_TAG), &pick_peer).unwrap().object;
+        let c = d1_rsat::decode(tag(CARD_TAG), &pick_char).unwrap().object;
+        assert_eq!(&p[table..table + WEAPON_TABLE_BYTES], &want[..], "peer view");
+        assert_eq!(&c[table + shift..table + shift + WEAPON_TABLE_BYTES], &want[..], "character");
     }
 
     #[test]
