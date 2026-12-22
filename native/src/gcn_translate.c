@@ -42,11 +42,30 @@ struct Flow {
 };
 
 typedef struct {
+    uint8_t exec_all_ones;  // 1 if exec is guaranteed to retain all covered lanes
+    uint64_t ones_lo;       // bit r (0..63): s[r:r+1] guaranteed all-ones
+    uint64_t ones_hi;       // bit r-64 (64..107): s[r:r+1] guaranteed all-ones
+} ExecState;
+
+enum { TERM_FALL, TERM_END, TERM_JUMP, TERM_CBRANCH };
+typedef struct {
+    int start, end;           // instruction indices [start, end)
+    int term;                 // TERM_*
+    int term_i;               // instruction index of branch/endpgm, or -1
+    int succ[2], nsucc;       // block indices (0..nblocks-1), or nblocks for shader exit
+    ExecState exec_state_in;  // forward dataflow lattice on entry
+    uint8_t exec_vis;         // visited flag for EXEC dataflow meet
+    uint8_t any_exp_in;       // 1 if every path to this block ran any PS exp (tgt<=9)
+    uint8_t reach;            // reachable from block 0
+} Block;
+
+typedef struct {
     Spv m;
     SpvWords vars, body;
     const GcnShaderIn* in;
     GcnShaderOut* out;
     int ps;
+    int earlyz_opt;           // 1 unless D1_NO_EARLYZ_OPT is set (and non-zero)
     // types
     SpvId t_void, t_bool, t_u32, t_i32, t_f32, t_u64, t_v2f, t_v3f, t_v4f, t_v2u, t_v4u, t_v4i, t_v2i,
         t_v3i, t_fptr_u32, t_psb_u32, t_pc_u32, t_pc_u64;
@@ -57,7 +76,11 @@ typedef struct {
     struct Flow* fo;            // first pass: where each SGPR is written, and the branches
     const struct Flow* fi;      // second pass: that information (NULL: no check)
     int cur_i;                  // index of the instruction being translated
-    int exec_dynamic;
+    int exec_dynamic;           // 1 if any reachable instruction may set exec != all-ones
+    int may_discard;            // 1 if PS may discard pixels (requires SpvOpKill)
+    int unexported_exit;        // 1 if PS has a reachable exit path that never ran any PS exp
+    int emit_kill;              // 1 if PS tracks t->exported and emits SpvOpKill
+    int cfg_incomplete;         // 1 if instruction cap or indirect/unhandled control flow prevents exact proof
     // SGPR spills: v_writelane/v_readlane with a constant lane act as extra scalar registers
     SpvId lane_var[256][64];
     Prov lane_prov[256][64];
@@ -67,13 +90,15 @@ typedef struct {
     SpvId in_attr[32], out_param[32], out_mrt[8], out_pos, out_depth, in_fragcoord, in_vertidx,
         in_instidx, in_frontface, in_sglane;
     int use_quad, use_1d;
-    SpvId exported;  // pixel shaders that change exec: did this lane export while active?
+    SpvId exported;  // pixel shaders that may discard: did this lane export while active?
     int has_exp;
     SpvId img_var[GCN_MAX_RES], img_type[GCN_MAX_RES], smp_var[GCN_MAX_RES], t_sampler;
     // block structure
     Inst* insts;
     int ninst;
-    int block_of_pc[1 << 14];  // main program pc/4 -> block index (+1), 0 none
+    Block* blk;
+    int* block_of_pc;         // main program pc/4 -> block index (+1), 0 none
+    size_t block_of_pc_len;
     int nblocks;
     SpvId merge_label;  // switch merge, when dispatching
     int ended;          // current block already set pc / terminated
@@ -1521,7 +1546,7 @@ static void do_exp(T* t, const GcnInst* in) {
     if (t->ps && tgt <= 9) {
         // GCN drops a pixel whose exec bit is clear at its exports (alpha test, cut-outs)
         t->has_exp = 1;
-        if (t->exec_dynamic) {
+        if (t->emit_kill) {
             // The pixel survives only if its exec bit is set at the final (done / valid-mask)
             // export. Earlier exports can run with exec widened by s_wqm (killed lanes kept alive
             // as derivative helpers), so they must not keep a killed pixel alive.
@@ -1568,10 +1593,332 @@ static void do_exp(T* t, const GcnInst* in) {
 }
 
 // ------------------------------------------------------------------------------------------
-// program structure
+// program structure and block-scoped EXEC dataflow
 static int is_branch(const GcnInst* in) {
     if (in->enc != GCN_SOPP) return 0;
     return in->op == 2 || (in->op >= 4 && in->op <= 9);
+}
+
+static int ones_get(const ExecState* st, unsigned r) {
+    if (r < 64) return (int)((st->ones_lo >> r) & 1u);
+    if (r < 128) return (int)((st->ones_hi >> (r - 64)) & 1u);
+    return 0;
+}
+static void ones_set(ExecState* st, unsigned r) {
+    if (r <= 102) {
+        if (r < 64) st->ones_lo |= 1ull << r;
+        else st->ones_hi |= 1ull << (r - 64);
+    } else if (r == 106) {
+        st->ones_hi |= 1ull << (106 - 64);
+    }
+}
+static void ones_clear_bit(ExecState* st, unsigned r) {
+    if (r < 64) st->ones_lo &= ~(1ull << r);
+    else if (r < 128) st->ones_hi &= ~(1ull << (r - 64));
+}
+// Clear every SGPR pair (r, r+1) overlapping [sd, sd + w).
+static void ones_clear_range(ExecState* st, unsigned sd, unsigned w) {
+    if (!w) return;
+    unsigned lo = sd > 0 ? sd - 1 : 0;
+    unsigned hi = sd + w - 1;
+    if (hi > 127) hi = 127;
+    for (unsigned r = lo; r <= hi; r++) ones_clear_bit(st, r);
+}
+static int is_pair_all_ones(const ExecState* st, unsigned s) {
+    if (s == 193) return 1;  // inline -1 sign-extends to 0xffffffff_ffffffff
+    if (s == 126) return st->exec_all_ones;
+    if (s <= 102 || s == 106) return ones_get(st, s);
+    return 0;
+}
+
+// Conservative forward transfer function on (exec_all_ones, ones[0..107]) for instruction g.
+// Returns 1 if g may set EXEC to a non-all-ones mask.
+static int exec_state_step(ExecState* st, const GcnInst* g, int fetch, int* cfg_incomplete) {
+    const char* nm = gcn_op_name(g->enc, g->op);
+    if (!nm) {
+        if (g->enc == GCN_SOP1 || g->enc == GCN_SOP2 || g->enc == GCN_SOPK || g->enc == GCN_SMRD ||
+            g->enc == GCN_VOPC || g->enc == GCN_VOP3 || g->enc == GCN_SOPP || g->enc == GCN_UNKNOWN) {
+            st->ones_lo = st->ones_hi = 0;
+            st->exec_all_ones = 0;
+            *cfg_incomplete = 1;
+            return 1;
+        }
+        return 0;
+    }
+    switch (g->enc) {
+    case GCN_SOP1: {
+        unsigned s0 = g->w0 & 0xff;
+        unsigned sd = (g->w0 >> 16) & 0x7f;
+        if (!strcmp(nm, "s_setpc_b64")) {
+            if (fetch) return 0;
+            st->ones_lo = st->ones_hi = 0;
+            st->exec_all_ones = 0;
+            *cfg_incomplete = 1;
+            return 1;
+        }
+        if (!strcmp(nm, "s_swappc_b64")) {
+            ones_clear_range(st, sd, 2);
+            *cfg_incomplete = 1;
+            if (sd <= 127 && sd + 2 > 126) {
+                st->exec_all_ones = 0;
+                return 1;
+            }
+            return 0;
+        }
+        if (!strcmp(nm, "s_rfe_b64") || !strcmp(nm, "s_cbranch_join")) {
+            st->ones_lo = st->ones_hi = 0;
+            st->exec_all_ones = 0;
+            *cfg_incomplete = 1;
+            return 1;
+        }
+        if (!strcmp(nm, "s_movreld_b32") || !strcmp(nm, "s_movreld_b64")) {
+            st->ones_lo = st->ones_hi = 0;
+            return 0;
+        }
+        if (strstr(nm, "saveexec")) {
+            int saved_ones = st->exec_all_ones;
+            int s0_ones = is_pair_all_ones(st, s0);
+            int new_exec = 0;
+            if (!strcmp(nm, "s_and_saveexec_b64")) new_exec = saved_ones && s0_ones;
+            else if (!strcmp(nm, "s_or_saveexec_b64")) new_exec = saved_ones || s0_ones;
+            else if (!strcmp(nm, "s_orn2_saveexec_b64")) new_exec = s0_ones;
+            if (sd == 126 || sd == 127) {
+                new_exec = 0;
+            } else {
+                ones_clear_range(st, sd, 2);
+                if (saved_ones) ones_set(st, sd);
+            }
+            st->exec_all_ones = (uint8_t)new_exec;
+            return !new_exec;
+        }
+        if (!strcmp(nm, "s_mov_b64") || !strcmp(nm, "s_wqm_b64") ||
+            !strcmp(nm, "s_not_b64") || !strcmp(nm, "s_cmov_b64")) {
+            // s_wqm_b64 widens any active lane in a 2x2 quad to all 4 lanes: it preserves
+            // all covered pixels iff its input mask already retains all covered pixels.
+            int r_ones = (!strcmp(nm, "s_mov_b64") || !strcmp(nm, "s_wqm_b64")) ? is_pair_all_ones(st, s0)
+                         : !strcmp(nm, "s_not_b64") ? (s0 == 128)
+                         : (is_pair_all_ones(st, sd) && is_pair_all_ones(st, s0));
+            if (sd == 126) {
+                st->exec_all_ones = (uint8_t)r_ones;
+                return !r_ones;
+            }
+            ones_clear_range(st, sd, 2);
+            if (r_ones) ones_set(st, sd);
+            if (sd <= 127 && sd + 2 > 126) {
+                st->exec_all_ones = 0;
+                return 1;
+            }
+            return 0;
+        }
+        unsigned w = (strstr(nm, "_b64") || strstr(nm, "_i64") || strstr(nm, "_u64")) ? 2 : 1;
+        ones_clear_range(st, sd, w);
+        if (sd <= 127 && sd + w > 126) {
+            st->exec_all_ones = 0;
+            return 1;
+        }
+        return 0;
+    }
+    case GCN_SOP2: {
+        if (!strcmp(nm, "s_cbranch_g_fork")) {
+            st->ones_lo = st->ones_hi = 0;
+            st->exec_all_ones = 0;
+            *cfg_incomplete = 1;
+            return 1;
+        }
+        unsigned s0 = g->w0 & 0xff;
+        unsigned s1 = (g->w0 >> 8) & 0xff;
+        unsigned sd = (g->w0 >> 16) & 0x7f;
+        if (!strcmp(nm, "s_or_b64") || !strcmp(nm, "s_and_b64") ||
+            !strcmp(nm, "s_orn2_b64") || !strcmp(nm, "s_cselect_b64")) {
+            int r_ones = !strcmp(nm, "s_or_b64") ? (is_pair_all_ones(st, s0) || is_pair_all_ones(st, s1))
+                         : !strcmp(nm, "s_orn2_b64") ? (is_pair_all_ones(st, s0) || s1 == 128)
+                         : (is_pair_all_ones(st, s0) && is_pair_all_ones(st, s1));
+            if (sd == 126) {
+                st->exec_all_ones = (uint8_t)r_ones;
+                return !r_ones;
+            }
+            ones_clear_range(st, sd, 2);
+            if (r_ones) ones_set(st, sd);
+            if (sd <= 127 && sd + 2 > 126) {
+                st->exec_all_ones = 0;
+                return 1;
+            }
+            return 0;
+        }
+        unsigned w = (strstr(nm, "_b64") || strstr(nm, "_u64") || strstr(nm, "_i64")) ? 2 : 1;
+        ones_clear_range(st, sd, w);
+        if (sd <= 127 && sd + w > 126) {
+            st->exec_all_ones = 0;
+            return 1;
+        }
+        return 0;
+    }
+    case GCN_SOPK: {
+        if (!strcmp(nm, "s_cbranch_i_fork")) {
+            st->ones_lo = st->ones_hi = 0;
+            st->exec_all_ones = 0;
+            *cfg_incomplete = 1;
+            return 1;
+        }
+        if (!strncmp(nm, "s_cmpk_", 7) || !strncmp(nm, "s_setreg", 8)) return 0;
+        unsigned sd = (g->w0 >> 16) & 0x7f;
+        ones_clear_range(st, sd, 1);
+        if (sd == 126 || sd == 127) {
+            st->exec_all_ones = 0;
+            return 1;
+        }
+        return 0;
+    }
+    case GCN_SOPP:
+        if (g->op == 13 || g->op == 17 || g->op == 18 || (g->op >= 23 && g->op <= 26)) {
+            st->exec_all_ones = 0;
+            *cfg_incomplete = 1;
+        }
+        return 0;
+    case GCN_SMRD: {
+        if (g->op == 0x1d || g->op == 0x1f) return 0;
+        unsigned sd = (g->w0 >> 15) & 0x7f;
+        unsigned w = (g->op == 0x1e) ? 2u : (1u << (g->op & 7));
+        ones_clear_range(st, sd, w);
+        if (sd <= 127 && sd + w > 126) {
+            st->exec_all_ones = 0;
+            return 1;
+        }
+        return 0;
+    }
+    case GCN_VOP1:
+        if (!strcmp(nm, "v_readfirstlane_b32")) {
+            unsigned sd = (g->w0 >> 17) & 0xff;
+            ones_clear_range(st, sd, 1);
+            if (sd == 126 || sd == 127) { st->exec_all_ones = 0; return 1; }
+        }
+        return 0;
+    case GCN_VOP2:
+        if (!strcmp(nm, "v_readlane_b32")) {
+            unsigned sd = (g->w0 >> 17) & 0xff;
+            ones_clear_range(st, sd, 1);
+            if (sd == 126 || sd == 127) { st->exec_all_ones = 0; return 1; }
+        } else if (g->op >= 37 && g->op <= 42) {
+            ones_clear_range(st, 106, 2);
+        }
+        return 0;
+    case GCN_VOPC:
+        ones_clear_range(st, 106, 2);
+        if ((g->op & 0x10) || !strncmp(nm, "v_cmpx", 6) || !strncmp(nm, "v_cmpsx", 7)) {
+            st->exec_all_ones = 0;
+            return 1;
+        }
+        return 0;
+    case GCN_VOP3: {
+        if (g->op < 256) {
+            unsigned sd = g->w0 & 0xff;
+            ones_clear_range(st, sd, 2);
+            if ((g->op & 0x10) || !strncmp(nm, "v_cmpx", 6) || !strncmp(nm, "v_cmpsx", 7) ||
+                (sd <= 127 && sd + 2 > 126)) {
+                st->exec_all_ones = 0;
+                return 1;
+            }
+        } else if (g->op == 256 + 1 || g->op == 384 + 2) {
+            unsigned sd = g->w0 & 0xff;
+            ones_clear_range(st, sd, 1);
+            if (sd == 126 || sd == 127) { st->exec_all_ones = 0; return 1; }
+        } else if ((g->op >= 256 + 37 && g->op <= 256 + 42) || g->op == 365 || g->op == 366 ||
+                   g->op == 374 || g->op == 375) {
+            unsigned sd = (g->w0 >> 8) & 0x7f;
+            ones_clear_range(st, sd, 2);
+            if (sd <= 127 && sd + 2 > 126) { st->exec_all_ones = 0; return 1; }
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+static void walk_block(T* t, int b, ExecState* st, uint8_t* aexp, int finalize) {
+    for (int i = t->blk[b].start; i < t->blk[b].end; i++) {
+        if (i == t->blk[b].term_i) break;
+        const GcnInst* g = &t->insts[i].in;
+        if (t->ps && g->enc == GCN_EXP) {
+            unsigned tgt = (g->w0 >> 4) & 0x3f;
+            if (tgt <= 9) {
+                t->has_exp = 1;
+                *aexp = 1;
+                if (finalize && (tgt == 9 || !st->exec_all_ones)) t->may_discard = 1;
+            }
+        }
+        if (exec_state_step(st, g, t->insts[i].fetch, &t->cfg_incomplete) && !finalize)
+            t->exec_dynamic = 1;
+    }
+}
+
+static void analyze_exec(T* t) {
+    t->exec_dynamic = 0;
+    t->may_discard = 0;
+    t->unexported_exit = 0;
+    t->has_exp = 0;
+
+    t->blk[0].exec_vis = 1;
+    t->blk[0].exec_state_in = (ExecState){.exec_all_ones = 1, .ones_lo = 0, .ones_hi = 0};
+    t->blk[0].any_exp_in = 0;
+
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int b = 0; b < t->nblocks; b++) {
+            if (!t->blk[b].reach || !t->blk[b].exec_vis) continue;
+            ExecState st = t->blk[b].exec_state_in;
+            uint8_t aexp = t->blk[b].any_exp_in;
+            walk_block(t, b, &st, &aexp, 0);
+            for (int k = 0; k < t->blk[b].nsucc; k++) {
+                int s = t->blk[b].succ[k];
+                if (s < 0 || s >= t->nblocks) continue;
+                if (!t->blk[s].exec_vis) {
+                    t->blk[s].exec_vis = 1;
+                    t->blk[s].exec_state_in = st;
+                    t->blk[s].any_exp_in = aexp;
+                    changed = 1;
+                } else {
+                    ExecState prev = t->blk[s].exec_state_in;
+                    uint8_t pa = t->blk[s].any_exp_in;
+                    t->blk[s].exec_state_in.exec_all_ones &= st.exec_all_ones;
+                    t->blk[s].exec_state_in.ones_lo &= st.ones_lo;
+                    t->blk[s].exec_state_in.ones_hi &= st.ones_hi;
+                    t->blk[s].any_exp_in &= aexp;
+                    if (prev.exec_all_ones != t->blk[s].exec_state_in.exec_all_ones ||
+                        prev.ones_lo != t->blk[s].exec_state_in.ones_lo ||
+                        prev.ones_hi != t->blk[s].exec_state_in.ones_hi ||
+                        pa != t->blk[s].any_exp_in)
+                        changed = 1;
+                }
+            }
+        }
+    }
+
+    if (t->ps) {
+        if (t->cfg_incomplete) {
+            t->may_discard = 1;
+            t->exec_dynamic = 1;
+        }
+        for (int b = 0; b < t->nblocks; b++) {
+            if (!t->blk[b].reach || !t->blk[b].exec_vis) continue;
+            ExecState st = t->blk[b].exec_state_in;
+            uint8_t aexp = t->blk[b].any_exp_in;
+            walk_block(t, b, &st, &aexp, 1);
+            int exits = t->blk[b].term == TERM_END;
+            for (int k = 0; k < t->blk[b].nsucc; k++)
+                if (t->blk[b].succ[k] >= t->nblocks) exits = 1;
+            if (exits && !aexp) t->unexported_exit = 1;
+        }
+    }
+
+    if (!t->earlyz_opt) {
+        t->may_discard = t->exec_dynamic;
+        t->emit_kill = t->ps && t->has_exp && t->exec_dynamic;
+    } else {
+        t->emit_kill = t->ps && t->has_exp &&
+                       ((t->exec_dynamic && t->may_discard) || t->unexported_exit);
+    }
 }
 
 static int collect(T* t) {
@@ -1608,49 +1955,110 @@ static int collect(T* t) {
         }
         if (gcn_is_end(&x->in) && x->in.enc == GCN_SOPP) break;
     }
+    if (!t->ninst) { snprintf(t->out->error, sizeof t->out->error, "empty shader"); return -1; }
+    if (pc < in->code_dwords && t->ninst >= MAX_INST) t->cfg_incomplete = 1;
     // blocks
     int any_branch = 0;
     for (int i = 0; i < t->ninst; i++)
         if (!t->insts[i].fetch && is_branch(&t->insts[i].in)) any_branch = 1;
     t->insts[0].leader = 1;
+    t->block_of_pc_len = pc + 1;
+    t->block_of_pc = calloc(t->block_of_pc_len, sizeof *t->block_of_pc);
+    if (!t->block_of_pc) return -1;
     if (any_branch) {
+        for (int i = 0; i < t->ninst; i++)
+            if (!t->insts[i].fetch) t->block_of_pc[t->insts[i].pc / 4] = i + 1;
         for (int i = 0; i < t->ninst; i++) {
             Inst* x = &t->insts[i];
             if (x->fetch || !is_branch(&x->in)) continue;
             uint32_t target = x->pc + 4 + (uint32_t)((int16_t)(x->in.w0 & 0xffff) * 4);
-            int found = 0;
-            for (int j = 0; j < t->ninst; j++)
-                if (!t->insts[j].fetch && t->insts[j].pc == target) { t->insts[j].leader = 1; found = 1; }
+            int64_t tdw = (int64_t)(x->pc / 4) + 1 + (int16_t)(x->in.w0 & 0xffff);
+            int found = (tdw >= 0 && (size_t)tdw < pc) ? t->block_of_pc[tdw] : 0;
             if (!found) {
                 snprintf(t->out->error, sizeof t->out->error, "branch at 0x%x to 0x%x outside the program", x->pc, target);
                 return -1;
             }
+            t->insts[found - 1].leader = 1;
             for (int j = i + 1; j < t->ninst; j++)
                 if (!t->insts[j].fetch) { t->insts[j].leader = 1; break; }
         }
+        memset(t->block_of_pc, 0, t->block_of_pc_len * sizeof *t->block_of_pc);
     }
     t->nblocks = 0;
     for (int i = 0; i < t->ninst; i++)
-        if (t->insts[i].leader) {
+        if (t->insts[i].leader && !t->insts[i].fetch) {
             if (t->nblocks >= MAX_BLOCKS) { snprintf(t->out->error, sizeof t->out->error, "too many blocks"); return -1; }
-            if (t->insts[i].pc / 4 < (int)(sizeof t->block_of_pc / sizeof *t->block_of_pc)) t->block_of_pc[t->insts[i].pc / 4] = ++t->nblocks;
+            if ((size_t)(t->insts[i].pc / 4) < t->block_of_pc_len)
+                t->block_of_pc[t->insts[i].pc / 4] = ++t->nblocks;
         }
-    t->dispatch = t->nblocks > 1;
-    // does anything change exec (beyond whole-quad mode)?
+    if (!t->nblocks) { snprintf(t->out->error, sizeof t->out->error, "no blocks"); return -1; }
+    t->blk = calloc((size_t)t->nblocks, sizeof *t->blk);
+    if (!t->blk) return -1;
+    int bi = -1;
     for (int i = 0; i < t->ninst; i++) {
-        const GcnInst* g = &t->insts[i].in;
-        const char* nm = gcn_op_name(g->enc, g->op);
-        if (!nm) continue;
-        if (strstr(nm, "saveexec") || !strncmp(nm, "v_cmpx", 6)) t->exec_dynamic = 1;
-        unsigned sd = ~0u;
-        if (g->enc == GCN_SOP2 || g->enc == GCN_SOP1 || g->enc == GCN_SOPK) sd = (g->w0 >> 16) & 0x7f;
-        if (g->enc == GCN_VOP3 && g->op < 256) sd = g->w0 & 0xff;
-        if ((sd == 126 || sd == 127) && strcmp(nm, "s_wqm_b64")) {
-            // s_mov_b64 exec, -1 leaves every lane on
-            if (!strcmp(nm, "s_mov_b64") && (g->w0 & 0xff) == 193) continue;
-            t->exec_dynamic = 1;
+        if (t->insts[i].leader && !t->insts[i].fetch) {
+            if (bi >= 0) t->blk[bi].end = i;
+            bi++;
+            t->blk[bi].start = i;
+            t->blk[bi].term = TERM_FALL;
+            t->blk[bi].term_i = -1;
         }
     }
+    if (bi >= 0) t->blk[bi].end = t->ninst;
+    t->dispatch = t->nblocks > 1;
+    // build CFG edges per block
+    for (int b = 0; b < t->nblocks; b++) {
+        Block* bk = &t->blk[b];
+        for (int i = bk->start; i < bk->end; i++) {
+            Inst* x = &t->insts[i];
+            if (x->fetch) continue;
+            if (x->in.enc == GCN_SOPP && x->in.op == 1) {  // s_endpgm
+                bk->term = TERM_END;
+                bk->term_i = i;
+                bk->nsucc = 0;
+                break;
+            }
+            if (is_branch(&x->in)) {
+                uint32_t target = x->pc + 4 + (uint32_t)((int16_t)(x->in.w0 & 0xffff) * 4);
+                int tb = (size_t)(target / 4) < t->block_of_pc_len ? t->block_of_pc[target / 4] - 1 : -1;
+                if (tb < 0 || tb >= t->nblocks) {
+                    snprintf(t->out->error, sizeof t->out->error, "invalid branch target 0x%x", target);
+                    return -1;
+                }
+                bk->term_i = i;
+                if (x->in.op == 2 || tb == b + 1) {
+                    bk->term = TERM_JUMP;
+                    bk->succ[0] = tb;
+                    bk->nsucc = 1;
+                } else {
+                    bk->term = TERM_CBRANCH;
+                    bk->succ[0] = tb;
+                    bk->succ[1] = b + 1;
+                    bk->nsucc = 2;
+                }
+                break;
+            }
+        }
+        if (bk->term == TERM_FALL) {
+            bk->succ[0] = b + 1;
+            bk->nsucc = 1;
+        }
+    }
+    // reachability from block 0
+    int q[MAX_BLOCKS], qh = 0, qt = 0;
+    t->blk[0].reach = 1;
+    q[qt++] = 0;
+    while (qh < qt) {
+        int u = q[qh++];
+        for (int k = 0; k < t->blk[u].nsucc; k++) {
+            int v = t->blk[u].succ[k];
+            if (v >= 0 && v < t->nblocks && !t->blk[v].reach) {
+                t->blk[v].reach = 1;
+                q[qt++] = v;
+            }
+        }
+    }
+    analyze_exec(t);
     return 0;
 }
 
@@ -1776,6 +2184,8 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
     t->in = in;
     t->out = out;
     t->ps = in->stage == GCN_STAGE_PS;
+    const char* no_ez = getenv("D1_NO_EARLYZ_OPT");
+    t->earlyz_opt = !(no_ez && no_ez[0] && strcmp(no_ez, "0") != 0);
     int rc = -1;
     if (!t->insts || collect(t)) goto done;
 
@@ -1895,7 +2305,7 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
         emitv(t, SpvOpBranchConditional, 3, fin, done_label, header);
         emitv(t, SpvOpLabel, 1, done_label);
     }
-    out->kills = t->ps && t->exec_dynamic && t->has_exp && t->exported;
+    out->kills = t->ps && t->emit_kill && t->exported;
     if (out->kills) {
         // pixels that never exported with their exec bit set are discarded, as on the GPU
         SpvId kill = spv_id(m), keep = spv_id(m);
@@ -1952,6 +2362,8 @@ done:
     spv_free(&t->m);
     free(t->vars.w);
     free(t->body.w);
+    free(t->blk);
+    free(t->block_of_pc);
     free(t->insts);
     free(t);
     return rc;

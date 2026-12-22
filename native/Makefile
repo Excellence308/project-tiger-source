@@ -24,13 +24,19 @@ all: d1native gcndis gcnxlate
 d1native: src/d1preview.h src/input_timing.h
 
 .PHONY: check-interp
-check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/render_guard_test
+check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/render_guard_test build/earlyz_test
 	./build/interp_test
 	./build/preview_test
 	./build/input_latency_test
 	env -u D1_GCN_UNORM_PACK ./build/normalized_test
 	D1_GCN_UNORM_PACK=1 ./build/normalized_test unsigned
 	./build/render_guard_test
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	    env -u D1_NO_EARLYZ_OPT ./build/earlyz_test --dump "$$tmp"; \
+	    D1_NO_EARLYZ_OPT=1 ./build/earlyz_test no-earlyz --dump "$$tmp"; \
+	    if command -v spirv-val >/dev/null 2>&1; then \
+	        for f in "$$tmp"/*.spv; do spirv-val --target-env vulkan1.2 "$$f"; done; \
+	    fi
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	    env -i ./build/display_cap_test "$$tmp"
 
@@ -49,6 +55,10 @@ build/interp_test build/input_latency_test: src/d1interp.c src/d1.h src/d1previe
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c -pthread -lm
 
 build/normalized_test: tools/normalized_test.c src/gcn.c src/gcn_translate.c src/spirv.c
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $^ -lm
+
+build/earlyz_test: tools/earlyz_test.c src/gcn.c src/gcn_translate.c src/spirv.c
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $^ -lm
 
@@ -139,12 +149,12 @@ CHECK_TESTS := $(notdir $(basename $(wildcard tools/*test.c)))
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
-CHECK_SKIP := longjmp_test display_cap_test fsr_test input_latency_test interp_test normalized_test settings_test xlate_vktest settings_path_test http_body_test shader_lookup_test shader_reuse_test stage_key_test
+CHECK_SKIP := longjmp_test display_cap_test fsr_test input_latency_test interp_test normalized_test settings_test xlate_vktest settings_path_test http_body_test shader_lookup_test shader_reuse_test stage_key_test earlyz_test
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
 else ifeq ($(CHECK_PLATFORM),linux)
-CHECK_SKIP := longjmp_test lock_test interp_test preview_test input_latency_test normalized_test display_cap_test settings_test
+CHECK_SKIP := longjmp_test lock_test interp_test preview_test input_latency_test normalized_test display_cap_test settings_test earlyz_test
 # Keep the existing multi-mode and fresh-directory runners.
 check: check-interp check-settings
 else
