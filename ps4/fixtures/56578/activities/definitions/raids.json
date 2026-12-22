@@ -120,6 +120,9 @@
        "script_phase": "bridge_phase03"
       }
      ],
+     "ends_on": {
+      "script_phase": "pit_phase01"
+     },
      "checkpoint": true,
      "darkness": true,
      "boss": "The Templar",

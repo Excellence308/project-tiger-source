@@ -3,8 +3,9 @@
 
 - Each raid with an authored script (ps4/scripts/56578) carries its `@phase` rows, in order.
 - Every encounter the generator pairs with a phase opens on that phase, and the phase exists.
+- An encounter that ends before the next one opens (ends_on) does so on a phase between the two, as the generator says.
 - The pairing is a LAB stand-in (ours); a phase-count mismatch is recorded in needs_evidence.
-- Regenerating from the committed file changes nothing in begins_on/script (the generator carries
+- Regenerating from the committed file changes nothing in begins_on/ends_on/script (the generator carries
   the curated capture data forward).
 """
 import importlib.util
@@ -50,6 +51,19 @@ class RaidScriptPhases(unittest.TestCase):
             order = [self.raids[name]['script']['phases'].index(p) for p in pairs.values()]
             self.assertEqual(order, sorted(order), f'{name}: phases in play order')
 
+    def test_an_early_end_is_the_generators_and_lies_before_the_next_opening(self):
+        ends = {name: {e['id']: e['ends_on'] for e in r['encounters'] if 'ends_on' in e} for name, r in self.raids.items()}
+        self.assertEqual({name: e for name, e in ends.items() if e},
+                         {name: {eid: {'script_phase': p} for eid, p in e.items()} for name, e in self.gen.RAID_ENDS_FOR.items()})
+        for name, of in self.gen.RAID_ENDS_FOR.items():
+            pairs, phases = self.gen.RAID_PHASE_FOR[name][1], self.raids[name]['script']['phases']
+            order = [e['id'] for e in self.raids[name]['encounters']]
+            for eid, phase in of.items():
+                following = order[order.index(eid) + 1]
+                self.assertNotIn(phase, pairs.values(), f'{name}/{eid}: a phase that opens no encounter')
+                self.assertLess(phases.index(pairs[eid]), phases.index(phase), f'{name}/{eid}')
+                self.assertLess(phases.index(phase), phases.index(pairs[following]), f'{name}/{eid}')
+
     def test_capture_openers_are_kept_beside_the_phase(self):
         for e in self.raids["Crota's End"]['encounters']:
             kinds = {next(iter(o)) if isinstance(o, dict) else o for o in openers(e)}
@@ -72,6 +86,8 @@ class RaidScriptPhases(unittest.TestCase):
             self.assertEqual(again[name]['script'], r['script'], name)
             self.assertEqual([e['begins_on'] for e in again[name]['encounters']],
                              [e['begins_on'] for e in r['encounters']], name)
+            self.assertEqual([e.get('ends_on') for e in again[name]['encounters']],
+                             [e.get('ends_on') for e in r['encounters']], name)
             self.assertEqual([e['evidence'] for e in again[name]['encounters']],
                              [e['evidence'] for e in r['encounters']], name)
 

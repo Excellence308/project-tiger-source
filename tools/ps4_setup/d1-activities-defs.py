@@ -250,6 +250,11 @@ RAID_PHASE_FOR = {
 }
 
 
+# ⚠ LAB STAND-IN (ours): an encounter that is over before the next one opens, and the phase that says
+# so: the Templar is dead when the walk down begins, and the Labyrinth opens at the end of that walk.
+RAID_ENDS_FOR = {'Vault of Glass': {'templar': 'pit_phase01'}}
+
+
 def read_raid_script(folder):
     """Identifiers of a raid root in this repo: @activity, bundle, the @phase rows in order."""
     root = RAID_SCRIPTS_DIR / folder / 'es' / folder / f'{folder}.es'
@@ -327,6 +332,10 @@ def raid_defs(catalog, sequences, community, prior=None):
                 # Keep the existing opener (the capture's, or previous_complete) and add the phase beside it.
                 phase = {'script_phase': pairs[eid]}
                 e['begins_on'] = [e['begins_on'], phase]
+                ends = RAID_ENDS_FOR.get(name, {}).get(eid)
+                if ends:
+                    assert ends in free, f'{name}: {eid} ends at {ends}, which is no free phase of {script["bundle"]}'
+                    e = {k: v for key in e for k, v in ([(key, e[key])] + ([('ends_on', {'script_phase': ends})] if key == 'begins_on' else []))}
                 note = f"LAB stand-in: a scripted run opens it at script phase {pairs[eid]} of {script['bundle']} (ours)"
                 if e['evidence']['kind'] == 'live-capture':
                     e['evidence'] = ev('live-capture', e['evidence']['source'].split('. LAB stand-in:')[0] + '. ' + note)
