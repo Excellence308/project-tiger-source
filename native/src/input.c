@@ -487,7 +487,8 @@ int d1_input_loop(volatile int* game_running) {
     // anything but 0/false/no/off/windowed means fullscreen (the Project Tiger launcher sets "borderless")
     int want_fs = fse && *fse && strcmp(fse, "0") && strcasecmp(fse, "false") && strcasecmp(fse, "no") && strcasecmp(fse, "off") &&
                   strcasecmp(fse, "windowed");
-    d1_log("[input] fullscreen setting: %s", fse ? fse : "(not set)");
+    if (g_set.fullscreen >= 0) want_fs = g_set.fullscreen;
+    d1_log("[input] fullscreen setting: %d (%s)", want_fs, g_set.fullscreen >= 0 ? "settings.ini" : "launcher default");
     window = pSDL_CreateWindow(use_vk ? "Destiny (d1native)" : "Destiny (d1native) - no renderer", 1280, 720,
                                0x20 | 0x2000ull /* high pixel density: the real pixels with display scaling */ | (use_vk ? 0x10000000ull : 0) | (want_fs ? 0x1ull : 0));
     if (window && want_fs) { fullscreen = 1; d1_log("[input] starting in fullscreen (F11 for a window)"); }

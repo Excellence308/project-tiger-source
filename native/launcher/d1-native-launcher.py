@@ -373,7 +373,7 @@ def write_ini(updates):
         if k not in done and v != "":
             out.append(f"{k} = {v}")
     D1N_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = D1N_SETTINGS.with_name("settings.ini.tmp")
+    tmp = D1N_SETTINGS.with_name("settings.ini.launcher.tmp")
     tmp.write_text("\n".join(out) + "\n")
     os.replace(tmp, D1N_SETTINGS)
 
@@ -3138,6 +3138,8 @@ class Launcher(QMainWindow):
 
     # ---------------------------------------------------------------- tabs
     def go(self, page):
+        if page == 2:
+            self.load_native_settings()  # F10 may have changed them since launch
         self.tabs.setCurrentIndex(page)
 
     def on_enter(self):
@@ -3474,8 +3476,8 @@ class Launcher(QMainWindow):
             self.nf = {}                      # d1native's settings.ini: key -> control
             self.nf["fps"] = PillChoice([(str(n), str(n)) for n in (30, 60, 72, 120, 144)])
             label_row(form, "Frame rate", self.nf["fps"], "72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.")
-            self.nwin = PillChoice([("Default", ""), ("Windowed", "0"), ("Fullscreen", "1")])
-            label_row(form, "Window", self.nwin, "F11 switches in the game. Default: D1N_FULLSCREEN in linux.env, else windowed.")
+            self.nf["fullscreen"] = PillChoice([("Default", ""), ("Windowed", "0"), ("Fullscreen", "1")])
+            label_row(form, "Window", self.nf["fullscreen"], "F11 switches for this session. F10 saves the window mode.")
             self.nf["stats"] = PillChoice([("Off", "0"), ("Frame rate", "1"), ("Full", "2")])
             label_row(form, "Stats overlay", self.nf["stats"])
             self.nf["fsr_sharpness"] = QLineEdit()
@@ -3839,10 +3841,18 @@ class Launcher(QMainWindow):
                 w.setCurrentText(val)
             elif isinstance(w, QCheckBox):
                 w.setChecked(val != "0" if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS") else val == "1")
+        self.load_native_settings()
+        self.tiger_edit.setText(str(tiger_dir() or read_native().get("D1N_TIGER", "")))
+        self.validate_paths()
+        self.update_key_state()
+
+    def load_native_settings(self):
         ini = read_ini()
         defaults = {"fps": "60", "stats": "0", "fps_guard": "1", "fsr": "1", "mouse": "1", "invert_y": "0"}
         for k, w in self.nf.items():
             val = ini.get(k, defaults.get(k, ""))
+            if k == "fullscreen" and not val:
+                val = read_native().get("D1N_FULLSCREEN", "")
             if isinstance(w, PillChoice):
                 w.set_value(val)
             elif isinstance(w, QCheckBox):
@@ -3856,10 +3866,18 @@ class Launcher(QMainWindow):
                     except ValueError:
                         pass
                 w.setText(val)
-        self.nwin.set_value(read_native().get("D1N_FULLSCREEN", ""))
-        self.tiger_edit.setText(str(tiger_dir() or read_native().get("D1N_TIGER", "")))
-        self.validate_paths()
-        self.update_key_state()
+        self.loaded_native = self.native_values()
+
+    def native_values(self):
+        values = {}
+        for k, w in self.nf.items():
+            if isinstance(w, PillChoice):
+                values[k] = w.value()
+            elif isinstance(w, QCheckBox):
+                values[k] = "1" if w.isChecked() else "0"
+            else:
+                values[k] = w.text().strip()
+        return values
 
     def autodetect_tiger(self, quiet=False):
         found = find_tiger()
@@ -3907,18 +3925,14 @@ class Launcher(QMainWindow):
                     upd[k] = "" if w.isChecked() else "0"
                 else:
                     upd[k] = "1" if w.isChecked() else ""
-        nupd = {}
-        for k, w in self.nf.items():
-            if isinstance(w, PillChoice):
-                nupd[k] = w.value()
-            elif isinstance(w, QCheckBox):
-                nupd[k] = "1" if w.isChecked() else "0"
-            else:
-                nupd[k] = w.text().strip()
+        # Preserve changes made in F10 while this page was open.
+        nupd = {k: v for k, v in self.native_values().items() if v != self.loaded_native[k]}
         limits = {"fsr_sharpness": (0, 2, "FSR sharpening"), "fov": (50, 120, "The field of view"), "volume": (0, 100, "The volume"),
                   "look_sensitivity": (0.1, 5, "The look sensitivity"), "ads_multiplier": (0.1, 2, "The aiming multiplier"),
                   "cursor_speed": (0.2, 4, "The menu cursor speed")}
         for k, (lo, hi, name) in limits.items():
+            if k not in nupd:
+                continue
             v = nupd[k]
             if not v:
                 nupd[k] = "0" if k == "fov" else ""
@@ -3937,11 +3951,15 @@ class Launcher(QMainWindow):
                                 "and bin/linux) or a project-tiger-source checkout.")
             return
         try:
-            write_ini(nupd)
+            if nupd:
+                write_ini(nupd)
         except OSError as e:
             QMessageBox.warning(self, "Settings", f"d1native's settings could not be saved ({e.strerror}).")
             return
-        write_native({"D1N_FULLSCREEN": self.nwin.value(), "D1N_TIGER": str(Path(tiger).resolve()) if tiger else ""})
+        native = {"D1N_TIGER": str(Path(tiger).resolve()) if tiger else ""}
+        if "fullscreen" in nupd:
+            native["D1N_FULLSCREEN"] = ""  # retire the old launcher-only choice
+        write_native(native)
         refresh_rel()
         write_env(upd)
         self.load_what_works()

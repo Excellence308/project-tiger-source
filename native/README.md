@@ -98,10 +98,10 @@ release updates. What's different:
 - **Setup** has a **Build d1native** step (gcc and make, plus SDL3, Vulkan and OpenSSL at run
   time) instead of the emulator's settings.
 - **Settings > Display / Controls** edit d1native's own `~/.local/share/d1native/settings.ini`
-  (the same file as the in-game F10 panel), plus the window mode (`D1N_FULLSCREEN`, in
-  `~/.config/d1reimagined/native.env`). The shadPS4 fork's settings in `linux.env` are left
+  (the same file as the in-game F10 panel). A previous `D1N_FULLSCREEN` choice in
+  `native.env` remains the fallback until you save a window mode. The shadPS4 fork's settings in `linux.env` are left
   alone for the original launcher, and aren't passed to d1native.
-- The 60 Hz clock patch is always used (d1native sets the rate on it: 30 to 144).
+- The launcher selects the 60 Hz clock patch. F10 sets the frame rate.
 - The server's client knobs (switches for the shadPS4 fork) are off, and **Send report** is gone,
   because d1native's problems aren't the project's. Copy report still works.
 - **Update** updates the Project Tiger release folder (servers, relay, patches); d1native isn't
@@ -201,8 +201,10 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 A connected controller and the keyboard and mouse work together: each stick and trigger takes
 whichever is pushed further.
 
-Everything applies at once and is saved in `<user dir>/settings.ini` (`~/.local/share/d1native`).
-Environment variables (`D1_FPS`, `D1_FSR`, `D1_FSR_SHARPNESS`, `D1_FPS_GUARD`, `D1_MOUSE_LOOK_SENS`,
+F10 saves choices in `<user dir>/settings.ini` (`~/.local/share/d1native`). Sliders save on
+release or panel close. F11 changes window mode for the current session only.
+The Linux adapter drops the shared shadPS4 profile's `D1_FPS` so the saved rate survives relaunch.
+When running d1native directly, environment variables (`D1_FPS`, `D1_FSR`, `D1_FSR_SHARPNESS`, `D1_FPS_GUARD`, `D1_MOUSE_LOOK_SENS`,
 `D1_MOUSE_ADS_SENS`, `D1_MOUSE_INVERT_Y`, `D1_MOUSE=0`) still win over the file when set. Text uses
 the system's sans-serif font (fontconfig).
 

@@ -79,6 +79,8 @@ static const char* envs(const char* a, const char* b) {
 void d1_settings_load(void) {
     g_set.fps = 60;
     g_set.fps_guard = 1;
+    g_set.fullscreen = -1;
+    g_set.teleport_distance = 8;
     g_set.fsr = 1;
     g_set.fsr_sharp = 0.25f;
     g_set.fov = 0;
@@ -98,6 +100,8 @@ void d1_settings_load(void) {
             if (sscanf(line, " %63[^= ] = %159[^\n]", k, v) != 2) continue;
             if (!strcmp(k, "fps")) { g_set.fps = atoi(v); have_fps = 1; }
             else if (!strcmp(k, "fps_guard")) g_set.fps_guard = atoi(v);
+            else if (!strcmp(k, "fullscreen") && (v[0] == '0' || v[0] == '1')) g_set.fullscreen = v[0] - '0';
+            else if (!strcmp(k, "teleport_distance")) g_set.teleport_distance = (float)atof(v);
             else if (!strcmp(k, "fsr")) g_set.fsr = atoi(v);
             else if (!strcmp(k, "fsr_sharpness")) g_set.fsr_sharp = (float)atof(v);
             else if (!strcmp(k, "fov")) g_set.fov = (float)atof(v);
@@ -134,6 +138,7 @@ void d1_settings_load(void) {
     if (!(g_set.look_sens > 0.01f && g_set.look_sens < 50)) g_set.look_sens = 1;
     if (!(g_set.ads_mult > 0.01f && g_set.ads_mult < 10)) g_set.ads_mult = 0.75f;
     if (!(g_set.cursor_sens > 0.01f && g_set.cursor_sens < 50)) g_set.cursor_sens = 1;
+    if (!(g_set.teleport_distance >= 1 && g_set.teleport_distance <= 30)) g_set.teleport_distance = 8;
     if (g_set.fov && (g_set.fov < 50 || g_set.fov > 120)) g_set.fov = 0;
 }
 
@@ -142,16 +147,21 @@ void d1_settings_save(void) {
     path(p, sizeof p);
     snprintf(tmp, sizeof tmp, "%s.tmp", p);
     FILE* f = fopen(tmp, "w");
-    if (!f) return;
+    if (!f) { d1_log("[settings] could not open %s for writing", tmp); return; }
     fprintf(f, "# d1native settings (the F10 panel writes this file)\n");
     if (g_set.fps) fprintf(f, "fps = %d\n", g_set.fps);
     fprintf(f, "fps_guard = %d\nfsr = %d\nfsr_sharpness = %.2f\nfov = %.0f\n", g_set.fps_guard, g_set.fsr, g_set.fsr_sharp, g_set.fov);
+    if (g_set.fullscreen >= 0) fprintf(f, "fullscreen = %d\n", g_set.fullscreen);
+    fprintf(f, "teleport_distance = %.3f\n", g_set.teleport_distance);
     fprintf(f, "mouse = %d\nlook_sensitivity = %.3f\nads_multiplier = %.3f\ncursor_speed = %.3f\ninvert_y = %d\n", g_set.mouse,
             g_set.look_sens, g_set.ads_mult, g_set.cursor_sens, g_set.invert_y);
     fprintf(f, "volume = %d\nstats = %d\n", g_set.volume, g_set.stats);
     for (int i = 0; i < D1_NACT; i++) fprintf(f, "key.%d = %u %u   # %s\n", i, g_set.keys[i][0], g_set.keys[i][1], d1_actions[i].name);
-    fclose(f);
-    rename(tmp, p);
+    int failed = ferror(f);
+    if (fclose(f) || failed || rename(tmp, p)) {
+        d1_log("[settings] could not save %s", p);
+        remove(tmp);
+    }
 }
 
 const char* d1_key_name(u16 sc) {

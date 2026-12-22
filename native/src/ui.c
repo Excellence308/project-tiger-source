@@ -35,11 +35,27 @@ static int g_fs_request, g_fullscreen;
 static int g_exit_armed, g_exit_request;
 static int g_tab;
 static float g_scroll;
+static u32 g_active;              // the widget a drag belongs to
+static int g_dirty;
+
+// Called with g_um held. Only an active slider drag defers a write.
+static void save_changes(void) {
+    if (g_dirty) d1_settings_save();
+    g_dirty = 0;
+}
+static void close_panel(void) {
+    g_open = 0;
+    g_active = 0;
+    memset(g_down, 0, sizeof g_down);
+    memset(g_pressed, 0, sizeof g_pressed);
+    save_changes();
+}
 
 int d1_ui_open(void) { return __atomic_load_n(&g_open, __ATOMIC_RELAXED); }
 void d1_ui_toggle(void) {
     pthread_mutex_lock(&g_um);
-    g_open = !g_open;
+    if (g_open) close_panel();
+    else g_open = 1;
     g_wait_bind = -1;
     g_exit_armed = 0;
     pthread_mutex_unlock(&g_um);
@@ -54,6 +70,10 @@ void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle
     pthread_mutex_lock(&g_um);
     if (down && !g_down[b]) g_pressed[b] = 1;
     g_down[b] = down;
+    if (!b && !down && g_active) {
+        g_active = 0;
+        save_changes();
+    }
     pthread_mutex_unlock(&g_um);
 }
 void d1_ui_wheel(float dy) {
@@ -71,11 +91,12 @@ void d1_ui_key(u16 sc) {
                 for (int k = 0; k < 2; k++)
                     if (g_set.keys[i][k] == sc) g_set.keys[i][k] = 0;
             g_set.keys[a][slot] = sc;
-            d1_settings_save();
+            g_dirty = 1;
+            save_changes();
         }
         g_wait_bind = -1;
     } else if (sc == 41) {
-        g_open = 0;
+        close_panel();
     }
     pthread_mutex_unlock(&g_um);
 }
@@ -214,8 +235,6 @@ static float S;                   // scale
 static int PX, PY;                // the panel's position in the window
 static int mx, my, down0, press0, press1;  // the mouse in panel coordinates, this frame
 static int cx, cy, cw;            // layout cursor and width
-static u32 g_active;              // the widget a drag belongs to
-static int g_dirty;
 static u32 hash(const char* s) { u32 h = 2166136261u; while (*s) h = (h ^ (u8)*s++) * 16777619u; return h; }
 static int over(int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
 #define U(v) ((int)((v) * S + 0.5f))
@@ -322,7 +341,7 @@ static void tab_video(void) {
     checkbox("FSR 1 upscaling (when the window is larger than 1080p)", &g_set.fsr);
     if (g_set.fsr) slider("Sharpening (0 = sharpest)", &g_set.fsr_sharp, 0.0f, 2.0f, "%.2f");
     int fs = g_fullscreen;
-    if (checkbox("Fullscreen (F11)", &fs)) g_fs_request = 1;
+    if (checkbox("Fullscreen (F11)", &fs)) { g_set.fullscreen = fs; g_fs_request = 1; }
     heading("Field of view");
     if (!d1_fov_available()) { label("Not available in this build of the game", COL_DIM); return; }
     int custom = g_set.fov > 0;
@@ -391,10 +410,9 @@ static void tab_overlay(void) {
 // ---- Tester: position, teleport, item manager ----
 int d1_player_pos(float pos[3]);
 void d1_teleport(float metres, char* status, int n);
-static float g_tele_dist = 8;
 static char g_tele_status[160], g_items_status[256];
 static char g_url_request[256];
-float d1_ui_teleport_distance(void) { return g_tele_dist; }
+float d1_ui_teleport_distance(void) { return g_set.teleport_distance; }
 void d1_ui_teleport_status(const char* s) { snprintf(g_tele_status, sizeof g_tele_status, "%s", s); }
 void d1_ui_items_status(const char* s) { snprintf(g_items_status, sizeof g_items_status, "%s", s); }
 // the address the main thread should open in the browser (empty: none)
@@ -416,8 +434,8 @@ static void tab_tester(void) {
     else snprintf(b, sizeof b, "Not available right now (loading, or not in a world)");
     label(b, COL_TXT);
     heading("Teleport (testing)");
-    slider("Distance forward", &g_tele_dist, 1, 30, "%.0f m");
-    if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_tele_dist, g_tele_status, sizeof g_tele_status);
+    slider("Distance forward", &g_set.teleport_distance, 1, 30, "%.0f m");
+    if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_set.teleport_distance, g_tele_status, sizeof g_tele_status);
     text(cx + U(256), cy + U(4), "Hotkey: F1", COL_DIM);
     cy += g_line + U(14);
     if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
@@ -513,7 +531,7 @@ static void fireteam_section(void) {
         snprintf(b, sizeof b, "%s invited you", inv[i].from[0] ? inv[i].from : "A Guardian");
         text(cx, cy + U(4), b, COL_TXT);
         int bx = cx + cw - U(220);
-        if (button_at(bx, cy, U(100), g_line + U(6), "Join", 0)) { d1_invite_accept(inv[i].invitation); g_open = 0; }
+        if (button_at(bx, cy, U(100), g_line + U(6), "Join", 0)) { d1_invite_accept(inv[i].invitation); close_panel(); }
         if (button_at(bx + U(110), cy, U(100), g_line + U(6), "Ignore", 0)) d1_invite_decline(inv[i].invitation);
         cy += g_line + U(12);
     }
@@ -627,17 +645,12 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
         if (g_exit_armed) g_exit_request = 1;  // the main thread exits
         g_exit_armed = 1;
     }
-    if (button_at(pw - U(18) - U(150), by, U(150), bh, "Close (F10)", 0)) g_open = 0;
+    if (button_at(pw - U(18) - U(150), by, U(150), bh, "Close (F10)", 0)) close_panel();
     text(U(200), by + (bh - g_px) / 2 - U(2), "Changes apply and save at once.", COL_DIM);
     frame_rect(0, 0, pw, ph, 1, COL_LINE);
     PX = saved_px; PY = saved_py;
+    if (!g_active) save_changes();
     pthread_mutex_unlock(&g_um);
     out[nr++] = (UiRect){PX, PY, pw, ph, off};
-    // save changes (at most twice a second)
-    static u64 last_save;
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    u64 ms = (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-    if (g_dirty && ms - last_save > 500) { d1_settings_save(); last_save = ms; g_dirty = 0; }
     return nr;
 }

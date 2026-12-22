@@ -16,6 +16,8 @@ extern const D1Action d1_actions[D1_NACT];
 
 typedef struct {
     int fps, fps_guard;           // frame rate; guard: lower it when the engine can't keep up
+    int fullscreen;               // -1 follows the launcher's window mode
+    float teleport_distance;      // F10 > Tester, metres
     int fsr;                      // FSR 1 when the window is larger than the picture
     float fsr_sharp;              // RCAS stops: 0 sharpest
     float fov;                    // degrees, 0 = the game's own

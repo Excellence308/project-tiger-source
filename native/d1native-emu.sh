@@ -8,6 +8,9 @@
 # We take the client patch and the game folder from that and start d1native on the update folder,
 # with the base game as D1_BASE. Its output lands in the run folder's emulator.log.
 here="$(cd "$(dirname "$0")" && pwd)"
+# d1-linux.sh exports the shadPS4 profile after the native launcher clears
+# linux.env. Keep its clock patch, but let settings.ini choose the display cap.
+unset D1_FPS
 patch=""; game=""
 while [[ $# -gt 0 ]]; do
     case "$1" in

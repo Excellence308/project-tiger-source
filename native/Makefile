@@ -31,6 +31,20 @@ build/hle_table.c: gen_hle.py $(SRCS)
 	@mkdir -p build
 	python3 gen_hle.py build $(SRCS) $(if $(NAMES),--names $(NAMES))
 
+# Run the launcher adapter with a settings-only executable in an empty directory.
+.PHONY: check-settings
+check-settings: build/settings_test
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	cp d1native-emu.sh "$$tmp/"; cp $< "$$tmp/d1native"; \
+	for phase in save reload; do \
+	    env -i PATH="$$PATH" HOME="$$tmp" D1_FPS=60 D1_FPS60=1 D1_USER_NAME=test \
+	        SETTINGS_TEST=$$phase bash "$$tmp/d1native-emu.sh" -g "$$tmp/eboot.bin"; \
+	done
+
+build/settings_test: tools/settings_test.c src/settings.c src/ui.c src/settings.h src/ui.h src/d1.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/settings.c $(LDFLAGS)
+
 # needs the Vulkan headers/loader (Fedora: vulkan-loader-devel)
 xlate_vktest: tools/xlate_vktest.c $(XLATE) src/gcn_translate.h src/spirv.h src/gcn.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -o $@ tools/xlate_vktest.c $(XLATE) -lvulkan -lm
