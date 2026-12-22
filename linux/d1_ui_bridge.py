@@ -22,6 +22,8 @@ HANDLERS = {
     "home/play": "ui_home_play",
     "home/open": "ui_home_open",
     "settings/set-language": "ui_set_language",
+    "settings/get-display": "ui_get_display",
+    "settings/save-display": "ui_save_display",
     "tools/teleport": "ui_tools_teleport",
     "tools/open-items": "ui_tools_open_items",
     "friends/action": "ui_friends_action",
@@ -87,6 +89,8 @@ def parse_action(text):
                 return None, "activity must be 0-65535 and goes with mission1"
     if kind == "settings/set-language" and (isinstance(p.get("id"), bool) or p.get("id") not in LANGUAGES):
         return None, "settings/set-language requires a payload.id of a shipped language"
+    if kind == "settings/save-display" and display_problem(p):
+        return None, display_problem(p)
     if kind == "tools/teleport" and not isinstance(p.get("enabled"), bool):
         return None, "tools/teleport requires payload.enabled"
     if kind == "friends/action":
@@ -95,6 +99,52 @@ def parse_action(text):
         if p["op"] != "refresh" and not name_ok(p.get("name")):
             return None, "friends/action requires a valid payload.name"
     return {**p, "type": kind}, ""
+
+
+FULLSCREEN = ("", "off", "borderless", "exclusive")
+# What d1-linux.sh / d1-mac.sh do not apply yet (the page leaves the choice out): neither can match the monitor's rate, and d1-mac.sh reads
+# neither the render size nor the 60 Hz clock.
+DISPLAY_UNSUPPORTED = {"linux": ("fpsMonitor",), "macos": ("size", "fpsMonitor", "fps60")}
+
+
+def display_problem(p):
+    """Why a settings/save-display payload cannot be used, "" when it can: displayFromJson in ui_bridge.cpp, less the monitor's rate."""
+    whole = all(isinstance(p.get(k), int) and not isinstance(p.get(k), bool) for k in ("width", "height", "fps", "guard", "floorFps"))
+    if not whole or not isinstance(p.get("fullscreen"), str) or not all(isinstance(p.get(k), bool) for k in ("showFps", "fps60")):
+        return "settings/save-display requires every Display setting"
+    if not 640 <= p["width"] <= 7680 or not 360 <= p["height"] <= 4320:
+        return "the render size is out of range"
+    if p["fullscreen"] not in FULLSCREEN:
+        return "unknown window mode"
+    if p["fps"] not in (-1, 0) and not 10 <= p["fps"] <= 1000:
+        return "the frame rate is out of range"
+    if p["guard"] not in (0, 1, 2):
+        return "unknown keep game speed choice"
+    if p["floorFps"] != 0 and not 10 <= p["floorFps"] <= 60:
+        return "the lowest frame rate is out of range"
+    return ""
+
+
+def display_from_env(env):
+    """The Display settings of a settings file ({KEY: value}) as the page takes them; a value that cannot be used reads as the default."""
+    def whole(key, lo, hi, default):
+        v = env.get(key, "")
+        return int(v) if re.fullmatch(r"[0-9]{1,5}", v) and lo <= int(v) <= hi else default
+    fps = whole("D1_FPS", 0, 1000, -1)
+    mode = env.get("D1_FULLSCREEN", "")
+    return {"width": whole("D1_LAUNCHER_WIDTH", 640, 7680, 1920), "height": whole("D1_LAUNCHER_HEIGHT", 360, 4320, 1080),
+            "fullscreen": mode if mode in FULLSCREEN else "", "fps": fps if fps in (-1, 0) or fps >= 10 else -1,
+            "guard": whole("D1_FPS_FAST_GUARD", 1, 2, 0), "floorFps": whole("D1_FPS_FLOOR", 10, 60, 0),
+            "showFps": env.get("D1_OVERLAY", "") not in ("", "0"), "fps60": env.get("D1_LAUNCHER_FPS60", "") not in ("", "0")}
+
+
+def display_to_env(p):
+    """The settings file lines for a checked settings/save-display payload; "" removes the line. The Display keys only."""
+    size = (p["width"], p["height"]) != (1920, 1080)        # 1920x1080 is the default: no line
+    return {"D1_LAUNCHER_WIDTH": str(p["width"]) if size else "", "D1_LAUNCHER_HEIGHT": str(p["height"]) if size else "",
+            "D1_FULLSCREEN": p["fullscreen"], "D1_FPS": "" if p["fps"] == -1 else str(p["fps"]),
+            "D1_FPS_FAST_GUARD": str(p["guard"]) if p["guard"] else "", "D1_FPS_FLOOR": str(p["floorFps"]) if p["guard"] and p["floorFps"] else "",
+            "D1_OVERLAY": "1" if p["showFps"] else "", "D1_LAUNCHER_FPS60": "1" if p["fps60"] else ""}
 
 
 def test_refused(mode):
@@ -157,6 +207,12 @@ def info_message(rotation="", players="", status="", news="", teleport=False, la
     if languages is not None:       # the languages this copy of the game has data for; left out when that is not known
         payload["languages"] = [i for i in LANGUAGES if i in languages]
     return message("state/info", payload)
+
+
+def display_message(env, mac=False, saved=False, error=""):
+    """The state/display message: the Display settings in `env`, whether this answers a save that worked, and why one did not."""
+    return message("state/display", {**display_from_env(env), "unsupported": list(DISPLAY_UNSUPPORTED["macos" if mac else "linux"]),
+                                     "saved": bool(saved), "error": sanitize(error)})
 
 
 def byte_text(n):

@@ -204,7 +204,9 @@ grows or a spinner turns).
 - **Starting**: while the files are checked and the game starts, a progress screen with the last status line and
   **Cancel** (the same stop as closing the window).
 - **Settings**: three tabs (Display, Controls, Keys) in the same look, opened from the gear or **Options**; **Save** writes the files
-  described under "Settings" below, **Cancel** or Esc leaves without saving.
+  described under "Settings" below, **Cancel** or Esc leaves without saving. In the web UI, **Options** opens the Display page
+  (`ui/src/screens/DisplayScreen.tsx`, the same on Windows, Linux and macOS): it saves the Display keys only, and its **Other settings**
+  opens this screen for the groups that have no page yet.
 - **Messages**: what used to be Windows message boxes (a start that failed, the bug report written, a step still running) are
   dialogs in the same look, with **Copy details** for the long ones; Enter or Esc presses the main button.
 

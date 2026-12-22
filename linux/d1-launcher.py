@@ -3378,6 +3378,24 @@ class Launcher(QMainWindow):
         write_env({"D1_LAUNCHER_LANGUAGE": str(act["id"])})
         self.ui_push()
 
+    # settings/get-display and settings/save-display: the Display page. Its own keys only; every other line of the settings file stays
+    def ui_get_display(self, act):
+        self.ui_send(bridge.display_message(read_env(), MAC))
+
+    def ui_save_display(self, act):
+        old = read_env()
+        upd = {**bridge.display_to_env(act), **{older: "" for _new, older in SETTING_NAMES}}
+        try:
+            write_env(upd)
+        except OSError as e:
+            self.say(f"settings: could not save the Display settings ({e.strerror})")
+            self.ui_send(bridge.display_message(old, MAC, error="The settings file could not be written."))
+            return
+        self.load_settings()                # the Settings window shows (and would save) the same values
+        self.say(f"settings saved to {CONF}")
+        self.ui_send(bridge.display_message(read_env(), MAC, saved=True))
+        self.apply_render_size(old, upd)
+
     # tools/teleport: the Settings switch "F10 test teleport" (D1_TELEPORT)
     def ui_tools_teleport(self, act):
         if not self.test_allowed():
@@ -4112,7 +4130,10 @@ class Launcher(QMainWindow):
         self.set_banner("Settings saved.", "ok")
         self.refresh_all()
         self.go(0)
-        # the render size is written into the emulator's config: apply it now
+        self.apply_render_size(old, upd)
+
+    def apply_render_size(self, old, upd):
+        """The render size is written into the emulator's config: apply a changed one now (else the next Play does)."""
         if self.script and self.proc is None and self.folders_ok() and \
                 (upd.get("D1_LAUNCHER_WIDTH") or "1920", upd.get("D1_LAUNCHER_HEIGHT") or "1080") != (old.get("D1_LAUNCHER_WIDTH") or "1920", old.get("D1_LAUNCHER_HEIGHT") or "1080"):
             self.enqueue([("Emulator settings", self.script_cmd("config"))])

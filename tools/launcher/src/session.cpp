@@ -451,6 +451,14 @@ std::map<std::string, std::string> settingsToKnobs(const LauncherSettings& s) {
     return k;
 }
 
+void setDisplayKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s) {
+    const auto all = settingsToKnobs(s);
+    for (const char* key : {"D1_VIDEO", "D1_FULLSCREEN", "D1_FPS", "D1_OVERLAY", "D1_FPS_FAST_GUARD", "D1_FPS_FLOOR", kKnobWidth, kKnobHeight, kKnobFps60}) {
+        knobs[key] = all.at(key);
+    }
+    if (s.fps == -1) knobs.erase("D1_FPS");
+}
+
 int monitorFpsCap(int refreshHz) {
     return refreshHz <= 1 ? -1 : std::clamp(refreshHz - 3, 30, 1000);  // 0 and 1 are what Windows reports for "hardware default"
 }

@@ -2486,6 +2486,21 @@ void webUiMessage(const std::string& json) {
         postWebUiState();
         break;
     }
+    case d1l::ActionType::GetDisplay:
+        app.webUi->postMessageJson(d1l::encodeDisplayMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))), false, ""));
+        break;
+    case d1l::ActionType::SaveDisplay: {  // the Display page: its own keys only, the rest of launcher.env stays
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        d1l::setDisplayKnobs(knobs, action.display);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        logEvent(ok ? L"settings: Display changed" : L"settings: could not save the Display settings");
+        app.webUi->postMessageJson(d1l::encodeDisplayMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), ok,
+                                                            ok ? "" : "The settings file could not be written."));
+        break;
+    }
     case d1l::ActionType::TestTool:
         if (app.phase != Phase::Choose || !webHomeShown()) break;
         if (action.target == "teleport") {  // the same knob as Settings' "F10 test teleport"

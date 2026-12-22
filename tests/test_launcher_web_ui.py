@@ -9,6 +9,7 @@ nothing opens a window, a socket to the network or a game.
 import json
 import re
 import sys
+import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
@@ -43,7 +44,7 @@ class Contract(unittest.TestCase):
             self.assertTrue(callable(getattr(L.Launcher, method, None)), f"{kind}: Launcher.{method} is missing")
 
     def test_host_messages_have_the_fields_messages_ts_declares(self):
-        self.assertEqual(set(ts_union("HostMessage")), {"init", "state/update", "state/info", "state/friends"})
+        self.assertEqual(set(ts_union("HostMessage")), {"init", "state/update", "state/info", "state/display", "state/friends"})
         got = {
             "InitState": json.loads(B.init_message("1.2.3", "Tester release 1.2.3", True, "hosted"))["payload"],
             "UpdateState": json.loads(B.update_message("updating", "download", 5, 10, "1.2.4"))["payload"],
@@ -51,6 +52,12 @@ class Contract(unittest.TestCase):
         }
         for name, payload in got.items():
             self.assertEqual(set(payload), ts_fields(name), name)
+        display = json.loads(B.display_message({}))["payload"]
+        self.assertEqual(set(display), ts_fields("DisplaySettings") | {"unsupported", "saved", "error"})
+        self.assertEqual(set(B.display_from_env({})), ts_fields("DisplaySettings"))
+        known = set(re.findall(r'"(\w+)"', re.search(r"DISPLAY_UNSUPPORTED = \[(.*?)\]", TS).group(1)))
+        for names in B.DISPLAY_UNSUPPORTED.values():
+            self.assertLessEqual(set(names), known)
         friends = json.loads(B.friends_message(200, b'{"friends":[],"incoming":[],"outgoing":[]}'))["payload"]
         self.assertEqual(set(friends), ts_fields("FriendsUpdate"))
 
@@ -298,6 +305,60 @@ class Host(unittest.TestCase):
         we.assert_called_once_with({"D1_LAUNCHER_LANGUAGE": "5"})
         self.assertEqual(json.loads(B.info_message(language=5))["payload"]["language"], 5)
         self.assertEqual(json.loads(B.info_message(language=99))["payload"]["language"], 1)
+
+    DISPLAY = {"width": 2560, "height": 1440, "fullscreen": "borderless", "fps": 120, "guard": 2, "floorFps": 40, "showFps": True, "fps60": True}
+
+    def test_display_actions_are_checked_like_the_windows_host_checks_them(self):
+        def why(**kw):
+            return B.parse_action(json.dumps({"type": "settings/save-display", "payload": {**self.DISPLAY, **kw}}))[1]
+        self.assertEqual(why(), "")
+        for good in ({"fps": -1}, {"fps": 0}, {"fps": 1000}, {"fullscreen": ""}, {"guard": 0, "floorFps": 0}):
+            self.assertEqual(why(**good), "", good)
+        for bad in ({"fps": 5}, {"fps": 1001}, {"fps": 60.5}, {"fps": "60"}, {"fps": None}, {"fps": True}, {"fps": -2}, {"width": 100}, {"height": 5000},
+                    {"fullscreen": "window\nD1_X=1"}, {"fullscreen": ["off"]}, {"guard": 3}, {"floorFps": 61}, {"showFps": 1}, {"fps60": None}):
+            self.assertNotEqual(why(**bad), "", bad)
+        self.assertIsNone(B.parse_action(json.dumps({"type": "settings/save-display"}))[0])
+
+    def test_display_values_survive_the_settings_file(self):
+        for change in ({}, {"width": 1920, "height": 1080}, {"fps": -1}, {"fps": 0}, {"guard": 0, "floorFps": 0}, {"showFps": False, "fps60": False}, {"fullscreen": ""}):
+            p = {**self.DISPLAY, **change}
+            self.assertEqual(B.display_from_env({k: v for k, v in B.display_to_env(p).items() if v}), p, change)
+        # what the page cannot show reads as the default, never as an error
+        odd = B.display_from_env({"D1_FPS": "monitor", "D1_LAUNCHER_WIDTH": "x", "D1_FULLSCREEN": "?", "D1_FPS_FAST_GUARD": "9", "D1_FPS_FLOOR": "5"})
+        self.assertEqual(odd, B.display_from_env({}))
+        self.assertEqual(B.display_from_env({"D1_FPS": "5"})["fps"], -1)
+
+    def test_saving_display_keeps_every_other_line_and_answers_with_what_was_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "linux.env"
+            conf.write_text("# mine\nD1_LAUNCHER_LANGUAGE=4\nD1_WIDTH=3840\nD1_HEIGHT=2160\nD1_FPS=60\n", encoding="utf-8")
+            w = self.fake()
+            with patch.object(L, "CONF", conf), patch.object(L, "CONF_DIR", Path(tmp)), patch.object(L, "REL", None):
+                L.Launcher.ui_get_display(w, {})
+                L.Launcher.ui_save_display(w, {"type": "settings/save-display", **self.DISPLAY})
+            before, after = (json.loads(c.args[0])["payload"] for c in w.ui_send.call_args_list)
+            self.assertEqual((before["width"], before["fps"], before["saved"]), (3840, 60, False))
+            self.assertEqual({k: after[k] for k in self.DISPLAY}, self.DISPLAY)
+            self.assertEqual((after["saved"], after["error"]), (True, ""))
+            lines = conf.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines[:2], ["# mine", "D1_LAUNCHER_LANGUAGE=4"])
+            self.assertFalse([x for x in lines if x.startswith(("D1_WIDTH", "D1_HEIGHT"))])
+            w.load_settings.assert_called_once()             # the older Settings window must not save the old values back
+            w.apply_render_size.assert_called_once()
+
+    def test_a_display_save_that_fails_says_so(self):
+        w = self.fake()
+        with patch.object(L, "read_env", return_value={}), patch.object(L, "write_env", side_effect=PermissionError(13, "Permission denied")):
+            L.Launcher.ui_save_display(w, {"type": "settings/save-display", **self.DISPLAY})
+        p = json.loads(w.ui_send.call_args.args[0])["payload"]
+        self.assertEqual((p["saved"], p["error"], p["width"]), (False, "The settings file could not be written.", 1920))
+        w.apply_render_size.assert_not_called()
+
+    def test_macos_leaves_out_what_its_script_does_not_read(self):
+        mac = (ROOT / "macos" / "d1-mac.sh").read_text(encoding="utf-8")
+        gone = json.loads(B.display_message({}, mac=True))["payload"]["unsupported"]
+        for what, name in (("size", "WIDTH"), ("fps60", "FPS60")):
+            self.assertEqual(what in gone, f"D1_LAUNCHER_{name}" not in mac, f"{what}: d1-mac.sh and DISPLAY_UNSUPPORTED differ")
 
     def test_teleport_is_the_settings_knob(self):
         w = self.fake(f={})

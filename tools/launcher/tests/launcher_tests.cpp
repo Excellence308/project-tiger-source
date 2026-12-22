@@ -378,6 +378,19 @@ int main() {
         EXPECT(resolveMonitorFps("D1_FPS=monitor\n", 0).empty() && resolveMonitorFps("D1_FPS=60\n", 100) == "D1_FPS=60\n");
         LauncherSettings m;
         m.fps = kFpsMatchMonitor;
+        {  // the Display page saves its own keys only
+            std::map<std::string, std::string> file = {{"D1_LAUNCHER_LANGUAGE", "4"}, {"D1_MOUSE_LOOK_SENS", "0.6"}, {"D1_LAUNCHER_DISCORD", "0"}, {"D1_FPS", "60"}};
+            LauncherSettings d;
+            d.width = 2560;
+            d.height = 1440;
+            d.fps60 = true;
+            setDisplayKnobs(file, d);
+            EXPECT(file.at("D1_LAUNCHER_LANGUAGE") == "4" && file.at("D1_MOUSE_LOOK_SENS") == "0.6" && file.at("D1_LAUNCHER_DISCORD") == "0");
+            EXPECT(file.at("D1_LAUNCHER_WIDTH") == "2560" && file.at("D1_LAUNCHER_FPS60") == "1" && file.count("D1_FPS") == 0 && file.count("D1_PC_LAYOUT") == 0);
+            d.fps = kFpsMatchMonitor;
+            setDisplayKnobs(file, d);
+            EXPECT(file.at("D1_FPS") == "monitor" && settingsFromKnobs(file).fps == kFpsMatchMonitor && settingsFromKnobs(file).language == 4);
+        }
         EXPECT(settingsToKnobs(m).at("D1_FPS") == "monitor" && settingsFromKnobs(settingsToKnobs(m)).fps == kFpsMatchMonitor);
         EXPECT(parseKnobs("D1_FPS=monitor\n").count("D1_FPS") == 1);
     }

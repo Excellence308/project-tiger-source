@@ -157,6 +157,9 @@ struct LauncherSettings {
     bool discord = true;              // D1_LAUNCHER_DISCORD: Discord rich presence ("0" = off; on by default). A legacy D1_DISCORD=0 also reads as off
 };
 LauncherSettings settingsFromKnobs(const std::map<std::string, std::string>& knobs);
+// The Display group of `s` (size, window mode, frame rate, guard, floor, counter, 60 Hz clock) written into `knobs`; every other key stays as
+// it is. The default frame rate leaves no D1_FPS line (an empty one would unset the session profile's own 60).
+void setDisplayKnobs(std::map<std::string, std::string>& knobs, const LauncherSettings& s);
 // Launcher-only keys in the settings file (not emulator knobs; Start-D1Session.ps1 leaves them out).
 constexpr const char* kKnobWidth = "D1_LAUNCHER_WIDTH";
 constexpr const char* kKnobHeight = "D1_LAUNCHER_HEIGHT";

@@ -49,6 +49,17 @@ describe("home messages", () => {
   });
 });
 
+describe("state/display", () => {
+  it("accepts the settings with and without unsupported choices and rejects bad shapes", () => {
+    const d = { width: 1920, height: 1080, fullscreen: "", fps: -1, guard: 0, floorFps: 0, showFps: false, fps60: false, saved: false, error: "" };
+    expect(parseHostMessage({ type: "state/display", payload: d })).toEqual({ type: "state/display", payload: d });
+    expect(parseHostMessage({ type: "state/display", payload: { ...d, unsupported: ["size", "fps60"] } })).not.toBeNull();
+    for (const bad of [{ unsupported: ["sound"] }, { width: "1920" }, { fps: 59.5 }, { fullscreen: "window" }, { saved: 1 }, { error: null }]) {
+      expect(parseHostMessage({ type: "state/display", payload: { ...d, ...bad } })).toBeNull();
+    }
+  });
+});
+
 describe("home/open targets", () => {
   it("are exactly the six the hosts accept", () => {
     expect([...HOME_TARGETS]).toEqual(["settings", "setup", "report-send", "report-save", "activities", "known-issues"]);
