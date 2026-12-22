@@ -86,7 +86,7 @@ check-xlate: xlate_vktest
 
 # Linux, Vulkan headers only. The tests include the production code and discard
 # unused sections so no device or game inputs are needed.
-PACING_TESTS := gcn_tile sampler np_id frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
+PACING_TESTS := gcn_tile sampler gcn_features np_id frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
                 texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue kernel_hle net_contained interp mouse_device
 check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
 	@set -e; for t in $^; do ./$$t; done
@@ -150,8 +150,8 @@ build/fsr_test: tools/fsr_test.c src/fsr.c src/spirv.c src/fsr.h src/spirv.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< src/fsr.c src/spirv.c -lvulkan -lm
 
-build/shader_pair_test build/translation_cache_test build/sampler_test: EXTRA_SRC = $(XLATE)
-build/shader_pair_test build/translation_cache_test build/sampler_test: $(XLATE)
+build/shader_pair_test build/translation_cache_test build/sampler_test build/gcn_features_test: EXTRA_SRC = $(XLATE)
+build/shader_pair_test build/translation_cache_test build/sampler_test build/gcn_features_test: $(XLATE)
 # The synthetic tests use assertions for both setup and verification.
 build/%_test: tools/%_test.c src/draw.c src/render.c $(wildcard src/*.h)
 	@mkdir -p build

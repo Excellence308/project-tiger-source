@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { GCN_STAGE_VS, GCN_STAGE_PS };
+enum { GCN_STAGE_VS, GCN_STAGE_PS, GCN_STAGE_CS };
 enum { GCN_CASCADE_NONE, GCN_CASCADE_FIT, GCN_CASCADE_PCF };
 
 // Where a descriptor (T#, S#, V#) comes from: user SGPR `user` directly (levels == 0), or a load
@@ -34,6 +34,10 @@ typedef struct {
     uint32_t ps_input_ena, ps_input_addr;
     uint32_t ps_col_format;     // SPI_SHADER_COL_FORMAT: one export format nibble per MRT
     uint32_t ps_input_cntl[32]; // SPI_PS_INPUT_CNTL_n: which VS parameter feeds PS attribute n
+    uint32_t vs_out_cntl;       // PA_CL_VS_OUT_CNTL: VS pos1..pos3 mapping (ClipDistance, PointSize, Layer)
+    uint32_t cs_local_size[3];  // CS: COMPUTE_NUM_THREAD_X/Y/Z (0 defaults to 1)
+    uint32_t cs_pgm_rsrc2;      // CS: COMPUTE_PGM_RSRC2 (user SGPRs, TGID enables, TIDIG_COMP_CNT, LDS)
+    uint32_t cs_lds_dwords;     // CS: optional explicit LDS size in dwords (0 derives from cs_pgm_rsrc2)
     GcnDescFn desc;             // may be NULL: defaults (2D float textures, 32-bit float buffers)
     void* desc_ctx;
     int image_binding_base;     // descriptor set 0 binding of the first image (default 0)
@@ -43,6 +47,9 @@ typedef struct {
     int direct_vsharp;          // V# descriptors with bit 47 (w1 & 0x8000) set hold direct 47-bit Vulkan device addresses
     int promote_1d_to_2d;       // emit Dim2D/Dim2D_Array for GCN 1D/1D_ARRAY (type 8/12) images
     int cascade;                // mask of allowed GCN_CASCADE_* specializations in the extended push layout
+    int cascade_override;       // 1: enable Destiny 1 shadow cascade bytecode matching & SPIR-V rewrite
+    int dual_src;               // PS: dual-source blending (MRT1 -> Location 0, Index 1)
+    int no_subgroup;            // 1: disable GroupNonUniform subgroup ballot/shuffle ops
     int crop_uv;                // emit dynamically uniform per-slot 2D UV crop via push constants (GCN_PUSH_CROP_SIZE)
 } GcnShaderIn;
 
@@ -51,10 +58,20 @@ typedef struct {
     int binding;        // descriptor set 0 binding
     GcnRef ref;
     uint32_t type;      // images: T# type field (8 1D, 9 2D, 10 3D, 11 cube, 12 1D array, 13 2D array)
-    int is_int;         // images: integer sampled type
-    uint8_t load_only;  // images: 1 if only accessed via image_load* (0 if any sample/gather/lod touches it)
+    int is_int;         // images: 0 float, 1 UINT, 2 SINT
+    uint8_t load_only;  // images: 1 if only accessed via image_load* (0 if any sample/gather/lod/store touches it)
     uint8_t is_cmp;     // samplers: 1 if used by image_sample_c* / image_gather4_c* (compareEnable=VK_TRUE)
+    uint8_t is_storage; // images: 1 if accessed as a storage image (image_store*, OpTypeImage Sampled=2)
 } GcnResource;
+
+// Runtime V# format/swizzle specialization record for buffer_load_format_* / buffer_store_format_*.
+// Each distinct V# reference whose format was baked into SPIR-V is recorded so the shader cache
+// can key variants by (dfmt, nfmt, dsel[0..3]).
+#define GCN_MAX_VBUF_FMTS 32
+typedef struct {
+    GcnRef ref;
+    uint32_t fmt;       // V# word 3 bits [18:0]: dsel[0..3] (0..11), nfmt (12..14), dfmt (15..18)
+} GcnVbufFmt;
 
 // Flattening (as shadPS4 does): a scalar load whose address is known from user data (a load
 // chain with constant offsets) reads its dwords from a per-draw block the renderer fills on the
@@ -73,6 +90,8 @@ typedef struct {
     size_t spirv_words;
     GcnResource images[GCN_MAX_RES], samplers[GCN_MAX_RES];
     int nimages, nsamplers;
+    GcnVbufFmt vbuf_fmts[GCN_MAX_VBUF_FMTS];
+    int nvbuf_fmts;
     uint32_t outputs;       // VS: param locations written; PS: MRTs written
     int writes_depth;
     GcnFlat flat[GCN_MAX_FLAT];
@@ -130,6 +149,7 @@ GcnTranslation* gcn_translate_begin(const GcnShaderIn* in, GcnShaderOut* out);
 int gcn_translate_may_query_indirect(const GcnTranslation* t, int include_images);
 typedef struct { uint32_t type, is_int; } GcnImageFormat;
 GcnImageFormat gcn_image_format(const uint32_t d[8]);  // NULL for an unresolved T#
+uint32_t gcn_vbuf_format(const uint32_t d[4]);         // NULL for an unresolved V#
 int gcn_translate_finish(GcnTranslation* t);
 void gcn_translate_discard(GcnTranslation* t);
 

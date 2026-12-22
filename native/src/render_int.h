@@ -50,6 +50,12 @@ typedef struct ShaderEnt {
     // Resource descriptors and V# flat offsets
     GcnResource images[GCN_MAX_RES], samplers[GCN_MAX_RES];
     uint16_t vsh[GCN_MAX_FLAT_VSHARP];
+    // Runtime V# format/swizzle specialization records (allocated only when nvbuf_fmts > 0)
+    GcnVbufFmt* vbuf_fmts;
+    int nvbuf_fmts;
+    u64 img_sig;
+    u64 compiled_draw;
+    u32 cs_local_size[3];
     // samples of the code it was made from: the game loads shaders into memory it reuses, so a
     // later shader at the same address must not get this translation
     u32 chk[16], fchk[4];
@@ -76,6 +82,13 @@ typedef struct {
     u32 index_size;    // 2 or 4
     u32 instances;
 } DrawInfo;
+
+typedef struct {
+    u32 gx, gy, gz;    // workgroup counts (direct dispatch)
+    u32 nx, ny, nz;    // COMPUTE_NUM_THREAD_X/Y/Z
+    u32 rsrc1, rsrc2;  // COMPUTE_PGM_RSRC1/2
+    int indirect;      // 1 if indirect dispatch
+} ComputeInfo;
 
 // Pending GPU DMA count and aggregate [lo, hi) address envelope (hi == 0 when ndma == 0).
 extern int d1_draw_ndma;
@@ -177,6 +190,7 @@ void d1_render_batch_yield(void);
 // draw.c
 void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di,
                      const DescCache* dcache);
+int d1_draw_dispatch_compute(const u32* sh, ShaderEnt* cs, const ComputeInfo* ci);
 void d1_draw_flush(void);
 int d1_draw_has_pending(void);
 u64 d1_draw_frame(FrameWork* work);

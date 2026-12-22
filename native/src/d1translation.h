@@ -14,7 +14,7 @@
 
 // Bump for changes to decoding, CFG construction, dataflow or this file format.
 // Local Linux x86-64 ABI. XXH3 is optional, like the other dlopen dependencies.
-enum { FLOW_VERSION = 2, FLOW_SLOTS = 8192, FLOW_LIMIT = 16 << 20 };
+enum { FLOW_VERSION = 3, FLOW_SLOTS = 8192, FLOW_LIMIT = 16 << 20 };
 typedef struct { uint64_t lo, hi; } FlowHash;
 typedef struct {
     FlowHash insts;
@@ -208,7 +208,8 @@ static void analyze_cached(T* t) {
         .insts = flow_cache.hash(t->insts, (size_t)t->ninst * sizeof *t->insts),
         .code_words = in->code_dwords, .fetch_words = in->fetch_dwords,
         .version = FLOW_VERSION, .nblocks = t->nblocks, .stage = in->stage,
-        .input_ena = in->ps_input_ena, .input_addr = in->ps_input_addr,
+        .input_ena = in->stage == GCN_STAGE_CS ? in->cs_pgm_rsrc2 : in->ps_input_ena,
+        .input_addr = in->stage == GCN_STAGE_CS ? 0 : in->ps_input_addr,
         .spv_opt = t->spv_opt, .earlyz_opt = t->earlyz_opt, .struct_ext = t->struct_ext,
     };
     unsigned slot = flow_slot(&key);
