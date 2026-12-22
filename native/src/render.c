@@ -31,6 +31,8 @@ static u64 g_ms_x1000;  // translation time, microseconds
 static u64 g_counts[2][3];
 static char g_gaps[1024];
 static u64 g_unflat_shaders, g_flat_shaders;
+static u64 g_crop_variants[2];
+static u64 g_ps_kill, g_ps_earlyz;
 static u64 g_draws, g_drawable, g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_summary_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -92,6 +94,16 @@ static int enabled(void) {
     static int e = -1;
     if (e < 0) e = d1_vk_enabled() && !getenv("D1_NO_XLATE");
     return e;
+}
+
+static int always_crop_uv(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("D1_ALWAYS_CROP_UV");
+        on = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+        if (on) d1_log("[render] D1_ALWAYS_CROP_UV=1: translating all shaders with crop_uv=1");
+    }
+    return on;
 }
 
 static u32 code_length(u64 addr, int fetch) {
@@ -289,6 +301,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
             }
         }
     }
+    int init_crop_uv = d1_draw_crop_uv() && always_crop_uv();
     DescCtx dc = {user};
     GcnShaderIn in = {.stage = stage, .code = (const u32*)addr, .code_dwords = n,
                       .fetch = fn ? (const u32*)fetch : NULL, .fetch_dwords = fn,
@@ -299,7 +312,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
                       .direct_flat = d1_draw_direct_flat(),
                       .direct_vsharp = d1_draw_direct_vsharp(),
                       .promote_1d_to_2d = d1_draw_promote_1d(),
-                      .crop_uv = d1_draw_crop_uv()};
+                      .crop_uv = init_crop_uv};
     if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
     GcnShaderOut out;
     const char* sn = stage == GCN_STAGE_PS ? "PS" : "VS";
@@ -317,6 +330,7 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
         }
         e->spirv = out.spirv;
         e->spirv_words = out.spirv_words;
+        e->base_has_crop_uv = (u8)(init_crop_uv != 0);
         out.spirv = NULL;
         memcpy(e->images, out.images, sizeof e->images);
         memcpy(e->samplers, out.samplers, sizeof e->samplers);
@@ -337,6 +351,10 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
         e->unflat = out.unflat_loads;
         g_unflat_shaders += out.unflat_loads > 0;
         g_flat_shaders += out.nflat > 0;
+        if (stage == GCN_STAGE_PS) {
+            if (out.emits_kill) g_ps_kill++;
+            else g_ps_earlyz++;
+        }
         if (out.unsupported) {
             static int shown;
             if (shown++ < 32) d1_log("[render] %s 0x%010lx: not yet translated: %s", sn, addr, out.unsupported_list);
@@ -364,6 +382,91 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
     g_ms_x1000 += (u64)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
     g_counts[stage == GCN_STAGE_PS][e->status]++;
     return e;
+}
+
+// Lazily re-translate a shader with crop_uv=1 on the first draw that actually crops a
+// render-target sample for this stage. Stores crop_spirv on the canonical entry so every
+// content-shared address reuses the same specialized SPIR-V and VkShaderModule.
+// Reads GCN code from `e->addr`/`e->fetch` (live for the active draw even if `e->canon`'s
+// original guest address was since unmapped or overwritten).
+int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl) {
+    if (!e) return -1;
+    ShaderEnt* c = e->canon ? e->canon : e;
+    render_lock();
+    if (c->base_has_crop_uv || c->crop_spirv) {
+        render_unlock();
+        return 0;
+    }
+    if (c->crop_tried) {
+        render_unlock();
+        return -1;
+    }
+    c->crop_tried = 1;
+    const char* sn = e->stage == GCN_STAGE_PS ? "PS" : "VS";
+    if (!e->dwords || !d1_mem_valid_fast(e->addr, e->dwords * 4ull) ||
+        (e->fetch && e->fdwords && !d1_mem_valid_fast(e->fetch, e->fdwords * 4ull)) ||
+        !code_same(e)) {
+        static int warned_mem;
+        if (warned_mem++ < 8)
+            d1_log("[render] %s 0x%010lx: cannot lazily specialize crop_uv=1 (shader memory unavailable)", sn, e->addr);
+        render_unlock();
+        return -1;
+    }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    DescCtx dc = {user};
+    GcnShaderIn in = {
+        .stage = e->stage,
+        .code = (const u32*)e->addr,
+        .code_dwords = e->dwords,
+        .fetch = e->fdwords ? (const u32*)e->fetch : NULL,
+        .fetch_dwords = e->fdwords,
+        .ps_input_ena = e->stage == GCN_STAGE_PS ? ps_ena : 0,
+        .ps_input_addr = e->stage == GCN_STAGE_PS ? ps_addr : 0,
+        .desc = user ? desc_value : NULL,
+        .desc_ctx = user ? &dc : NULL,
+        .image_binding_base = e->stage == GCN_STAGE_PS ? BIND_PS_IMG : BIND_VS_IMG,
+        .sampler_binding_base = e->stage == GCN_STAGE_PS ? BIND_PS_SMP : BIND_VS_SMP,
+        .flatten = d1_draw_flatten(),
+        .direct_flat = d1_draw_direct_flat(),
+        .direct_vsharp = d1_draw_direct_vsharp(),
+        .promote_1d_to_2d = d1_draw_promote_1d(),
+        .crop_uv = 1,
+    };
+    if (e->stage == GCN_STAGE_PS && ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
+    GcnShaderOut out;
+    memset(&out, 0, sizeof out);
+    int rc = gcn_translate(&in, &out);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    g_ms_x1000 += (u64)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
+    if (rc || out.unsupported || !out.spirv || !out.spirv_words) {
+        static int warned_fail;
+        if (warned_fail++ < 8)
+            d1_log("[render] %s 0x%010lx: lazy crop_uv=1 translation failed: %s",
+                   sn, e->addr, rc ? out.error : out.unsupported_list);
+        gcn_translate_free(&out);
+        render_unlock();
+        return -1;
+    }
+    if (out.nimages != c->nimages || out.nsamplers != c->nsamplers ||
+        out.nflat != c->nflat || out.flat_dwords != c->flat_dwords ||
+        out.outputs != c->outputs || out.writes_depth != c->writes_depth ||
+        out.raw_user_mask != c->raw_user_mask || out.user_vsharp_mask != c->user_vsharp_mask) {
+        static int warned_mismatch;
+        if (warned_mismatch++ < 8)
+            d1_log("[render] %s 0x%010lx: lazy crop_uv=1 interface mismatch (img %d/%d smp %d/%d flat %d/%d)",
+                   sn, e->addr, out.nimages, c->nimages, out.nsamplers, c->nsamplers, out.nflat, c->nflat);
+        gcn_translate_free(&out);
+        render_unlock();
+        return -1;
+    }
+    c->crop_spirv = out.spirv;
+    c->crop_spirv_words = out.spirv_words;
+    out.spirv = NULL;
+    g_crop_variants[e->stage == GCN_STAGE_PS]++;
+    gcn_translate_free(&out);
+    render_unlock();
+    return 0;
 }
 
 // texture formats in use: (type, data format, number format, tile mode) -> count
@@ -676,6 +779,9 @@ void d1_render_summary(void) {
            g_ncache, g_distinct[0], g_distinct[1], g_variants, g_shared, g_stale, g_cache_full);
     if (d1_draw_flatten())
         d1_log("[render] flattened descriptor loads: %lu shaders use them, %lu still read some tables from game memory", g_flat_shaders, g_unflat_shaders);
+    d1_log("[render] crop_uv specialization: %s (%lu VS, %lu PS lazy crop variants compiled); PS Early-Z: %lu without OpKill, %lu with OpKill",
+           !d1_draw_crop_uv() ? "off" : always_crop_uv() ? "always (D1_ALWAYS_CROP_UV=1)" : "lazy on-demand",
+           g_crop_variants[0], g_crop_variants[1], g_ps_earlyz, g_ps_kill);
     if (g_gaps[0]) d1_log("[render] instructions not yet translated:%s", g_gaps);
     if (g_dispatches)
         d1_log("[compute] %lu dispatches so far (%lu thread groups in direct ones) from %d compute shaders: skipped",
