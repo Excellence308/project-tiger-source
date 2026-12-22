@@ -17,6 +17,7 @@
 static uint32_t prog[2][128];
 static int plen[2];
 static int cur;
+static int export_fmt;  // XLATE_EXPORT=4/5/6 for FP16/UNORM16/SNORM16
 #define W(x) (prog[cur][plen[cur]++] = (uint32_t)(x))
 static void SOP1(int op, int sd, int s0) { W(0xBE800000u | sd << 16 | op << 8 | s0); }
 static void SOP2(int op, int sd, int s0, int s1) { W(0x80000000u | op << 23 | sd << 16 | s1 << 8 | s0); }
@@ -87,7 +88,18 @@ static void build(void) {
     EXP(15, 1, 0, 4, 5, 6, 7);   // exp mrt1 (helper lanes on)
     SOP1(4, EXEC, 14);           // s_mov_b64 exec, s[14:15]
     VOPC(0x14, F2, 3);           // v_cmpx_gt_f32 vcc, 2.0, v3   (old-style kill on the same rows)
-    EXP(15, 0, 1, 4, 5, 6, 7);   // exp mrt0
+    if (export_fmt) {
+        // One pair comes from VALU, the other is already packed. This catches
+        // matching but wrong pack/unpack operations that would cancel each other.
+        VOP1(1, 10, FM1);
+        VOP2(export_fmt == 4 ? 47 : export_fmt == 5 ? 46 : 45, 11, F05, 10);
+        VOP1(1, 12, 255);
+        W(export_fmt == 4 ? 0x3c003800u : export_fmt == 5 ? 0xffff8000u : 0x80014000u);
+        EXP(15, 0, 1, 11, 12, 0, 0);
+        prog[cur][plen[cur]-2] |= 1u << 10; // COMPR
+    } else {
+        EXP(15, 0, 1, 4, 5, 6, 7);
+    }
     SOPP(1, 0);
 }
 
@@ -110,6 +122,7 @@ static int opt_direct_vsharp(void) { return getenv("D1_NO_DIRECT_VSHARP") == NUL
 
 static VkShaderModule module(VkDevice dev, int stage, const uint32_t* code, int n) {
     GcnShaderIn in = {.stage = stage, .code = code, .code_dwords = (size_t)n, .ps_input_ena = 0x302,
+                      .ps_col_format = stage == GCN_STAGE_PS ? (uint32_t)export_fmt : 0,
                       .flatten = opt_flatten(), .direct_flat = opt_direct_flat(),
                       .direct_vsharp = opt_direct_vsharp()};
     GcnShaderOut out;
@@ -135,6 +148,10 @@ static VkShaderModule module(VkDevice dev, int stage, const uint32_t* code, int 
 static int compile_capture(VkDevice dev, const char* dir);
 
 int main(int argc, char** argv) {
+    if (getenv("XLATE_EXPORT")) {
+        export_fmt = atoi(getenv("XLATE_EXPORT"));
+        if (export_fmt < 4 || export_fmt > 6) return 2;
+    }
     build();
     VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "xlate_vktest", 1, "d1native", 1, VK_API_VERSION_1_2};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &ai};
@@ -317,6 +334,12 @@ int main(int argc, char** argv) {
         for (int x = 0; x < 4; x++) {
             float* p = px + (y * 4 + x) * 4;
             float want[4] = {0.5f, x < 1 ? 4.0f : 0.5f, 1.0f, y % 2 ? -1.0f : 1.0f};
+            if (export_fmt) {
+                want[0] = want[2] = export_fmt == 4 ? 0.5f :
+                    export_fmt == 5 ? 32768.0f / 65535.0f : 16384.0f / 32767.0f;
+                want[1] = export_fmt == 5 ? 0 : -1;
+                want[3] = export_fmt == 6 ? -1 : 1;
+            }
             if (y >= 2) for (int c = 0; c < 4; c++) want[c] = -1;  // discarded: the clear colour stays
             int ok = 1;
             for (int c = 0; c < 4; c++) ok &= fabsf(p[c] - want[c]) < 1e-5f;

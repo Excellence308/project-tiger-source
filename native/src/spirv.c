@@ -69,6 +69,7 @@ uint32_t* spv_finish(Spv* m, size_t* nwords) {
     out[4] = 0;
     size_t k = 5;
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+        if (!all[i]->n) continue; // empty sections have no backing storage
         memcpy(out + k, all[i]->w, all[i]->n * 4);
         k += all[i]->n;
     }

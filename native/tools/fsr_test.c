@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // fsr_test: runs the FSR 1 compute shaders (src/fsr.c) on a Vulkan device (lavapipe works) and
-// compares them with a plain C version of the same math. Also writes the images as PPM files.
+// compares them with a C reference. Pass --dump to save the shaders and test images.
+// Run with make check-display from native/.
 #define _GNU_SOURCE
 #include <math.h>
 #include <stdio.h>
@@ -107,13 +108,23 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
 }
 static void ppm(const char* path, const float* p, int w, int h) {
     FILE* f = fopen(path, "wb");
+    if (!f) { perror(path); exit(1); }
     fprintf(f, "P6\n%d %d\n255\n", w, h);
     for (int i = 0; i < w * h; i++)
         for (int c = 0; c < 3; c++) fputc((int)(satf(p[i * 4 + c]) * 255 + 0.5f), f);
     fclose(f);
 }
 
+// Decode the 8-bit sRGB input, then apply the VideoOut curve independently.
+static float gamma_ref(float x, float gamma) {
+    float linear = x < 0.04045f ? x / 12.92f : powf((x + 0.055f) / 1.055f, 2.4f);
+    float y = linear < 0.0031308f ? linear * 12.92f / gamma :
+              1.055f * powf(linear, 1.0f / (3.4f - gamma)) - 0.055f;
+    return 255 * satf(y);
+}
+
 int main(int argc, char** argv) {
+    int dump = argc == 2 && !strcmp(argv[1], "--dump");
     IW = 96; IH = 54;
     int OW = 160, OH = 90;
     SRC = malloc((size_t)IW * IH * 16);
@@ -132,7 +143,11 @@ int main(int argc, char** argv) {
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &app};
     CK(vkCreateInstance(&ici, 0, &inst));
     uint32_t n = 1;
-    vkEnumeratePhysicalDevices(inst, &n, &pd);
+    VkResult result = vkEnumeratePhysicalDevices(inst, &n, &pd);
+    if (result < 0 || !n) { fprintf(stderr, "No Vulkan device available\n"); return 1; }
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(pd, &props);
+    printf("Device: %s\n", props.deviceName);
     float prio = 1;
     VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, 0, 1, &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, 0, 0, 1, &qi};
@@ -141,9 +156,9 @@ int main(int argc, char** argv) {
     vkGetDeviceQueue(dev, 0, 0, &q);
 
     Img in = mkimg(IW, IH, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    Img mid = mkimg(OW, OH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    Img out = mkimg(OW, OH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    size_t bsz = (size_t)OW * OH * 8 * 2 + (size_t)IW * IH * 16;
+    Img mid = mkimg(OW, OH, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    Img out = mkimg(OW, OH, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    size_t bsz = (size_t)OW * OH * 4 * 2 + (size_t)IW * IH * 16;
     VkBuffer buf;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, bsz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     CK(vkCreateBuffer(dev, &bi, 0, &buf));
@@ -158,24 +173,32 @@ int main(int argc, char** argv) {
     vkMapMemory(dev, bm, 0, bsz, 0, (void**)&map);
     memcpy(map, SRC, (size_t)IW * IH * 16);
 
-    VkDescriptorSetLayoutBinding lb[2] = {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0},
-                                          {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 2, lb};
+    VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_NEAREST, VK_FILTER_NEAREST,
+                               VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkSampler sampler;
+    CK(vkCreateSampler(dev, &sci, NULL, &sampler));
+    VkDescriptorSetLayoutBinding lb[3] = {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0},
+                                          {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0},
+                                          {2, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &sampler}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 3, lb};
     VkDescriptorSetLayout dsl;
     CK(vkCreateDescriptorSetLayout(dev, &dl, 0, &dsl));
     VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl, 1, &pcr};
     VkPipelineLayout pl;
     CK(vkCreatePipelineLayout(dev, &pli, 0, &pl));
-    VkPipeline pipe[2];
-    for (int i = 0; i < 2; i++) {
+    VkPipeline pipe[3];
+    for (int i = 0; i < 3; i++) {
         size_t nw;
-        uint32_t* code = i ? fsr_rcas_spirv(&nw) : fsr_easu_spirv(&nw);
-        char path[64];
-        snprintf(path, sizeof path, "/tmp/fsr_%s.spv", i ? "rcas" : "easu");
-        FILE* f = fopen(path, "wb");
-        fwrite(code, 4, nw, f);
-        fclose(f);
+        uint32_t* code = i == 0 ? fsr_easu_spirv(&nw) : i == 1 ? fsr_rcas_spirv(&nw) : display_gamma_spirv(&nw);
+        if (dump) {
+            const char* paths[] = {"fsr_easu.spv", "fsr_rcas.spv", "display_gamma.spv"};
+            FILE* f = fopen(paths[i], "wb");
+            if (!f) return 1;
+            fwrite(code, 4, nw, f);
+            fclose(f);
+        }
         VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, nw * 4, code};
         VkShaderModule sm;
         CK(vkCreateShaderModule(dev, &smi, 0, &sm));
@@ -184,8 +207,8 @@ int main(int argc, char** argv) {
         CK(vkCreateComputePipelines(dev, 0, 1, &cpi, 0, &pipe[i]));
         free(code);
     }
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
-    VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 2, 2, ps};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2}};
+    VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 2, 3, ps};
     VkDescriptorPool dp;
     CK(vkCreateDescriptorPool(dev, &dpi, 0, &dp));
     VkDescriptorSet ds[2];
@@ -216,7 +239,7 @@ int main(int argc, char** argv) {
     barrier(cb, in.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
     float ce[12], cr[12];
     fsr_easu_consts(ce, IW, IH, OW, OH);
-    fsr_rcas_consts(cr, OW, OH, 0.2f);
+    fsr_rcas_consts(cr, OW, OH, 0.2f, 1.0f);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[0]);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds[0], 0, 0);
     vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, ce);
@@ -227,7 +250,7 @@ int main(int argc, char** argv) {
     vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, cr);
     vkCmdDispatch(cb, (OW + 7) / 8, (OH + 7) / 8, 1);
     barrier(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
-    size_t o1 = (size_t)IW * IH * 16, o2 = o1 + (size_t)OW * OH * 8;
+    size_t o1 = (size_t)IW * IH * 16, o2 = o1 + (size_t)OW * OH * 4;
     VkBufferImageCopy c1 = {o1, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {OW, OH, 1}};
     VkBufferImageCopy c2 = {o2, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {OW, OH, 1}};
     vkCmdCopyImageToBuffer(cb, mid.img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c1);
@@ -238,8 +261,8 @@ int main(int argc, char** argv) {
     vkQueueWaitIdle(q);
 
     // compare EASU with the C version; check RCAS keeps flat areas and stays in range
-    _Float16* gm = (_Float16*)(map + o1);
-    _Float16* go = (_Float16*)(map + o2);
+    uint8_t* gm = (uint8_t*)(map + o1);
+    uint8_t* go = (uint8_t*)(map + o2);
     float* easu = malloc((size_t)OW * OH * 16), *rc = malloc((size_t)OW * OH * 16), *ref = malloc((size_t)OW * OH * 16);
     double maxd = 0;
     for (int y = 0; y < OH; y++)
@@ -247,19 +270,55 @@ int main(int argc, char** argv) {
             V3 r = easu_ref(x, y, ce);
             float* e = easu + ((size_t)y * OW + x) * 4, *rr = ref + ((size_t)y * OW + x) * 4, *o = rc + ((size_t)y * OW + x) * 4;
             rr[0] = r.r; rr[1] = r.g; rr[2] = r.b; rr[3] = 1;
-            for (int c = 0; c < 4; c++) { e[c] = (float)gm[((size_t)y * OW + x) * 4 + c]; o[c] = (float)go[((size_t)y * OW + x) * 4 + c]; }
+            for (int c = 0; c < 4; c++) { e[c] = (float)gm[((size_t)y * OW + x) * 4 + c] / 255.f; o[c] = (float)go[((size_t)y * OW + x) * 4 + c] / 255.f; }
             for (int c = 0; c < 3; c++) { double d = fabs(e[c] - rr[c]); if (d > maxd) maxd = d; }
         }
-    ppm("/tmp/fsr_in.ppm", SRC, IW, IH);
-    ppm("/tmp/fsr_easu.ppm", easu, OW, OH);
-    ppm("/tmp/fsr_ref.ppm", ref, OW, OH);
-    ppm("/tmp/fsr_rcas.ppm", rc, OW, OH);
+    if (dump) {
+        ppm("fsr_in.ppm", SRC, IW, IH);
+        ppm("fsr_easu.ppm", easu, OW, OH);
+        ppm("fsr_ref.ppm", ref, OW, OH);
+        ppm("fsr_rcas.ppm", rc, OW, OH);
+    }
     // flat region check (top-left corner of the input is flat 0.1 except the lines at x%13==0)
     printf("EASU vs C reference: max difference %.5f\n", maxd);
     printf("flat pixel: in %.3f  easu %.3f  rcas %.3f\n", SRC[(5 * IW + 5) * 4], easu[(9 * OW + 9) * 4], rc[(9 * OW + 9) * 4]);
-    int bad = 0;
-    for (int i = 0; i < OW * OH * 4; i++) if (!(rc[i] >= 0 && rc[i] <= 1.0001f) || !(easu[i] >= 0 && easu[i] <= 1.0001f)) bad++;
-    printf("out-of-range or NaN values: %d\n", bad);
-    (void)argc; (void)argv;
+    // Repeat with the same descriptors and different push constants. Compare
+    // gamma-only against EASU pixels and fused RCAS against its neutral output.
+    int bad = fabsf(rc[(9 * OW + 9) * 4] - 0.1f) > 0.01f;
+    const float levels[] = {1.5f, 0.75f, 1.0f};
+    for (int pass = 1; pass <= 2; pass++) {
+        for (unsigned k = 0; k < sizeof levels / sizeof *levels; k++) {
+            float gamma = levels[k];
+            if (pass == 1) fsr_rcas_consts(cr, OW, OH, 0.2f, gamma);
+            else display_gamma_consts(cr, OW, OH, gamma);
+            CK(vkResetCommandPool(dev, cp, 0));
+            CK(vkBeginCommandBuffer(cb, &cbbi));
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[pass]);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds[1], 0, 0);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, cr);
+            vkCmdDispatch(cb, (OW + 7) / 8, (OH + 7) / 8, 1);
+            barrier(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            vkCmdCopyImageToBuffer(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c2);
+            CK(vkEndCommandBuffer(cb));
+            CK(vkQueueSubmit(q, 1, &si, 0));
+            CK(vkQueueWaitIdle(q));
+            int errors = 0;
+            for (int i = 0; i < OW * OH * 4; i++) {
+                float x = pass == 1 ? rc[i] : easu[i];
+                if (i % 4 == 3) errors += go[i] != 255;
+                else if (gamma == 1) errors += go[i] != lroundf(255 * x);
+                else if (pass == 2) errors += fabsf(go[i] - gamma_ref(x, gamma)) > 1;
+                else {
+                    // Fused RCAS adjusts the unrounded value. Allow half a
+                    // code on either side of the neutral 8-bit readback.
+                    float a = gamma_ref(satf(x - 0.5f / 255), gamma);
+                    float b = gamma_ref(satf(x + 0.5f / 255), gamma);
+                    errors += go[i] < fminf(a, b) - 1 || go[i] > fmaxf(a, b) + 1;
+                }
+            }
+            printf("%s gamma %.2f: %d mismatches\n", pass == 1 ? "RCAS" : "standalone", gamma, errors);
+            bad += errors;
+        }
+    }
     return maxd < 0.01 && !bad ? 0 : 1;
 }

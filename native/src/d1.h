@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include "frame_stats.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -244,7 +245,7 @@ int* d1_guest_errno(void);
 int d1_vk_enabled(void);
 int d1_vk_init(void* window);
 int d1_vk_ready(void);
-int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch);
+int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work);
 int d1_vk_guest_dev(u64 addr, u64 len, u64* out_dev);
 const char* const* d1_window_vk_extensions(u32* n);
 int d1_window_vk_surface(void* instance, void* surface_out);
@@ -262,9 +263,10 @@ int d1_render_dma_overlap(u64 a, u64 len);
 void d1_render_flush_why(int why);  // 1 interrupt, 2 end of submission, 3 DMA copy
 void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect);
 void d1_render_tex_census(const u32* sh);
-void d1_render_frame(void);
-void d1_render_summary(void);
+void d1_render_frame(FrameWork* work);
+void d1_render_summary(int exiting);
 int d1_video_display_index(u64 addr);
+float d1_video_gamma(void);
 
 // frame capture (gpu_capture.c)
 enum { CAP_DCB, CAP_CCB, CAP_COMPUTE };

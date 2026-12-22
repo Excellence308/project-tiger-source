@@ -293,6 +293,17 @@ Not yet tested in the game, or between two PCs.
   This is the to-do list, in the order the game needs it.
 - `[thread]`, `[fs]`, `[pad]`, `[hle]`: what the game is doing.
 - `[status]` every 5 s: frame rate (completed flips), thread count and the last file opened.
+- `[pacing]` reports successful host Vulkan present intervals over roughly 10 seconds.
+  The 1% low is the reciprocal of the mean of the longest 1% of intervals. Long stalls count.
+  `[slow-frames]` totals pipeline waits, translation and uploads for those same flips.
+  `[frame-work]` compares mean draws, upload volume and command thread CPU time per flip
+  across the whole window and its slowest 1%. Use draw counts and bytes to check whether
+  two runs had comparable workloads.
+  `[slow-flip]` breaks down the longest interval and shows the work recorded for that flip.
+  Recording can run ahead of presentation. Command buffer elapsed time includes translation,
+  uploads and pipeline waits, so these numbers overlap. On Linux the command thread CPU
+  time covers all work between queued flips and excludes time asleep or descheduled.
+  This field stays zero without a dedicated Linux command thread.
 - `[dialog]`: system dialogs the game tried to show, with their text or error code. They
   are answered immediately, since there's no UI to show them in.
 - On a crash you get the faulting thread, the address as `eboot.bin+0x...` and a rough
@@ -400,8 +411,38 @@ to capture frame N. Captures go to `~/.local/share/d1native/captures/<time>-f<fr
   (the old way). By default the interrupt is raised by a separate thread once the GPU is done, and
   the GPU thread records the next frame meanwhile.
 - `D1_SYNC_PIPELINES=1`: build each new pipeline on the GPU thread when a draw first needs it (the
-  old way: the game stops while the driver compiles). By default new ones are built on worker
-  threads and the draws that need them are skipped until they're ready.
+  calling thread waits during compilation). By default a worker compiles a cold pipeline
+  while the renderer prepares indices and constants. Binding waits for completion so the
+  first draw is preserved. Cold compiles can still stall a frame. The pipeline log reports
+  first-use waits. The slow-flip log includes wait time for the longest present interval.
+  Depth-only draws omit the pixel stage when it cannot discard pixels or write depth.
+- Linux remembers up to 32 pipelines that made a draw wait at least 1 ms. A background
+  worker rebuilds them on later launches. A match requires identical pipeline state and
+  translated shaders. The first encounter can still stall. The private local file
+  `pipelines.bin.warm` sits beside the driver cache and includes translated SPIR-V.
+  Keep both files local. `D1_NO_PIPELINE_PREWARM=1` disables replay and learning.
+  The synchronous and no-cache modes also disable prewarming. During play the renderer
+  saves the driver cache after successful builds that allowed compilation. Cache hits
+  alone can wait until exit.
+- `D1_SYNC_SHADERS=1` disables paired shader translation. On multicore Linux hosts, when
+  both stages need translating, a worker can start the pixel shader alongside the vertex
+  shader. Guest descriptor reads and shader publication stay on the renderer thread. Translation
+  completes before the draw reaches pipeline creation.
+- Linux can reuse shader dataflow analysis across launches when `libxxhash.so.0` provides
+  XXH3. The private file `d1native-translation/analysis.bin` under the user cache directory
+  holds up to 16 MiB of analysis results. The renderer still decodes instructions, resolves
+  live descriptors and generates SPIR-V. The translation analysis log separates disk hits
+  from total hits. Set `D1_NO_TRANSLATION_CACHE=1` to disable learning and reuse.
+- `D1_TEX_WORKERS=0|1|2` sets the number of Linux helpers for large tiled texture uploads.
+  The default is one on hosts with 4 to 7 logical CPUs, two with 8 or more, otherwise zero.
+  Helpers read a snapshot of complete tile rows (up to 32 MiB of reusable storage) and
+  finish before the renderer submits the upload. Zero keeps detiling on the renderer thread.
+  Aligned thin textures can use streaming stores on SSE2. Large elements with complete
+  cache lines can bypass the worker snapshot and write directly into the staging buffer.
+  A full staging ring first reclaims completed timeline submissions. A burst can use
+  up to one additional ring of mapped pages across all in-flight batches. The slow-flip
+  log separates overflow bytes from uploads deferred after exhausting that space.
+  Run `make check-pacing` from `native/` for synthetic renderer tests with Vulkan headers.
 - `D1_NO_FLATTEN=1`: shaders read descriptor tables from game memory through per-dump copies (the
   old way). By default each draw copies just the table entries its shaders load (as shadPS4 does);
   buffers in command streams or in table-dump memory are copied when the draw is recorded.
@@ -410,6 +451,27 @@ to capture frame N. Captures go to `~/.local/share/d1native/captures/<time>-f<fr
   pointing (a diagnostic). `D1_FLAT_DUMP=0`: don't track table dumps at all (the title screen breaks).
   By default each dump's place is remembered; a buffer a draw reads there is copied at the draw,
   and a dump that user data points at is copied once, when the first draw points at it.
+  The renderer checks the latest pending dumps first. The `[draw]` log reports how often
+  this avoids updating the full index. A page filter skips VRAM overlap scans only when
+  it rules out every page in the range.
+- `D1_SHADOW_SCALE=1` keeps the original directional shadow map dimensions and 3×3 filter.
+  The fit still uses finer scale steps and whole-texel snapping where supported.
+  Add `D1_SHADOW_FILTER=0` to keep the original fit at native resolution.
+  The default (`2`) doubles each dimension after the renderer has matched a complete
+  fit, depth clear and shadow filter pass. It enables the game's scale and texel snapping
+  and updates the filter grid in private per-draw constants. This costs four times the
+  depth texels and can increase GPU time. The renderer keeps native sizing when descriptor
+  copies or flattening are unavailable. Look for `[shadow] directional depth` in the log.
+- Doubled directional shadows use quarter-octave scale steps and whole-texel origin snapping.
+  The filter transitions from the original 3×3 tent to a 5×5 tent when the fitted
+  texel footprint exceeds the depth comparison width. This adds texture reads on
+  coarse cascades. `D1_SHADOW_FILTER=0` keeps the previous power-of-two scale steps
+  and 3×3 filter at the selected map resolution. This fallback also applies when
+  the extended push constant layout is unavailable or UV cropping is disabled.
+- `D1_SHADOW_PROF=1` logs Vulkan timestamps for directional depth passes at the selected
+  shadow scale. Compare `[shadow-prof]` intervals with similar pass and draw counts in
+  the same scene. The timing excludes the later shadow filter. `D1_GPU_PROF=1` selects
+  full pass profiling instead.
 - `D1_RESOLUTION=1440p` (or `4k`): the game renders at 2560x1440 (3840x2160) instead of 1920x1080.
   The game sizes its display buffers, full-screen targets and memory pools from a few constants
   in the eboot (the places the Project Tiger shadPS4 fork changes); each is checked for the
@@ -491,4 +553,5 @@ Tools:
     make xlate_vktest && ./xlate_vktest
                                       draw with hand-written GCN shaders on your GPU and
                                       check every pixel (needs vulkan-loader-devel)
+    XLATE_EXPORT=5 ./xlate_vktest    test UNORM16 exports (4 for FP16, 6 for SNORM16)
     ./xlate_vktest <capture>          build a Vulkan pipeline from every captured shader

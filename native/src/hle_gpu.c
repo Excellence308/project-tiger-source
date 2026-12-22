@@ -88,7 +88,7 @@ static void irq_after(u64 tv, u64 id) {
 static void irq(u64 id) { irq_after(0, id); }
 
 static u32 g_frame_subs;
-static atomic_ulong g_cp_ns;
+static _Atomic u64 g_cp_ns;
 static atomic_ulong g_subs_hist[16];
 static void write_mem(u64 addr, u64 value, int bytes) {
     if (!d1_mem_valid(addr, bytes)) {
@@ -730,7 +730,7 @@ static struct {
     FlipStatus st;
     int prev;
     // pending flips, completed at vblank
-    struct { int idx; s64 arg; } q[32];
+    struct { int idx; s64 arg; FrameWork work; } q[32];
     int qh, qt;
     int open;
     // registered display buffers
@@ -783,6 +783,7 @@ static void* vblank_thread(void* a) {
         }
         int idx = vo.q[vo.qh].idx;
         s64 arg = vo.q[vo.qh].arg;
+        FrameWork work = vo.q[vo.qh].work;
         vo.qh = (vo.qh + 1) % 32;
         vo.st.count++;
         vo.st.process_time = 0;
@@ -798,7 +799,7 @@ static void* vblank_thread(void* a) {
         pthread_mutex_unlock(&vo.m);
         if (d1_vk_ready()) {
             if (shown && getenv("D1_VK_TEST")) test_pattern(shown, w, h, pitch);
-            d1_vk_present(shown, w, h, pitch);
+            d1_vk_present(shown, w, h, pitch, &work);
         }
         atomic_fetch_add(&g_flips, 1);
         d1_eq_trigger(6 /*flip*/, FILTER_VIDEO_OUT, 6 | ((u64)arg << 16), 1);
@@ -814,15 +815,41 @@ int d1_video_display_index(u64 addr) {
     return -1;
 }
 
+#ifdef __linux__
+// Only the dedicated command thread has a meaningful per-flip CPU total.
+// Sample once per flip, outside the queue lock, rather than timing every packet.
+static _Thread_local u64 last_gpu_cpu;
+static u64 gpu_thread_cpu(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) return 0;
+    return (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+#endif
+
 static void queue_flip(int idx, s64 arg) {
-    d1_render_frame();
+    FrameWork work = {0};
+    d1_render_frame(&work);
+#ifdef __linux__
+    if (last_gpu_cpu) {
+        u64 cpu = gpu_thread_cpu();
+        if (cpu > last_gpu_cpu) work.thread_cpu_ns = cpu - last_gpu_cpu;
+        last_gpu_cpu = cpu;
+    }
+#endif
     pthread_mutex_lock(&vo.m);
+    static u64 last_cp;
+    u64 cp = atomic_load_explicit(&g_cp_ns, memory_order_relaxed);
+    work.command_ns = cp - last_cp;
+    last_cp = cp;
     if (idx >= 0 && idx < NUM_LABELS) vo.labels[idx] = 1; // buffer is in use until replaced
     vo.st.flip_pending_num++;
     vo.st.gc_queue_num++;
     vo.st.submit_tsc = __rdtsc();
     int nt = (vo.qt + 1) % 32;
-    if (nt != vo.qh) { vo.q[vo.qt].idx = idx; vo.q[vo.qt].arg = arg; vo.qt = nt; }
+    if (nt != vo.qh) {
+        vo.q[vo.qt] = (typeof(vo.q[0])){idx, arg, work};
+        vo.qt = nt;
+    }
     pthread_cond_signal(&vo.cv);
     pthread_mutex_unlock(&vo.m);
 }
@@ -890,10 +917,35 @@ s32 sceVideoOutIsFlipPending(s32 h) {
     pthread_mutex_unlock(&vo.m);
     return n;
 }
-HLE(libSceVideoOut, sceVideoOutAdjustColor_)
-s32 vo_adjust_color(void* a, const void* b) { return 0; }
+// VideoOut stages a uniform RGB gamma in caller memory. Only AdjustColor changes
+// scanout. Build 56578 passes the extended (16 byte) form to both calls.
+static _Atomic float video_gamma = 1.0f;
+
+float d1_video_gamma(void) {
+    return atomic_load_explicit(&video_gamma, memory_order_relaxed);
+}
+
+static int valid_gamma(float g) { return g >= 0.1f && g <= 2.0f; }
+
 HLE(libSceVideoOut, sceVideoOutColorSettingsSetGamma_)
-s32 vo_set_gamma(void* a, float g, u32 s) { return 0; }
+s32 vo_set_gamma(void* settings, float g, u32 size) {
+    if (!settings || (size != 12 && size != 16) || !valid_gamma(g)) return (s32)0x80290001;
+    float rgb[4] = {g, g, g, 0};
+    memcpy(settings, rgb, size);
+    return 0;
+}
+
+HLE(libSceVideoOut, sceVideoOutAdjustColor_)
+s32 vo_adjust_color(s32 handle, const void* settings, u32 size) {
+    if (handle != 1) return (s32)0x8029000b;
+    if (!settings || (size != 12 && size != 16)) return (s32)0x80290001;
+    float rgb[3];
+    memcpy(rgb, settings, sizeof rgb);
+    if (!valid_gamma(rgb[0]) || rgb[1] != rgb[0] || rgb[2] != rgb[0]) return (s32)0x80290001;
+    if (atomic_exchange_explicit(&video_gamma, rgb[0], memory_order_relaxed) != rgb[0])
+        d1_log("[video] display gamma %.4f", rgb[0]);
+    return 0;
+}
 
 // ==========================================================================================
 // GNM: submission
@@ -967,10 +1019,13 @@ static void work_run(const Work* w) {
 static struct timespec g_cp_t0;
 void d1_gpu_frame_stats(void) {
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    static u64 last_cp;
+    u64 cp = atomic_load_explicit(&g_cp_ns, memory_order_relaxed);
     if (g_cp_t0.tv_sec) {
         double span = (now.tv_sec - g_cp_t0.tv_sec) + (now.tv_nsec - g_cp_t0.tv_nsec) / 1e9;
-        if (span > 0) d1_log("[gpu] running the game's command buffers: %.0f%% of the time (draw recording included)", atomic_exchange(&g_cp_ns, 0) / 1e9 / span * 100);
+        if (span > 0) d1_log("[gpu] running the game's command buffers: %.0f%% of the time (draw recording included)", (cp - last_cp) / 1e9 / span * 100);
     }
+    last_cp = cp;
     g_cp_t0 = now;
     char b[256]; int o = 0;
     for (int i = 0; i < 16; i++) {
@@ -982,6 +1037,9 @@ void d1_gpu_frame_stats(void) {
 static void* gpu_thread(void* arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "d1 GPU");
+#ifdef __linux__
+    last_gpu_cpu = gpu_thread_cpu();
+#endif
 #ifndef _WIN32
     prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
 #endif

@@ -17,7 +17,6 @@
 
 #include "d1.h"
 #include "settings.h"
-#include "frame_stats.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -91,7 +90,7 @@ static int g_ftn, g_fth;
 static u64 g_last_present;
 // Only the present thread writes or reads these windows. Keep long stalls in the
 // log even when the short rolling HUD excludes them.
-void d1_ui_frame_presented(u64 ns) {
+void d1_ui_frame_presented(u64 ns, const PresentSample* sample) {
     static FrameWindow window;
     if (g_last_present && ns > g_last_present) {
         u64 dt = ns - g_last_present;
@@ -101,7 +100,7 @@ void d1_ui_frame_presented(u64 ns) {
             g_fth = (g_fth + 1) % NFT;
             if (g_ftn < NFT) g_ftn++;
         }
-        if (frame_window_add(&window, dt)) {
+        if (frame_window_add(&window, dt, sample)) {
             unsigned k = window.n >= 100 ? window.n / 100 : 1;
             unsigned j = window.n >= 1000 ? window.n / 1000 : 1;
             d1_log("[pacing] %u present intervals in %.2f s: %.1f fps, 1%% low %.1f (%u), "
@@ -109,6 +108,26 @@ void d1_ui_frame_presented(u64 ns) {
                    window.n, window.elapsed / 1e9, 1e9 * window.n / window.elapsed,
                    frame_low(&window, k), k, frame_low(&window, j), j,
                    window.slow[0] / 1e6, window.over16, window.over33);
+            FrameCosts c = frame_costs(&window, k);
+            d1_log("[slow-frames] slowest 1%% (%u flips): %u waited for pipelines (%.2f ms), "
+                   "translation %.2f ms, uploads %.2f ms total",
+                   k, c.waited, c.pipeline_wait_ns / 1e6, c.translate_us / 1e3, c.upload_ns / 1e6);
+            d1_log("[frame-work] mean per flip (all / slowest 1%%): %.0f / %.0f draws, "
+                   "%.1f / %.1f KiB uploaded, %.2f / %.2f ms command thread CPU",
+                   (double)window.draws / window.n, (double)c.draws / k,
+                   window.upload_bytes / 1024.0 / window.n, c.upload_bytes / 1024.0 / k,
+                   window.thread_cpu_ns / 1e6 / window.n, c.thread_cpu_ns / 1e6 / k);
+            const PresentSample* s = &window.worst;
+            const FrameWork* w = &s->work;
+            u64 in_present = s->fence + s->acquire + s->lock + s->submit + s->present;
+            d1_log("[slow-flip] before present %.2f ms, fence/resize %.2f, acquire/UI %.2f, "
+                   "locks %.2f, copy/submit %.2f, present %.2f | %lu draws, command buffers %.2f ms, "
+                   "translation %.2f ms, pipeline wait %.2f ms, upload %.2f ms (%lu KiB, %lu KiB overflow, "
+                   "%lu deferred), %lu VB/IB invalidations, %lu promotions, command thread CPU %.2f ms",
+                   (window.slow[0] > in_present ? window.slow[0] - in_present : 0) / 1e6, s->fence / 1e6, s->acquire / 1e6, s->lock / 1e6,
+                   s->submit / 1e6, s->present / 1e6, w->draws, w->command_ns / 1e6, w->translate_us / 1e3,
+                   w->pipeline_wait_ns / 1e6, w->upload_ns / 1e6, w->upload_bytes >> 10, w->spill_bytes >> 10,
+                   w->deferred, w->invalidations, w->promotions, w->thread_cpu_ns / 1e6);
             window = (FrameWindow){0};
         }
     }

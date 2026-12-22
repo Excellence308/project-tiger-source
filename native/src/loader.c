@@ -997,7 +997,7 @@ static int cmp_stub(const void* a, const void* b) {
 void d1_exit_summary(int code) {
     static atomic_int once;
     if (atomic_exchange(&once, 1)) _exit(code);
-    d1_render_summary();
+    d1_render_summary(1);
     StubInfo* copy = malloc(sizeof(StubInfo) * (num_stubs ? num_stubs : 1));
     memcpy(copy, stubs, sizeof(StubInfo) * num_stubs);
     qsort(copy, num_stubs, sizeof(StubInfo), cmp_stub);

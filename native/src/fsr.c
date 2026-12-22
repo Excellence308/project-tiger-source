@@ -40,7 +40,7 @@ static SpvId ext2(B* b, SpvId t, uint32_t i, SpvId x, SpvId y) { SpvId r = spv_i
 static SpvId ext3(B* b, SpvId t, uint32_t i, SpvId x, SpvId y, SpvId z) {
     SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpExtInst, t, r, b->m->glsl, i, x, y, z); return r;
 }
-enum { GLSL_FMin = 37, GLSL_FMax = 40, GLSL_SClamp = 45 };
+enum { GLSL_Pow = 26, GLSL_FMin = 37, GLSL_FMax = 40, GLSL_SClamp = 45 };
 
 // scalar float helpers
 static SpvId C(B* b, float v) { return spv_const_f32(b->m, v); }
@@ -74,7 +74,7 @@ static SpvId vec3(B* b, SpvId x, SpvId y, SpvId z) { SpvId r = spv_id(b->m); SPV
 typedef struct {
     Spv m;
     B b;
-    SpvId fn, v_in, v_out, v_smp, v_pc, v_gid, t_img_in, t_img_out, t_smp, lbl_merge;
+    SpvId fn, v_in, v_out, v_smp, v_pc, v_gid, t_img_in, t_img_out, t_smp, lbl_body, lbl_merge;
     SpvId con[3];  // the three push-constant vec4s, loaded
     SpvId ox, oy;  // output pixel, int
     SpvId in_w1, in_h1;  // input size - 1, int
@@ -152,11 +152,11 @@ static void fsr_begin(Mod* d, int with_sampler) {
     SpvId inx = op2(b, SpvOpULessThan, b->tb, gx, op1(b, SpvOpBitcast, b->tu, ow));
     SpvId iny = op2(b, SpvOpULessThan, b->tb, gy, op1(b, SpvOpBitcast, b->tu, oh));
     SpvId in = op2(b, SpvOpLogicalAnd, b->tb, inx, iny);
-    SpvId l_body = spv_id(m);
+    d->lbl_body = spv_id(m);
     d->lbl_merge = spv_id(m);
     SPV_OP(f, SpvOpSelectionMerge, d->lbl_merge, 0);
-    SPV_OP(f, SpvOpBranchConditional, in, l_body, d->lbl_merge);
-    SPV_OP(f, SpvOpLabel, l_body);
+    SPV_OP(f, SpvOpBranchConditional, in, d->lbl_body, d->lbl_merge);
+    SPV_OP(f, SpvOpLabel, d->lbl_body);
 }
 
 // the input pixel (x + dx, y + dy), clamped to the image, as rgb
@@ -333,6 +333,29 @@ uint32_t* fsr_easu_spirv(size_t* nwords) {
     return fsr_end(&d, pix, nwords);
 }
 
+// shadPS4 post_process.frag's SDR curve, composed with the inverse sRGB
+// transfer because the display bytes are already encoded. Fold both powers
+// into one and pass the exponent and linear scale in con0.yz.
+static SpvId display_gamma(Mod* d, SpvId rgb) {
+    B* b = &d->b;
+    SpvId power = ext(b, b->tf, d->con[0], 1);
+    SpvId scale = ext(b, b->tf, d->con[0], 2);
+    SpvId a = splat(b, C(b, 1.055f)), bias = splat(b, C(b, 0.055f));
+    SpvId base = vdiv(b, vadd(b, rgb, bias), a);
+    SpvId high = vsub(b, vmul(b, a, ext2(b, b->tv3, GLSL_Pow, base, splat(b, power))), bias);
+    SpvId low = op2(b, SpvOpFOrdLessThan, spv_vec(b->m, b->tb, 3), rgb, splat(b, C(b, 12.92f * 0.0031308f)));
+    return sel(b, b->tv3, low, vscale(b, rgb, scale), high);
+}
+
+// No FSR: read just the corresponding display texel. Scaling stays with the blit.
+uint32_t* display_gamma_spirv(size_t* nwords) {
+    Mod d = {0};
+    fsr_begin(&d, 0);
+    SpvId img = op1(&d.b, SpvOpLoad, d.t_img_in, d.v_in);
+    SpvId rgb = fetch(&d, img, d.ox, d.oy, 0, 0);
+    return fsr_end(&d, display_gamma(&d, rgb), nwords);
+}
+
 // RCAS. con0.x = sharpness as a linear factor (exp2(-stops)); same size in and out
 uint32_t* fsr_rcas_spirv(size_t* nwords) {
     Mod d;
@@ -361,7 +384,18 @@ uint32_t* fsr_rcas_spirv(size_t* nwords) {
     SpvId sum = vadd(b, vadd(b, cb, cd), vadd(b, cf, ch));
     SpvId pix = vscale(b, vadd(b, vscale(b, sum, lobe), ce), rcpL);
     pix = vmin(b, onev, vmax(b, splat(b, C(b, 0)), pix));
-    return fsr_end(&d, pix, nwords);
+    // Fuse scanout into the last pass. The uniform branch keeps neutral
+    // output unchanged and skips the power operation for the whole group.
+    SpvId adjust = op2(b, SpvOpFOrdNotEqual, b->tb, ext(b, b->tf, d.con[0], 2), C(b, 1));
+    SpvId apply = spv_id(b->m), done = spv_id(b->m), result = spv_id(b->m);
+    SPV_OP(b->f, SpvOpSelectionMerge, done, 0);
+    SPV_OP(b->f, SpvOpBranchConditional, adjust, apply, done);
+    SPV_OP(b->f, SpvOpLabel, apply);
+    SpvId corrected = display_gamma(&d, pix);
+    SPV_OP(b->f, SpvOpBranch, done);
+    SPV_OP(b->f, SpvOpLabel, done);
+    SPV_OP(b->f, SpvOpPhi, b->tv3, result, pix, d.lbl_body, corrected, apply);
+    return fsr_end(&d, result, nwords);
 }
 
 // The push constants for a w x h -> W x H upscale (EASU) and for sharpening (RCAS)
@@ -371,8 +405,14 @@ void fsr_easu_consts(float c[12], uint32_t w, uint32_t h, uint32_t W, uint32_t H
     c[4] = w ? 1.0f / (float)w : 0.0f; c[5] = h ? 1.0f / (float)h : 0.0f; c[6] = c[7] = 0;
     c[8] = (float)w; c[9] = (float)h; c[10] = (float)W; c[11] = (float)H;
 }
-void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops) {
-    c[0] = exp2f(-sharp_stops); c[1] = c[2] = c[3] = 0;
-    c[4] = c[5] = c[6] = c[7] = 0;
-    c[8] = (float)W; c[9] = (float)H; c[10] = (float)W; c[11] = (float)H;
+void display_gamma_consts(float c[12], uint32_t w, uint32_t h, float gamma) {
+    memset(c, 0, 12 * sizeof(float));
+    c[1] = 2.4f / (3.4f - gamma);
+    c[2] = 1.0f / gamma;
+    c[8] = c[10] = (float)w;
+    c[9] = c[11] = (float)h;
+}
+void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops, float gamma) {
+    display_gamma_consts(c, W, H, gamma);
+    c[0] = exp2f(-sharp_stops);
 }

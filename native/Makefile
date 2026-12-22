@@ -21,10 +21,11 @@ gcndis: tools/gcndis.c src/gcn.c src/gcn.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcndis.c src/gcn.c
 
 XLATE = src/gcn_translate.c src/spirv.c src/gcn.c
-gcnxlate: tools/gcnxlate.c $(XLATE) src/gcn_translate.h src/spirv.h src/gcn.h
-	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcnxlate.c $(XLATE) -lm
+XLATE_HEADERS = src/gcn_translate.h src/d1translation.h src/spirv.h src/gcn.h
+gcnxlate: tools/gcnxlate.c $(XLATE) $(XLATE_HEADERS)
+	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcnxlate.c $(XLATE) -pthread -ldl -lm
 
-d1native: build/hle_table.c $(SRCS) src/stub.S src/d1.h src/ui.h src/frame_stats.h src/vk_int.h src/render_int.h src/gcn_tile.h src/gcn_translate.h src/spirv.h
+d1native: build/hle_table.c $(SRCS) src/stub.S src/d1.h src/fsr.h src/ui.h src/frame_stats.h src/vk_int.h src/render_int.h src/d1cascade.h src/d1detile.h src/d1prewarm.h src/gcn_tile.h $(XLATE_HEADERS)
 	$(CC) $(CFLAGS) -o $@ $(SRCS) build/hle_table.c build/nid_names.c src/stub.S $(LDFLAGS)
 
 build/hle_table.c: gen_hle.py $(SRCS)
@@ -32,10 +33,34 @@ build/hle_table.c: gen_hle.py $(SRCS)
 	python3 gen_hle.py build $(SRCS) $(if $(NAMES),--names $(NAMES))
 
 # needs the Vulkan headers/loader (Fedora: vulkan-loader-devel)
-xlate_vktest: tools/xlate_vktest.c $(XLATE) src/gcn_translate.h src/spirv.h src/gcn.h
-	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -o $@ tools/xlate_vktest.c $(XLATE) -lvulkan -lm
+xlate_vktest: tools/xlate_vktest.c $(XLATE) $(XLATE_HEADERS)
+	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -o $@ tools/xlate_vktest.c $(XLATE) -lvulkan -pthread -ldl -lm
+
+# Linux, Vulkan headers only. The tests include the production code and discard
+# unused sections so no device or game inputs are needed.
+PACING_TESTS := frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm recording translation_cache
+check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
+	@set -e; for t in $^; do ./$$t; done
+	D1_SYNC_SHADERS=1 ./build/shader_pair_test
+
+# Synthetic display tests. Only the shader test requires a Vulkan device.
+check-display: build/video_gamma_test build/fsr_test
+	./build/video_gamma_test
+	./build/fsr_test
+
+build/video_gamma_test: src/hle_gpu.c
+build/fsr_test: tools/fsr_test.c src/fsr.c src/spirv.c src/fsr.h src/spirv.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< src/fsr.c src/spirv.c -lvulkan -lm
+
+build/shader_pair_test build/translation_cache_test: EXTRA_SRC = $(XLATE)
+build/shader_pair_test build/translation_cache_test: $(XLATE)
+# The synthetic tests use assertions for both setup and verification.
+build/%_test: tools/%_test.c src/draw.c src/render.c $(wildcard src/*.h)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -no-pie -o $@ $< $(EXTRA_SRC) -pthread -ldl -lm
 
 clean:
 	rm -rf build d1native gcndis gcnxlate xlate_vktest
 
-.PHONY: all clean
+.PHONY: all clean check-pacing check-display

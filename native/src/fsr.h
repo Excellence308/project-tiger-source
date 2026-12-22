@@ -7,6 +7,8 @@
 
 uint32_t* fsr_easu_spirv(size_t* nwords);  // caller frees
 uint32_t* fsr_rcas_spirv(size_t* nwords);
+uint32_t* display_gamma_spirv(size_t* nwords);
 // 12 floats (3 vec4) of push constants
 void fsr_easu_consts(float c[12], uint32_t w, uint32_t h, uint32_t W, uint32_t H);
-void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops);
+void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops, float gamma);
+void display_gamma_consts(float c[12], uint32_t w, uint32_t h, float gamma);
