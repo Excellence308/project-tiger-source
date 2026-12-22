@@ -96,6 +96,135 @@ pub fn listed_phase(text: &str) -> Option<i8> {
         .filter(|p| (-1..=14).contains(p))
 }
 
+/// The two extra Tower area bundles (plaza/underwatch and hangar) appended to the Tower North
+/// hand list when `D1_AH_TOWER_ALL_AREAS=1` is enabled (matching `tools/ps4_setup/d1-tower-npcs.py`).
+pub const TOWER_ALL_AREAS_BUNDLES: [u32; 2] = [0x80c7_a31a, 0x80c7_a2ee];
+/// Tower North's record group in `sensor-clients-city_tower_default1-squads.txt`.
+pub const TOWER_NORTH_GROUP: u32 = 0x8d3f_1166;
+/// Authority setting required for the all-areas Tower cast when no explicit `D1_AH_SENSOR_AUTHORITY`
+/// was configured.
+pub const TOWER_ALL_AREAS_AUTHORITY: &str = "3,1,0";
+
+/// `D1_AH_TOWER_ALL_AREAS=1`: expand `city_tower_default1` world-table rows in memory with the
+/// plaza and hangar records from `worlds/bundles.tsv` instead of cloning and patching fixtures on disk.
+pub fn tower_all_areas_enabled() -> bool {
+    std::env::var("D1_AH_TOWER_ALL_AREAS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Locate `worlds/bundles.tsv` for `D1_AH_TOWER_ALL_AREAS=1`: checks `D1_AH_WORLDS/bundles.tsv`
+/// first, then `<world_table_dir>/../worlds/bundles.tsv`.
+pub fn resolve_tower_bundles_tsv(world_table_path: &str) -> Option<std::path::PathBuf> {
+    if let Ok(dir) = std::env::var("D1_AH_WORLDS") {
+        let p = std::path::Path::new(&dir).join("bundles.tsv");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let parent = std::path::Path::new(world_table_path).parent()?;
+    let sibling = parent.join("../worlds/bundles.tsv");
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    None
+}
+
+/// Expand the Tower North sensor-client hand list with the plaza (`0x80c7a31a`) and hangar
+/// (`0x80c7a2ee`) records from `worlds/bundles.tsv`, giving each appended squad (kind `0x1`)
+/// the same diagnostic record tail as Tower North's squads (exact Rust equivalent of
+/// `tools/ps4_setup/d1-tower-npcs.py`).
+pub fn expand_tower_all_areas(hand_list: &str, bundles_tsv: &str) -> Result<String> {
+    use std::collections::HashSet;
+    let mut lines: Vec<String> = Vec::new();
+    let mut have: HashSet<(u32, u8, i16)> = HashSet::new();
+    let mut squad_tail: Option<String> = None;
+
+    for raw_line in hand_list.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        lines.push(line.to_string());
+        let code = line.split('#').next().unwrap_or("").trim();
+        let parts: Vec<&str> = code.split_whitespace().collect();
+        if parts.len() >= 5 {
+            let parse_hex_or_dec = |s: &str| -> Option<u32> {
+                match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                    Some(h) => u32::from_str_radix(h, 16).ok(),
+                    None => s.parse().ok(),
+                }
+            };
+            if let (Some(group), Some(kind), Ok(idx)) = (
+                parse_hex_or_dec(parts[0]),
+                parse_hex_or_dec(parts[1]).and_then(|k| u8::try_from(k).ok()),
+                parts[2].parse::<i16>(),
+            ) {
+                have.insert((group, kind, idx));
+                if squad_tail.is_none()
+                    && group == TOWER_NORTH_GROUP
+                    && kind == 1
+                    && parts[3] == "1"
+                    && parts[4] == "1"
+                    && parts.len() >= 7
+                {
+                    squad_tail = Some(parts[5..].join(" "));
+                }
+            }
+        }
+    }
+
+    let tail = squad_tail.ok_or_else(|| {
+        anyhow::anyhow!("no Tower North squad record found in hand list to derive squad tail")
+    })?;
+
+    for raw_row in bundles_tsv.lines() {
+        let row = raw_row.trim_end_matches('\r');
+        if row.is_empty() || row.starts_with('#') || row.starts_with("bundle_tag\t") {
+            continue;
+        }
+        let cols: Vec<&str> = row.split('\t').collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let bundle_tag = match cols[0].strip_prefix("0x").or_else(|| cols[0].strip_prefix("0X")) {
+            Some(h) => u32::from_str_radix(h, 16).ok(),
+            None => cols[0].parse().ok(),
+        };
+        let Some(bundle_tag) = bundle_tag.filter(|t| TOWER_ALL_AREAS_BUNDLES.contains(t)) else {
+            continue;
+        };
+        let group = match cols[1].strip_prefix("0x").or_else(|| cols[1].strip_prefix("0X")) {
+            Some(h) => u32::from_str_radix(h, 16).with_context(|| format!("bad group {:?}", cols[1]))?,
+            None => cols[1].parse().with_context(|| format!("bad group {:?}", cols[1]))?,
+        };
+        lines.push(format!(
+            "# D1_AH_TOWER_ALL_AREAS: bundle {bundle_tag:#010x} (group {group:#010x}, bubble {}) from worlds/bundles.tsv",
+            cols[2]
+        ));
+        for rec in cols[3].split_whitespace() {
+            let p: Vec<&str> = rec.split(':').collect();
+            if p.len() != 3 || p[2].len() != 2 {
+                bail!("unexpected record {rec:?} in worlds/bundles.tsv");
+            }
+            let kind: u8 = p[0].parse().with_context(|| format!("bad record kind in {rec:?}"))?;
+            let idx: i16 = p[1].parse().with_context(|| format!("bad record index in {rec:?}"))?;
+            if !have.insert((group, kind, idx)) {
+                continue;
+            }
+            let ab = p[2].as_bytes();
+            let mut out = format!(
+                "{group:#010x} {kind:#x} {idx} {} {}",
+                ab[0] as char, ab[1] as char
+            );
+            if kind == 1 {
+                out.push(' ');
+                out.push_str(&tail);
+            }
+            lines.push(out);
+        }
+    }
+
+    let mut joined = lines.join("\n");
+    joined.push('\n');
+    Ok(joined)
+}
+
 /// Whether a list names its own launch authority (`@authority`).
 pub fn lists_authority(text: &str) -> bool {
     text.lines()
@@ -103,7 +232,7 @@ pub fn lists_authority(text: &str) -> bool {
         .any(|l| l.split_whitespace().next() == Some("@authority"))
 }
 
-fn parse_authority(value: &str) -> Result<SensorAuthority> {
+pub fn parse_authority(value: &str) -> Result<SensorAuthority> {
     let fields: Vec<&str> = value.split(',').map(str::trim).collect();
     if !(1..=3).contains(&fields.len()) || fields.iter().any(|f| f.is_empty()) {
         bail!("want MACHINE[,SEQ[,APPLIED]]");
@@ -374,5 +503,19 @@ mod tests {
         assert_eq!(listed_phase("99 1 4 1 0"), None, "params_for_list's launch phase is not the list's");
         assert!(lists_authority("@authority 12"));
         assert!(!lists_authority("# @authority 12\n99 1 4 1 0"));
+    }
+
+    #[test]
+    fn tower_all_areas_expands_plaza_and_hangar_squads_from_bundles_tsv() {
+        let hand = include_str!("../../../../fixtures/56578/mission/sensor-clients-city_tower_default1-squads.txt");
+        let bundles = include_str!("../../../../fixtures/56578/worlds/bundles.tsv");
+        let expanded = expand_tower_all_areas(hand, bundles).unwrap();
+        let before = params_for_list(&base(), 0x40ae_bf90, 0, hand).unwrap();
+        let after = params_for_list(&base(), 0x40ae_bf90, 0, &expanded).unwrap();
+        assert!(after.clients.len() > before.clients.len(), "expanded list adds plaza and hangar records");
+        let plaza_squads = after.clients.iter().filter(|c| c.name_hash == 0x8cc3_1436 && c.name_i8 == 1 && c.a_value.is_some()).count();
+        let hangar_squads = after.clients.iter().filter(|c| c.name_hash == 0x19d4_3443 && c.name_i8 == 1 && c.a_value.is_some()).count();
+        assert_eq!(plaza_squads, 18, "plaza/underwatch squads from bundle 0x80c7a31a");
+        assert_eq!(hangar_squads, 16, "hangar squads from bundle 0x80c7a2ee");
     }
 }

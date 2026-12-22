@@ -148,6 +148,20 @@ fn hand_row(
     line: &str,
     params: &d1_oracle::sensor::SensorPhaseUpdate,
 ) -> anyhow::Result<(u16, d1_activity_host::state::ServedWorld)> {
+    hand_row_with_options(
+        path,
+        line,
+        params,
+        d1_activity_host::sensor_list::tower_all_areas_enabled(),
+    )
+}
+
+fn hand_row_with_options(
+    path: &str,
+    line: &str,
+    params: &d1_oracle::sensor::SensorPhaseUpdate,
+    tower_all_areas: bool,
+) -> anyhow::Result<(u16, d1_activity_host::state::ServedWorld)> {
     let f: Vec<&str> = line.split_whitespace().collect();
     if f.len() != 4 && f.len() != 5 {
         anyhow::bail!("D1_AH_WORLD_TABLE line {line:?}: want `index world sensor_group sensor_file [start_region]`");
@@ -163,11 +177,33 @@ fn hand_row(
     };
     let group = parse_u32(f[2].to_string())
         .ok_or_else(|| anyhow::anyhow!("D1_AH_WORLD_TABLE: bad sensor group {:?}", f[2]))?;
-    let list = std::fs::read_to_string(d1_activity_host::sensor_list::listed_path(path, f[3]))
+    let mut list = std::fs::read_to_string(d1_activity_host::sensor_list::listed_path(path, f[3]))
         .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {}: {e}", f[3]))?;
     let mut world_params = params.clone();
     if world_params.authority.is_none() {
         world_params.authority = d1_activity_host::generated::sensor_authority(Some(index));
+    }
+    if tower_all_areas && known.name == "city_tower_default1" {
+        if let Some(bundles_path) = d1_activity_host::sensor_list::resolve_tower_bundles_tsv(path) {
+            let bundles_tsv = std::fs::read_to_string(&bundles_path)
+                .map_err(|e| anyhow::anyhow!("D1_AH_TOWER_ALL_AREAS {}: {e}", bundles_path.display()))?;
+            list = d1_activity_host::sensor_list::expand_tower_all_areas(&list, &bundles_tsv)
+                .map_err(|e| anyhow::anyhow!("D1_AH_TOWER_ALL_AREAS {}: {e:#}", f[3]))?;
+            if world_params.authority.is_none() {
+                world_params.authority = Some(d1_activity_host::sensor_list::parse_authority(
+                    d1_activity_host::sensor_list::TOWER_ALL_AREAS_AUTHORITY,
+                )?);
+            }
+            tracing::info!(
+                "⭐ world table: D1_AH_TOWER_ALL_AREAS=1 expanded {} (index {index}) from {}",
+                known.name,
+                bundles_path.display()
+            );
+        } else {
+            tracing::warn!(
+                "⚠ D1_AH_TOWER_ALL_AREAS=1 set, but worlds/bundles.tsv was not found beside {path} or in D1_AH_WORLDS; serving Tower North only"
+            );
+        }
     }
     let build = |team: i32| {
         let p = d1_activity_host::sensor_list::params_for_list(&world_params, group, team, &list)
@@ -1524,5 +1560,28 @@ mod tests {
             }
         }
         assert_eq!(towers, [0, 1]);
+    }
+
+    #[test]
+    fn tower_all_areas_option_resolves_bundles_beside_world_table() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/mission/world-table-cine-live.txt");
+        let bundles = d1_activity_host::sensor_list::resolve_tower_bundles_tsv(path)
+            .expect("worlds/bundles.tsv resolves beside world-table-cine-live.txt");
+        assert!(bundles.is_file());
+        let text = std::fs::read_to_string(path).unwrap();
+        let tower_lines: Vec<&str> = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| l.contains("city_tower_default1"))
+            .collect();
+        assert_eq!(tower_lines.len(), 2, "world-table-cine-live.txt has both Tower rows (0 and 1)");
+        let bundles_tsv = std::fs::read_to_string(&bundles).unwrap();
+        for line in tower_lines {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let hand = std::fs::read_to_string(d1_activity_host::sensor_list::listed_path(path, f[3])).unwrap();
+            let expanded = d1_activity_host::sensor_list::expand_tower_all_areas(&hand, &bundles_tsv).unwrap();
+            assert!(expanded.contains("0x8cc31436 0x1 "), "plaza squads present");
+            assert!(expanded.contains("0x19d43443 0x1 "), "hangar squads present");
+        }
     }
 }
