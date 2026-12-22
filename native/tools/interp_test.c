@@ -93,7 +93,82 @@ static void test_swipes(void) {
     assert(!c_pose_misses);
 }
 
+static void test_projectile(void) {
+    RigidSlot slot = {0};
+    Xform xf = pose(0);
+    rigid_slot_step(&slot, OWNER, &xf, 10, 0.5f);
+    for (int sub = 0; sub < 4; sub++) {
+        xf = pose(2);
+        rigid_slot_step(&slot, OWNER, &xf, 11, sub * 0.25f);
+        assert(xf.ps[0] == sub * 0.5f);
+    }
+    xf = pose(20);
+    rigid_slot_step(&slot, OWNER + MAX_SLOTS, &xf, 12, 0.5f);
+    assert(xf.ps[0] == 20);
+    rigid_slot_step(&slot, OWNER, &xf, 11, 0.5f);
+    assert(slot.handle == OWNER + MAX_SLOTS);
+    xf = pose(40);
+    rigid_slot_step(&slot, slot.handle, &xf, 13, 0.5f);
+    assert(xf.ps[0] == 40);
+}
+
+static void test_emitters(void) {
+    static Xform render[PARTICLE_HEAP / sizeof(Xform)], sim[PARTICLE_HEAP / sizeof(Xform)];
+    u64 dst[7] = {[6] = (u64)render}, src[7] = {[6] = (u64)sim};
+    u64 heaps[] = {(u64)dst, (u64)src};
+    u8 stack[0x600] = {0}, *base = stack + sizeof stack, *rec = base - 0x2f0;
+    u64 packet = 90, offset[] = {32, 64};
+    memcpy(base - 0x5b8, &packet, 8);
+    memcpy(rec + 0xa8, offset, sizeof offset);
+    rec[0x84] = rec[0x85] = rec[0xb8] = rec[0xb9] = 1;
+    InterpRegs regs = {.rbp = (u64)base, .rbx = (u64)heaps, .r15 = SLOT, .r12 = OWNER, .rax = 1};
+    sim[1] = pose(42);
+    render[1] = pose(0);
+    render[2] = pose(5);
+    extract(packet, OWNER, 10, 0);
+    on_emitter(&regs);
+    // Every frame receives a fresh copy of the same raw tick positions.
+    for (int sub = 0; sub < 4; sub++) {
+        extract(packet, OWNER, 11, sub * 0.25f);
+        render[1] = pose(2);
+        render[2] = pose(4);
+        on_emitter(&regs);
+        assert(render[1].ps[0] == sub * 0.5f && render[2].ps[0] == 5 - sub * 0.25f);
+        assert(render[1].ps[3] == 1 && render[1].q[3] == 1 && sim[1].ps[0] == 42);
+    }
+    // One point already has sub-tick motion. Leave it alone.
+    render[1] = pose(2.1f);
+    render[2] = pose(4);
+    on_emitter(&regs);
+    assert(render[1].ps[0] == 2.1f);
+    extract(packet, OWNER, 12, 0.5f);
+    render[1] = pose(3);
+    render[2] = pose(40);
+    on_emitter(&regs);
+    assert(render[1].ps[0] == 3 && render[2].ps[0] == 40);
+    regs.r12++;
+    extract(packet, OWNER, 13, 0.5f);
+    render[2] = pose(41);
+    on_emitter(&regs);
+    assert(render[2].ps[0] == 41);
+    extract(packet, OWNER, 14, 0.5f);
+    render[2] = pose(42);
+    rec[0x78] = 4;
+    on_emitter(&regs);
+    rec[0x78] = 0;
+    heaps[1] = heaps[0];
+    on_emitter(&regs);
+    assert(render[2].ps[0] == 42 && g_emitters[SLOT][1].tick == 13);
+    heaps[1] = (u64)src;
+    offset[1] = PARTICLE_HEAP;
+    memcpy(rec + 0xa8, offset, sizeof offset);
+    on_emitter(&regs);
+    assert(g_emitters[SLOT][1].tick == 13);
+}
+
 int main(void) {
+    test_projectile();
+    test_emitters();
     extract(1, OWNER, 10, 0);
     draw(1, 11, 0, 0, 0, 0);
     draw(1, 11, 1, 0, 0, 0);
@@ -141,6 +216,6 @@ int main(void) {
     assert(c_pose_misses == 1 && !pose_sample(1, SLOT, &sample, NULL));
     cnt_take(&c_pose_misses);
     test_swipes();
-    puts("pose ownership, packet reuse, ADS and swipe interpolation passed");
+    puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
     return 0;
 }

@@ -89,7 +89,13 @@ int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
 int d1_interp_boot(void);           // d1interp.c: decoupled fixed-sim + interpolated render
 int d1_interp_enabled(void);
 void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset_only); // d1mouse.c: Phase 4 late-latch
-void d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw, float* in_flight_pitch, int* active_out);
+#include "input_timing.h"
+#define D1_LATE_INPUT_TIMING 1
+typedef struct { u64 yaw_ns, pitch_ns; } MouseTiming;
+MouseTiming d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
+                                    float* in_flight_pitch, int* active_out);
+void d1_mouse_reset_timing(void);
+InputTiming d1_input_take_flip(u64 dcb_array);
 void d1_mem_hugepage_report(void);  // hle_kernel.c
 int d1_vk_device_early(void);       // vk.c
 int d1vk_dmem_back(u64 va, u64 len, int prot);

@@ -3472,7 +3472,7 @@ class Launcher(QMainWindow):
             form.setVerticalSpacing(14)
             form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             self.nf = {}                      # d1native's settings.ini: key -> control
-            self.nf["fps"] = PillChoice([(str(n), str(n)) for n in (30, 60, 72, 120, 144)])
+            self.nf["fps"] = PillChoice([(str(n), str(n)) for n in (30, 60, 72, 120, 144, 240)] + [("Max", "0")])
             label_row(form, "Frame rate", self.nf["fps"], "72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.")
             self.nwin = PillChoice([("Default", ""), ("Windowed", "0"), ("Fullscreen", "1")])
             label_row(form, "Window", self.nwin, "F11 switches in the game. Default: D1N_FULLSCREEN in linux.env, else windowed.")

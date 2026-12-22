@@ -382,6 +382,7 @@ static void handle_event(const u8* ev) {
     case 0x400:  // mouse motion
         memcpy(&f0, ev + 28, 4); memcpy(&f1, ev + 32, 4); memcpy(&f2, ev + 36, 4); memcpy(&f3, ev + 40, 4);
         if (d1_ui_open()) { float k = point_scale(); d1_ui_mouse_move(f0 * k, f1 * k); }
+        // d1_mouse_add stamps accepted relative motion here, on the event thread.
         else if (g_rel == 1) d1_mouse_add(f2, f3);
         break;
     case 0x401: case 0x402: {  // mouse button
@@ -415,7 +416,10 @@ static void update_relative(void) {
     if (want == g_rel || !window) return;
     g_rel = want;
     pSDL_SetWindowRelativeMouseMode(window, want);
-    if (!want) g_mb = 0;
+    if (!want) {
+        g_mb = 0;
+        d1_mouse_reset_timing();
+    }
 }
 
 static void text(float x, float y, const char* str) {

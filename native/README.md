@@ -216,6 +216,12 @@ The simulation uses the game's elapsed-time accumulator. At the default 30 Hz, c
 the display cap leaves the game's recoil, jump, ground and weapon timing rules alone.
 The renderer blends the camera, first-person and world poses, and material time between
 ticks. A change of pose owner or a camera cut resets the corresponding history.
+The Linux launcher and F10 both offer 240 FPS and Max (uncapped rendering).
+Rigid objects blend from their first pair of samples with the same owner. The
+renderer also blends single-point particle attachments on the extracted copy.
+Set `D1_NO_EMITTER_INTERP=1` to compare. Multi-point and double-buffered systems
+keep their original transforms. With presentation timing available on Linux, the
+late view passes the contributing mouse timestamp to its matching flip.
 The character preview uses the current cursor position when the render packet is selected.
 
 Use the F10 stats overlay to compare frames per second with ticks per second. Check the

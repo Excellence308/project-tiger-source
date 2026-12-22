@@ -43,6 +43,7 @@
 // D1_INTERP=0 disables Phases 0-2 (for A/B comparison); enabled by default.
 #define _GNU_SOURCE
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -59,6 +60,7 @@ enum {
     VA_FRAME_RECORD     = 0x26C6FD8,  // two 0x38-byte slots, published index at +0x70
     VA_FRAME_SERIAL_PTR = 0x26C70D8,  // -> byte incremented by F0 every outer frame (0x74BB24)
     VA_CAMERA_PTR       = 0x273C3E0,  // -> camera globals
+    VA_RENDER_PACKET    = 0x26E3BE8,  // Y packet, published by 0x7EACA0 and cleared at 0x7EB51A
     VA_MAIN_VIEW        = 0x26F1360,  // world render view (built at 0x814A51, copied to FP_VIEW 0x26EFD50 at 0x814AD0)
     VA_FP_VIEW          = 0x26F1770,  // secondary render view (lea r14 at 0x814ADD)
     VA_VIEW_BUILD_FN    = 0x26F1FA0,  // -> view builder callback (0x52CE20)
@@ -92,7 +94,8 @@ enum HandlerId {
     H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
-    H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER
+    H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
+    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER
 };
 
 enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP };
@@ -135,6 +138,11 @@ static const InterpSite k_sites[] = {
     {"rigid blend",       0x2DDE84, K_MID,        H_RIGID_BLEND,      5, {0xC5, 0xF8, 0x28, 0x55, 0xC0},       PRE_POST_COPY, 0x2DDE89},
 };
 
+static const InterpSite k_emitter = {
+    "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
+    {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
+};
+
 static const InterpSite k_pose_owner = {
     "skin pose owner", 0x89632A, K_MID, H_POSE_OWNER, 7,
     {0x48, 0x89, 0x8D, 0x40, 0xFF, 0xFF, 0xFF}, PRE_POST_COPY, 0x896331
@@ -148,6 +156,15 @@ static const InterpSite k_preview_copy = {
 static const InterpSite k_layer_select = {
     "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
 };
+#if defined(__linux__) && defined(D1_PRESENT_TIMING)
+// Build 56578. Keep timing optional and independent of interpolation.
+static const InterpSite k_input_sites[] = {
+    {"packet publish", 0x7EC4C3, K_WRAP, H_PACKET_NEW, 5, {0xE8, 0x78, 0xE6, 0xFF, 0xFF}, PRE_NONE, 0},
+    {"world flip", 0x7EB4A6, K_WRAP, H_WORLD_FLIP, 5, {0xE8, 0xD5, 0x19, 0xFF, 0xFF}, PRE_NONE, 0},
+    {"queue record", 0x7DD00C, K_MID, H_QUEUE_RECORD, 8,
+     {0x48, 0x89, 0x84, 0xF2, 0xC8, 0x00, 0x00, 0x00}, PRE_POST_COPY, 0x7DD014},
+};
+#endif
 static __thread int tl_preview_copy;
 static float g_preview_scale;
 static int g_interp_on;
@@ -160,7 +177,7 @@ static int g_phase2_fp_ok;
 static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_late;
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
-static u64 c_rigid_blends, c_rigid_snaps;
+static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
 static u64 g_report_last_ns;
 
 static u64 now_ns(void) {
@@ -238,11 +255,12 @@ static void maybe_report(u64 now) {
     u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | pose misses %lu",
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
-           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs, (unsigned long)cnt_take(&c_pose_misses));
+           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs, (unsigned long)cnt_take(&c_pose_misses),
+           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
 }
 
 // ------------------------------------------------------------------------------------------
@@ -511,6 +529,49 @@ static void on_cloth(InterpRegs* r, float* x) {
 }
 
 // ------------------------------------------------------------------------------------------
+// Input timing. Extraction, rendering and GNM submit can all run ahead of one
+// another. The two handoffs use exact guest object identities. A miss, reuse
+// or eviction can only lose a sample. Never pair by thread, arrival or age.
+typedef struct { u64 key; InputTiming sample; } InputBinding;
+enum { INPUT_SLOTS = 64 };  // guest submission ring mask at 0x7DD008
+typedef struct { InputBinding entries[INPUT_SLOTS]; unsigned next; } InputBindings;
+static InputBindings g_view_input, g_submit_input;
+static pthread_mutex_t g_input_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_input_timing;
+static __thread u64 tl_view_packet, tl_late_motion;
+static __thread InputTiming tl_view_input, tl_world_flip;
+static __thread int tl_rebuilding;
+
+static InputTiming input_exchange(InputBindings* table, u64 key, InputTiming value) {
+    InputTiming old = {0};
+    if (!key || !g_input_timing) return old;
+    pthread_mutex_lock(&g_input_lock);
+    for (unsigned i = 0; i < INPUT_SLOTS; i++) {
+        InputBinding* entry = &table->entries[i];
+        if (entry->key != key) continue;
+        old = entry->sample;
+        entry->key = 0;
+        break;
+    }
+    if (value.view_ns)
+        table->entries[table->next++ % INPUT_SLOTS] = (InputBinding){key, value};
+    pthread_mutex_unlock(&g_input_lock);
+    return old;
+}
+
+// 0x7DCEC0 publishes RAX into the guest queue before incrementing its tail.
+// Only the flip path sets r14d. The consumer at 0x7DD183 loads that record
+// into r12 and passes &record->dcb[0] (0x7DD40A) to SubmitAndFlip (0x7DD43E).
+static void input_queue_record(u64 record, u32 flip) {
+    if (!flip || !record) return;
+    input_exchange(&g_submit_input, record + 0x30, tl_world_flip);
+    tl_world_flip = (InputTiming){0};
+}
+
+InputTiming d1_input_take_flip(u64 dcb_array) {
+    return input_exchange(&g_submit_input, dcb_array, (InputTiming){0});
+}
+
 // Phase 1: Camera + Shader time interpolation
 typedef struct { float pos[3], fwd[3], up[3], fov, fp_fov, dof[3]; } CamPose;
 static CamPose g_cam_prev, g_cam_cur;
@@ -544,7 +605,9 @@ static void rodrigues3(const float v[3], const float axis[3], float c, float s, 
     for (int i = 0; i < 3; i++) out[i] = v[i] * c + k[i] * s + axis[i] * d;
 }
 
-static void rotate_cam_late(CamPose* p, float dyaw, float dpitch) {
+// Return whether pitch actually moved after the hard stop.
+static int rotate_cam_late(CamPose* p, float dyaw, float dpitch) {
+    int pitched = 0;
     if (fabsf(dyaw) > 1e-6f) {
         float c = cosf(dyaw), s = sinf(dyaw);
         float fx = p->fwd[0] * c - p->fwd[1] * s, fy = p->fwd[0] * s + p->fwd[1] * c;
@@ -558,6 +621,7 @@ static void rotate_cam_late(CamPose* p, float dyaw, float dpitch) {
         float new_p = clampf(cur_p + dpitch, -k_max_pitch, k_max_pitch);
         float dp = new_p - cur_p;
         if (fabsf(dp) > 1e-6f) {
+            pitched = 1;
             static const float z_up[3] = {0.0f, 0.0f, 1.0f};
             float axis[3];
             cross3(p->fwd, z_up, axis);
@@ -575,6 +639,7 @@ static void rotate_cam_late(CamPose* p, float dyaw, float dpitch) {
     float k = dot3(p->up, p->fwd);
     for (int i = 0; i < 3; i++) p->up[i] -= p->fwd[i] * k;
     norm3(p->up);
+    return pitched;
 }
 
 // Convert the camera's forward, left, up basis to an xyzw quaternion.
@@ -767,9 +832,10 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     u32 vis_mode = *(const u32*)(cam + CAM_VIS_OFF);
     int is_fp = (vis_mode == 0 || vis_mode == 2) && now.fp_fov > 0.0f;
     int mouse_active = 0;
+    MouseTiming motion = {0};
     if (g_late_latch_on && is_fp && !g_cam_quarantine) {
         float py, pp, ify, ifp;
-        d1_mouse_pending_angles(&py, &pp, &ify, &ifp, &mouse_active);
+        motion = d1_mouse_pending_angles(&py, &pp, &ify, &ifp, &mouse_active);
         if (mouse_active) {
             late_y = ify + py;
             late_p = ifp + pp;
@@ -794,7 +860,9 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     tl_serve = have_blend ? 1 : 0;
     if (have_late) {
         tl_blend_late = tl_blend;
-        rotate_cam_late(&tl_blend_late, late_y, late_p);
+        int pitched = rotate_cam_late(&tl_blend_late, late_y, late_p);
+        if (fabsf(late_y) > 1e-6f) tl_late_motion = motion.yaw_ns;
+        if (pitched && motion.pitch_ns > tl_late_motion) tl_late_motion = motion.pitch_ns;
         tl_have_late = 1;
         cnt_add(&c_cam_late, 1);
     }
@@ -809,7 +877,9 @@ static void on_view_fp(void) {
         memcpy(&fn, (const void*)(EB + VA_VIEW_BUILD_FN), 8);
         if (fn && d1_module_by_addr(fn)) {
             PS4_SYSV_ABI void (*build_view)(u64) = (PS4_SYSV_ABI void (*)(u64))(uintptr_t)fn;
+            tl_rebuilding = 1;
             build_view(EB + VA_MAIN_VIEW);
+            tl_rebuilding = 0;
         }
         return;
     }
@@ -817,6 +887,9 @@ static void on_view_fp(void) {
 }
 
 static void on_view_before(InterpRegs* r) {
+    tl_view_packet = r->rdi;
+    tl_late_motion = 0;
+    tl_view_input = (InputTiming){0};
     const u8* rec = frame_record();
     s32 due = 0;
     memcpy(&due, rec + REC_DUE, 4);
@@ -846,6 +919,10 @@ static void on_getter_after(void) {
     memcpy(pos, tl_blend.pos, 12);
     memcpy(fwd, tl_blend.fwd, 12);
     memcpy(up,  tl_blend.up,  12);
+    // Only a successful getter substitution during the MAIN_VIEW rebuild
+    // counts. A candidate rotation, original view or failed getter does not.
+    if (tl_rebuilding && tl_late_motion && g_input_timing)
+        tl_view_input = (InputTiming){tl_late_motion, now_ns()};
     cnt_add(&c_cam_served, 1);
 }
 
@@ -1065,9 +1142,14 @@ static __thread int tl_rigid_active;
 static void rigid_slot_step(RigidSlot* s, u32 handle, Xform* xf, u32 tick_now, float alpha) {
     if (!xform_finite(xf)) return;
     spin_lock(&s->lock);
+    s32 dtick = (s32)(tick_now - s->last_tick);
+    if (s->valid && dtick < 0 && dtick >= -2) {
+        spin_unlock(&s->lock);
+        return;
+    }
     if (!s->valid || s->handle != handle) {
         s->valid = 1;
-        s->quarantine = 1;
+        s->quarantine = 0; // the first two samples already have the same owner
         s->handle = handle;
         s->prev_tick = s->last_tick = tick_now;
         s->prev = s->cur = *xf;
@@ -1076,11 +1158,6 @@ static void rigid_slot_step(RigidSlot* s, u32 handle, Xform* xf, u32 tick_now, f
         return;
     }
     if (tick_now != s->last_tick) {
-        s32 dtick = (s32)(tick_now - s->last_tick);
-        if (dtick < 0 && dtick >= -2) {
-            spin_unlock(&s->lock);
-            return;
-        }
         if (dtick < -2 || dtick > 2 || pos_jumped(s->cur.ps, xf->ps, (u32)dtick, 7.5f)) {
             s->quarantine = 1;
             s->prev_tick = s->last_tick = tick_now;
@@ -1106,6 +1183,90 @@ static void rigid_slot_step(RigidSlot* s, u32 handle, Xform* xf, u32 tick_now, f
         }
     }
     spin_unlock(&s->lock);
+}
+
+// 56578: 0x868A30 copies the simulation transform heap to the extract
+// job's separate heap before iterating particle systems. At 0x868CB8,
+// 0x8675C0 has finished resolving attachments and the records have not yet
+// been published (0x868F98). r15 is the slot, r12d the generation token
+// compared at 0x868C7F. 0x87D32F sizes the pool, 0x87D4E3 the copy.
+enum { PARTICLE_SYSTEMS = 512, PARTICLE_HEAP = 0x33000 };
+typedef struct {
+    u8 lock, valid, pair, varying;
+    u32 generation, parent, offset, tick;
+    float prev[3], cur[3];
+} EmitterPoint;
+static EmitterPoint g_emitters[PARTICLE_SYSTEMS][2];
+
+// Only interpolate position. Keep the game's orientation, scale, spawn
+// attributes and particle simulation untouched. A point already changing
+// between extracts of the same tick must retain its own per-frame motion.
+static int emitter_step(EmitterPoint* s, u32 generation, u32 parent, u32 offset,
+                        u32 tick, float alpha, float pos[3]) {
+    for (int i = 0; i < 3; i++) if (!isfinite(pos[i])) return 0;
+    spin_lock(&s->lock);
+    s32 dt = (s32)(tick - s->tick);
+    int blended = 0;
+    if (s->valid && dt < 0 && dt >= -2) goto done;
+    if (!s->valid || dt < 0 || dt > 1 || s->generation != generation ||
+        s->parent != parent || s->offset != offset) {
+        s->valid = 1;
+        s->generation = generation;
+        s->parent = parent;
+        s->offset = offset;
+        s->pair = s->varying = 0;
+    } else if (dt) {
+        s->pair = !s->varying && !pos_jumped(s->cur, pos, 1, 7.5f);
+        memcpy(s->prev, s->cur, sizeof s->prev);
+    } else if (memcmp(s->cur, pos, sizeof s->cur)) {
+        s->varying = 1;
+        s->pair = 0;
+    }
+    s->tick = tick;
+    memcpy(s->cur, pos, sizeof s->cur);
+    if (s->pair && alpha >= 0 && alpha < 1 && memcmp(s->prev, s->cur, sizeof s->cur)) {
+        for (int i = 0; i < 3; i++) pos[i] = s->prev[i] + (s->cur[i] - s->prev[i]) * alpha;
+        blended = 1;
+    }
+done:
+    spin_unlock(&s->lock);
+    return blended;
+}
+
+static void on_emitter(const InterpRegs* r) {
+    if (!(r->rax & 1) || r->r15 >= PARTICLE_SYSTEMS || (u32)r->r12 == UINT32_MAX) return;
+    const u8* record = (const u8*)(r->rbp - 0x2f0);
+    // 0x86764B and 0x8676D5: capacities and second-bank selection.
+    // Exclude multi-point and double-buffered attachments. Their elements
+    // can be compacted or swapped and have no stable per-point identity.
+    if ((record[0x78] & 4) || record[0x84] != 1 || record[0x85] != 1) return;
+    u32 parent, seq;
+    u64 packet, heaps[2], dst, src;
+    memcpy(&parent, record + 0x20, sizeof parent);
+    memcpy(&packet, (const void*)(r->rbp - 0x5b8), sizeof packet);
+    if (parent == UINT32_MAX || !packet_serial(packet, &seq)) return;
+    const PktStash* timing = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+    u32 tick = __atomic_load_n(&timing->tick_now, __ATOMIC_RELAXED);
+    u32 bits = __atomic_load_n(&timing->alpha_bits, __ATOMIC_RELAXED);
+    float alpha;
+    memcpy(&alpha, &bits, sizeof alpha);
+    if (__atomic_load_n(&timing->packet, __ATOMIC_ACQUIRE) != packet) return;
+    // Same pair of heap descriptors and bases as 0x8689F4..0x868A1D.
+    memcpy(heaps, (const void*)r->rbx, sizeof heaps);
+    memcpy(&dst, (const void*)(heaps[0] + 0x30), sizeof dst);
+    memcpy(&src, (const void*)(heaps[1] + 0x30), sizeof src);
+    if (!dst || !src || dst > UINT64_MAX - PARTICLE_HEAP ||
+        (dst > src ? dst - src : src - dst) < PARTICLE_HEAP) return;
+    for (int i = 0; i < 2; i++) {
+        u64 offset;
+        memcpy(&offset, record + 0xa8 + i * 8, sizeof offset);
+        if (record[0xb8 + i] != 1 || !offset || (offset & 15) || offset > PARTICLE_HEAP - sizeof(Xform)) continue;
+        Xform* xf = (Xform*)(dst + offset);
+        if (!d1_mem_valid((u64)xf, sizeof *xf)) continue;
+        cnt_add(&c_emitter_samples, 1);
+        if (emitter_step(&g_emitters[r->r15][i], (u32)r->r12, parent, (u32)offset, tick, alpha, xf->ps))
+            cnt_add(&c_emitter_blends, 1);
+    }
 }
 
 static void on_rigid_blend(InterpRegs* r) {
@@ -1147,7 +1308,25 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_UI_WALL:          on_ui_clock(r, x, 1); return 0;
     case H_CLOTH:            on_cloth(r, x); return 0;
     case H_VIEW_BEFORE:      on_view_before(r); return 0;
-    case H_VIEW_AFTER:       tl_serve = 0; tl_have_late = 0; return 0;
+    case H_VIEW_AFTER:
+        tl_serve = tl_have_late = 0;
+        input_exchange(&g_view_input, tl_view_packet, tl_view_input);
+        return 0;
+    case H_PACKET_NEW:
+        // Invalidate before reusing a packet, including frames without a view.
+        input_exchange(&g_view_input, r->rdi, (InputTiming){0});
+        return 0;
+    case H_PACKET_NEW_AFTER: return 0;
+    case H_WORLD_FLIP: {
+        // Scope to this call only. The other 0x7DCE80 caller (0x7E6463)
+        // presents outside the world path and must never inherit a stamp.
+        u64 packet;
+        memcpy(&packet, (const void*)(EB + VA_RENDER_PACKET), sizeof packet);
+        tl_world_flip = input_exchange(&g_view_input, packet, (InputTiming){0});
+        return 0;
+    }
+    case H_WORLD_FLIP_AFTER: tl_world_flip = (InputTiming){0}; return 0;
+    case H_QUEUE_RECORD:     input_queue_record(r->rax, (u32)r->r14); return 0;
     case H_VIEW_FP:          on_view_fp(); return 0;
     case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
     case H_LAYER_AFTER:      return 0;
@@ -1174,6 +1353,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_PREP_TWIN_AFTER:  return 0;
     case H_RIGID_BEFORE:     tl_rigid_handle = (u32)r->rsi; tl_rigid_active = 1; return 0;
     case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;
+    case H_EMITTER:         on_emitter(r); return 0;
     case H_RIGID_BLEND:      on_rigid_blend(r); return 0;
     default:                 return 0;
     }
@@ -1351,6 +1531,8 @@ int d1_interp_boot(void) {
             if (install_site(&k_sites[i])) rigid_ok++;
     }
     g_interp_on = (installed == 18);
+    int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
+    d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
     int preview_ok = 0;
     if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&
@@ -1363,6 +1545,18 @@ int d1_interp_boot(void) {
     d1_log("[interp] UI backdrop layers: %s", layers_ok ? "per render frame" : "stock");
     const char* ll = getenv("D1_LATE_LATCH");
     g_late_latch_on = g_interp_on && !(ll && *ll == '0');
+#if defined(__linux__) && defined(D1_PRESENT_TIMING)
+    // Validate the render-stage packet load and GNM array address as well as
+    // the hook instructions. A mismatch disables only this measurement.
+    static const u8 packet_load[] = {0x48, 0x8B, 0x05, 0x1E, 0x87, 0xEF, 0x01};
+    static const u8 dcb_lea[] = {0x49, 0x8D, 0x74, 0x24, 0x30};
+    if (g_late_latch_on && d1_module_by_addr(EB + 0x7EB4C3) && d1_module_by_addr(EB + 0x7DD40A) &&
+        !memcmp((const void*)(EB + 0x7EB4C3), packet_load, sizeof packet_load) &&
+        !memcmp((const void*)(EB + 0x7DD40A), dcb_lea, sizeof dcb_lea))
+        g_input_timing = install_site(&k_input_sites[0]) && install_site(&k_input_sites[1]) &&
+                         install_site(&k_input_sites[2]);
+    d1_log("[interp] late-latched mouse to present timing: %s", g_input_timing ? "on" : "off");
+#endif
     d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/18, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
            installed, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
     return g_interp_on;

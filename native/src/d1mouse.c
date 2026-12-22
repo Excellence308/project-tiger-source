@@ -56,6 +56,9 @@ static const float k_recoil_eps = 1e-4f;
 static pthread_mutex_t g_mm = PTHREAD_MUTEX_INITIALIZER;
 static float g_dx, g_dy;
 static float g_in_flight_yaw, g_in_flight_pitch;  // Stage 2: consumed by on_look, awaiting camera tick snapshot
+// Bookkeeping follows the same two stages under g_mm. Director-absorbed
+// motion is no longer a late latch, even if the camera is still interpolating.
+static MouseTiming g_pending_time, g_flight_time;
 static float g_zoom_yaw = 1.0f, g_zoom_pitch = 1.0f;
 static int g_last_aiming;
 static u64 g_cursor_ms;       // last frame the menu cursor update ran
@@ -84,17 +87,32 @@ static u64 look_state_base(void) {
 void d1_mouse_add(float dx, float dy) {
     if (!isfinite(dx) || !isfinite(dy)) return;
     if (dx == 0.0f && dy == 0.0f) return;
+    // Start at the SDL handler, before contending for g_mm. SDL event
+    // timestamps have their own epoch. Vulkan present uses CLOCK_MONOTONIC.
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    u64 ns = (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
     pthread_mutex_lock(&g_mm);
+    if (dx) g_pending_time.yaw_ns = ns;
+    if (dy) g_pending_time.pitch_ns = ns;
     g_dx += dx;
     g_dy += dy;
     pthread_mutex_unlock(&g_mm);
     __atomic_store_n(&g_mouse_recent_ms, now_ms(), __ATOMIC_RELAXED);
 }
 
+// Focus or capture lost. Leave the game's raw counts and look state alone.
+void d1_mouse_reset_timing(void) {
+    pthread_mutex_lock(&g_mm);
+    g_pending_time = g_flight_time = (MouseTiming){0};
+    pthread_mutex_unlock(&g_mm);
+}
+
 static void clear_motion(void) {
     pthread_mutex_lock(&g_mm);
     g_dx = g_dy = 0.0f;
     g_in_flight_yaw = g_in_flight_pitch = 0.0f;
+    g_pending_time = g_flight_time = (MouseTiming){0};
     pthread_mutex_unlock(&g_mm);
 }
 
@@ -108,6 +126,7 @@ int d1_mouse_menu(void) {
 void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset_only) {
     pthread_mutex_lock(&g_mm);
     float y = g_in_flight_yaw, p = g_in_flight_pitch;
+    g_flight_time = (MouseTiming){0};
     g_in_flight_yaw = 0.0f;
     g_in_flight_pitch = 0.0f;
     pthread_mutex_unlock(&g_mm);
@@ -120,20 +139,21 @@ void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset
     }
 }
 
-void d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw, float* in_flight_pitch,
-                             int* active_out) {
+MouseTiming d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
+                                    float* in_flight_pitch, int* active_out) {
     u64 now = now_ms();
     u64 look_t = __atomic_load_n(&g_last_look_ms, __ATOMIC_RELAXED);
     int active = g_native_look_ok && g_set.mouse && !d1_mouse_menu() && look_t && (now - look_t < 150);
     if (!active) {
         *pend_yaw = *pend_pitch = *in_flight_yaw = *in_flight_pitch = 0.0f;
         *active_out = 0;
-        return;
+        return (MouseTiming){0};
     }
     pthread_mutex_lock(&g_mm);
     float dx = g_dx, dy = g_dy;
     float ify = g_in_flight_yaw, ifp = g_in_flight_pitch;
     float zy = g_zoom_yaw, zp = g_zoom_pitch;
+    MouseTiming pending = g_pending_time, flight = g_flight_time;
     int aiming = g_last_aiming;
     pthread_mutex_unlock(&g_mm);
 
@@ -147,6 +167,8 @@ void d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_fligh
     *in_flight_yaw = ify;
     *in_flight_pitch = ifp;
     *active_out = 1;
+    return (MouseTiming){*pend_yaw ? pending.yaw_ns : flight.yaw_ns,
+                         *pend_pitch ? pending.pitch_ns : flight.pitch_ns};
 }
 
 static void on_cursor(u64* r, float* x) {
@@ -157,6 +179,7 @@ static void on_cursor(u64* r, float* x) {
     float dx = g_dx, dy = g_dy;
     g_dx = g_dy = 0.0f;
     g_in_flight_yaw = g_in_flight_pitch = 0.0f;
+    g_pending_time = g_flight_time = (MouseTiming){0};
     pthread_mutex_unlock(&g_mm);
     if (!g_set.mouse || !prev || now - prev >= 100) return;  // menu just opened: no stale travel
     if (dx == 0.0f && dy == 0.0f) return;
@@ -217,6 +240,8 @@ static void on_look(u64* r, float* x) {
     pthread_mutex_lock(&g_mm);
     float dx = g_dx, dy = g_dy;
     g_dx = g_dy = 0.0f;
+    MouseTiming motion = g_pending_time;
+    g_pending_time = (MouseTiming){0};
     g_last_aiming = aiming;
     float est_zy = g_zoom_yaw, est_zp = g_zoom_pitch;
 
@@ -250,6 +275,8 @@ static void on_look(u64* r, float* x) {
         return;
     }
 
+    if (raw_yaw) g_flight_time.yaw_ns = motion.yaw_ns;
+    if (raw_pitch) g_flight_time.pitch_ns = motion.pitch_ns;
     g_in_flight_yaw += raw_yaw * est_zy;
     g_in_flight_pitch += raw_pitch * est_zp;
     pthread_mutex_unlock(&g_mm);

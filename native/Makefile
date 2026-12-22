@@ -19,16 +19,25 @@ SRCS += src/d1interp.c
 
 all: d1native gcndis gcnxlate
 
-d1native: src/d1preview.h
+d1native: src/d1preview.h src/input_timing.h
 
 .PHONY: check-interp
-check-interp: build/interp_test build/preview_test
+check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test
 	./build/interp_test
 	./build/preview_test
+	./build/input_latency_test
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	    env -i ./build/display_cap_test "$$tmp"
 
-build/interp_test: tools/interp_test.c src/d1interp.c src/d1.h src/d1preview.h
+build/display_cap_test: tools/display_cap_test.c src/settings.c src/settings.h src/d1.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $< src/settings.c -lm
+
+build/input_latency_test: tools/input_latency_test.c src/d1mouse.c
+build/interp_test: tools/interp_test.c
+build/interp_test build/input_latency_test: src/d1interp.c src/d1.h src/d1preview.h src/input_timing.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c -pthread -lm
 
 build/preview_test: tools/preview_test.c src/d1preview.h
 	@mkdir -p build
