@@ -301,6 +301,11 @@ def native_script(env=None):
         f"D1_SRC={q(env.get('D1_SRC') or str(tiger))}",
         f"D1_EMU={q(env.get('D1_EMU') or str(D1N_HOME))}",
         'D1_EMU_BIN="$D1N_HOME/d1native-emu.sh"',
+        # The release script otherwise forces XWayland for shadPS4 on NVIDIA.
+        # Set its legacy SDL variable only in the native copy and respect both spellings.
+        'if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${SDL_VIDEODRIVER:-}" ]]; then',
+        '    export SDL_VIDEODRIVER="${SDL_VIDEO_DRIVER:-wayland,x11}"',
+        'fi',
     ]
     if env.get("D1_SERVER_BIN"):
         block.append(f"D1_SERVER_BIN={q(env['D1_SERVER_BIN'])}")
