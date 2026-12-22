@@ -61,6 +61,7 @@ static struct {
     // the display image (guest display buffer copied here, then scaled to the window)
     VkImage disp;
     VkDeviceMemory disp_mem;
+    VkImageView disp_view;
     u32 disp_w, disp_h;
     // guest memory
     u64 import_align;
@@ -1036,14 +1037,13 @@ static struct {
     float sharp;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout pl;
-    VkPipeline easu, rcas;
+    VkPipeline easu, rcas, gamma;
     VkDescriptorPool dp;
     VkDescriptorSet ds[2][2];  // [frame][pass]
     VkImage img[2];
     VkDeviceMemory mem[2];
     VkImageView view[2];
     u32 w, h;
-    int fresh;
     u64 frames;
 } fsr;
 
@@ -1058,9 +1058,11 @@ static int fsr_init(void) {
     VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &fsr.dsl, 1, &pcr};
     if (vkCreatePipelineLayout(vk.dev, &pli, NULL, &fsr.pl)) return 0;
-    for (int i = 0; i < 2; i++) {
+    VkPipeline* pipes[] = {&fsr.easu, &fsr.rcas, &fsr.gamma};
+    uint32_t* (*shaders[])(size_t*) = {fsr_easu_spirv, fsr_rcas_spirv, display_gamma_spirv};
+    for (int i = 0; i < 3; i++) {
         size_t nw;
-        uint32_t* code = i ? fsr_rcas_spirv(&nw) : fsr_easu_spirv(&nw);
+        uint32_t* code = shaders[i](&nw);
         VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, nw * 4, code};
         VkShaderModule sm;
         VkResult r = vkCreateShaderModule(vk.dev, &smi, NULL, &sm);
@@ -1069,7 +1071,7 @@ static int fsr_init(void) {
         VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
                                            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main", NULL},
                                            fsr.pl, VK_NULL_HANDLE, 0};
-        if (vkCreateComputePipelines(vk.dev, VK_NULL_HANDLE, 1, &cpi, NULL, i ? &fsr.rcas : &fsr.easu)) return 0;
+        if (vkCreateComputePipelines(vk.dev, VK_NULL_HANDLE, 1, &cpi, NULL, pipes[i])) return 0;
     }
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 4, 2, ps};
@@ -1106,19 +1108,15 @@ static int fsr_images(u32 w, u32 h) {
     }
     fsr.w = w;
     fsr.h = h;
-    fsr.fresh = 1;
     d1_log("[vk] FSR output %ux%u", w, h);
     return 0;
 }
 // src (GENERAL layout, sampled view) w x h -> fsr.img[1] (dw x dh), left in TRANSFER_SRC_OPTIMAL
-static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, u32 w, u32 h, u32 dw, u32 dh) {
+static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, u32 w, u32 h, u32 dw, u32 dh, float gamma) {
     if (!src || !fsr_init() || fsr_images(dw, dh)) return -1;
-    if (fsr.fresh) {
-        for (int i = 0; i < 2; i++) barrier(cb, fsr.img[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_WRITE_BIT);
-        fsr.fresh = 0;
-    } else {
-        barrier(cb, fsr.img[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-    }
+    for (int i = 0; i < 2; i++)
+        barrier(cb, fsr.img[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     VkDescriptorImageInfo ii[4] = {{VK_NULL_HANDLE, src, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, fsr.view[0], VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, fsr.view[0], VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, fsr.view[1], VK_IMAGE_LAYOUT_GENERAL}};
     VkWriteDescriptorSet wr[4];
@@ -1136,7 +1134,7 @@ static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, u32 w, u32 h, u32
     vkCmdDispatch(cb, (dw + 7) / 8, (dh + 7) / 8, 1);
     VkMemoryBarrier mb2 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb2, 0, NULL, 0, NULL);
-    fsr_rcas_consts(c, dw, dh, g_set.fsr_sharp > 0 ? g_set.fsr_sharp : 0);
+    fsr_rcas_consts(c, dw, dh, g_set.fsr_sharp > 0 ? g_set.fsr_sharp : 0, gamma);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fsr.rcas);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fsr.pl, 0, 1, &fsr.ds[f][1], 0, NULL);
     vkCmdPushConstants(cb, fsr.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, c);
@@ -1145,19 +1143,53 @@ static int fsr_run(VkCommandBuffer cb, int f, VkImageView src, u32 w, u32 h, u32
     fsr.frames++;
     return 0;
 }
+// Standalone VideoOut display gamma without FSR: src (src_layout) w x h -> fsr.img[0] (TRANSFER_SRC_OPTIMAL)
+static int gamma_run(VkCommandBuffer cb, int f, VkImageView src, VkImageLayout src_layout, u32 w, u32 h, float gamma) {
+    if (!src || !fsr_init() || fsr_images(w, h)) return -1;
+    barrier(cb, fsr.img[0], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, src, src_layout}, {VK_NULL_HANDLE, fsr.view[0], VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[2] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, fsr.ds[f][0], 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[0], NULL, NULL},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, fsr.ds[f][0], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[1], NULL, NULL},
+    };
+    vkUpdateDescriptorSets(vk.dev, 2, wr, 0, NULL);
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    float c[12];
+    display_gamma_consts(c, w, h, gamma);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fsr.gamma);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fsr.pl, 0, 1, &fsr.ds[f][0], 0, NULL);
+    vkCmdPushConstants(cb, fsr.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, c);
+    vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
+    barrier(cb, fsr.img[0], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    return 0;
+}
 
 static int ensure_disp(u32 w, u32 h) {
-    if (vk.disp && vk.disp_w == w && vk.disp_h == h) return 0;
+    if (vk.disp_view && vk.disp_w == w && vk.disp_h == h) return 0;
+    if (vk.disp) {
+        vkDeviceWaitIdle(vk.dev);
+        vkDestroyImageView(vk.dev, vk.disp_view, NULL);
+        vkDestroyImage(vk.dev, vk.disp, NULL);
+        vkFreeMemory(vk.dev, vk.disp_mem, NULL);
+        vk.disp_view = VK_NULL_HANDLE;
+        vk.disp = VK_NULL_HANDLE;
+        vk.disp_mem = VK_NULL_HANDLE;
+    }
     VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D,
                             VK_FORMAT_B8G8R8A8_UNORM, {w, h, 1}, 1, 1,
                             VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
-                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_SHARING_MODE_EXCLUSIVE};
     CK(vkCreateImage(vk.dev, &ii, NULL, &vk.disp));
     VkMemoryRequirements mr;
     vkGetImageMemoryRequirements(vk.dev, vk.disp, &mr);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     CK(vkAllocateMemory(vk.dev, &ai, NULL, &vk.disp_mem));
     CK(vkBindImageMemory(vk.dev, vk.disp, vk.disp_mem, 0));
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, vk.disp, VK_IMAGE_VIEW_TYPE_2D, ii.format, {0},
+                                {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    CK(vkCreateImageView(vk.dev, &vi, NULL, &vk.disp_view));
     vk.disp_w = w;
     vk.disp_h = h;
     return 0;
@@ -1270,19 +1302,24 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
         h = dh_ < h || !h ? dh_ : h;
     } else drawn = VK_NULL_HANDLE;
     if (addr && w && h && (drawn || (ensure_disp(w, h) == 0 && d1_vk_guest_buffer(addr, (u64)pitch * h * 4, &gb, &goff) == 0))) {
+        float gamma = d1_video_gamma();
         VkImage src = drawn;
         VkImageLayout src_layout = VK_IMAGE_LAYOUT_GENERAL;
         if (!drawn) {
             src = vk.disp;
-            src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            src_layout = gamma != 1.0f ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             barrier(cb, vk.disp, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
             VkBufferImageCopy c = {goff, pitch, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
             vkCmdCopyBufferToImage(cb, gb, vk.disp, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            barrier(cb, vk.disp, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            barrier(cb, vk.disp, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, src_layout,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT | (gamma != 1.0f ? VK_ACCESS_SHADER_READ_BIT : 0));
         } else {
-            VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
-            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+            VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT,
+                                  VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &mb, 0, NULL, 0, NULL);
         }
         // keep the aspect ratio: letterbox into the window
         u32 W = vk.sc_extent.width, H = vk.sc_extent.height;
@@ -1292,11 +1329,16 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
         VkClearColorValue black = {{0, 0, 0, 1}};
         VkImageSubresourceRange rr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
-        if (drawn && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh) == 0) {
+        if (drawn && g_set.fsr && (dw > w || dh > h) && fsr_run(cb, f, drawn_view, w, h, dw, dh, gamma) == 0) {
             // FSR made the window-sized picture: copy it in (1:1; the blit converts the format)
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)dw, (s32)dh, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
             vkCmdBlitImage(cb, fsr.img[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+        } else if (gamma != 1.0f && gamma_run(cb, f, drawn ? drawn_view : vk.disp_view, src_layout, w, h, gamma) == 0) {
+            VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
+                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};
+            vkCmdBlitImage(cb, fsr.img[0], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
+                           (dw == w && dh == h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
         } else {
             VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(s32)w, (s32)h, 1}},
                               {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (s32)dw, y0 + (s32)dh, 1}}};

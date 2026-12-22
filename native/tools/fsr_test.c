@@ -113,9 +113,84 @@ static void ppm(const char* path, const float* p, int w, int h) {
     fclose(f);
 }
 
+static double srgb_light(double x) {
+    return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+}
+
+static double sdr_ref(double x, double gamma) {
+    double linear = srgb_light(x);
+    double adjusted = pow(linear, 2.4 / (3.4 - gamma));
+    return adjusted < 0.0031308 ? adjusted * 12.92 : 1.055 * pow(adjusted, 1.0 / 2.4) - 0.055;
+}
+
+static float gamma_ref(float x, float gamma) {
+    return (float)(255.0 * sdr_ref(x, gamma));
+}
+
+static int f16_code(_Float16 v) {
+    return (int)lroundf(satf((float)v) * 255.0f);
+}
+
+static int check_ramp(const _Float16* pixels, int w, int h, float gamma) {
+    int errors = 0, reversals = 0;
+    float prev = 0, worst = 0;
+    for (int x = 0; x <= 255; x++) {
+        float ref = gamma_ref((float)x / 255.0f, gamma);
+        int sum = 0;
+        for (int y = 0; y < h; y++) {
+            const _Float16* p = pixels + ((size_t)y * w + x) * 4;
+            int value = f16_code(p[0]);
+            errors += value != f16_code(p[1]) || value != f16_code(p[2]) || f16_code(p[3]) != 255;
+            errors += fabsf((float)value - ref) > 1.0f;
+            if (!x || x == 255 || gamma == 1.0f)
+                errors += value != x;
+            sum += value;
+        }
+        float mean = (float)sum / h;
+        worst = fmaxf(worst, fabsf(mean - ref));
+        reversals += x && mean < prev;
+        prev = mean;
+    }
+    printf("ramp gamma %.4f: %d reversals, worst mean error %.4f codes, %d pixel errors\n",
+           gamma, reversals, worst, errors);
+    return errors || reversals || worst > 0.05f;
+}
+
+static int check_light(const _Float16* pixels, int w, float gamma, const uint8_t patch[4]) {
+    int errors = 0;
+    double worst = 0;
+    for (int c = 0; c < 3; c++) {
+        double target = gamma_ref(patch[c] / 255.0f, gamma) / 255.0;
+        int lo = (int)floor(target * 255.0);
+        if (lo >= 255) lo = 254;
+        double lower = srgb_light((double)lo / 255.0);
+        double upper = srgb_light((double)(lo + 1) / 255.0);
+        int high_count = 0;
+        int first = f16_code(pixels[c]);
+        for (int y = 0; y < 256; y++)
+            for (int x = 0; x < 256; x++) {
+                int code = f16_code(pixels[((size_t)y * w + x) * 4 + c]);
+                errors += code < lo || code > lo + 1;
+                if (gamma == 1.0f) errors += code != first;
+                high_count += code == lo + 1;
+            }
+        if (gamma == 1.0f) {
+            errors += fabs(first - target * 255.0) > 0.5 + 255.0 / 4096.0;
+            continue;
+        }
+        double mean = lower + (upper - lower) * high_count / (256 * 256);
+        double error = fabs(mean - srgb_light(target)) / (upper - lower);
+        worst = fmax(worst, error);
+        errors += error > (lo == (int)(0.04045 * 255) ? 0.004 : 0.0005);
+    }
+    if (gamma == 1.0f) printf("RGB neutral pass-through: %d errors\n", errors);
+    else printf("RGB light gamma %.4f: worst error %.6f steps, %d errors\n", gamma, worst, errors);
+    return errors != 0;
+}
+
 int main(int argc, char** argv) {
-    IW = 96; IH = 54;
-    int OW = 160, OH = 90;
+    IW = 96; IH = 96;
+    int OW = 257, OH = 257;  // full 8-bit ramp + 256x256 dither tile + partial workgroups
     SRC = malloc((size_t)IW * IH * 16);
     for (int y = 0; y < IH; y++)  // a test card: diagonal edge, thin lines, a gradient, a disc
         for (int x = 0; x < IW; x++) {
@@ -142,6 +217,7 @@ int main(int argc, char** argv) {
 
     Img in = mkimg(IW, IH, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     Img mid = mkimg(OW, OH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    Img disp = mkimg(OW, OH, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     Img out = mkimg(OW, OH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     size_t bsz = (size_t)OW * OH * 8 * 2 + (size_t)IW * IH * 16;
     VkBuffer buf;
@@ -167,12 +243,14 @@ int main(int argc, char** argv) {
     VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl, 1, &pcr};
     VkPipelineLayout pl;
     CK(vkCreatePipelineLayout(dev, &pli, 0, &pl));
-    VkPipeline pipe[2];
-    for (int i = 0; i < 2; i++) {
+    VkPipeline pipe[3];
+    const char* names[3] = {"easu", "rcas", "gamma"};
+    uint32_t* (*shaders[3])(size_t*) = {fsr_easu_spirv, fsr_rcas_spirv, display_gamma_spirv};
+    for (int i = 0; i < 3; i++) {
         size_t nw;
-        uint32_t* code = i ? fsr_rcas_spirv(&nw) : fsr_easu_spirv(&nw);
+        uint32_t* code = shaders[i](&nw);
         char path[64];
-        snprintf(path, sizeof path, "/tmp/fsr_%s.spv", i ? "rcas" : "easu");
+        snprintf(path, sizeof path, "/tmp/fsr_%s.spv", names[i]);
         FILE* f = fopen(path, "wb");
         fwrite(code, 4, nw, f);
         fclose(f);
@@ -184,21 +262,22 @@ int main(int argc, char** argv) {
         CK(vkCreateComputePipelines(dev, 0, 1, &cpi, 0, &pipe[i]));
         free(code);
     }
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
-    VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 2, 2, ps};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
+    VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 3, 2, ps};
     VkDescriptorPool dp;
     CK(vkCreateDescriptorPool(dev, &dpi, 0, &dp));
-    VkDescriptorSet ds[2];
-    VkDescriptorSetLayout two[2] = {dsl, dsl};
-    VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, dp, 2, two};
+    VkDescriptorSet ds[3];
+    VkDescriptorSetLayout three[3] = {dsl, dsl, dsl};
+    VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, dp, 3, three};
     CK(vkAllocateDescriptorSets(dev, &dai, ds));
-    VkDescriptorImageInfo ii[4] = {{0, in.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mid.view, VK_IMAGE_LAYOUT_GENERAL},
-                                   {0, mid.view, VK_IMAGE_LAYOUT_GENERAL}, {0, out.view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet wr[4];
-    for (int i = 0; i < 4; i++)
+    VkDescriptorImageInfo ii[6] = {{0, in.view, VK_IMAGE_LAYOUT_GENERAL}, {0, mid.view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {0, mid.view, VK_IMAGE_LAYOUT_GENERAL}, {0, out.view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {0, disp.view, VK_IMAGE_LAYOUT_GENERAL}, {0, out.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[6];
+    for (int i = 0; i < 6; i++)
         wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, ds[i / 2], (uint32_t)(i & 1), 0, 1,
                                        (i & 1) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii[i]};
-    vkUpdateDescriptorSets(dev, 4, wr, 0, 0);
+    vkUpdateDescriptorSets(dev, 6, wr, 0, 0);
 
     VkCommandPool cp;
     VkCommandPoolCreateInfo cpci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, 0, 0};
@@ -210,13 +289,14 @@ int main(int argc, char** argv) {
     vkBeginCommandBuffer(cb, &cbbi);
     barrier(cb, in.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     barrier(cb, mid.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    barrier(cb, disp.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     barrier(cb, out.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     VkBufferImageCopy c0 = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {IW, IH, 1}};
     vkCmdCopyBufferToImage(cb, buf, in.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c0);
     barrier(cb, in.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
     float ce[12], cr[12];
     fsr_easu_consts(ce, IW, IH, OW, OH);
-    fsr_rcas_consts(cr, OW, OH, 0.2f);
+    fsr_rcas_consts(cr, OW, OH, 0.2f, 1.0f);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[0]);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds[0], 0, 0);
     vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, ce);
@@ -255,11 +335,74 @@ int main(int argc, char** argv) {
     ppm("/tmp/fsr_ref.ppm", ref, OW, OH);
     ppm("/tmp/fsr_rcas.ppm", rc, OW, OH);
     // flat region check (top-left corner of the input is flat 0.1 except the lines at x%13==0)
+    int flat = (9 * OH / 257 * OW + 9 * OW / 257) * 4;
     printf("EASU vs C reference: max difference %.5f\n", maxd);
-    printf("flat pixel: in %.3f  easu %.3f  rcas %.3f\n", SRC[(5 * IW + 5) * 4], easu[(9 * OW + 9) * 4], rc[(9 * OW + 9) * 4]);
+    printf("flat pixel: in %.3f  easu %.3f  rcas %.3f\n", SRC[(5 * IW + 5) * 4], easu[flat], rc[flat]);
     int bad = 0;
     for (int i = 0; i < OW * OH * 4; i++) if (!(rc[i] >= 0 && rc[i] <= 1.0001f) || !(easu[i] >= 0 && easu[i] <= 1.0001f)) bad++;
     printf("out-of-range or NaN values: %d\n", bad);
+
+    const float levels[] = {0.1f, 0.625f, 0.75f, 0.99f, 1.0f, 1.01f, 1.25f, 1.5f, 1.0f / 0.6f, 2.0f};
+    enum { CARD, RAMP, PATCH, SHADOW };
+    const uint8_t patches[][4] = {{16, 48, 128, 255}, {1, 2, 10, 255}};
+    for (int pattern = CARD; pattern <= SHADOW; pattern++) {
+        const uint8_t* patch = patches[pattern == SHADOW];
+        if (pattern != CARD) {
+            uint8_t* gd = (uint8_t*)(map + o1);
+            for (int y = 0; y < OH; y++)
+                for (int x = 0; x < OW; x++) {
+                    uint8_t* p = gd + ((size_t)y * OW + x) * 4;
+                    uint8_t v = (uint8_t)(x < 255 ? x : 255);
+                    if (pattern >= PATCH) memcpy(p, patch, 4);
+                    else { p[0] = p[1] = p[2] = v; p[3] = 255; }
+                }
+            CK(vkResetCommandPool(dev, cp, 0));
+            CK(vkBeginCommandBuffer(cb, &cbbi));
+            vkCmdCopyBufferToImage(cb, buf, disp.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c1);
+            barrier(cb, disp.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            CK(vkEndCommandBuffer(cb));
+            CK(vkQueueSubmit(q, 1, &si, 0));
+            CK(vkQueueWaitIdle(q));
+        }
+        for (int pass = 1; pass <= 2; pass++)
+        for (unsigned k = 0; k < sizeof levels / sizeof *levels; k++) {
+            float gamma = levels[k];
+            if (pass == 1) fsr_rcas_consts(cr, OW, OH, 0.2f, gamma);
+            else display_gamma_consts(cr, OW, OH, gamma);
+            CK(vkResetCommandPool(dev, cp, 0));
+            CK(vkBeginCommandBuffer(cb, &cbbi));
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe[pass]);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds[pattern == CARD ? 1 : 2], 0, 0);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 48, cr);
+            vkCmdDispatch(cb, (OW + 7) / 8, (OH + 7) / 8, 1);
+            barrier(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+            vkCmdCopyImageToBuffer(cb, out.img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c2);
+            CK(vkEndCommandBuffer(cb));
+            CK(vkQueueSubmit(q, 1, &si, 0));
+            CK(vkQueueWaitIdle(q));
+            if (pattern != CARD) {
+                printf("%s ", pass == 1 ? "RCAS" : "standalone");
+                bad += pattern == RAMP ? check_ramp(go, OW, OH, gamma) : check_light(go, OW, gamma, patch);
+                continue;
+            }
+            int errors = 0;
+            for (int i = 0; i < OW * OH * 4; i++) {
+                float x = pass == 1 ? rc[i] : easu[i];
+                int code = f16_code(go[i]);
+                if (i % 4 == 3) errors += code != 255;
+                else if (gamma == 1.0f) errors += fabsf((float)go[i] - x) > 1e-6f;
+                else if (pass == 2) errors += fabsf((float)code - gamma_ref(x, gamma)) > 1.0f;
+                else {
+                    const float radius = 1.0f / 2048.0f;
+                    float a = gamma_ref(satf(x - radius), gamma);
+                    float b = gamma_ref(satf(x + radius), gamma);
+                    errors += code < fminf(a, b) - 1.0f || code > fmaxf(a, b) + 1.0f;
+                }
+            }
+            printf("%s gamma %.2f: %d mismatches\n", pass == 1 ? "RCAS" : "standalone", gamma, errors);
+            bad += errors;
+        }
+    }
     (void)argc; (void)argv;
     return maxd < 0.01 && !bad ? 0 : 1;
 }

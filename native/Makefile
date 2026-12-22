@@ -24,19 +24,24 @@ all: d1native gcndis gcnxlate
 d1native: src/d1preview.h src/input_timing.h
 
 .PHONY: check-interp
-check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/render_guard_test
+check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/render_guard_test build/video_gamma_test
 	./build/interp_test
 	./build/preview_test
 	./build/input_latency_test
 	env -u D1_GCN_UNORM_PACK ./build/normalized_test
 	D1_GCN_UNORM_PACK=1 ./build/normalized_test unsigned
 	./build/render_guard_test
+	./build/video_gamma_test
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	    env -i ./build/display_cap_test "$$tmp"
 
 build/render_guard_test: tools/render_guard_test.c src/loader.c src/d1guard.c src/detour.c src/d1.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/detour.c -pthread -ldl -lm
+
+build/video_gamma_test: tools/video_gamma_test.c src/hle_gpu.c src/d1.h src/render_int.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
 
 build/display_cap_test: tools/display_cap_test.c src/settings.c src/settings.h src/d1.h
 	@mkdir -p build
@@ -139,12 +144,12 @@ CHECK_TESTS := $(notdir $(basename $(wildcard tools/*test.c)))
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
-CHECK_SKIP := longjmp_test display_cap_test fsr_test input_latency_test interp_test normalized_test settings_test xlate_vktest settings_path_test http_body_test shader_lookup_test shader_reuse_test stage_key_test
+CHECK_SKIP := longjmp_test display_cap_test fsr_test input_latency_test interp_test normalized_test settings_test xlate_vktest settings_path_test http_body_test shader_lookup_test shader_reuse_test stage_key_test video_gamma_test
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
 else ifeq ($(CHECK_PLATFORM),linux)
-CHECK_SKIP := longjmp_test lock_test interp_test preview_test input_latency_test normalized_test display_cap_test settings_test
+CHECK_SKIP := longjmp_test lock_test interp_test preview_test input_latency_test normalized_test display_cap_test settings_test video_gamma_test
 # Keep the existing multi-mode and fresh-directory runners.
 check: check-interp check-settings
 else

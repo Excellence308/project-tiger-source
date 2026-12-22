@@ -271,6 +271,7 @@ void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect);
 void d1_render_frame(void);
 void d1_render_summary(void);
 int d1_video_display_index(u64 addr);
+float d1_video_gamma(void);
 
 // frame capture (gpu_capture.c)
 enum { CAP_DCB, CAP_CCB, CAP_COMPUTE };

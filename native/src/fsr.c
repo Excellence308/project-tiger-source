@@ -39,7 +39,7 @@ static SpvId ext2(B* b, SpvId t, uint32_t i, SpvId x, SpvId y) { SpvId r = spv_i
 static SpvId ext3(B* b, SpvId t, uint32_t i, SpvId x, SpvId y, SpvId z) {
     SpvId r = spv_id(b->m); SPV_OP(b->f, SpvOpExtInst, t, r, b->m->glsl, i, x, y, z); return r;
 }
-enum { GLSL_FMin = 37, GLSL_FMax = 40, GLSL_SClamp = 45 };
+enum { GLSL_Pow = 26, GLSL_FMin = 37, GLSL_FMax = 40, GLSL_SClamp = 45 };
 
 // scalar float helpers
 static SpvId C(B* b, float v) { return spv_const_f32(b->m, v); }
@@ -70,7 +70,7 @@ static SpvId ext(B* b, SpvId t, SpvId v, uint32_t i) { SpvId r = spv_id(b->m); S
 typedef struct {
     Spv m;
     B b;
-    SpvId fn, v_in, v_out, v_pc, v_gid, t_img_in, t_img_out, lbl_merge;
+    SpvId fn, v_in, v_out, v_pc, v_gid, t_img_in, t_img_out, lbl_body, lbl_merge;
     SpvId con[3];  // the three push-constant vec4s, loaded
     SpvId ox, oy;  // output pixel, int
     SpvId in_w1, in_h1;  // input size - 1, int
@@ -138,11 +138,11 @@ static void fsr_begin(Mod* d) {
     SpvId inx = op2(b, SpvOpULessThan, b->tb, gx, op1(b, SpvOpBitcast, b->tu, ow));
     SpvId iny = op2(b, SpvOpULessThan, b->tb, gy, op1(b, SpvOpBitcast, b->tu, oh));
     SpvId in = op2(b, SpvOpLogicalAnd, b->tb, inx, iny);
-    SpvId l_body = spv_id(m);
+    d->lbl_body = spv_id(m);
     d->lbl_merge = spv_id(m);
     SPV_OP(f, SpvOpSelectionMerge, d->lbl_merge, 0);
-    SPV_OP(f, SpvOpBranchConditional, in, l_body, d->lbl_merge);
-    SPV_OP(f, SpvOpLabel, l_body);
+    SPV_OP(f, SpvOpBranchConditional, in, d->lbl_body, d->lbl_merge);
+    SPV_OP(f, SpvOpLabel, d->lbl_body);
 }
 
 // the input pixel (x + dx, y + dy), clamped to the image, as rgb
@@ -290,6 +290,85 @@ uint32_t* fsr_easu_spirv(size_t* nwords) {
     return fsr_end(&d, pix, nwords);
 }
 
+// One static threshold per pixel, shared by RGB. Odd strides permute all
+// 256 bins along either axis. The low byte permutes the columns, so a
+// 256 x 256 tile visits every 16-bit midpoint exactly once. Dyadic steps
+// keep the phase exact even near the far corner of a 4K display.
+static SpvId display_dither(Mod* d, SpvId rgb) {
+    B* b = &d->b;
+    SpvId x = op1(b, SpvOpConvertSToF, b->tf, d->ox);
+    SpvId y = op1(b, SpvOpConvertSToF, b->tf, d->oy);
+    // Choose strides with low discrepancy in small square neighborhoods.
+    SpvId dx = C(b, 143.0f / 256), dy = C(b, 81.0f / 256);
+    SpvId bin = ext1(b, b->tf, GLSLFract, add(b, mul(b, x, dx), mul(b, y, dy)));
+    SpvId fine = ext1(b, b->tf, GLSLFract, mul(b, x, dy));
+    SpvId noise = add(b, bin, mul(b, add(b, fine, C(b, 0.5f / 256)), C(b, 1.0f / 256)));
+
+    // Mix adjacent codes in proportion to their linear light. For sRGB
+    // decode L, the upper share is (L(n+f)-L(n))/(L(n+1)-L(n)). Expand
+    // about the interval midpoint to avoid three extra powers per channel:
+    // f - f(1-f) L''/(2 L'). Below the sRGB knee L is linear.
+    const float max_code = 255.0f;
+    SpvId codes = vscale(b, rgb, C(b, max_code));
+    SpvId n = ext1(b, b->tv3, GLSLFloor, codes);
+    SpvId f = vsub(b, codes, n), one = splat(b, C(b, 1));
+    SpvId mid = vadd(b, n, splat(b, C(b, 0.5f + 0.055f * max_code)));
+    SpvId weight = vscale(b, vmul(b, f, vsub(b, one, f)), C(b, (2.4f - 1) / 2));
+    SpvId bool3 = spv_vec(b->m, b->tb, 3);
+    SpvId linear = op2(b, SpvOpFOrdLessThan, bool3, n, splat(b, C(b, floorf(0.04045f * max_code))));
+    SpvId share = sel(b, b->tv3, linear, f, vsub(b, f, vdiv(b, weight, mid)));
+    SpvId up = op2(b, SpvOpFOrdGreaterThan, bool3, share, splat(b, noise));
+    return vscale(b, sel(b, b->tv3, up, vadd(b, n, one), n), C(b, 1.0f / max_code));
+}
+
+// The display image holds sRGB codes. Apply VideoOut display gamma in linear
+// light using the same 2.4 / (3.4 - gamma) exponent as shadPS4's post_process.frag.
+static SpvId display_gamma(Mod* d, SpvId rgb) {
+    B* b = &d->b;
+    SpvId power = ext(b, b->tf, d->con[0], 1);
+    SpvId adjust = op2(b, SpvOpFOrdNotEqual, b->tb, power, C(b, 1));
+    SpvId apply = spv_id(b->m), done = spv_id(b->m), result = spv_id(b->m);
+    SPV_OP(b->f, SpvOpSelectionMerge, done, 0);
+    SPV_OP(b->f, SpvOpBranchConditional, adjust, apply, done);
+    SPV_OP(b->f, SpvOpLabel, apply);
+
+    SpvId bool3 = spv_vec(b->m, b->tb, 3);
+    SpvId zero = splat(b, C(b, 0)), one = splat(b, C(b, 1));
+    SpvId a = splat(b, C(b, 1.055f)), bias = splat(b, C(b, 0.055f));
+    SpvId clamped = vmin(b, one, vmax(b, zero, rgb));
+    SpvId in_low = op2(b, SpvOpFOrdLessThan, bool3, clamped, splat(b, C(b, 0.04045f)));
+    SpvId base = sel(b, b->tv3, in_low, vscale(b, clamped, C(b, 1.0f / 12.92f)), vdiv(b, vadd(b, clamped, bias), a));
+    SpvId decode = sel(b, b->tv3, in_low, one, splat(b, C(b, 2.4f)));
+
+    // Cutoff is expressed in input codes where linear output crosses 0.0031308.
+    // Collapse decode, adjustment and encode powers into one pow per channel.
+    SpvId cutoff = ext(b, b->tf, d->con[0], 2);
+    SpvId out_low = op2(b, SpvOpFOrdLessThan, bool3, clamped, splat(b, cutoff));
+    SpvId encode = sel(b, b->tv3, out_low, splat(b, power), splat(b, ext(b, b->tf, d->con[0], 3)));
+    SpvId is_zero = op2(b, SpvOpFOrdLessThanEqual, bool3, base, zero);
+    SpvId safe_base = sel(b, b->tv3, is_zero, one, base);
+    SpvId v = sel(b, b->tv3, is_zero, zero, ext2(b, b->tv3, GLSL_Pow, safe_base, vmul(b, decode, encode)));
+    // Anchor at white to keep 1.0 exact even at a zero dither threshold.
+    SpvId high = vadd(b, one, vmul(b, a, vsub(b, v, one)));
+    SpvId low = vscale(b, v, C(b, 12.92f));
+    SpvId encoded = sel(b, b->tv3, out_low, low, high);
+    SpvId corrected = display_dither(d, encoded);
+
+    SPV_OP(b->f, SpvOpBranch, done);
+    SPV_OP(b->f, SpvOpLabel, done);
+    SPV_OP(b->f, SpvOpPhi, b->tv3, result, rgb, d->lbl_body, corrected, apply);
+    return result;
+}
+
+// No FSR: read just the corresponding display texel. Scaling stays with the blit.
+uint32_t* display_gamma_spirv(size_t* nwords) {
+    Mod d = {0};
+    fsr_begin(&d);
+    SpvId img = op1(&d.b, SpvOpLoad, d.t_img_in, d.v_in);
+    SpvId rgb = fetch(&d, img, d.ox, d.oy, 0, 0);
+    return fsr_end(&d, display_gamma(&d, rgb), nwords);
+}
+
 // RCAS. con0.x = sharpness as a linear factor (exp2(-stops)); same size in and out
 uint32_t* fsr_rcas_spirv(size_t* nwords) {
     Mod d;
@@ -304,10 +383,11 @@ uint32_t* fsr_rcas_spirv(size_t* nwords) {
     SpvId cf = fetch(&d, img, d.ox, d.oy, 1, 0), ch = fetch(&d, img, d.ox, d.oy, 0, 1);
     SpvId mn4 = vmin(b, vmin(b, cb, cd), vmin(b, cf, ch));
     SpvId mx4 = vmax(b, vmax(b, cb, cd), vmax(b, cf, ch));
-    // hitMin = min(mn4, e) / (4 mx4); hitMax = (1 - max(mx4, e)) / (4 mn4 - 4)
+    // hitMin = min(mn4, e) / (4 mx4); hitMax = (1 - max(mx4, e)) / min(4 mn4 - 4, -1e-5)
     SpvId four = splat(b, C(b, 4)), onev = splat(b, C(b, 1));
     SpvId hitMin = vdiv(b, vmin(b, mn4, ce), vmul(b, four, vmax(b, mx4, splat(b, C(b, 1.0f / 65536.0f)))));
-    SpvId hitMax = vdiv(b, vsub(b, onev, vmax(b, mx4, ce)), vsub(b, vmul(b, four, mn4), four));
+    SpvId hitMaxDen = vmin(b, vsub(b, vmul(b, four, mn4), four), splat(b, C(b, -1e-5f)));
+    SpvId hitMax = vdiv(b, vsub(b, onev, vmax(b, mx4, ce)), hitMaxDen);
     SpvId negMin = op1(b, SpvOpFNegate, b->tv3, hitMin);
     SpvId lobeRGB = vmax(b, negMin, hitMax);
     SpvId lobe = fmax_(b, fmax_(b, ext(b, b->tf, lobeRGB, 0), ext(b, b->tf, lobeRGB, 1)), ext(b, b->tf, lobeRGB, 2));
@@ -317,7 +397,7 @@ uint32_t* fsr_rcas_spirv(size_t* nwords) {
     SpvId sum = vadd(b, vadd(b, cb, cd), vadd(b, cf, ch));
     SpvId pix = vscale(b, vadd(b, vscale(b, sum, lobe), ce), rcpL);
     pix = vmin(b, onev, vmax(b, splat(b, C(b, 0)), pix));
-    return fsr_end(&d, pix, nwords);
+    return fsr_end(&d, display_gamma(&d, pix), nwords);
 }
 
 // The push constants for a w x h -> W x H upscale (EASU) and for sharpening (RCAS)
@@ -327,8 +407,17 @@ void fsr_easu_consts(float c[12], uint32_t w, uint32_t h, uint32_t W, uint32_t H
     c[4] = c[5] = c[6] = c[7] = 0;
     c[8] = (float)w; c[9] = (float)h; c[10] = (float)W; c[11] = (float)H;
 }
-void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops) {
-    c[0] = exp2f(-sharp_stops); c[1] = c[2] = c[3] = 0;
-    c[4] = c[5] = c[6] = c[7] = 0;
-    c[8] = (float)W; c[9] = (float)H; c[10] = (float)W; c[11] = (float)H;
+// VideoOut gamma exponent matches shadPS4's post_process.frag: 2.4 / (3.4 - gamma).
+void display_gamma_consts(float c[12], uint32_t w, uint32_t h, float gamma) {
+    memset(c, 0, 12 * sizeof(float));
+    c[1] = 2.4f / (3.4f - gamma);
+    c[3] = c[1] / 2.4f;
+    float lin_cut = powf(0.0031308f, 1.0f / c[1]);
+    c[2] = lin_cut <= 0.0031308f ? 12.92f * lin_cut : 1.055f * powf(lin_cut, 1.0f / 2.4f) - 0.055f;
+    c[8] = c[10] = (float)w;
+    c[9] = c[11] = (float)h;
+}
+void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops, float gamma) {
+    display_gamma_consts(c, W, H, gamma);
+    c[0] = exp2f(-sharp_stops);
 }

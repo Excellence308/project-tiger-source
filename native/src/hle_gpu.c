@@ -697,10 +697,35 @@ s32 sceVideoOutIsFlipPending(s32 h) {
     pthread_mutex_unlock(&vo.m);
     return n;
 }
-HLE(libSceVideoOut, sceVideoOutAdjustColor_)
-s32 vo_adjust_color(void* a, const void* b) { return 0; }
+// VideoOut stages a uniform RGB gamma in caller memory. Only AdjustColor changes
+// scanout. Build 56578 passes the extended (16-byte) form to both calls.
+static _Atomic float video_gamma = 1.0f;
+
+float d1_video_gamma(void) {
+    return atomic_load_explicit(&video_gamma, memory_order_relaxed);
+}
+
+static int valid_gamma(float g) { return g >= 0.1f && g <= 2.0f; }
+
 HLE(libSceVideoOut, sceVideoOutColorSettingsSetGamma_)
-s32 vo_set_gamma(void* a, float g, u32 s) { return 0; }
+s32 vo_set_gamma(void* settings, float g, u32 size) {
+    if (!settings || (size != 12 && size != 16) || !valid_gamma(g)) return (s32)0x80290001;
+    float rgb[4] = {g, g, g, 0};
+    memcpy(settings, rgb, size);
+    return 0;
+}
+
+HLE(libSceVideoOut, sceVideoOutAdjustColor_)
+s32 vo_adjust_color(s32 handle, const void* settings, u32 size) {
+    if (handle != 1) return (s32)0x8029000b;
+    if (!settings || (size != 12 && size != 16)) return (s32)0x80290001;
+    float rgb[3];
+    memcpy(rgb, settings, sizeof rgb);
+    if (!valid_gamma(rgb[0]) || rgb[1] != rgb[0] || rgb[2] != rgb[0]) return (s32)0x80290001;
+    if (atomic_exchange_explicit(&video_gamma, rgb[0], memory_order_relaxed) != rgb[0])
+        d1_log("[video] display gamma %.4f", rgb[0]);
+    return 0;
+}
 
 // ==========================================================================================
 // GNM: submission
