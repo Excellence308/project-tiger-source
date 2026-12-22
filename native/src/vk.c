@@ -55,6 +55,9 @@ static struct {
     int can_sdr10;
     VkPresentModeKHR present_mode;
     u64 next_acquire_rebuild;
+    int present_wait_ok;
+    u64 present_id;
+    u64 slot_present_id[2];
     // per-frame
     VkCommandPool pool;
     VkCommandBuffer cb[2];
@@ -175,6 +178,9 @@ static int make_swapchain(void) {
         vk.sc_done[i] = sem;
     }
     vk.sc = next;
+    vk.present_id = 0;
+    vk.slot_present_id[0] = 0;
+    vk.slot_present_id[1] = 0;
     return 0;
 fail:
     vkDestroySwapchainKHR(vk.dev, next, NULL);
@@ -623,16 +629,22 @@ static void set_extra_slot(int idx, u64 va, u64 len, u64 dev) {
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev) { set_extra_slot(0, va, len, dev); }
 void d1vk_set_extra_map2(u64 va, u64 len, u64 dev) { set_extra_slot(1, va, len, dev); }
 static int g_bias_clamp, g_depth_clamp, g_cache_control, g_depth_bounds, g_sep_ds_layout;
-static int g_direct_ds_copy;
+static int g_direct_ds_copy, g_feedback_loop, g_dual_src_blend, g_present_wait;
 static int g_pipe_exec_props;
 static PFN_vkGetPipelineExecutablePropertiesKHR g_get_pipe_exec_props;
 static PFN_vkGetPipelineExecutableStatisticsKHR g_get_pipe_exec_stats;
+#ifdef VK_KHR_present_wait
+static PFN_vkWaitForPresentKHR g_wait_for_present;
+#endif
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_bias_clamp(void) { return g_bias_clamp; }
 int d1vk_depth_clamp(void) { return g_depth_clamp; }
 int d1vk_sep_ds_layout(void) { return g_sep_ds_layout; }
 int d1vk_direct_ds_copy(void) { return g_direct_ds_copy; }
+int d1vk_feedback_loop(void) { return g_feedback_loop; }
+int d1vk_dual_src_blend(void) { return g_dual_src_blend; }
+int d1vk_present_wait(void) { return g_present_wait; }
 int d1vk_pipe_exec_props(void) { return g_pipe_exec_props; }
 int d1vk_extra_ok(void) { return extra[0].len && !extra[0].bad; }
 int d1vk_extra2_ok(void) { return extra[1].len && !extra[1].bad; }
@@ -869,6 +881,24 @@ static int dev_init(void) {
     VkPhysicalDeviceMaintenance8FeaturesKHR m8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR, f13.pNext};
     f13.pNext = &m8;
 #endif
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT afl = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT,
+        .pNext = f13.pNext,
+    };
+    f13.pNext = &afl;
+#endif
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    VkPhysicalDevicePresentIdFeaturesKHR fpid = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+        .pNext = f13.pNext,
+    };
+    VkPhysicalDevicePresentWaitFeaturesKHR fpw = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+        .pNext = &fpid,
+    };
+    f13.pNext = &fpw;
+#endif
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
     vkGetPhysicalDeviceFeatures2(vk.pd, &have);
@@ -876,10 +906,12 @@ static int dev_init(void) {
         d1_log("[vk] %s lacks buffer device addresses or 64-bit shader integers", vk.name);
         return -1;
     }
-    const char* dext[6] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    const char* dext[12] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     u32 ndext = 2;
     int en_pipe_exec = 0;
     g_direct_ds_copy = 0;
+    g_feedback_loop = 0;
+    g_present_wait = 0;
     {   // GPU memory the driver owns, mapped into the game's address space (see d1vk_dmem_back)
         static VkExtensionProperties dx[512];
         u32 ndx = 512;
@@ -900,6 +932,24 @@ static int dev_init(void) {
             g_direct_ds_copy = 1;
         }
 #endif
+#ifdef VK_EXT_attachment_feedback_loop_layout
+        if (afl.attachmentFeedbackLoopLayout &&
+            has_ext(dx, ndx, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) &&
+            !getenv("D1_NO_FEEDBACK_LOOP_EXT")) {
+            dext[ndext++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME;
+            g_feedback_loop = 1;
+        }
+#endif
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+        if (fpid.presentId && fpw.presentWait &&
+            has_ext(dx, ndx, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+            has_ext(dx, ndx, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) &&
+            !getenv("D1_NO_PRESENT_WAIT")) {
+            dext[ndext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+            dext[ndext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+            g_present_wait = 1;
+        }
+#endif
     }
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR epep = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR,
@@ -915,6 +965,27 @@ static int dev_init(void) {
         m8.pNext = e13.pNext;
         e13.pNext = &m8;
     }
+#endif
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT eafl = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT,
+        .pNext = e13.pNext,
+        .attachmentFeedbackLoopLayout = VK_TRUE,
+    };
+    if (g_feedback_loop) e13.pNext = &eafl;
+#endif
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    VkPhysicalDevicePresentIdFeaturesKHR epid = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+        .pNext = e13.pNext,
+        .presentId = VK_TRUE,
+    };
+    VkPhysicalDevicePresentWaitFeaturesKHR epw = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
+        .pNext = &epid,
+        .presentWait = VK_TRUE,
+    };
+    if (g_present_wait) e13.pNext = &epw;
 #endif
     g_cache_control = f13.pipelineCreationCacheControl;
     VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
@@ -951,6 +1022,7 @@ static int dev_init(void) {
     g_bias_clamp = have.features.depthBiasClamp;
     g_depth_clamp = have.features.depthClamp;
     en.features.dualSrcBlend = have.features.dualSrcBlend;
+    g_dual_src_blend = have.features.dualSrcBlend != 0;
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, vk.qfam, 1, &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &en, 0, 1, &qci, 0, NULL, ndext, dext, NULL};
@@ -959,18 +1031,25 @@ static int dev_init(void) {
     char cache_uuid[2 * VK_UUID_SIZE + 1];
     for (unsigned i = 0; i < VK_UUID_SIZE; i++)
         snprintf(cache_uuid + 2 * i, 3, "%02x", (unsigned)p2.properties.pipelineCacheUUID[i]);
-    d1_log("[vk] pipeline cache device=%04x:%04x driver=0x%08x uuid=%s maintenance8=%d cacheControl=%d pipelineExecutableInfo=%d",
+    PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(vk.inst, "vkGetDeviceProcAddr");
+#ifdef VK_KHR_present_wait
+    if (g_present_wait && gdpa) {
+        g_wait_for_present = (PFN_vkWaitForPresentKHR)gdpa(vk.dev, "vkWaitForPresentKHR");
+        if (g_wait_for_present) vk.present_wait_ok = 1;
+        else g_present_wait = 0;
+    } else {
+        g_present_wait = 0;
+    }
+#endif
+    d1_log("[vk] pipeline cache device=%04x:%04x driver=0x%08x uuid=%s maintenance8=%d feedbackLoop=%d dualSrcBlend=%d presentWait=%d cacheControl=%d pipelineExecutableInfo=%d",
            p2.properties.vendorID, p2.properties.deviceID, p2.properties.driverVersion, cache_uuid,
-           g_direct_ds_copy, g_cache_control, en_pipe_exec);
-    if (en_pipe_exec) {
-        PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(vk.inst, "vkGetDeviceProcAddr");
-        if (gdpa) {
-            g_get_pipe_exec_props = (PFN_vkGetPipelineExecutablePropertiesKHR)gdpa(vk.dev, "vkGetPipelineExecutablePropertiesKHR");
-            g_get_pipe_exec_stats = (PFN_vkGetPipelineExecutableStatisticsKHR)gdpa(vk.dev, "vkGetPipelineExecutableStatisticsKHR");
-            if (g_get_pipe_exec_props && g_get_pipe_exec_stats) {
-                g_pipe_exec_props = 1;
-                d1_log("[vk] D1_GPU_PROF=1: VK_KHR_pipeline_executable_properties enabled");
-            }
+           g_direct_ds_copy, g_feedback_loop, g_dual_src_blend, g_present_wait, g_cache_control, en_pipe_exec);
+    if (en_pipe_exec && gdpa) {
+        g_get_pipe_exec_props = (PFN_vkGetPipelineExecutablePropertiesKHR)gdpa(vk.dev, "vkGetPipelineExecutablePropertiesKHR");
+        g_get_pipe_exec_stats = (PFN_vkGetPipelineExecutableStatisticsKHR)gdpa(vk.dev, "vkGetPipelineExecutableStatisticsKHR");
+        if (g_get_pipe_exec_props && g_get_pipe_exec_stats) {
+            g_pipe_exec_props = 1;
+            d1_log("[vk] D1_GPU_PROF=1: VK_KHR_pipeline_executable_properties enabled");
         }
     }
     vk.timeline = f12.timelineSemaphore;
@@ -1577,10 +1656,28 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
         }
     }
     u64 q1 = pns();
+#ifdef VK_KHR_present_wait
+    // Wait for the previous presentation using this frame slot to be displayed (bounds
+    // compositor queue depth cleanly without sleeping while holding an acquired image).
+    if (vk.present_wait_ok && vk.slot_present_id[f] && vk.sc && !resize) {
+        g_wait_for_present(vk.dev, vk.sc, vk.slot_present_id[f], 100000000ull);
+        vk.slot_present_id[f] = 0;
+    }
+#endif
+    static _Thread_local PresentPacer pace;
+    u64 pace_start = pns(), ready = pace_start;
+#ifdef __linux__
+    // Pace BEFORE acquiring a swapchain image so we never sleep while holding an image idle.
+    if (!resize && vk.present_mode != VK_PRESENT_MODE_FIFO_KHR &&
+        addr && work && !work->pipeline_wait_ns && !work->video_backlog)
+        ready = d1_present_wait(&pace, pace_start, work->flip.gnm_ns, work->video_ns);
+    else
+        pace = (PresentPacer){0};
+#endif
+    u64 acq_start = ready;
     u32 idx;
     VkResult r = acquire_frame(f, &idx, &resize);
     u64 acquired = pns();
-    static _Thread_local PresentPacer pace;
     if (r == VK_TIMEOUT || r == VK_NOT_READY) {
         // No image. Leave the frame fence signaled and don't count a present.
         pace = (PresentPacer){0};
@@ -1589,16 +1686,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
     // Render CPU overlay before acquiring draw/queue locks so UI drawing never stalls the GPU thread.
     VkBufferImageCopy ov_copy[4];
     int ov_nc = (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) ? overlay_prepare(f, vk.sc_extent.width, vk.sc_extent.height, ov_copy) : 0;
-    u64 q2 = pns(), ready = q2;
-#ifdef __linux__
-    // Last lock-free boundary. Don't split submit and present: another
-    // thread could otherwise queue work or wait for device idle in between.
-    if (r == VK_SUCCESS && !resize && vk.present_mode != VK_PRESENT_MODE_FIFO_KHR &&
-        addr && work && !work->pipeline_wait_ns && !work->video_backlog)
-        ready = d1_present_wait(&pace, q2, work->flip.gnm_ns, work->video_ns);
-    else
-        pace = (PresentPacer){0};
-#endif
+    u64 q2 = pns();
     d1_render_present_lock();  // lock order: draw lock, then queue lock
     u64 draw_acquired = pns();
     int draw_locked = 1;
@@ -1747,9 +1835,21 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
     d1_draw_unlock();
     draw_locked = 0;
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &vk.sc_done[idx], 1, &vk.sc, &idx, NULL};
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    u64 pid = 0;
+    VkPresentIdKHR pid_info = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR, NULL, 1, &pid};
+    if (vk.present_wait_ok) {
+        pid = ++vk.present_id;
+        pi.pNext = &pid_info;
+    }
+#endif
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);
     u64 q5 = pns();
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    if (vk.present_wait_ok && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
+        vk.slot_present_id[f] = pid;
+#endif
     if (addr && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) presented = q5;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
     else if (r) d1_log("[vk] present failed: %d", r);
@@ -1763,25 +1863,26 @@ out:
     if (draw_locked) d1_draw_unlock();
     pace.returned = presented && r == VK_SUCCESS && shown && drawn ? presented : 0;
     if (presented && work) {
+        u64 pace_ns = ready - pace_start;
         pthread_mutex_lock(&pt_lock);
         pt.fence += q1 - q0;
-        pt.acquire += acquired - q1;
+        pt.acquire += acquired - acq_start;
         pt.overlay += q2 - acquired;
         pt.decisions[pace.result]++;
 #ifdef __linux__
         if (pace.due) d1_ready_add(pt.readiness, &pace, work);
 #endif
-        pt.pace += ready - q2;
-        if (ready - q2 > pt.pace_max) pt.pace_max = ready - q2;
-        pt.draw_lock += draw_acquired - ready;
+        pt.pace += pace_ns;
+        if (pace_ns > pt.pace_max) pt.pace_max = pace_ns;
+        pt.draw_lock += draw_acquired - q2;
         pt.queue_lock += q3 - draw_acquired;
         pt.record += q4 - q3;
         pt.present += presented - q4;
         pt.count++;
         pthread_mutex_unlock(&pt_lock);
-        PresentSample s = {*work, q1 - q0, q2 - q1, q3 - ready, q4 - q3, presented - q4};
-        s.draw_lock_ns = draw_acquired - ready;
-        s.pace_ns = ready - q2;
+        PresentSample s = {*work, q1 - q0, q2 - acq_start, q3 - q2, q4 - q3, presented - q4};
+        s.draw_lock_ns = draw_acquired - q2;
+        s.pace_ns = pace_ns;
         s.begin_ns = q0;
         if (!shown || !drawn) s.work.flip = (FlipTiming){0};  // black, test or fallback image
         d1_ui_frame_presented(presented, &s);

@@ -75,6 +75,36 @@ int d1_draw_crop_uv(void);        // dynamically uniform 2D UV crop for partial 
 #define BIND_COUNT 64
 #define STAGE_MAX_RES 16
 
+// binding layout for compute dispatches (set 0)
+#define BIND_CS_IMG 0
+#define BIND_CS_STORAGE 16
+#define BIND_CS_SMP 32
+#define BIND_CS_SSBO 48
+#define BIND_CS_COUNT 64
+#define GCN_CS_PUSH_SIZE 80
+
+typedef struct {
+    const uint32_t* spirv;       // translated SPIR-V compute module words
+    size_t spirv_words;
+    u64 shader_key;              // cache key (e.g. guest CS address ^ variant signature)
+    const u32* sh;               // SH register file (user SGPRs at sh[0x240..0x24F])
+    const u32* user;             // optional explicit user[16] override (defaults to &sh[0x240])
+    u32 gx, gy, gz;              // direct workgroup counts (when !indirect)
+    int indirect;                // 1 = vkCmdDispatchIndirect using indirect_addr
+    u64 indirect_addr;           // guest address of VkDispatchIndirectCommand {x, y, z}
+    const GcnResource* images;   // sampled images (T# descriptors)
+    int nimages;
+    const GcnResource* storage;  // storage images (T# descriptors, read/write targets)
+    int nstorage;
+    const GcnResource* samplers; // samplers (S# descriptors)
+    int nsamplers;
+    const u64* ssbo_addr;        // optional storage buffer guest addresses
+    const u64* ssbo_size;        // optional storage buffer byte sizes
+    int nssbo;
+    u64 flat_bda;                // optional flattened scalar loads BDA (0 if unused)
+    int writes_guest_mem;        // 1 if compute shader writes guest memory via BDA/SSBO
+} D1ComputeDispatch;
+
 typedef struct {
     u32 op;            // PM4 draw opcode
     u32 count;         // vertex or index count
@@ -190,7 +220,7 @@ void d1_render_batch_yield(void);
 // draw.c
 void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di,
                      const DescCache* dcache);
-int d1_draw_dispatch_compute(const u32* sh, ShaderEnt* cs, const ComputeInfo* ci);
+int d1_draw_dispatch_compute(const D1ComputeDispatch* disp);
 void d1_draw_flush(void);
 int d1_draw_has_pending(void);
 u64 d1_draw_frame(FrameWork* work);

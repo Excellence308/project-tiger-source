@@ -188,7 +188,7 @@ int main(void) {
     ShaderEnt* stages[] = {&vs, &pixel_alias};
     u32 image_a[8] = {1}, image_b[8] = {2, 1};
     const u32* images[] = {image_a, image_b};
-    int clamp[] = {1, 1};
+    u16 clamp[] = {1, 1};
     D.crop_uv_on = 1;
     u64 base = (((u64)image_b[1] << 32) | image_b[0]) << 8;
     tg_ht_get_or_insert(base)->newest = 0;
@@ -221,6 +221,7 @@ int main(void) {
     pixel_alias.images[0].type = 9;
     D.tg[0].w = 2000;
     D.tg[0].h = 1000;
+    target_set_canonical(&D.tg[0], 1400, 700);
     image_b[2] = 1399 | (699 << 14);
     assert(pipe_base_known(stages, clamp, images, 2));
     image_b[2]--;

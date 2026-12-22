@@ -219,6 +219,34 @@ static void bench(unsigned mode, unsigned reps) {
     printf("%s %.3f ns/iteration checksum=%lx\n", names[mode], elapsed / (N * reps), checksum);
 }
 
+static void test_default_hw_state(void) {
+    u32 cmd[0x100];
+    // Dirty graphics context regs, then execute sceGnmDrawInitDefaultHardwareState packets.
+    g_ctx[0x200] = 0xdeadbeefu;
+    g_ctx[0x202] = 0;
+    g_ctx[0x206] = 0;
+    g_ctx[0x105] = 0x3f800000u;
+    g_ctx[0x1E0] = 0x40001234u;
+    g_ctx[0x08E] = 0;
+    assert(sceGnmDrawInitDefaultHardwareState(cmd, 0x100) == 0x100);
+    process(cmd, 0x100, 0, 0x40);
+    assert(g_ctx[0x200] == 0);
+    assert(g_ctx[0x202] == 0x00cc0010u);
+    assert(g_ctx[0x206] == 0x0000043fu);
+    assert(g_ctx[0x105] == 0);
+    assert(g_ctx[0x1E0] == 0);
+    assert(g_ctx[0x08E] == 0xffffffffu);
+
+    // Dirty compute SH regs, then execute sceGnmDispatchInitDefaultHardwareState packets.
+    g_sh[0x207] = 64;
+    g_sh[0x20c] = 0x12345678u;
+    g_sh[0x240] = 0xabcdef01u;
+    assert(sceGnmDispatchInitDefaultHardwareState(cmd, 0x100) == 0x100);
+    process(cmd, 0x100, 0, 0x40);
+    assert(g_sh[0x207] == 1 && g_sh[0x208] == 1 && g_sh[0x209] == 1);
+    assert(g_sh[0x20c] == 0 && g_sh[0x240] == 0);
+}
+
 int main(int argc, char** argv) {
     unsetenv("D1_TEX_CENSUS");
     memset(d1_valid_bitmap, 0xff, sizeof(d1_valid_bitmap));
@@ -226,6 +254,7 @@ int main(int argc, char** argv) {
     test_regs();
     test_constants();
     test_pair();
+    test_default_hw_state();
     puts("gpu command streams passed");
     if (argc == 2 && !strcmp(argv[1], "--bench"))
         for (int i = MIXED; i <= CONSTANTS; i++) bench(i, 120);

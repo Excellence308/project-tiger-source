@@ -86,7 +86,7 @@ check-xlate: xlate_vktest
 
 # Linux, Vulkan headers only. The tests include the production code and discard
 # unused sections so no device or game inputs are needed.
-PACING_TESTS := gcn_tile sampler gcn_features np_id frame_stats vram_invalidation shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
+PACING_TESTS := gcn_tile sampler gcn_features np_id frame_stats vram_invalidation write_watch shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
                 texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue kernel_hle net_contained interp mouse_device
 check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
 	@set -e; for t in $^; do ./$$t; done
@@ -136,8 +136,8 @@ build/np_id_test: src/hle_net.c
 build/net_contained_test: src/hle_net.c
 build/kernel_hle_test: src/hle_kernel.c
 build/gcn_tile_test: CPPFLAGS += -DGCN_TILE_REFERENCE
-build/gcn_tile_test build/texture_ranges_test: EXTRA_SRC = src/gcn_tile.c
-build/gcn_tile_test build/texture_ranges_test: src/gcn_tile.c
+build/gcn_tile_test build/texture_ranges_test build/write_watch_test: EXTRA_SRC = src/gcn_tile.c
+build/gcn_tile_test build/texture_ranges_test build/write_watch_test: src/gcn_tile.c
 build/frame_pacing_test: EXTRA_SRC = src/draw.c
 build/display_pacer_test: src/d1rate.c src/detour.c
 build/interp_test: src/d1interp.c

@@ -43,8 +43,8 @@ static inline int d1vk_profile_mode(void) {
     X(vkCmdBindDescriptorSets) X(vkCmdBindPipeline) X(vkCmdBindIndexBuffer) X(vkCmdDraw)         \
     X(vkCmdDrawIndexed) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor)             \
     X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) \
-    X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) \
-    X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule) X(vkDestroyShaderModule)              \
+    X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdSetBlendConstants) \
+    X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule) X(vkDestroyShaderModule)              \
     X(vkCreateImageView) X(vkCreateSampler) X(vkDestroyImage) X(vkDestroyImageView)             \
     X(vkResetCommandPool) X(vkGetPhysicalDeviceFormatProperties) X(vkDestroyPipeline)            \
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdCopyImageToBuffer) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue)
@@ -88,5 +88,8 @@ int d1vk_bias_clamp(void);
 int d1vk_depth_clamp(void);
 int d1vk_sep_ds_layout(void);
 int d1vk_direct_ds_copy(void);  // maintenance8 depth/stencil <-> colour copies
+int d1vk_feedback_loop(void);   // VK_EXT_attachment_feedback_loop_layout
+int d1vk_dual_src_blend(void);  // dualSrcBlend device feature
+int d1vk_present_wait(void);    // VK_KHR_present_wait
 void d1_draw_unlock(void);
 void d1_draw_stats(int exiting);

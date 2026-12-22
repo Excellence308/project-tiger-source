@@ -117,6 +117,8 @@ static void irq(u64 id) { irq_after(0, id); }
 static u32 g_frame_subs;
 static _Atomic u64 g_cp_ns;
 static atomic_ulong g_subs_hist[16];
+static int g_sync_pending;
+static _Atomic u32 g_submitting;
 static void write_mem(u64 addr, u64 value, int bytes) {
     if (!d1_mem_valid(addr, bytes)) {
         static atomic_int warned;
@@ -164,9 +166,11 @@ static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_
     default: break;
     }
     if (int_sel) {
+        g_sync_pending = 1;
         signal_after_gpu(addr, v, n, irq_id);
         return;
     }
+    if (n) g_sync_pending = 1;
     if (n && !(d1_mem_valid_fast(addr, n) && d1_render_label_write(addr, &v, n))) write_mem(addr, v, n);
 }
 
@@ -1156,8 +1160,8 @@ static void do_flip_marker(u32* cmd, u32 ndw) {
     u32 kind = p[1];
     u64 addr = (p[2] & ~3u) | ((u64)p[3] << 32);
     int lab = kind == 0x68750778u || kind == 0x68750781u, in = kind == 0x68750780u || kind == 0x68750781u;
-    if (in) signal_after_gpu(addr, p[4], lab ? 4 : 0, 0x40);  // label (if any) and interrupt after the frame
-    else if (lab) write_mem(addr, p[4], 4);
+    if (in) { g_sync_pending = 1; signal_after_gpu(addr, p[4], lab ? 4 : 0, 0x40); }  // label (if any) and interrupt after the frame
+    else if (lab) { g_sync_pending = 1; write_mem(addr, p[4], 4); }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1278,20 +1282,26 @@ static const Work* work_next(const Work* previous) {
     }
     while (g_wh == g_wt) {
         if (d1_render_has_pending()) {
-            // Multi-CB frames arrive as a burst of submissions: wait briefly (1.5 ms) for
-            // the next submission so they coalesce into one Vulkan batch, while sparse
-            // submits (loading screens, label polls) still flush promptly.
-            struct timespec dl;
-            clock_gettime(CLOCK_MONOTONIC, &dl);
-            dl.tv_nsec += 1500000;
-            if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
-            int r = pthread_cond_timedwait(&g_wc, &g_wm, &dl);
-            if (r == ETIMEDOUT && g_wh == g_wt) {
-                pthread_mutex_unlock(&g_wm);
-                d1_render_flush_why(2);
-                pthread_mutex_lock(&g_wm);
+            // Flush immediately on explicit flip/EOP/label boundaries or when no producer
+            // is actively queuing additional CBs; only coalesce briefly during an active
+            // multi-CB submission burst so we never sleep blindly for 1.5 ms.
+            int sync_boundary = g_sync_pending || !previous || previous->kind != W_GFX ||
+                                !atomic_load_explicit(&g_submitting, memory_order_acquire);
+            if (!sync_boundary) {
+                struct timespec dl;
+                clock_gettime(CLOCK_MONOTONIC, &dl);
+                dl.tv_nsec += 200000;  // 200 us burst coalescing window while producer is mid-submit
+                if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+                int r = pthread_cond_timedwait(&g_wc, &g_wm, &dl);
+                if (g_wh != g_wt) break;
+                if (r != ETIMEDOUT) continue;
             }
+            g_sync_pending = 0;
+            pthread_mutex_unlock(&g_wm);
+            d1_render_flush_why(2);
+            pthread_mutex_lock(&g_wm);
         } else {
+            g_sync_pending = 0;
             pthread_cond_wait(&g_wc, &g_wm);
         }
     }
@@ -1374,6 +1384,7 @@ static void work_push(Work* w) {
 
 static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz, u64 gnm_ns) {
     atomic_fetch_add(&g_submits, 1);
+    if (count > 1) atomic_fetch_add_explicit(&g_submitting, 1, memory_order_release);
     for (u32 i = 0; i < count; i++) {
         const u32* c = ccb && csz && csz[i] ? ccb[i] : NULL;
         Work w = {W_GFX, dcb && dsz ? dcb[i] : NULL, dcb && dsz ? dsz[i] / 4 : 0, c, c ? csz[i] / 4 : 0};
@@ -1381,6 +1392,7 @@ static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* cs
         w.first = gnm_ns && !i;
         work_push(&w);
     }
+    if (count > 1) atomic_fetch_sub_explicit(&g_submitting, 1, memory_order_release);
     return 0;
 }
 
@@ -1400,10 +1412,12 @@ s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32*
     if (status) return status;
     Work w = {W_FLIP};
     w.flip = d1_input_take_flip((u64)dcb);
+    atomic_fetch_add_explicit(&g_submitting, 1, memory_order_release);
     submit(count, dcb, dsz, ccb, csz, w.flip.gnm_ns);
     w.idx = (int)buf_idx; w.arg = flip_arg;
     if (count && dcb && dsz) { w.marker = dcb[count - 1]; w.mn = dsz[count - 1] / 4; }
     work_push(&w);
+    atomic_fetch_sub_explicit(&g_submitting, 1, memory_order_release);
     return 0;
 }
 HLE(libSceGnmDriver)
@@ -1468,28 +1482,9 @@ HLE(libSceGnmDriver)
 s32 sceRazorCaptureCommandBuffersOnlySinceLastFlip(void) { return 0; }
 
 // ==========================================================================================
-// GNM: helpers that write packets into the game's command buffers. We keep the stream
-// parseable by writing NOPs of the requested size.
-HLE(libSceGnmDriver)
-u32 sceGnmDrawInitDefaultHardwareState(u32* cmd, u32 size) {
-    if (size < 0x100) return 0;
-    write_nop(cmd, 0x100);
-    return 0x100;
-}
-HLE(libSceGnmDriver)
-u32 sceGnmDispatchInitDefaultHardwareState(u32* cmd, u32 size) {
-    if (size < 0x100) return 0;
-    write_nop(cmd, 0x100);
-    return 0x100;
-}
-HLE(libSceGnmDriver)
-s32 sceGnmInsertWaitFlipDone(u32* cmd, u32 size, s32 vo_handle, u32 buf_idx) {
-    if (size != 7) return -1;
-    write_nop(cmd, 7);
-    return 0;
-}
-// Shader setup: write the SET_SH_REG / SET_CONTEXT_REG packets the real driver writes, then
-// pad the rest of the reserved space with a NOP, so the stream says which shaders are bound.
+// GNM: helpers that write PM4 packets into the game's command buffers.
+// Shader/state setup writes real SET_SH_REG / SET_CONTEXT_REG packets and pads the reserved
+// space with a NOP so the command stream stays parseable and matches PS4 hardware defaults.
 static u32* pk_sh(u32* p, u32 reg, int n, const u32* v) {
     p[0] = 0xC0000000u | ((u32)n << 16) | (0x76u << 8);
     p[1] = reg;
@@ -1518,6 +1513,75 @@ static s32 pad_to(u32* cmd, const u32* tmp, const u32* p, u32 size) {
     }
     memcpy(cmd, tmp, used * 4ull);
     if (used < size) write_nop(cmd + used, size - used);
+    return 0;
+}
+
+HLE(libSceGnmDriver)
+u32 sceGnmDrawInitDefaultHardwareState(u32* cmd, u32 size) {
+    if (!cmd || size < 0x100) return 0;
+    u32 tmp[0x100], *p = tmp;
+    static const u32 db_ctl[2] = {0, 0};  // DB_RENDER_CONTROL, DB_COUNT_CONTROL
+    static const u32 db_bounds_scr[6] = {
+        0x00000000u, 0x3f800000u,  // DB_DEPTH_BOUNDS_MIN (0.0f), DB_DEPTH_BOUNDS_MAX (1.0f)
+        0x00000000u, 0x00000000u,  // DB_STENCIL_CLEAR, DB_DEPTH_CLEAR
+        0x00000000u, 0x40004000u,  // PA_SC_SCREEN_SCISSOR_TL, PA_SC_SCREEN_SCISSOR_BR
+    };
+    static const u32 win_sc[2] = {0x80000000u, 0x40004000u};  // PA_SC_WINDOW_SCISSOR_TL/BR
+    static const u32 cb_mask_sc[4] = {
+        0xffffffffu, 0xffffffffu,  // CB_TARGET_MASK, CB_SHADER_MASK
+        0x00000000u, 0x40004000u,  // PA_SC_GENERIC_SCISSOR_TL/BR
+    };
+    static const u32 blend_const[4] = {0, 0, 0, 0};  // CB_BLEND_RED/GREEN/BLUE/ALPHA
+    static const u32 stencil_def[3] = {0, 0x00ffff00u, 0x00ffff00u};  // DB_STENCIL_CONTROL, STENCILREFMASK(_BF)
+    static const u32 spi_fmt[3] = {0, 0, 0};  // SPI_SHADER_POS/Z/COL_FORMAT
+    static const u32 cb_blends[8] = {0, 0, 0, 0, 0, 0, 0, 0};  // CB_BLEND0..7_CONTROL
+    static const u32 core_ctl[6] = {
+        0x00cc0010u,  // CB_COLOR_CONTROL (normal, copy ROP)
+        0x00000000u,  // DB_SHADER_CONTROL
+        0x00010000u,  // PA_CL_CLIP_CNTL (DX_CLIP_SPACE_DEF)
+        0x00000000u,  // PA_SU_SC_MODE_CNTL
+        0x0000043fu,  // PA_CL_VTE_CNTL (viewport transform enabled)
+        0x00000000u,  // PA_CL_VS_OUT_CNTL
+    };
+    static const u32 poly_off[5] = {0, 0, 0, 0, 0};  // PA_SU_POLY_OFFSET_CLAMP..BACK_OFFSET
+    p = pk_ctx(p, 0x000, 2, db_ctl);
+    p = pk_ctx(p, 0x008, 6, db_bounds_scr);
+    p = pk_ctx(p, 0x081, 2, win_sc);
+    p = pk_ctx(p, 0x08E, 4, cb_mask_sc);
+    p = CTX1(p, 0x103, 0x0000ffffu);  // VGT_MULTI_PRIM_IB_RESET_INDX
+    p = pk_ctx(p, 0x105, 4, blend_const);
+    p = pk_ctx(p, 0x10B, 3, stencil_def);
+    p = CTX1(p, 0x1b1, 0);            // SPI_VS_OUT_CONFIG
+    p = CTX2(p, 0x1b3, 0, 0);         // SPI_PS_INPUT_ENA, SPI_PS_INPUT_ADDR
+    p = pk_ctx(p, 0x1c3, 3, spi_fmt);
+    p = pk_ctx(p, 0x1E0, 8, cb_blends);
+    p = CTX1(p, 0x200, 0);            // DB_DEPTH_CONTROL
+    p = pk_ctx(p, 0x202, 6, core_ctl);
+    p = CTX1(p, 0x2A5, 0);            // VGT_MULTI_PRIM_IB_RESET_EN
+    p = pk_ctx(p, 0x2DF, 5, poly_off);
+    pad_to(cmd, tmp, p, 0x100);
+    return 0x100;
+}
+HLE(libSceGnmDriver)
+u32 sceGnmDispatchInitDefaultHardwareState(u32* cmd, u32 size) {
+    if (!cmd || size < 0x100) return 0;
+    u32 tmp[0x100], *p = tmp;
+    static const u32 num_threads[3] = {1, 1, 1};       // COMPUTE_NUM_THREAD_X/Y/Z
+    static const u32 zero2[2] = {0, 0};                // COMPUTE_PGM_LO/HI, RSRC1/2
+    static const u32 limits[3] = {0, 0xffffffffu, 0xffffffffu};  // RESOURCE_LIMITS, STATIC_THREAD_MGMT_SE0/1
+    static const u32 user_zero[16] = {0};              // COMPUTE_USER_DATA_0..15
+    p = pk_sh(p, 0x207, 3, num_threads);
+    p = pk_sh(p, 0x20c, 2, zero2);
+    p = pk_sh(p, 0x212, 2, zero2);
+    p = pk_sh(p, 0x215, 3, limits);
+    p = pk_sh(p, 0x240, 16, user_zero);
+    pad_to(cmd, tmp, p, 0x100);
+    return 0x100;
+}
+HLE(libSceGnmDriver)
+s32 sceGnmInsertWaitFlipDone(u32* cmd, u32 size, s32 vo_handle, u32 buf_idx) {
+    if (size != 7) return -1;
+    write_nop(cmd, 7);
     return 0;
 }
 static u32 modify(u32 rsrc1, u32 mod) { return mod ? (rsrc1 & 0xfcfffc3fu) | mod : rsrc1; }
