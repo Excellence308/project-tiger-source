@@ -32,6 +32,8 @@ pub struct ItemDef {
     pub primary_max: u32,
     /// Armour stats an instance rolls: `(stat hash, minimum, maximum)`.
     pub rolled_stats: Vec<(u32, u32, u32)>,
+    /// The character level needed to equip it; 0 = the manifest states none.
+    pub required_level: u32,
 }
 
 impl ItemDef {
@@ -214,7 +216,7 @@ fn list<T: std::str::FromStr>(name: &str, line: usize, s: &str, sep: char) -> Ve
 
 fn parse_all() -> Tables {
     let mut items = HashMap::new();
-    for (n, f) in rows("items.tsv", ITEMS, 13) {
+    for (n, f) in rows("items.tsv", ITEMS, 14) {
         let p = |i: usize| -> u32 { num("items.tsv", n, f[i]) };
         let d = ItemDef {
             hash: p(0),
@@ -240,6 +242,7 @@ fn parse_all() -> Tables {
                     })
                     .collect()
             },
+            required_level: p(13),
         };
         items.insert(d.hash, d);
     }

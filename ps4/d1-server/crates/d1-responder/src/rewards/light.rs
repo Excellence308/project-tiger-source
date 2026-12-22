@@ -196,6 +196,7 @@ mod tests {
             primary_min: min,
             primary_max: max,
             rolled_stats: Vec::new(),
+            required_level: 0,
         }
     }
 

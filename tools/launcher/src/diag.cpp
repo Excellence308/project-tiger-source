@@ -814,10 +814,17 @@ struct FatalEntry {
     bool specific;
 };
 // The specific entries first, the generic last. One table for the report's summary and for the player's dialogs.
+constexpr char kNoMemoryText[] =
+    "Windows did not give the game the memory it needs (about 8.5 GB at once), so it could not start. Close other programs, make sure the "
+    "drive with the page file has at least 10 GB free, then press Play again. If it keeps happening, restart the PC.";
 const FatalEntry kFatal[] = {
     {"networking:sku_manager: failed to validate signature",
      kSkuConfigDamagedText,
      true},
+    // The emulator could not reserve the game's memory (address_space.cpp). Windows writes its reason in its own language: the English
+    // ones are known here.
+    {"Assertion Failed!\nInsufficient system resources", kNoMemoryText, true},
+    {"Assertion Failed!\nThe paging file is too small", kNoMemoryText, true},
     {"the guest's own fatal-error ud2: it ended itself", "The game stopped itself after an error.", false},
     {"mnemonic: ud2", "The game stopped itself after an error.", false},
 };

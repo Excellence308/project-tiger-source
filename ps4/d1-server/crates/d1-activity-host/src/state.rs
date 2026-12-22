@@ -491,6 +491,35 @@ pub struct ServedWorld {
     /// `D1_AH_WORLDS_PLAYER_BUNDLE`: rebuilds `(team0, team_minus1)` for the joining client's
     /// identity (40 bytes), with its player bundle valued. `None` = serve the frames above as built.
     pub personal: Option<PersonalFrames>,
+    /// A social space whose frames carry an authority table: the same frames without it, for when
+    /// several players share the space (#1306).
+    pub cast: Option<CastFrames>,
+}
+
+/// See [`ServedWorld::cast`].
+#[derive(Debug, Clone)]
+pub struct CastFrames {
+    /// The table the frames above carry.
+    pub authority: d1_oracle::sensor::SensorAuthority,
+    pub team0: Vec<u8>,
+    pub team_minus1: Vec<u8>,
+    pub personal: Option<PersonalFrames>,
+}
+
+/// This connection's part of a social space's cast.
+#[derive(Debug)]
+struct Cast {
+    authority: d1_oracle::sensor::SensorAuthority,
+    /// The world's name, hashed: several activities are one social space.
+    world: u64,
+    /// Its list without the table.
+    bare: Vec<u8>,
+    /// [`ActivityInstance::frames_installed`] at the join: a later frame is served as it is.
+    installed: u64,
+    /// The table last sent, cleared by each list.
+    sent: Option<d1_oracle::sensor::SensorAuthority>,
+    /// The table last logged: each list repeats the grant.
+    logged: Option<d1_oracle::sensor::SensorAuthority>,
 }
 
 /// Builds a generated world's two frames for one joining identity (`None`: it could not).
@@ -787,6 +816,8 @@ pub struct ActivityInstance {
     /// Stream O3: a handle to the bridge, shared by every connection of a shared instance
     /// ([`crate::shared_scripts`]); a connection of its own has a bridge of its own.
     script_bridge: Option<crate::shared_scripts::ScriptHandle>,
+    /// The social space being served, when its cast can be shared ([`ServedWorld::cast`]).
+    cast: Option<Cast>,
     /// Stream O3: the bridge's configuration, to join a shared instance's bridge at the join.
     script_config: Option<std::sync::Arc<crate::script_bridge::ScriptConfig>>,
     /// `D1_SANDBOX` is off and a `sandbox` control line came: said once.
@@ -1080,6 +1111,7 @@ impl ActivityInstance {
             sensor_stamp: None,
             script_bridge: None,
             script_config: None,
+            cast: None,
             sandbox_warned: false,
             shared_scripts: None,
             public: None,
@@ -1628,6 +1660,10 @@ impl ActivityInstance {
         }
         // D1_AH_SCRIPTS_INTERACTABLE: the mission bridge's rows for this public instance's list.
         if self.sensor_sent {
+            // Before any rows: a shared social space's grant follows its list.
+            if let Some(push) = self.cast_grant_due(now) {
+                return Some(push);
+            }
             if let Some(push) = self.public_rows_due(now) {
                 return Some(push);
             }
@@ -1713,6 +1749,13 @@ impl ActivityInstance {
         } else {
             self.current_sensor_payload()?
         };
+        // A shared social space's list carries no table: its grant follows (`cast_grant_due`).
+        if self.cast_table().is_some() {
+            if let Some(c) = self.cast.as_mut() {
+                payload = c.bare.clone();
+                c.sent = None;
+            }
+        }
         // A repeat of a public instance's own list carries the mission's rows and the player
         // row's flags as they stand, so the client's copy is not reset between full lists.
         let rows_kept = self.sensor_sent && phase.is_none() && {
@@ -1774,6 +1817,44 @@ impl ActivityInstance {
             }
         }
         Some(AhPush::new(self.ah_id, AhMessage::SensorAuthUpdate { payload }))
+    }
+
+    /// [`crate::shared_scripts::ScriptHandle::cast_table`] for the social space being served.
+    /// `None` also without the public host's encoder and the stamp a table is sent with.
+    fn cast_table(&self) -> Option<Option<d1_oracle::sensor::SensorAuthority>> {
+        if self.public.is_none() || self.sensor_stamp.is_none() {
+            return None;
+        }
+        let c = self.cast.as_ref().filter(|c| c.installed == self.frames_installed)?;
+        self.script_bridge.as_ref()?.cast_table(c.world, &c.authority)
+    }
+
+    /// The areas this member runs of a shared social space, as a frame of authority alone
+    /// (`init = 0`), after each list and whenever they change.
+    fn cast_grant_due(&mut self, now: Instant) -> Option<AhPush> {
+        let table = self.cast_table()??;
+        let cast = self.cast.as_mut().filter(|c| c.sent.as_ref() != Some(&table))?;
+        let (public, stamp) = (self.public.as_ref()?, self.sensor_stamp.as_mut()?);
+        let built = public.encode_authority(table.clone()).and_then(|mut payload| {
+            stamp.stamp_init(&mut payload, now, false, crate::codec::SchemaCodec::sensor_stamp_bit)?;
+            Ok(payload)
+        });
+        match built {
+            Ok(payload) => {
+                if cast.logged.as_ref() != Some(&table) {
+                    tracing::info!("⭐ {}: this member's share of the cast", self.activity_name);
+                    cast.logged = Some(table.clone());
+                }
+                cast.sent = Some(table);
+                self.sensors_sent += 1;
+                self.last_pushed = now;
+                Some(AhPush::new(self.ah_id, AhMessage::SensorAuthUpdate { payload }))
+            }
+            Err(e) => {
+                tracing::warn!("{}: the cast's grant was not sent: {e}", self.activity_name);
+                None
+            }
+        }
     }
 
     /// D1: the Reef's ambient rows (`social_ambient`) as one udt 5 delta, `init = 0`, after the
@@ -2117,6 +2198,8 @@ impl ActivityInstance {
                     self.activity_index = map;
                 }
                 self.presence_gen = crate::discord_status::announce_activity(self.activity_index);
+                self.cast = None;
+                let mut cast = None;
                 if let Some(w) = self.world_table.get(&self.activity_index).cloned() {
                     tracing::info!(
                         "⭐ world table: activity index {} -> world {:?} (checksum {:#010x}, {} bubble(s))",
@@ -2140,12 +2223,14 @@ impl ActivityInstance {
                     if let Some((_, peer, token)) = self.pah_region {
                         self.pah_region = Some((region, peer, token));
                     }
+                    let end = (crate::public_host::JOIN_IDENTITY + crate::public_host::JOIN_IDENTITY_SIZE).min(struct_image.len());
+                    let identity = struct_image.get(crate::public_host::JOIN_IDENTITY..end).unwrap_or_default();
+                    cast = w.cast.map(|c| {
+                        let bare = c.personal.as_ref().and_then(|p| (p.0)(identity)).unwrap_or((c.team0, c.team_minus1));
+                        (c.authority, bare)
+                    });
                     let (w_team0, w_team_minus1) = match &w.personal {
-                        Some(p) => {
-                            let end = (crate::public_host::JOIN_IDENTITY + crate::public_host::JOIN_IDENTITY_SIZE).min(struct_image.len());
-                            let identity = struct_image.get(crate::public_host::JOIN_IDENTITY..end).unwrap_or_default();
-                            (p.0)(identity).unwrap_or((w.team0, w.team_minus1))
-                        }
+                        Some(p) => (p.0)(identity).unwrap_or((w.team0, w.team_minus1)),
                         None => (w.team0, w.team_minus1),
                     };
                     self.sensor_payload = Some(w_team_minus1.clone());
@@ -2164,6 +2249,12 @@ impl ActivityInstance {
                         self.activity_index
                     );
                 }
+                self.cast = cast.map(|(authority, (t0, tm1))| {
+                    let team0 = self.sensor_team_frames.as_ref().is_some_and(|(_, _, set)| set.contains(&self.activity_index));
+                    let mut h = std::hash::DefaultHasher::new();
+                    std::hash::Hash::hash(&self.activity_name, &mut h);
+                    Cast { authority, world: std::hash::Hasher::finish(&h), bare: if team0 { t0 } else { tm1 }, installed: self.frames_installed, sent: None, logged: None }
+                });
                 // MP(H): join the shared instance the request names, and present its host id.
                 // Stream O3 (integration review, finding 11): this runs before the public role
                 // below, so a social space or public instance registers under the shared
@@ -3233,7 +3324,21 @@ impl ActivityInstance {
                 if let Some((t, _)) = reported {
                     tracing::info!("⭐ mission step {i}: the client reported incident {t}");
                 }
-                reported.is_some() || now.saturating_duration_since(prev) >= timeout
+                // A scene one member ends is over for the fireteam: the leader's next move takes them
+                // all along, and a member still watching would never be credited.
+                let shared = completes.filter(|c| c.end == crate::row_encoders::EndKind::Cinematic).zip(self.group.as_ref());
+                let over = match shared {
+                    Some((c, g)) if reported.is_some() => {
+                        g.end_cinematic(c.hashes.activity, i);
+                        true
+                    }
+                    Some((c, g)) => g.cinematic_over(c.hashes.activity, i),
+                    None => false,
+                };
+                if over && reported.is_none() {
+                    tracing::info!("⭐ mission step {i}: a fireteam member finished or skipped this scene");
+                }
+                reported.is_some() || over || now.saturating_duration_since(prev) >= timeout
             }
         };
         if !due {
@@ -4919,6 +5024,56 @@ mod tests {
         assert_eq!(u32::from_le_bytes(image[4..8].try_into().unwrap()), 965);
     }
 
+    /// One player skips a scene: it ends for the fireteam member still watching too, scene by scene
+    /// up to the completion (the shape of cine-reveal-steps.txt), and not for another instance or
+    /// the same players' next launch.
+    #[test]
+    fn a_skipped_cinematic_completes_for_the_whole_fireteam() {
+        let now = Instant::now();
+        let groups = crate::group::InstanceGroups::shared();
+        let c = StepCompletion::parse("0x9a7acc78:0x648999f4:0x4d78882e:0x95c17d0f").unwrap();
+        // A synthetic host id, unique to this test.
+        let host = 0xD1A0_0000_0052_0001u64;
+        let member = |host: u64, conn: u64| {
+            let mut i = ActivityInstance::new(host + conn, "d1ah-cinematic", now);
+            i.set_group(crate::group::GroupLink::new(groups.clone(), conn));
+            i.on_connect(now);
+            let mut img = vec![0u8; 0x100];
+            img[8..16].copy_from_slice(&host.to_le_bytes());
+            img[0x20..0x28].copy_from_slice(&(0xA + conn).to_le_bytes());
+            i.on_client_message(&ClientMessage::JoinRequest { struct_image: img }, now);
+            let step = |when, complete| MissionStep {
+                when, team0: vec![1], team_minus1: vec![1], personal: None, region: None, incident: None, complete, lifetime: None,
+            };
+            let done = StepWhen::parse("@891,1726|900").unwrap();
+            i.set_mission_steps(std::collections::HashMap::from([(i.activity_index(), vec![
+                step(StepWhen::At(Duration::ZERO), None),
+                step(done.clone(), None),
+                step(done, None),
+                step(StepWhen::AfterPrevious(Duration::from_secs(4)), Some(c)),
+            ])]));
+            assert!(i.advance_mission(now), "the cinematic plays");
+            i
+        };
+        let (mut lead, mut guest, mut other) = (member(host, 0), member(host, 1), member(host + 0x100, 2));
+        let later = now + Duration::from_secs(30);
+        assert!(!lead.advance_mission(later) && !guest.advance_mission(later), "nobody finished or skipped it");
+        lead.incidents.push((1726, later));
+        assert!(lead.advance_mission(later));
+        assert!(guest.advance_mission(later), "the member still watching");
+        assert!(!guest.advance_mission(later), "the second scene still plays");
+        let second = later + Duration::from_secs(30);
+        lead.incidents = vec![(1726, second)];
+        assert!(lead.advance_mission(second) && guest.advance_mission(second));
+        assert!(guest.advance_mission(second + Duration::from_secs(4)), "the completion");
+        assert_eq!(guest.mission_step, Some(3));
+        assert!(!other.advance_mission(second), "another instance's");
+        let group = lead.group.as_ref().unwrap();
+        assert!(group.cinematic_over(c.hashes.activity, 1) && group.cinematic_over(c.hashes.activity, 2));
+        group.launch(host, 1, 1);
+        assert!(!group.cinematic_over(c.hashes.activity, 1), "a new launch");
+    }
+
     /// A private slice set's current record carries the FNV basis as its hash (run awk6:
     /// `0x11/0x811c9dc5`, The Awoken's PRV17.17) and still counts; hash 0 and the unset index-0
     /// basis record do not.
@@ -5908,7 +6063,95 @@ mod tests {
             team0: vec![0xA0],
             team_minus1: vec![0xA1],
             personal,
+            cast: None,
         }
+    }
+
+    /// #1306: one player runs each area of a shared social space. Stub frames with bit 8 clear
+    /// (stamped at bit 9); the public encoder's frame names the areas it grants.
+    #[test]
+    fn a_shared_social_space_grants_each_area_to_one_member() {
+        use crate::public_host::{PublicHost, JOIN_IDENTITY};
+        use crate::public_registry::PublicRegistry;
+        use d1_oracle::sensor::SensorAuthority;
+        use std::sync::{Arc, Mutex};
+        let now = Instant::now();
+        let groups = crate::group::InstanceGroups::shared();
+        let scripts = crate::shared_scripts::SharedScripts::new();
+        let host = 0xD1A0_0000_0000_1306u64;
+        let base = SensorAuthority::all_to_with(3, 1, false);
+        let cfg = Arc::new(crate::script_bridge::tests::test_config(Arc::new(Mutex::new(crate::open_world::LoggedRewards))));
+        let frame = |b: u8| vec![b, 0, 0, 0, 0, 0, 0, 0];
+        let (full, bare) = (frame(1), frame(2));
+        let member_of = |conn: u64, shareable: bool| {
+            let mut i = ActivityInstance::new(host + conn, "d1ah-cast", now);
+            i.set_group(crate::group::GroupLink::new(groups.clone(), conn));
+            i.set_shared_scripts(scripts.clone());
+            i.set_script_bridge(cfg.clone());
+            let encode: crate::public_host::PersonalEncoder = Arc::new(|_, _| Ok(vec![0; 8]));
+            i.set_public_host(PublicHost::new(Arc::default(), Arc::new(Mutex::new(PublicRegistry::new(1)))).with_personal_frames(&[], encode));
+            i.set_sensor_stamp();
+            i.set_sensor_payload(full.clone());
+            let world = ServedWorld {
+                team0: full.clone(),
+                team_minus1: full.clone(),
+                cast: shareable.then(|| CastFrames { authority: base.clone(), team0: bare.clone(), team_minus1: bare.clone(), personal: None }),
+                ..served_world(None)
+            };
+            i.set_world_table(std::collections::HashMap::from([(i.activity_index(), world)]));
+            i.on_connect(now);
+            let mut img = vec![0u8; 0x100];
+            img[8..16].copy_from_slice(&host.to_le_bytes());
+            img[JOIN_IDENTITY..JOIN_IDENTITY + 8].fill(0xA0 + conn as u8);
+            img[0x20..0x28].copy_from_slice(&(0xA + conn).to_le_bytes());
+            i.on_client_message(&ClientMessage::JoinRequest { struct_image: img }, now);
+            i
+        };
+        let member = |conn: u64| member_of(conn, true);
+        let later = now + Duration::from_secs(6);
+        let sent = |i: &mut ActivityInstance, t| match i.sensor_due(t).map(|p| p.message) {
+            Some(AhMessage::SensorAuthUpdate { payload }) => Some(payload),
+            _ => None,
+        };
+        // Alone, a shareable world is served byte for byte as one that is not, and nothing follows.
+        let lone = |shareable: bool| {
+            let mut i = member_of(0, shareable);
+            i.heartbeat_due(later);
+            let list = sent(&mut i, later).expect("its list");
+            assert_eq!(sent(&mut i, later), None);
+            list
+        };
+        assert_eq!(lone(true), lone(false));
+        let in_area = |i: &mut ActivityInstance, area: u32| {
+            let mut udt21 = vec![0u8; 0x220];
+            udt21[0xB8..0xBC].copy_from_slice(&(area << 3).to_le_bytes());
+            udt21[0xBC..0xC0].copy_from_slice(&1u32.to_le_bytes());
+            i.on_client_message(&ClientMessage::ClientAuthoritativeDataUpdate { struct_image: udt21 }, now);
+        };
+        let runs = |i: &ActivityInstance, area: usize| {
+            let t = i.cast_table().expect("shared");
+            t.is_some_and(|t| t.changed >> area & 1 == 1 && t.image[4 + 12 * area] != 0)
+        };
+
+        let mut a = member(0);
+        assert_eq!(a.cast_table(), None, "alone: the list as built, and nothing after it");
+
+        let mut b = member(1);
+        in_area(&mut a, 7);
+        in_area(&mut b, 7);
+        assert_eq!(b.cast_table(), Some(None), "the second is granted nothing of the owner's");
+        assert!(runs(&a, 7) && runs(&a, 8));
+        in_area(&mut b, 8);
+        assert!(runs(&b, 8) && !runs(&b, 7), "alone in an area: it runs it");
+        assert!(!runs(&a, 8) && runs(&a, 7));
+
+        a.heartbeat_due(later);
+        b.heartbeat_due(later);
+        assert_eq!(sent(&mut b, later).and_then(|p| p.first().copied()), Some(2), "its list is the bare one");
+        assert_eq!(sent(&mut b, later).and_then(|p| p.first().copied()), Some(0), "then its grant");
+
+        drop(a);
+        assert!(runs(&b, 7) && runs(&b, 8), "the owner left: the rest is the other's");
     }
 
     fn join_with_world(world: ServedWorld, team0_set: Option<&[u16]>, image: &[u8]) -> Option<Vec<u8>> {

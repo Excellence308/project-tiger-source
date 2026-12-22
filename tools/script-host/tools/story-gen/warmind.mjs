@@ -135,12 +135,12 @@ obj_m2_o4a.finish()`,
       region: "dome_c",
       short: "the placement, the end",
       outro: true,
-      comment: `the last objective, obj_m2_o4b (no trigger of its own; the phase's volume tv_obj_m2_04b is not written): the encounter's second placement (obj_placement_m2_o4b, an object with an interactable) is armed and the objective is done once it has been used (ours). The mission then ends, by our choice (nothing observed says how it ends): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
+      comment: `the last objective, obj_m2_o4b (no trigger of its own; the phase's volume tv_obj_m2_04b is not written): the encounter's second placement (obj_placement_m2_o4b, an object with an interactable) is armed and the objective is done once it has been destroyed, or 30 s after the objective starts (ours). The mission then ends, by our choice (nothing observed says how it ends): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified; the restored scripts were not read for this folder).`,
       objectives: ["obj_m2_o4b"],
       encs: [DOME],
       body: `obj_m2_o4b.announce()
 ${DOME}.arm_o4b()
-sleep_until(${DOME}.o4b_destroyed())
+sleep_until_timeout(${DOME}.o4b_destroyed(), 30)  # shortcut: a stand-in of ours, until object destruction is reported
 sleep(0.4)  # the 56578 reference script's timing
 obj_m2_o4b.finish()
 sleep(1.2)  # the 56578 reference script's timing

@@ -168,7 +168,7 @@ def ability_options_for_spec(tg, spec: str | None) -> list[tuple[int, int]]:
             for k in range(count):
                 e = at + 16 * k
                 option, target = struct.unpack_from("<I", d, e)[0], d[e + 4]
-                if option != tg.NO_SET and target != 0xFF:
+                if option != tg.NO_SET and target != tg.NO_ABILITY:
                     out.append((option, target))
     return out
 
@@ -308,7 +308,8 @@ def main() -> int:
 
     if args.subclass:
         g, active, _ = parse_spec(args.subclass)
-        if g != 0xFFFF and active:
+        # A known grid with no active nodes still replaces the previous subclass's rows.
+        if g != 0xFFFF:
             res = tg.abilities(g, active)
             slots = res["slots"]
             char_perks_raw.extend(perks_for_spec(tg, args.subclass, 32))

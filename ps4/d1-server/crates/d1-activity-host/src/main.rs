@@ -113,6 +113,88 @@ fn default_activity_index() -> u16 {
     }
 }
 
+fn parse_u32(v: String) -> Option<u32> {
+    let t = v.trim().to_string();
+    let (r, base) = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(h) => (h.to_string(), 16),
+        None => (t, 10),
+    };
+    u32::from_str_radix(&r, base).ok()
+}
+
+/// #1306: a social space whose frames carry an authority table also needs them without it, for when
+/// several players share it ([`d1_activity_host::state::CastFrames`]). `None`: any other world.
+fn cast_frames(
+    world: &str,
+    with_table: &d1_oracle::sensor::SensorPhaseUpdate,
+    group: u32,
+    list: &str,
+    personal: impl FnOnce(&d1_oracle::sensor::SensorPhaseUpdate) -> Option<d1_activity_host::state::PersonalFrames>,
+) -> anyhow::Result<Option<d1_activity_host::state::CastFrames>> {
+    let social = d1_activity_host::open_world::SocialSpace::from_world_name(world).is_some();
+    let Some(authority) = with_table.authority.clone().filter(|_| social) else { return Ok(None) };
+    let bare = d1_oracle::sensor::SensorPhaseUpdate { authority: None, ..with_table.clone() };
+    let build = |team: i32| {
+        let p = d1_activity_host::sensor_list::params_for_list(&bare, group, team, list)
+            .map_err(|e| anyhow::anyhow!("{world} without its authority table: {e:#}"))?;
+        Ok::<_, anyhow::Error>(d1_activity_host::codec::SchemaCodec::build_sensor(&p)?)
+    };
+    Ok(Some(d1_activity_host::state::CastFrames { authority, team0: build(0)?, team_minus1: build(-1)?, personal: personal(&bare) }))
+}
+
+/// One `D1_AH_WORLD_TABLE` line: `index world sensor_group sensor_file [start_region]`.
+fn hand_row(
+    path: &str,
+    line: &str,
+    params: &d1_oracle::sensor::SensorPhaseUpdate,
+) -> anyhow::Result<(u16, d1_activity_host::state::ServedWorld)> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    if f.len() != 4 && f.len() != 5 {
+        anyhow::bail!("D1_AH_WORLD_TABLE line {line:?}: want `index world sensor_group sensor_file [start_region]`");
+    }
+    let start_region = match f.get(4) {
+        Some(r) => Some(parse_u32(r.to_string())
+            .ok_or_else(|| anyhow::anyhow!("D1_AH_WORLD_TABLE: bad start region {r:?}"))?),
+        None => None,
+    };
+    let index: u16 = f[0].parse()?;
+    let Some(known) = d1_activity_host::worlds::lookup(f[1]) else {
+        anyhow::bail!("D1_AH_WORLD_TABLE: world {:?} has no captured scenario record", f[1]);
+    };
+    let group = parse_u32(f[2].to_string())
+        .ok_or_else(|| anyhow::anyhow!("D1_AH_WORLD_TABLE: bad sensor group {:?}", f[2]))?;
+    let list = std::fs::read_to_string(d1_activity_host::sensor_list::listed_path(path, f[3]))
+        .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {}: {e}", f[3]))?;
+    let mut world_params = params.clone();
+    if world_params.authority.is_none() {
+        world_params.authority = d1_activity_host::generated::sensor_authority(Some(index));
+    }
+    let build = |team: i32| {
+        let p = d1_activity_host::sensor_list::params_for_list(&world_params, group, team, &list)
+            .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {}: {e:#}", f[3]))?;
+        Ok::<_, anyhow::Error>(d1_activity_host::codec::SchemaCodec::build_sensor(&p)?)
+    };
+    let (team0, team_minus1) = (build(0)?, build(-1)?);
+    tracing::info!(
+        "⭐ world table: index {index} -> {} ({} sensor clients, group {group:#010x})",
+        known.name, d1_activity_host::sensor_list::params_for_list(params, group, 0, &list)?.clients.len()
+    );
+    let cast = cast_frames(known.name, &world_params, group, &list, |bare| d1_activity_host::generated::named_frames(bare, group, &list))?;
+    let world = d1_activity_host::state::ServedWorld {
+        name: known.name.to_string(),
+        checksum: known.checksum,
+        bubble_count: known.bubble_count,
+        chosen: known.chosen.to_vec(),
+        start_region,
+        public_regions: Vec::new(),
+        team0,
+        team_minus1,
+        personal: d1_activity_host::generated::named_frames(&world_params, group, &list),
+        cast,
+    };
+    Ok((index, world))
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -608,14 +690,6 @@ fn main() -> anyhow::Result<()> {
             // optimistic. ⚠ `D1_AH_SLICE_TOKEN=0` is preserved as the explicit "publish a ZEROED
             // PAH array" bisect lever - the pre-2026-08-09 behaviour and rung 34 task 8's negative
             // control. Do not collapse it into the default.
-            let parse_u32 = |v: String| -> Option<u32> {
-                let t = v.trim().to_string();
-                let (r, base) = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-                    Some(h) => (h.to_string(), 16),
-                    None => (t, 10),
-                };
-                u32::from_str_radix(&r, base).ok()
-            };
             let slice_token = std::env::var("D1_AH_SLICE_TOKEN")
                 .ok()
                 .and_then(&parse_u32)
@@ -795,48 +869,8 @@ fn main() -> anyhow::Result<()> {
                         let text = std::fs::read_to_string(&path)
                             .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {path}: {e}"))?;
                         for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
-                            let f: Vec<&str> = line.split_whitespace().collect();
-                            if f.len() != 4 && f.len() != 5 {
-                                anyhow::bail!("D1_AH_WORLD_TABLE line {line:?}: want `index world sensor_group sensor_file [start_region]`");
-                            }
-                            let start_region = match f.get(4) {
-                                Some(r) => Some(parse_u32(r.to_string())
-                                    .ok_or_else(|| anyhow::anyhow!("D1_AH_WORLD_TABLE: bad start region {r:?}"))?),
-                                None => None,
-                            };
-                            let index: u16 = f[0].parse()?;
-                            let Some(known) = d1_activity_host::worlds::lookup(f[1]) else {
-                                anyhow::bail!("D1_AH_WORLD_TABLE: world {:?} has no captured scenario record", f[1]);
-                            };
-                            let group = parse_u32(f[2].to_string())
-                                .ok_or_else(|| anyhow::anyhow!("D1_AH_WORLD_TABLE: bad sensor group {:?}", f[2]))?;
-                            let list = std::fs::read_to_string(d1_activity_host::sensor_list::listed_path(&path, f[3]))
-                                .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {}: {e}", f[3]))?;
-                            let mut world_params = params.clone();
-                            if world_params.authority.is_none() {
-                                world_params.authority = d1_activity_host::generated::sensor_authority(Some(index));
-                            }
-                            let build = |team: i32| {
-                                let p = d1_activity_host::sensor_list::params_for_list(&world_params, group, team, &list)
-                                    .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {}: {e:#}", f[3]))?;
-                                Ok::<_, anyhow::Error>(d1_activity_host::codec::SchemaCodec::build_sensor(&p)?)
-                            };
-                            let (team0, team_minus1) = (build(0)?, build(-1)?);
-                            tracing::info!(
-                                "⭐ world table: index {index} -> {} ({} sensor clients, group {group:#010x})",
-                                known.name, d1_activity_host::sensor_list::params_for_list(&params, group, 0, &list)?.clients.len()
-                            );
-                            world_table.insert(index, d1_activity_host::state::ServedWorld {
-                                name: known.name.to_string(),
-                                checksum: known.checksum,
-                                bubble_count: known.bubble_count,
-                                chosen: known.chosen.to_vec(),
-                                start_region,
-                                public_regions: Vec::new(),
-                                team0,
-                                team_minus1,
-                                personal: d1_activity_host::generated::named_frames(&world_params, group, &list),
-                            });
+                            let (index, world) = hand_row(&path, line, &params)?;
+                            world_table.insert(index, world);
                         }
                     }
                     // ⭐ D1_AH_WORLDS=<folder>: the generated world tables (ps4/fixtures/56578/worlds,
@@ -896,6 +930,9 @@ fn main() -> anyhow::Result<()> {
                                 frames.insert(key.clone(), built);
                             }
                             let (team0, team_minus1) = frames[&key].clone();
+                            let cast = cast_frames(&p.world.name, &world_params, p.group, &p.list, |bare| {
+                                d1_activity_host::generated::personal_frames(player_bundle, &p.world.name, bare, p.group, &p.list)
+                            })?;
                             // ⭐ D1_AH_WORLDS_PLAYER_BUNDLE=1: the joining client's player bundle is
                             // valued on the world's lowest kind-12 lifetime-group record; the frames
                             // are rebuilt per join (state.rs) with that client's key.
@@ -910,6 +947,7 @@ fn main() -> anyhow::Result<()> {
                                 team0,
                                 team_minus1,
                                 personal,
+                                cast,
                             });
                             added += 1;
                         }
@@ -1338,6 +1376,10 @@ fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
+            // #1306: the Tower's cast is shared through the script bridge's handles.
+            if std::env::var("D1_AH_SHARED_INSTANCES").is_ok_and(|v| v == "1") && script_config.is_none() {
+                tracing::info!("D1_AH_SHARED_INSTANCES=1 without D1_AH_SCRIPTS=1: every member of a social space runs its NPCs");
+            }
             let session_id = format!("d1ah-{ah_id:016x}");
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
             rt.block_on(serve(
@@ -1439,5 +1481,48 @@ fn main() -> anyhow::Result<()> {
                 codec,
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1306: the hand table's Tower rows (lab-base) with full-game's authority table get the frames
+    /// without it; its other worlds do not.
+    #[test]
+    fn the_tower_hand_rows_have_their_cast() {
+        if let Err(e) = d1_oracle::codec::selected() {
+            eprintln!("SKIP the_tower_hand_rows_have_their_cast: needs the owned eboot (D1_EBOOT): {e}");
+            return;
+        }
+        std::env::set_var("D1_AH_SENSOR_AUTHORITY", "3,1,0");
+        std::env::set_var("D1_AH_SENSOR_AUTHORITY_ACTIVITIES", "0,1,165");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/mission/world-table-cine-live.txt");
+        let params = d1_oracle::sensor::SensorPhaseUpdate {
+            gen: 0,
+            name_hash: 0xC2DA_CAF7,
+            name_i8: 0x10,
+            name_sub: 3,
+            phase: 3,
+            tail: None,
+            clients: Vec::new(),
+            authority: None,
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut towers = Vec::new();
+        for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
+            let index: u16 = line.split_whitespace().next().unwrap().parse().unwrap();
+            if ![0, 1, 165].contains(&index) {
+                continue;
+            }
+            let (index, world) = hand_row(path, line, &params).unwrap();
+            assert_eq!(world.cast.is_some(), index != 165, "activity {index}");
+            if let Some(cast) = world.cast {
+                assert_ne!(cast.team_minus1, world.team_minus1, "without the table");
+                towers.push(index);
+            }
+        }
+        assert_eq!(towers, [0, 1]);
     }
 }

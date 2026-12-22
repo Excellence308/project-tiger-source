@@ -962,18 +962,16 @@ impl Store {
 
     /// The 501 was answered: the gate reports created now; the record gets the mark with the look's
     /// save ([`Store::finish_created`]), so a kill between the two leaves no created Guardian with the
-    /// fixture look. A Guardian already here is kept as a copy and the new one starts from the
-    /// fixtures, as a first one does (17 Dec: it wore the old one's gear). Returns the generation the
+    /// fixture look. A Guardian already here is kept as a copy, and every new one, the first included,
+    /// starts from `src` (17 Dec: it wore the old one's gear). Returns the generation the
     /// look thread must still match.
     pub fn begin_created(&mut self, src: &Sources) -> u64 {
-        if self.keep_earlier_guardian().unwrap_or_else(|e| {
+        if let Err(e) = self.keep_earlier_guardian() {
             tracing::warn!("      ⛔ player store: the earlier Guardian was not kept ({e:#})");
-            true
-        }) {
-            let id = self.identity();
-            let fresh = seed_character(src, id, &mut BTreeMap::new());
-            *self.chr_mut() = fresh;
         }
+        // A first Guardian too: the session's own seed can be the geared one (the shared set's is).
+        let id = self.identity();
+        *self.chr_mut() = seed_character(src, id, &mut BTreeMap::new());
         self.pending_created = true;
         self.generation += 1;
         self.generation
@@ -1729,6 +1727,10 @@ pub trait PlayerStore {
     fn reputation(&self, progression: &str) -> Option<(u64, u32)>;
     fn light(&self) -> Option<u32>;
     fn set_light(&mut self, light: Option<u32>);
+    /// The Light from the equipped gear ([`store_gear_light`]); for callers that hold the store.
+    fn gear_light(&self) -> Option<u32> {
+        None
+    }
     /// The account's Grimoire score (the sum of its cards' scores).
     fn grimoire_score(&self) -> u32;
     /// Whether the card is new.
@@ -1885,6 +1887,10 @@ impl PlayerStore for Store {
 
     fn set_light(&mut self, light: Option<u32>) {
         self.chr_mut().light = light;
+    }
+
+    fn gear_light(&self) -> Option<u32> {
+        store_gear_light(self)
     }
 
     fn grimoire_score(&self) -> u32 {
@@ -2354,6 +2360,11 @@ pub fn save_all(what: &str) {
         let all: Vec<&Mutex<Store>> = std::iter::once(m).chain(others()).collect();
         save_event_in(&all, what);
     }
+}
+
+/// The current character's level from its profile; None when not known (callers take 40: no change).
+pub fn level_now() -> Option<u32> {
+    current_store()?.lock().ok().and_then(|s| s.chr().summary.as_ref().map(|m| m.level))
 }
 
 /// The current character's Light from its equipped gear now ([`store_gear_light`]; `D1_LIGHT_FROM_GEAR`),
@@ -3248,14 +3259,38 @@ pub fn live_perk_rebuild_enabled() -> bool {
     std::env::var("D1_LIVE_PERK_REBUILD").is_ok_and(|v| v == "1")
 }
 
-/// The instance the stored peer card (`f0t1-`) names at equipped entry `index`; None when there is
+/// The stored peer card (`f0t1-`), decoded; None when there is none or it does not decode.
+fn stored_peer_object() -> Option<Vec<u8>> {
+    let payload = view(|s| s.chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).map(|c| c.payload.clone()))??;
+    decoded(&crate::vendor::oracle_path(), PEER_TAG, &payload).ok()
+}
+
+/// The `(instance, content)` the stored peer card names at equipped entry `index`; None when there is
 /// no card, it does not decode, or the index is out of range. Read-only: the sign-on loadout repair
 /// compares it with the profile's equipped entry.
-pub fn peer_equipped_instance(index: usize) -> Option<u64> {
-    let payload = view(|s| s.chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).map(|c| c.payload.clone()))??;
-    let obj = decoded(&crate::vendor::oracle_path(), PEER_TAG, &payload).ok()?;
-    let at = PEER_EQUIPMENT_AT + PEER_EQUIPMENT_STRIDE * index + PEER_ELEMENT_SOID;
-    Some(u64::from_le_bytes(obj.get(at..at + 8)?.try_into().ok()?))
+pub fn peer_equipped_entry(index: usize) -> Option<(u64, u16)> {
+    let obj = stored_peer_object()?;
+    let at = PEER_EQUIPMENT_AT + PEER_EQUIPMENT_STRIDE * index;
+    let e = obj.get(at..at + PEER_ELEMENT_CONTENT + 2)?;
+    let soid = u64::from_le_bytes(e[PEER_ELEMENT_SOID..PEER_ELEMENT_SOID + 8].try_into().ok()?);
+    Some((soid, u16::from_le_bytes([e[PEER_ELEMENT_CONTENT], e[PEER_ELEMENT_CONTENT + 1]])))
+}
+
+/// The Guardian's own look (as [`apply_created_look`] writes it) when the stored peer card has another:
+/// the stand-in's (#1391), which a created Titan shares the class of. On a record not marked created
+/// the look may be the seed's, so there the card's class must differ and the equipped subclass agree.
+/// None when the class is not known or the card already has the look.
+pub fn peer_card_look_fix(profile: &[u8]) -> Option<[u8; d1_bap::character_lifecycle::LOOK_BYTES]> {
+    use d1_bap::character_lifecycle::{LOOK_AT, LOOK_BYTES};
+    let class = profile_class(profile)?;
+    let look = profile.get(LOOK_AT..LOOK_AT + LOOK_BYTES)?;
+    let card = stored_peer_object()?;
+    let other = if view(|s| s.chr().created)? {
+        card.get(LOOK_AT..LOOK_AT + LOOK_BYTES)? != look
+    } else {
+        equipped_subclass_class(profile) == Some(class) && profile_class(&card) != Some(class)
+    };
+    other.then(|| look.try_into().ok()).flatten()
 }
 
 /// Equipment entry holding the equipped shader.
@@ -3298,58 +3333,102 @@ fn dye_armour_with_shader(oracle: &str, peer_list: &mut [u8], char_list: &mut [u
 /// weapon, then put the old one back in hand. This writes `instance` (`content`, equipped entry
 /// `index`) into both stored objects with its art numbers and queues them for the next echo.
 pub fn follow_equip(instance: u64, content: u16, index: usize) -> anyhow::Result<String> {
-    anyhow::ensure!(index < 20, "equipped entry {index} is out of range");
+    follow_equips(&[(instance, content, index)], None)
+}
+
+/// [`follow_equip`] for several `(instance, content, index)` with one write of the stored objects.
+/// `look` (from [`peer_card_look_fix`]) is written into both first, and its class picks the art. An
+/// item that cannot be followed is logged and left; an error when nothing at all can be written.
+pub fn follow_equips(items: &[(u64, u16, usize)], look: Option<[u8; d1_bap::character_lifecycle::LOOK_BYTES]>) -> anyhow::Result<String> {
     let m = current_store().ok_or_else(|| anyhow::anyhow!("the store is off (D1_STORE)"))?;
     let oracle = crate::vendor::oracle_path();
     let env_class = std::env::var("D1_CHARACTER_CLASS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0u8);
-    let (element, peer_at, peer, key, (character, stored)) = {
+    let no_card = || anyhow::anyhow!("no stored peer card (f0t1)");
+    let (elements, card) = {
         let s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
-        let element = s.chr().items.iter().find(|i| i.soid == instance).map(|i| i.element.clone())
-            .ok_or_else(|| anyhow::anyhow!("item {instance:#x} has no stored element"))?;
-        let peer_at = s.chr().roster.iter().position(|c| c.name.starts_with("f0t1-"))
-            .ok_or_else(|| anyhow::anyhow!("no stored peer card (f0t1)"))?;
+        let elements: Vec<Option<Vec<u8>>> = items.iter()
+            .map(|g| s.chr().items.iter().find(|i| i.soid == g.0).map(|i| i.element.clone()))
+            .collect();
+        (elements, s.chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).map(|c| c.payload.clone()).ok_or_else(no_card)?)
+    };
+    // The class is the card's own (a created Hunter's armour is Hunter art), not the launch setting's.
+    let class = match look {
+        Some(l) => l[2],
+        None => profile_class(&decoded(&oracle, PEER_TAG, &card)?).unwrap_or(env_class),
+    };
+    // The slow lookups come before the snapshot below, so the read-to-write window stays short.
+    let mut ready = Vec::new();
+    let mut failed = None;
+    for (&(instance, content, index), element) in items.iter().zip(elements) {
+        let art = (|| {
+            anyhow::ensure!(index < 20, "equipped entry {index} is out of range");
+            let element = element.ok_or_else(|| anyhow::anyhow!("item {instance:#x} has no stored element"))?;
+            let art = art_numbers(&oracle, &element, content, class)?;
+            Ok((element, art))
+        })();
+        match art {
+            // The item's own default dyes; without them the previous item's (or none) stayed.
+            Ok((element, art)) => ready.push((instance, content, index, element, art, default_dyes(&oracle, content))),
+            Err(e) => {
+                if items.len() > 1 {
+                    tracing::warn!("      ⛔ equip: entry {index} (content {content}) not followed ({e:#})");
+                }
+                failed = Some(e);
+            }
+        }
+    }
+    if ready.is_empty() && look.is_none() {
+        return Err(failed.unwrap_or_else(|| anyhow::anyhow!("nothing to follow")));
+    }
+    let (peer_at, peer, key, (character, stored)) = {
+        let s = m.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        let peer_at = s.chr().roster.iter().position(|c| c.name.starts_with("f0t1-")).ok_or_else(no_card)?;
         let card = &s.chr().roster[peer_at];
         let key = card.name.trim_end_matches(".bin").rsplit('-').next()
             .and_then(|k| u64::from_str_radix(k, 16).ok())
             .ok_or_else(|| anyhow::anyhow!("peer card name {:?} has no key", card.name))?;
         let character = character_or_derived(&s, &oracle)?;
-        (element, peer_at, card.payload.clone(), key, character)
+        (peer_at, card.payload.clone(), key, character)
     };
     let mut peer_obj = decoded(&oracle, PEER_TAG, &peer)?;
-    // The class is the card's own (a created Hunter's armour is Hunter art), not the launch setting's.
-    let class = peer_obj.get(0x0A).copied().filter(|c| *c < 3).unwrap_or(env_class);
-    let (arrangement, weapon_object) = art_numbers(&oracle, &element, content, class)?;
     let (level, light) = m.lock().ok().map(|s| (store_level(&s), store_gear_light(&s))).unwrap_or((None, None));
     write_peer_level(&mut peer_obj, level, light);
     let mut char_obj = decoded(&oracle, CARD_TAG, &character)?;
     write_card_level(&mut char_obj, level, light);
-    let p = PEER_EQUIPMENT_AT + 64 * index;
-    let c = CHARACTER_EQUIPMENT_AT + 64 * index;
-    anyhow::ensure!(peer_obj.len() >= p + 64 && char_obj.len() >= c + 64, "the stored objects are short");
-    write_equipment_entry(&mut peer_obj[p..p + 64], instance, content, weapon_object, arrangement);
-    write_equipment_entry(&mut char_obj[c..c + 64], instance, content, weapon_object, arrangement);
-    keep_vehicle_without_object(&mut peer_obj[p..p + 64], index, weapon_object);
-    keep_vehicle_without_object(&mut char_obj[c..c + 64], index, weapon_object);
-    // Ornament work (D1_ORNAMENTS, default off): nothing below touches the entry with the knob off.
+    if let Some(l) = &look {
+        anyhow::ensure!(write_look(&mut peer_obj, l) && write_look(&mut char_obj, l), "the stored objects are short");
+    }
     let mode = std::env::var("D1_ORNAMENT_MODE").unwrap_or_else(|_| "replace".into());
-    equip_ornament(ornaments_enabled(), &mut peer_obj[p..p + 64], index, instance, &element, class, &mode);
-    equip_ornament(ornaments_enabled(), &mut char_obj[c..c + 64], index, instance, &element, class, &mode);
-    // The item's own default dyes; without them the previous item's (or none) stayed.
-    let dyes = default_dyes(&oracle, content);
-    if let Some(d) = &dyes {
-        write_entry_dyes(&mut peer_obj[p..p + 64], d);
-        write_entry_dyes(&mut char_obj[c..c + 64], d);
+    let mut notes: Vec<String> = look.iter().map(|_| format!("the card is class {class}'s now, with the Guardian's look")).collect();
+    for (instance, content, index, element, (arrangement, weapon_object), dyes) in &ready {
+        let (instance, content, index, arrangement, weapon_object) = (*instance, *content, *index, *arrangement, *weapon_object);
+        let p = PEER_EQUIPMENT_AT + 64 * index;
+        let c = CHARACTER_EQUIPMENT_AT + 64 * index;
+        anyhow::ensure!(peer_obj.len() >= p + 64 && char_obj.len() >= c + 64, "the stored objects are short");
+        write_equipment_entry(&mut peer_obj[p..p + 64], instance, content, weapon_object, arrangement);
+        write_equipment_entry(&mut char_obj[c..c + 64], instance, content, weapon_object, arrangement);
+        keep_vehicle_without_object(&mut peer_obj[p..p + 64], index, weapon_object);
+        keep_vehicle_without_object(&mut char_obj[c..c + 64], index, weapon_object);
+        // Ornament work (D1_ORNAMENTS, default off): nothing below touches the entry with the knob off.
+        equip_ornament(ornaments_enabled(), &mut peer_obj[p..p + 64], index, instance, element, class, &mode);
+        equip_ornament(ornaments_enabled(), &mut char_obj[c..c + 64], index, instance, element, class, &mode);
+        if let Some(d) = dyes {
+            write_entry_dyes(&mut peer_obj[p..p + 64], d);
+            write_entry_dyes(&mut char_obj[c..c + 64], d);
+        }
+        notes.push(format!("entry {index}: content {content}, arrangement {arrangement}, weapon object {weapon_object}"));
     }
     // The equipped shader (entry 13) colours the worn armour (entries 1-5): a new shader recolours
     // all five, new armour takes the shader's dyes.
-    if index == SHADER_ENTRY || (1..=5).contains(&index) {
+    if ready.iter().any(|r| r.2 == SHADER_ENTRY || (1..=5).contains(&r.2)) {
         dye_armour_with_shader(&oracle, &mut peer_obj[PEER_EQUIPMENT_AT..], &mut char_obj[CHARACTER_EQUIPMENT_AT..]);
     }
+    let subclass = ready.iter().find(|r| r.2 == 0).map(|r| &r.3);
     let mut table_note = String::new();
     // Rebuild subclass ability rows (+0x40..+0x194), all 4 sandbox perk tables (+0x798..+0x838),
     // and derived armor stats (+0x838..+0x8B8) when opted in via `D1_LIVE_PERK_REBUILD=1`.
     // Snapshot specs under the lock, then run Python outside the lock with a bounded timeout.
-    if live_perk_rebuild_enabled() && matches!(index, 0..=8 | 11 | 16) {
+    if live_perk_rebuild_enabled() && ready.iter().any(|r| matches!(r.2, 0..=8 | 11 | 16)) {
         let rebuilt = m
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))
@@ -3362,8 +3441,8 @@ pub fn follow_equip(instance: u64, content: u16, index: usize) -> anyhow::Result
                 tracing::warn!("      ⛔ equip: perk rebuild skipped ({e:#})");
                 // A warm rebuild on the worker follows, so the new item's perks still arrive.
                 request_perk_rebuild(std::time::Duration::ZERO);
-                if index == 0 {
-                    match subclass_abilities_for(&element, &peer_obj) {
+                if let Some(element) = subclass {
+                    match subclass_abilities_for(element, &peer_obj) {
                         Ok(rebuilt) => {
                             let rows = 0x40..0x194;
                             let perks = 0x798..0x7D8;
@@ -3376,8 +3455,8 @@ pub fn follow_equip(instance: u64, content: u16, index: usize) -> anyhow::Result
                 }
             }
         }
-    } else if index == 0 {
-        match subclass_abilities_for(&element, &peer_obj) {
+    } else if let Some(element) = subclass {
+        match subclass_abilities_for(element, &peer_obj) {
             Ok(rebuilt) => {
                 let rows = 0x40..0x194;
                 let perks = 0x798..0x7D8;
@@ -3388,11 +3467,12 @@ pub fn follow_equip(instance: u64, content: u16, index: usize) -> anyhow::Result
             Err(e) => tracing::warn!("      ⛔ equip: subclass abilities not rebuilt ({e:#})"),
         }
     }
-    if let Some(slot) = index.checked_sub(6).filter(|s| *s < 3) {
+    for &(_, content, index, ref element, ..) in &ready {
+        let Some(slot) = index.checked_sub(6).filter(|s| *s < 3) else { continue };
         match weapon_stats(&oracle, &peer_obj, slot, content) {
             Ok(mut stats) => {
                 if weapon_attack_enabled() {
-                    let attack = decoded(&oracle, "0x80801732", &element).ok().and_then(|e| element_attack(&e));
+                    let attack = decoded(&oracle, "0x80801732", element).ok().and_then(|e| element_attack(&e));
                     if let (Some(a), Some(row)) = (attack, stats.iter_mut().find(|(k, _)| *k == ATTACK_KEY)) {
                         row.1 = a;
                     }
@@ -3402,7 +3482,7 @@ pub fn follow_equip(instance: u64, content: u16, index: usize) -> anyhow::Result
                 if peer_obj.len() >= t + WEAPON_TABLE_BYTES && char_obj.len() >= t + shift + WEAPON_TABLE_BYTES {
                     write_weapon_table(&mut peer_obj[t..t + WEAPON_TABLE_BYTES], &stats);
                     write_weapon_table(&mut char_obj[t + shift..t + shift + WEAPON_TABLE_BYTES], &stats);
-                    table_note = format!(", its stat table ({} stats)", stats.len());
+                    table_note.push_str(&format!(", its stat table ({} stats)", stats.len()));
                 }
             }
             Err(e) => tracing::warn!("      ⛔ equip: weapon stat table not filled ({e:#}); the old one stays"),
@@ -3426,10 +3506,13 @@ pub fn follow_equip(instance: u64, content: u16, index: usize) -> anyhow::Result
         // Under the same lock as the write: a rebuild that snapshotted before it can never commit
         // after it.
         bump_loadout_generation();
-        s.save(&format!("equip {instance:#x}: the loadout follows"))?;
+        s.save(&match ready.as_slice() {
+            [one] => format!("equip {:#x}: the loadout follows", one.0),
+            _ => format!("sign-on: the loadout follows ({} entries)", ready.len()),
+        })?;
     }
     queue_loadout_push(peer, key, character)?;
-    Ok(format!("entry {index}: content {content}, arrangement {arrangement}, weapon object {weapon_object}{table_note}; peer card and character queued"))
+    Ok(format!("{}{table_note}; peer card and character queued", notes.join("; ")))
 }
 
 const PERK_REBUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -4927,6 +5010,69 @@ pub fn items_match_profile_enabled() -> bool {
     std::env::var("D1_ITEMS_MATCH_PROFILE").map(|v| v.trim() != "0").unwrap_or(true)
 }
 
+/// `D1_STARTER_ITEM_LEVEL`: give every gear item in a created Guardian's decoded profile
+/// ([`crate::content::STARTER_GEAR_BUCKETS`]) item level `level` (`+0x18`) and curve offset 0
+/// (`+0x20`). Each element comes from `new_items` (this creation's) or `stored`, else it is built
+/// from the decoded `template`; the changed one is left in `new_items`. Returns one line per item
+/// that could not be done, plus a count. `generation` is [`Store::begin_created`]'s: without one the
+/// look edits an existing record, whose gear is not touched.
+pub fn set_starter_item_level(
+    generation: Option<u64>,
+    profile: &[u8],
+    level: i32,
+    new_items: &mut Vec<(u64, Vec<u8>)>,
+    stored: &BTreeMap<u64, Vec<u8>>,
+    template: Option<&[u8]>,
+    decode: impl Fn(&[u8]) -> anyhow::Result<Vec<u8>>,
+    encode: impl Fn(&[u8]) -> anyhow::Result<Vec<u8>>,
+) -> Vec<String> {
+    use crate::investment::snapshot::element as el;
+    let mut events = Vec::new();
+    if generation.is_none() {
+        return events;
+    }
+    let mut done = 0;
+    for b in crate::content::STARTER_GEAR_BUCKETS {
+        let Some(info) = crate::store::bucket(b).filter(|i| i.scope == 0) else { continue };
+        for slot in info.first..info.first + info.count {
+            let e = crate::store::PROFILE_SLOTS + 32 * slot as usize;
+            let Some(entry) = profile.get(e..e + 16) else { break };
+            let content = u16::from_le_bytes([entry[0], entry[1]]);
+            let soid = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+            if content == 0xFFFF || soid == 0 {
+                continue;
+            }
+            let at = new_items.iter().position(|i| i.0 == soid);
+            let step = (|| -> anyhow::Result<Vec<u8>> {
+                let mut item = match at.map(|i| &new_items[i].1).or_else(|| stored.get(&soid)) {
+                    Some(wire) => decode(wire)?,
+                    None => {
+                        let mut item = template.ok_or_else(|| anyhow::anyhow!("no item element and no item template"))?.to_vec();
+                        anyhow::ensure!(set_item_content(&mut item, content), "the item template is too short");
+                        item[0..8].copy_from_slice(&soid.to_le_bytes());
+                        item
+                    }
+                };
+                anyhow::ensure!(item.len() >= el::CURVE_OFFSET + 2, "the decoded element is {} bytes", item.len());
+                el::set_i32(&mut item, el::LEVEL, level);
+                item[el::CURVE_OFFSET..el::CURVE_OFFSET + 2].copy_from_slice(&0i16.to_le_bytes());
+                encode(&item)
+            })();
+            match (step, at) {
+                (Ok(wire), Some(i)) => new_items[i].1 = wire,
+                (Ok(wire), None) => new_items.push((soid, wire)),
+                (Err(e), _) => {
+                    events.push(format!("⛔ starter level: instance {soid:#x} (content {content}) kept ({e:#})"));
+                    continue;
+                }
+            }
+            done += 1;
+        }
+    }
+    events.push(format!("starter level: {done} pieces of gear at item level {level}"));
+    events
+}
+
 /// The item elements that must change so each instance in a decoded profile's item slots
 /// (`layout::ITEM_SLOTS`: content u16 at +0, instance u64 at +8) has an element naming the slot's
 /// content at +0x24 and its own instance at +0. `items` holds the stored (encoded) elements by
@@ -5333,6 +5479,13 @@ pub fn apply_created_look(look: [u8; d1_bap::character_lifecycle::LOOK_BYTES], g
                         }
                     }
                 }
+            }
+            // D1_STARTER_ITEM_LEVEL: every piece of gear the new Guardian holds, swapped or not.
+            if let Some(level) = crate::content::starter_item_level() {
+                let template = std::env::var_os("D1_VENDOR_ITEM_TEMPLATE").and_then(|p| std::fs::read(p).ok());
+                events.extend(set_starter_item_level(generation, &obj, level, &mut new_items, &items, template.as_deref(),
+                    |wire| crate::vendor::decode_object(&oracle, "0x80801732", wire, "starter-level-item"),
+                    |item| Ok(crate::vendor::encode(&oracle, "0x80801732", item, &crate::vendor::unique_name("starter-level-item"))?.0)));
             }
             obj
         }));
@@ -7753,6 +7906,49 @@ mod tests {
         assert_eq!(u64::from_le_bytes(p[second + 8..second + 16].try_into().unwrap()), 0xD1_0400);
         assert_eq!(p[second + 0x10], 7, "the rest of the entry is the held slot's");
         assert_eq!(add_second_subclass(&mut p, 712, 0xD1_0401), None, "already held");
+    }
+
+    #[test]
+    fn a_created_guardians_gear_takes_the_starter_level() {
+        let mut profile = vec![0u8; 29_560];
+        for slot in 0..340 {
+            let e = crate::store::PROFILE_SLOTS + 32 * slot;
+            profile[e..e + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        }
+        // Slot, content, instance: a weapon, a helmet, the Ghost, an artifact; then the subclass,
+        // the emblem, a ship and a shader, which keep their elements.
+        let slot_of = |b: u8| usize::from(crate::store::bucket(b).unwrap().first);
+        let held = [(0x02u8, 0x11u64), (0x07, 0x12), (0x0E, 0x13), (0x24, 0x14), (0x06, 0x21), (0x19, 0x22), (0x0C, 0x23), (0x1B, 0x24)];
+        for (b, soid) in held {
+            let e = crate::store::PROFILE_SLOTS + 32 * slot_of(b);
+            profile[e..e + 2].copy_from_slice(&5u16.to_le_bytes());
+            profile[e + 8..e + 16].copy_from_slice(&soid.to_le_bytes());
+        }
+        let element = |soid: u64| {
+            let mut e = vec![0x77u8; 0xB8];
+            e[0..8].copy_from_slice(&soid.to_le_bytes());
+            e[0x18..0x1C].copy_from_slice(&40i32.to_le_bytes());
+            e
+        };
+        // The artifact has no element (built from the template); the helmet is one the kit swapped.
+        let stored: BTreeMap<u64, Vec<u8>> = held.iter().filter(|h| h.1 != 0x14 && h.1 != 0x12).map(|h| (h.1, element(h.1))).collect();
+        let mut new_items = vec![(0x12u64, element(0x12))];
+        let same = |b: &[u8]| Ok(b.to_vec());
+        set_starter_item_level(None, &profile, 1, &mut new_items, &stored, Some(&element(0)), same, same);
+        assert_eq!(new_items, [(0x12, element(0x12))], "no new Guardian: no item changes");
+        set_starter_item_level(Some(1), &profile, 1, &mut new_items, &stored, Some(&element(0)), same, same);
+        let mut done: Vec<u64> = new_items.iter().map(|i| i.0).collect();
+        done.sort();
+        assert_eq!(done, [0x11, 0x12, 0x13, 0x14], "gear only");
+        for (soid, got) in &new_items {
+            let mut want = element(*soid);
+            want[0x18..0x1C].copy_from_slice(&1i32.to_le_bytes());
+            want[0x20..0x22].copy_from_slice(&0i16.to_le_bytes());
+            if *soid == 0x14 {
+                want[0x24..0x26].copy_from_slice(&5u16.to_le_bytes());
+            }
+            assert_eq!(got, &want, "instance {soid:#x}: +0x1C and the rest untouched");
+        }
     }
 
     #[test]
@@ -10337,6 +10533,18 @@ content_index	stats
     }
 
     #[test]
+    fn a_first_guardian_holds_the_created_seed_not_the_sessions() {
+        let src = lab_sources();
+        let geared = fixtures().join("characters/inventory").to_string_lossy().into_owned();
+        let d = tempdir("first-seed");
+        let mut s = open(&d.0, &Sources { inventory: Some(geared), ..src.clone() });
+        let want = read_inventory(src.inventory.as_deref().unwrap(), src.item_soid_base).len();
+        assert_ne!(s.chr().items.len(), want, "the session's seed is another one");
+        s.begin_created(&src);
+        assert_eq!(s.chr().items.len(), want);
+    }
+
+    #[test]
     fn a_created_guardian_is_seeded_from_the_created_fixtures_in_any_session() {
         let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::env::var_os("D1_CREATED_FIXTURES");
@@ -10922,6 +11130,77 @@ content_index	stats
             Some(v) => std::env::set_var("D1_LIGHT_FROM_GEAR", v),
             None => std::env::remove_var("D1_LIGHT_FROM_GEAR"),
         }
+    }
+
+    /// #1391: a saved Hunter whose stored card is still the stand-in Titan's gets the Hunter's look,
+    /// subclass and armour (the same instances, other contents) in one write; then it is right, and
+    /// nothing more is asked. An unknown class changes nothing. Needs the owned eboot (`D1_EBOOT`).
+    #[test]
+    fn a_stand_in_card_takes_the_guardians_class_and_armour() {
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        use d1_bap::character_lifecycle::{LOOK_AT, LOOK_BYTES};
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempdir("stand-in-card");
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        let card = || m.lock().unwrap().chr().roster.iter().find(|c| c.name.starts_with("f0t1-")).unwrap().payload.clone();
+        let stand_in = card();
+        let before = stored_peer_object().expect("the fixture card decodes");
+        assert_eq!(profile_class(&before), Some(0), "the stand-in card is a Titan's");
+
+        // The stored Hunter: the card's own instances, with the retail kit's contents.
+        let kit_file = fixtures().join("characters/starting-kit-retail.tsv");
+        let kit = crate::character_create::parse_kit(&std::fs::read_to_string(kit_file).unwrap());
+        let wants: Vec<(u8, u16)> = kit[&1].iter().copied().filter(|w| (0x07..=0x0B).contains(&w.0)).chain([(SUBCLASS_BUCKET, STARTING_SUBCLASS[1])]).collect();
+        let mut profile = vec![0u8; crate::progression::layout::OBJECT_BYTES];
+        let mut look = [0u8; LOOK_BYTES];
+        // Every field filled (the shape of the creation request's own test vector).
+        for (at, b) in look.iter_mut().enumerate().skip(4).take(0x1A) {
+            *b = [4u8, 1, 3, 2][at % 4];
+        }
+        look[..3].copy_from_slice(&[1, 1, 1]);
+        look[9] = 0; // the block's pad
+        assert!(write_look(&mut profile, &look));
+        let mut follow = Vec::new();
+        for &(b, content) in &wants {
+            let index = crate::vendor::equipped_index(b).unwrap();
+            let (instance, was) = peer_equipped_entry(index).unwrap();
+            assert!(instance != 0 && was != content, "entry {index}: the stand-in holds other content");
+            m.lock().unwrap().put_item(instance, &[0]); // the art comes from the committed table
+            follow.push((instance, content, index));
+        }
+        assert_eq!(peer_card_look_fix(&profile), None, "not marked created and no subclass to agree: unknown");
+        assert_eq!(card(), stand_in, "unknown class changes nothing");
+        m.lock().unwrap().chr_mut().created = true;
+        assert_eq!(peer_card_look_fix(&profile), Some(look));
+
+        follow_equips(&follow, Some(look)).expect("follows");
+        decoded_cache().lock().unwrap().clear(); // what the codec kept, not what was written
+        let after = stored_peer_object().unwrap();
+        assert_eq!(after[LOOK_AT..LOOK_AT + LOOK_BYTES], look);
+        for &(instance, content, index) in &follow {
+            assert_eq!(peer_equipped_entry(index), Some((instance, content)), "entry {index}");
+            let art = PEER_EQUIPMENT_AT + 64 * index + 0x0C;
+            assert_eq!(after[art..art + 2], art_row(content, 1).unwrap().0.to_le_bytes(), "entry {index}: the Hunter's art");
+        }
+        let right = card();
+        assert_eq!(peer_card_look_fix(&profile), None, "the card has the class now");
+        assert_eq!(card(), right, "a right card is left byte-identical");
+        // A created Titan shares the stand-in's class, not its face.
+        let mut titan = after.clone();
+        titan[LOOK_AT + 2] = 0;
+        titan[LOOK_AT + 4] ^= 1;
+        assert!(peer_card_look_fix(&titan).is_some(), "another class");
+        let mut face = after.clone();
+        face[LOOK_AT + 4] ^= 1;
+        assert_eq!(peer_card_look_fix(&face).map(|l| l[4]), Some(face[LOOK_AT + 4]), "the same class with another face");
+        m.lock().unwrap().chr_mut().created = false;
+        assert_eq!(peer_card_look_fix(&face), None, "not marked created: a face alone proves nothing");
+        take_loadout_push();
+        TEST_STORE.with(|t| t.set(None));
     }
 
     /// The peer view's gear follows the created class: the kit's items land in the entries their

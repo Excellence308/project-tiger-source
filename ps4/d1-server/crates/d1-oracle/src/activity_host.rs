@@ -607,7 +607,7 @@ impl AhCodec {
             // udt 1 (global_activity_state) carries the activity option list, whose entries hold
             // typed values (bool `0x80800004`, int `0x80800007`): its codec must know those types.
             let mut o = if user_defined_type == 1 {
-                ObjectOracle::with_types(tag, crate::sensor::TYPED_VALUE_TYPES)?
+                ObjectOracle::with_types(tag, crate::sensor::typed_value_types())?
             } else {
                 ObjectOracle::new(tag)?
             };

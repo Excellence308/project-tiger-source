@@ -271,7 +271,7 @@ impl OracleWorker {
                                     Entry::Occupied(e) => e.into_mut(),
                                     Entry::Vacant(v) => v.insert(d1_oracle::object::ObjectOracle::with_types(
                                         tag,
-                                        d1_oracle::sensor::TYPED_VALUE_TYPES,
+                                        d1_oracle::sensor::typed_value_types(),
                                     )?),
                                 };
                                 o.encode(&image, 0x1_0000)

@@ -132,6 +132,13 @@ On a valid handshake the server reuses the tester's running set or starts one in
 | `D1R_STORE_DIR` | `<store-root>/<tester>`, or `<store-root>/<account>` for a key with an account (created) |
 | `D1R_LOG_DIR` | `<log-root>/<tester>/<session>` (created; the session that started the set) |
 
+### Maintenance (`D1R_PAUSE_FILE`)
+
+While the file named by the `D1R_PAUSE_FILE` environment variable exists, new starts on Our servers
+(the `together` session, and every session of a public key) are refused with `server full`, on which every launcher
+waits and tries again. Running sessions, and testers' own sets, are not affected. The file is looked at on every start:
+no restart is needed.
+
 ### Choosing an activity (`--activity`, `D1R_ACTIVITIES`)
 
 A client may ask for one specific activity (a 56578 activity index) with `--activity N`; it is sent as

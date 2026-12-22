@@ -209,6 +209,36 @@ class Host(unittest.TestCase):
         w.on_play.assert_not_called()
         w.play_activity.assert_not_called()
 
+    def test_an_activity_pick_starts_on_the_test_server_before_any_play_too(self):
+        for mode in (None, "test"):
+            w = self.fake(proc=None, activities=[(9,)])
+            w.ui_mode = mode
+            w.blockers.return_value = []
+            w.set_ui_mode = lambda m, w=w: setattr(w, "ui_mode", m)
+            with patch.object(L, "read_test_relay", return_value="wss://test.example/r"), patch.object(L, "read_key", return_value=""):
+                L.Launcher.play_activity(w, 9)
+            self.assertEqual((w.ui_mode, w.test_relay, w.activity), ("test", "wss://test.example/r", 9), mode)
+            w.start_play.assert_called_once_with(True, "mission1")
+            self.assertEqual(L.play_session("mission1", True, w.ui_mode in B.TEST_MODES), "mission1")   # so the activity is kept
+
+    def test_a_server_full_retry_goes_to_the_same_server(self):
+        w = self.fake(stopping=False, full_retries=1, queue=[], play_relay="wss://test.example/r", test_relay="")
+        L.Launcher.retry_play(w, ("Play: project's servers, mission1", []))
+        self.assertEqual(w.test_relay, "wss://test.example/r")
+        w.enqueue.assert_called_once()
+
+    def test_on_macos_the_network_step_is_planned_while_the_players_addresses_are_missing(self):
+        every = "".join(f"\tinet 127.78.0.{n} netmask 0xffffffff\n" for n in range(1, 13))
+        for listed, want in (("\tinet 127.0.0.1 netmask 0xff000000\n", "todo"), (every, "na")):
+            w = self.fake()
+            w.rb_hosted.isChecked.return_value = True
+            with patch.object(L, "MAC", True), patch.object(L, "emu_contained", return_value=(True, True)), \
+                    patch.object(L.subprocess, "run", return_value=MagicMock(stdout=listed)), patch.object(L, "read_env", return_value={}), \
+                    patch.object(L, "missing_tools", return_value=[]), patch.object(L, "servers_built", return_value=True), \
+                    patch.object(L, "prepared", return_value=True), patch.object(L, "config_done", return_value=True), \
+                    patch.object(L, "key_saved", return_value=True):
+                self.assertEqual(L.Launcher.step_state(w)["network"][0], want)
+
     def test_play_is_ignored_while_something_runs(self):
         w = self.fake(proc=object())
         L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "ours"})
