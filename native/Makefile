@@ -24,7 +24,7 @@ XLATE = src/gcn_translate.c src/spirv.c src/gcn.c
 gcnxlate: tools/gcnxlate.c $(XLATE) src/gcn_translate.h src/spirv.h src/gcn.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -o $@ tools/gcnxlate.c $(XLATE) -lm
 
-d1native: build/hle_table.c $(SRCS) src/stub.S src/d1.h src/vk_int.h src/render_int.h src/gcn_tile.h src/gcn_translate.h src/spirv.h
+d1native: build/hle_table.c $(SRCS) src/stub.S src/d1.h src/ui.h src/frame_stats.h src/vk_int.h src/render_int.h src/gcn_tile.h src/gcn_translate.h src/spirv.h
 	$(CC) $(CFLAGS) -o $@ $(SRCS) build/hle_table.c build/nid_names.c src/stub.S $(LDFLAGS)
 
 build/hle_table.c: gen_hle.py $(SRCS)

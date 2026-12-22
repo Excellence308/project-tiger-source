@@ -572,13 +572,73 @@ static void set_extra_slot(int idx, u64 va, u64 len, u64 dev) {
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev) { set_extra_slot(0, va, len, dev); }
 void d1vk_set_extra_map2(u64 va, u64 len, u64 dev) { set_extra_slot(1, va, len, dev); }
 static int g_bias_clamp, g_depth_clamp, g_cache_control, g_depth_bounds, g_sep_ds_layout;
+static int g_pipe_exec_props;
+static PFN_vkGetPipelineExecutablePropertiesKHR g_get_pipe_exec_props;
+static PFN_vkGetPipelineExecutableStatisticsKHR g_get_pipe_exec_stats;
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_bias_clamp(void) { return g_bias_clamp; }
 int d1vk_depth_clamp(void) { return g_depth_clamp; }
 int d1vk_sep_ds_layout(void) { return g_sep_ds_layout; }
+int d1vk_pipe_exec_props(void) { return g_pipe_exec_props; }
 int d1vk_extra_ok(void) { return extra[0].len && !extra[0].bad; }
 int d1vk_extra2_ok(void) { return extra[1].len && !extra[1].bad; }
+
+// Opt-in D1_GPU_PROF=1 helper: extract fragment-shader register count, binary/SASS size, stack
+// bytes, and local-memory/spill bytes from a pipeline built with CAPTURE_STATISTICS_BIT_KHR.
+int d1vk_pipe_fs_stats(VkPipeline pipe, u32* regs, u32* bin_bytes, u32* stack_bytes, u32* lmem_bytes) {
+    if (!g_pipe_exec_props || !pipe || !g_get_pipe_exec_props || !g_get_pipe_exec_stats) return 0;
+    VkPipelineInfoKHR pi = {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, NULL, pipe};
+    u32 ne = 0;
+    if (g_get_pipe_exec_props(vk.dev, &pi, &ne, NULL) != VK_SUCCESS || !ne) return 0;
+    if (ne > 16) ne = 16;
+    VkPipelineExecutablePropertiesKHR props[16];
+    for (u32 i = 0; i < ne; i++)
+        props[i] = (VkPipelineExecutablePropertiesKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR};
+    if (g_get_pipe_exec_props(vk.dev, &pi, &ne, props) != VK_SUCCESS || !ne) return 0;
+    u32 target = ~0u;
+    for (u32 i = 0; i < ne; i++) {
+        if (props[i].stages & VK_SHADER_STAGE_FRAGMENT_BIT) { target = i; break; }
+    }
+    if (target == ~0u) target = 0;
+    VkPipelineExecutableInfoKHR ei = {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, NULL, pipe, target};
+    u32 ns = 0;
+    if (g_get_pipe_exec_stats(vk.dev, &ei, &ns, NULL) != VK_SUCCESS || !ns) return 0;
+    if (ns > 32) ns = 32;
+    VkPipelineExecutableStatisticKHR stats[32];
+    for (u32 j = 0; j < ns; j++)
+        stats[j] = (VkPipelineExecutableStatisticKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
+    if (g_get_pipe_exec_stats(vk.dev, &ei, &ns, stats) != VK_SUCCESS || !ns) return 0;
+    u32 r_val = 0, b_val = 0, st_val = 0, lm_val = 0;
+    int got = 0;
+    for (u32 j = 0; j < ns; j++) {
+        u64 v = 0;
+        if (stats[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR) v = stats[j].value.u64;
+        else if (stats[j].format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR && stats[j].value.i64 >= 0) v = (u64)stats[j].value.i64;
+        else continue;
+        const char* nm = stats[j].name;
+        if (!strcmp(nm, "Register Count") || !strcmp(nm, "VGPRs") || !strcmp(nm, "GRF registers")) {
+            r_val = (u32)v;
+            got = 1;
+        } else if (!strcmp(nm, "Binary Size") || !strcmp(nm, "Code Size") || !strcmp(nm, "Instruction Count")) {
+            b_val = (u32)v;
+            got = 1;
+        } else if (!strcmp(nm, "Stack Size")) {
+            st_val = (u32)v;
+            got = 1;
+        } else if (!strcmp(nm, "Local Memory Size") || !strcmp(nm, "Scratch Size") || strstr(nm, "Spill")) {
+            // NVIDIA driver 620.x packs alignment in upper 32 bits of Local Memory Size; low 32 bits hold bytes.
+            lm_val = (u32)v;
+            got = 1;
+        }
+    }
+    if (!got) return 0;
+    if (regs) *regs = r_val;
+    if (bin_bytes) *bin_bytes = b_val;
+    if (stack_bytes) *stack_bytes = st_val;
+    if (lmem_bytes) *lmem_bytes = lm_val;
+    return 1;
+}
 
 // Guest address range -> imported map span, if it lies completely inside one imported map.
 // Lock-free 4-slot thread-local MRU + O(log N) binary search over imp_sorted[], synchronized
@@ -740,7 +800,13 @@ static int dev_init(void) {
         if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) { vk.qfam = i; break; }  // presenting is checked once the window exists
     if (vk.qfam == ~0u) { d1_log("[vk] %s has no queue that can draw", vk.name); return -1; }
 
-    VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    const char* gp_env = getenv("D1_GPU_PROF");
+    int want_pipe_exec = (gp_env && *gp_env && atoi(gp_env) != 0);
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR fpep = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR,
+    };
+    VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                            .pNext = want_pipe_exec ? &fpep : NULL};
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
     vkGetPhysicalDeviceFeatures2(vk.pd, &have);
@@ -748,7 +814,30 @@ static int dev_init(void) {
         d1_log("[vk] %s lacks buffer device addresses or 64-bit shader integers", vk.name);
         return -1;
     }
+    const char* dext[5] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    u32 ndext = 2;
+    int en_pipe_exec = 0;
+    {   // GPU memory the driver owns, mapped into the game's address space (see d1vk_dmem_back)
+        static VkExtensionProperties dx[512];
+        u32 ndx = 512;
+        vkEnumerateDeviceExtensionProperties(vk.pd, NULL, &ndx, dx);
+        if (has_ext(dx, ndx, "VK_KHR_external_memory_fd") && has_ext(dx, ndx, "VK_EXT_external_memory_dma_buf")) {
+            dext[ndext++] = "VK_KHR_external_memory_fd";
+            dext[ndext++] = "VK_EXT_external_memory_dma_buf";
+            vk.dmabuf = 1;
+        }
+        if (want_pipe_exec && fpep.pipelineExecutableInfo &&
+            has_ext(dx, ndx, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {
+            dext[ndext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+            en_pipe_exec = 1;
+        }
+    }
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR epep = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR,
+        .pipelineExecutableInfo = VK_TRUE,
+    };
     VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                            .pNext = en_pipe_exec ? &epep : NULL,
                                             .dynamicRendering = 1,
                                             .synchronization2 = 1,
                                             .pipelineCreationCacheControl = f13.pipelineCreationCacheControl};
@@ -774,22 +863,21 @@ static int dev_init(void) {
     g_bias_clamp = have.features.depthBiasClamp;
     g_depth_clamp = have.features.depthClamp;
     en.features.dualSrcBlend = have.features.dualSrcBlend;
-    const char* dext[4] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
-    u32 ndext = 2;
-    {   // GPU memory the driver owns, mapped into the game's address space (see d1vk_dmem_back)
-        static VkExtensionProperties dx[512];
-        u32 ndx = 512;
-        vkEnumerateDeviceExtensionProperties(vk.pd, NULL, &ndx, dx);
-        if (has_ext(dx, ndx, "VK_KHR_external_memory_fd") && has_ext(dx, ndx, "VK_EXT_external_memory_dma_buf")) {
-            dext[ndext++] = "VK_KHR_external_memory_fd";
-            dext[ndext++] = "VK_EXT_external_memory_dma_buf";
-            vk.dmabuf = 1;
-        }
-    }
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, vk.qfam, 1, &prio};
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &en, 0, 1, &qci, 0, NULL, ndext, dext, NULL};
     CK(vkCreateDevice(vk.pd, &dci, NULL, &vk.dev));
+    if (en_pipe_exec) {
+        PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(vk.inst, "vkGetDeviceProcAddr");
+        if (gdpa) {
+            g_get_pipe_exec_props = (PFN_vkGetPipelineExecutablePropertiesKHR)gdpa(vk.dev, "vkGetPipelineExecutablePropertiesKHR");
+            g_get_pipe_exec_stats = (PFN_vkGetPipelineExecutableStatisticsKHR)gdpa(vk.dev, "vkGetPipelineExecutableStatisticsKHR");
+            if (g_get_pipe_exec_props && g_get_pipe_exec_stats) {
+                g_pipe_exec_props = 1;
+                d1_log("[vk] D1_GPU_PROF=1: VK_KHR_pipeline_executable_properties enabled");
+            }
+        }
+    }
     vk.timeline = f12.timelineSemaphore;
     vkGetDeviceQueue(vk.dev, vk.qfam, 0, &vk.q);
 
@@ -1233,7 +1321,7 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     d1_draw_lock();  // lock order: draw lock, then queue lock
     int draw_locked = 1;
     pthread_mutex_lock(&vk.lock);
-    u64 q3 = pns(), q4 = q3;
+    u64 q3 = pns(), q4 = q3, presented = 0;
     pt_fence += q1 - q0; pt_acq += q2 - q1; pt_lock += q3 - q2;
     int rc = -1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { make_swapchain(); goto out; }
@@ -1379,7 +1467,6 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
                                             VK_PIPELINE_STAGE_2_NONE, 0);
     img_barriers2(cb, &pres_b, 1);
     vkEndCommandBuffer(cb);
-    d1_ui_frame_presented();
     VkPipelineStageFlags ws = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 1, &vk.acquired[f], &ws, 1, &cb, 1, &vk.sc_done[idx]};
     r = vkQueueSubmit(vk.q, 1, &si, vk.fence[f]);
@@ -1391,7 +1478,9 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &vk.sc_done[idx], 1, &vk.sc, &idx, NULL};
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);
-    pt_pres += pns() - q4;
+    u64 q5 = pns();
+    pt_pres += q5 - q4;
+    if (addr && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) presented = q5;
     pt_rec += q4 - q3;
     pt_n++;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
@@ -1404,5 +1493,6 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
 out:
     pthread_mutex_unlock(&vk.lock);
     if (draw_locked) d1_draw_unlock();
+    if (presented) d1_ui_frame_presented(presented);
     return rc;
 }

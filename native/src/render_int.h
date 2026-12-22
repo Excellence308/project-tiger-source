@@ -1,45 +1,58 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // d1native: renderer front end <-> draw execution
 #pragma once
+#include <string.h>
 #include "d1.h"
 #include "gcn_translate.h"
 
 enum { ST_OK, ST_GAPS, ST_FAIL };
 typedef struct ShaderEnt {
+    // Cache line 0 (64 bytes): every field touched on a shader cache hit and draw prologue
     u64 addr, fetch;
-    u64 key;  // ~0: the first translation; else the texture-type signature of a variant
-    u64 sig;  // texture types (and int/float) this translation was made for
+    u64 key;            // ~0: the first translation; else the texture-type signature of a variant
+    u64 sig;            // texture types (and int/float) this translation was made for
+    u64 link;           // PS: hash of its input setup
+    u64 checked_epoch;  // last code-validity epoch this entry passed code_same()
     int stage, status;
+    int dead;
+    int nimages;
+    // Hot draw-time metadata
+    int nsamplers;
     u32 dwords;
-    // translation (kept for drawing)
-    uint32_t* spirv;
-    size_t spirv_words;
-    GcnResource images[GCN_MAX_RES], samplers[GCN_MAX_RES];
-    int nimages, nsamplers;
     u32 outputs;
     int writes_depth;
+    struct ShaderEnt* canon;     // the same code translated before at another address: its module is shared
+    struct ShaderEnt* last_var;  // most recently used texture-type variant of this base entry
+    void* module;                // VkShaderModule, made on first draw
+    void* crop_module;           // VkShaderModule for crop_spirv, made on first cropped draw
+    u8 base_has_crop_uv;         // 1 if spirv/module was already translated with crop_uv=1 (D1_ALWAYS_CROP_UV=1)
+    u8 crop_tried;               // 1 once lazy crop_uv=1 translation has been attempted on canonical entry
+    uint16_t raw_user_mask;      // bit k (0..15): emitted SPIR-V may read initial push.user[k]
+    uint16_t user_vsharp_mask;   // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
+    // Shader compiler telemetry (populated in translate_compile(), read by D1_GPU_PROF=1)
+    uint16_t nblocks;
+    uint16_t n_mul_legacy;
+    uint16_t n_exec_sel;
+    uint16_t n_mimg;
+    uint8_t emits_kill;
+    uint8_t is_structured;
+    uint8_t has_loops;
     // flattened scalar loads (GcnFlat): filled per draw by the renderer
     GcnFlat* flat;
     int nflat, nvsh, unflat;
     u32 flat_dwords;
+    // SPIR-V binaries (only needed on VkShaderModule creation)
+    uint32_t* spirv;
+    size_t spirv_words;
+    uint32_t* crop_spirv;
+    size_t crop_spirv_words;
+    // Resource descriptors and V# flat offsets
+    GcnResource images[GCN_MAX_RES], samplers[GCN_MAX_RES];
     uint16_t vsh[GCN_MAX_FLAT_VSHARP];
-    uint16_t raw_user_mask;     // bit k (0..15): emitted SPIR-V may read initial push.user[k]
-    uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
     // samples of the code it was made from: the game loads shaders into memory it reuses, so a
     // later shader at the same address must not get this translation
     u32 chk[16], fchk[4];
     u32 fdwords;
-    int dead;
-    u64 link;  // PS: hash of its input setup
-    u64 checked_epoch;  // last code-validity epoch this entry passed code_same()
-    struct ShaderEnt* canon;  // the same code translated before at another address: its module is shared
-    void* module;  // VkShaderModule, made on first draw
-    // lazy crop_uv=1 specialization (compiled on demand only for shaders that actually crop a target)
-    uint32_t* crop_spirv;
-    size_t crop_spirv_words;
-    void* crop_module;    // VkShaderModule for crop_spirv, made on first cropped draw
-    u8 base_has_crop_uv;  // 1 if spirv/module was already translated with crop_uv=1 (D1_ALWAYS_CROP_UV=1)
-    u8 crop_tried;        // 1 once lazy crop_uv=1 translation has been attempted on canonical entry
 } ShaderEnt;
 int d1_draw_flatten(void);        // shaders are translated with flattened loads
 int d1_draw_direct_flat(void);    // flattened loads use direct 64-bit Vulkan device addresses
@@ -63,8 +76,71 @@ typedef struct {
     u32 instances;
 } DrawInfo;
 
+// Pending GPU DMA count and aggregate [lo, hi) address envelope (hi == 0 when ndma == 0).
+extern int d1_draw_ndma;
+extern u64 d1_draw_dma_lo, d1_draw_dma_hi;
+// Cached renderer enabled flag (-1 uninit, 0 disabled, 1 enabled)
+extern int d1_render_enabled_flag;
+
 typedef struct { const u32* user; } DescCtx;
 int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]);
+int d1_desc_value_slow(void* ctx, const GcnRef* r, int dwords, u32 out[8]);
+
+static inline int d1_mem_valid_inline(u64 addr, u64 len) {
+    if (__builtin_expect((addr - 1ull) < D1_GPU_VA_LIMIT - 1ull &&
+                         (len - 1ull) < D1_GPU_PAGE &&
+                         ((addr ^ (addr + len - 1ull)) < D1_GPU_PAGE), 1)) {
+        u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+        u64 w = __atomic_load_n(&d1_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+        if (__builtin_expect((w >> (p0 & 63)) & 1, 1)) return 1;
+    }
+    return d1_mem_valid(addr, len);
+}
+
+static inline int d1_desc_value_fast(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
+    const u32* user = ((const DescCtx*)ctx)->user;
+    int nl = r->nlevels;
+    if (__builtin_expect(nl == 1, 1)) {
+        u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
+        u64 a = p + r->offs[0];
+        u64 len = (u64)(u32)dwords * 4ull;
+        if (__builtin_expect(!d1_mem_valid_inline(a, len), 0)) return -1;
+        if (__builtin_expect(a < d1_draw_dma_hi && a + len > d1_draw_dma_lo, 0))
+            return d1_desc_value_slow(ctx, r, dwords, out);
+        if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a, 32);
+        else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a, 16);
+        else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a, len);
+        return 0;
+    }
+    if (nl == 0) {
+        const u32* src = user + r->user;
+        if (dwords == 8) memcpy(out, src, 32);
+        else if (dwords == 4) memcpy(out, src, 16);
+        else if (__builtin_expect(dwords > 0, 1)) memcpy(out, src, (size_t)(u32)dwords * 4u);
+        return 0;
+    }
+    if (__builtin_expect(nl == 2, 1)) {
+        u64 p = (u64)user[r->user] | ((u64)(user[r->user + 1] & 0xffu) << 32);
+        u64 a0 = p + r->offs[0];
+        if (__builtin_expect(!d1_mem_valid_inline(a0, 8), 0)) return -1;
+        if (__builtin_expect(a0 < d1_draw_dma_hi && a0 + 8ull > d1_draw_dma_lo, 0))
+            return d1_desc_value_slow(ctx, r, dwords, out);
+        u64 pv;
+        memcpy(&pv, (const void*)(uintptr_t)a0, 8);
+        u64 a1 = (pv & 0xffffffffffull) + r->offs[1];
+        u64 len = (u64)(u32)dwords * 4ull;
+        if (__builtin_expect(!d1_mem_valid_inline(a1, len), 0)) return -1;
+        if (__builtin_expect(a1 < d1_draw_dma_hi && a1 + len > d1_draw_dma_lo, 0))
+            return d1_desc_value_slow(ctx, r, dwords, out);
+        if (dwords == 8) memcpy(out, (const void*)(uintptr_t)a1, 32);
+        else if (dwords == 4) memcpy(out, (const void*)(uintptr_t)a1, 16);
+        else if (__builtin_expect(dwords > 0, 1)) memcpy(out, (const void*)(uintptr_t)a1, len);
+        return 0;
+    }
+    return d1_desc_value_slow(ctx, r, dwords, out);
+}
+
+#define d1_desc_value(ctx, r, dwords, out) d1_desc_value_fast((ctx), (r), (dwords), (out))
 
 // Pre-fetched T# descriptors from render.c's image_sig(), reused in draw.c without re-chasing pointers.
 typedef struct {
@@ -72,12 +148,13 @@ typedef struct {
     u8 valid[2];
 } DescCache;
 
-// PS input linkage dirty generation (bumped by hle_gpu.c when SPI_PS_INPUT_CNTL / ENA / ADDR change)
+// PS input linkage dirty generation (bumped by hle_gpu.c when SPI_PS_INPUT_CNTL 0x191..0x1B0 change)
 extern u64 d1_ps_link_gen;
 
 // render.c helpers
 int d1_render_has_pending(void);
 void d1_render_bump_code_epoch(void);
+void d1_render_bump_code_epoch_range(u64 addr, u64 len);
 void d1_render_poll_summary(void);
 int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl);
 
@@ -90,9 +167,6 @@ void d1_render_batch_end(void);
 int d1_render_batch_pause(void);
 void d1_render_batch_resume(void);
 void d1_render_batch_yield(void);
-
-// Pending GPU DMA count (0 in the common case, lets hot readers skip cross-TU calls)
-extern int d1_draw_ndma;
 
 // draw.c
 void d1_draw_execute(const u32* ctx, const u32* sh, const u32* uc, ShaderEnt* vs, ShaderEnt* ps, const DrawInfo* di,
