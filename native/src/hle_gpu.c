@@ -6,9 +6,13 @@
 // DMA_DATA fills and copies, and flips (completed on a 60 Hz "vblank" thread). That lets the
 // game's frame loop run without a renderer.
 #define _GNU_SOURCE
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/prctl.h>
+#endif
 #include <time.h>
 #include <x86intrin.h>
 
@@ -43,6 +47,9 @@ static int g_iq_started;
 static void* irq_thread(void* a) {
     (void)a;
     pthread_setname_np(pthread_self(), "d1 GPU irq");
+#ifndef _WIN32
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#endif
     for (;;) {
         pthread_mutex_lock(&g_iqm);
         while (g_iqh == g_iqt) pthread_cond_wait(&g_iqc, &g_iqm);
@@ -170,10 +177,13 @@ static void default_state(void) {
 }
 static u64 g_index_base;
 static u32 g_index_size = 2, g_instances = 1;
+u64 d1_ps_link_gen = 1;
 static void set_regs(u32* file, u32 nfile, u32 base, const u32* b, u32 count) {
     u32 off = b[0] & 0xffff;
     for (u32 i = 0; i < count; i++) // count = body dwords - 1 = register values
         if (off + i < nfile) file[off + i] = b[1 + i];
+    // Dirty-track SPI_PS_INPUT_CNTL_0..31 (0x191..0x1B0) and SPI_PS_INPUT_ENA/ADDR (0x1B3..0x1B4)
+    if (file == g_ctx && off < 0x1B5 && off + count > 0x191) d1_ps_link_gen++;
     (void)base;
 }
 
@@ -201,8 +211,10 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
         u32 dst_sel = (b[0] >> 8) & 0xf;
         u64 addr = b[1] | ((u64)b[2] << 32);
         u32 n = count >= 2 ? count - 2 : 0;
-        if ((dst_sel == 5 || dst_sel == 2) && d1_mem_valid(addr, n * 4ull) && !d1_render_cp_write(addr, b + 3, n * 4ull))
+        if ((dst_sel == 5 || dst_sel == 2) && d1_mem_valid(addr, n * 4ull) && !d1_render_cp_write(addr, b + 3, n * 4ull)) {
             memcpy((void*)addr, b + 3, n * 4ull);
+            d1_render_bump_code_epoch();
+        }
         break;
     }
     case OP_DMA_DATA: {
@@ -218,8 +230,10 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
         if (dst_sel == 0 || dst_sel == 3) {
             if (src_sel == 2 && d1_mem_valid(dst, nbytes)) { // fill with a constant dword
                 for (u32 k = 0; k + 4 <= nbytes; k += 4) *(u32*)(dst + k) = b[1];
+                d1_render_bump_code_epoch();
             } else if ((src_sel == 0 || src_sel == 3) && d1_mem_valid(dst, nbytes) && d1_mem_valid(src, nbytes)) {
                 memmove((void*)dst, (void*)src, nbytes);
+                d1_render_bump_code_epoch();
             }
         }
         break;
@@ -415,6 +429,9 @@ static void test_pattern(u64 addr, u32 w, u32 h, u32 pitch) {
 
 static void* vblank_thread(void* a) {
     pthread_setname_np(pthread_self(), "d1:vblank");
+#ifndef _WIN32
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#endif
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     // D1_FLIP_IMMEDIATE (default): each flip is presented as it arrives, so the game's own
@@ -583,6 +600,7 @@ typedef struct {
 #define WQ 4096
 static Work g_wq[WQ];
 static u32 g_wh, g_wt;  // head (next to run), tail (next free)
+static int g_wspace_waiters;
 static pthread_mutex_t g_wm = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_wc = PTHREAD_COND_INITIALIZER, g_wspace = PTHREAD_COND_INITIALIZER;
 static int g_wstarted, g_wsync;
@@ -603,6 +621,8 @@ static void work_run(const Work* w) {
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
         if (w->marker) do_flip_marker(w->marker, w->mn);
+        // Ensure all draws for this frame are submitted before presenting the display buffer.
+        if (d1_render_has_pending()) d1_render_flush_why(2);
         d1_capture_frame_boundary(w->idx);
         queue_flip(w->idx, w->arg);
         break;
@@ -610,6 +630,7 @@ static void work_run(const Work* w) {
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
         if (w->dcb) { process((u32*)w->dcb, w->dn, 0, 0x40); do_flip_marker((u32*)w->dcb, 0x40); }
+        if (d1_render_has_pending()) d1_render_flush_why(2);
         d1_capture_frame_boundary(w->idx);
         queue_flip(w->idx, w->arg);
         break;
@@ -635,18 +656,37 @@ void d1_gpu_frame_stats(void) {
 static void* gpu_thread(void* arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "d1 GPU");
+#ifndef _WIN32
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#endif
     for (;;) {
         pthread_mutex_lock(&g_wm);
-        while (g_wh == g_wt) pthread_cond_wait(&g_wc, &g_wm);
+        while (g_wh == g_wt) {
+            if (d1_render_has_pending()) {
+                // Multi-CB frames arrive as a burst of submissions: wait briefly (1.5 ms) for
+                // the next submission so they coalesce into one Vulkan batch, while sparse
+                // submits (loading screens, label polls) still flush promptly.
+                struct timespec dl;
+                clock_gettime(CLOCK_MONOTONIC, &dl);
+                dl.tv_nsec += 1500000;
+                if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+                int r = pthread_cond_timedwait(&g_wc, &g_wm, &dl);
+                if (r == ETIMEDOUT && g_wh == g_wt) {
+                    pthread_mutex_unlock(&g_wm);
+                    d1_render_flush_why(2);
+                    pthread_mutex_lock(&g_wm);
+                }
+            } else {
+                pthread_cond_wait(&g_wc, &g_wm);
+            }
+        }
         Work w = g_wq[g_wh % WQ];
         pthread_mutex_unlock(&g_wm);
         work_run(&w);
         pthread_mutex_lock(&g_wm);
         g_wh++;
-        int idle = g_wh == g_wt;
-        pthread_cond_broadcast(&g_wspace);
+        if (g_wspace_waiters > 0) pthread_cond_broadcast(&g_wspace);
         pthread_mutex_unlock(&g_wm);
-        if (idle) d1_render_flush_why(2);  // nothing more queued: let the GPU run what we have
     }
     return NULL;
 }
@@ -663,6 +703,11 @@ static void work_push(const Work* w) {
     }
     if (!g_wstarted) {
         g_wstarted = 1;
+        pthread_condattr_t ca;
+        pthread_condattr_init(&ca);
+        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_wc, &ca);
+        pthread_condattr_destroy(&ca);
         d1_log("[gpu] GPU thread started: submissions are queued and executed in order");
         pthread_t t;
         if (pthread_create(&t, NULL, gpu_thread, NULL)) {
@@ -675,7 +720,11 @@ static void work_push(const Work* w) {
         pthread_detach(t);
     }
     u64 ws0 = d1_ws_now();
-    while (g_wt - g_wh >= WQ) pthread_cond_wait(&g_wspace, &g_wm);
+    if (g_wt - g_wh >= WQ) {
+        g_wspace_waiters++;
+        while (g_wt - g_wh >= WQ) pthread_cond_wait(&g_wspace, &g_wm);
+        g_wspace_waiters--;
+    }
     d1_ws_add("gpu work queue full", (u64)__builtin_return_address(0), ws0);
     g_wq[g_wt % WQ] = *w;
     g_wt++;

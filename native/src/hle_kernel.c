@@ -20,6 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifndef _WIN32
+#include <sys/prctl.h>
+#endif
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -334,6 +337,9 @@ GThread* d1_thread_adopt_main(const char* name) {
     tcb->thread = t;
     cur_thread = t;
     pthread_setname_np(pthread_self(), "Game:Main");
+#ifndef _WIN32
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#endif
     clock_gettime(CLOCK_MONOTONIC, &proc_start);
     return t;
 }
@@ -348,6 +354,9 @@ static void* thread_trampoline(void* p) {
     char nm[16];
     snprintf(nm, sizeof nm, "%s", t->name);
     pthread_setname_np(pthread_self(), nm);
+#ifndef _WIN32
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#endif
     if (!setjmp(t->exit_jb)) t->ret = (void*)d1_call_guest((void*)t->entry, (u64)t->arg, 0, 0);
     return t->ret;
 }
@@ -493,6 +502,9 @@ static GMutex* mutex_new(int type, const char* name) {
     pthread_mutexattr_init(&a);
     int ht = PTHREAD_MUTEX_ERRORCHECK;
     if (type == 2) ht = PTHREAD_MUTEX_RECURSIVE;
+#ifdef PTHREAD_MUTEX_ADAPTIVE_NP
+    else if (type == 4) ht = PTHREAD_MUTEX_ADAPTIVE_NP;
+#endif
     else if (type == 3 || type == 4) ht = PTHREAD_MUTEX_NORMAL;
     pthread_mutexattr_settype(&a, ht);
     pthread_mutex_init(&g->m, &a);
@@ -672,7 +684,7 @@ s32 scePthreadOnce(int* once, void (PS4_SYSV_ABI *fn)(void)) {
 
 // ==========================================================================================
 // semaphores
-typedef struct { pthread_mutex_t m; pthread_cond_t c; int count, max; char name[32]; } GSema;
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int count, max, multi_waiters; char name[32]; } GSema;
 static GSema* sema_new(int init, int max, const char* name) {
     GSema* s = calloc(1, sizeof *s);
     pthread_mutex_init(&s->m, NULL);
@@ -711,6 +723,7 @@ void d1_kernel_wait_stats(void) {
 static int sema_wait(GSema* s, int need, const struct timespec* deadline_mono) {
     pthread_mutex_lock(&s->m);
     int r = 0;
+    if (need > 1) s->multi_waiters++;
     while (s->count < need) {
         if (deadline_mono) {
             if (pthread_cond_timedwait(&s->c, &s->m, deadline_mono) == ETIMEDOUT && s->count < need) { r = BSD_ETIMEDOUT; break; }
@@ -718,6 +731,7 @@ static int sema_wait(GSema* s, int need, const struct timespec* deadline_mono) {
             pthread_cond_wait(&s->c, &s->m);
         }
     }
+    if (need > 1) s->multi_waiters--;
     if (!r) s->count -= need;
     pthread_mutex_unlock(&s->m);
     return r;
@@ -753,7 +767,8 @@ s32 sceKernelSignalSema(GSema* s, int n) {
     if (!s) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&s->m);
     s->count += n;
-    pthread_cond_broadcast(&s->c);
+    if (n == 1 && s->multi_waiters == 0) pthread_cond_signal(&s->c);
+    else pthread_cond_broadcast(&s->c);
     pthread_mutex_unlock(&s->m);
     return 0;
 }
@@ -1039,9 +1054,79 @@ static int host_prot(int p) {
     if (p & 4) r |= PROT_EXEC | PROT_READ;
     return r;
 }
-static u64 g_maps_gen;  // bumped on every change to maps[] (d1_mem_valid's per-thread cache)
-static void maps_remove(u64 s, u64 e) {
+static u64 g_maps_gen;  // bumped on every change to maps[]
+u64 d1_mem_maps_gen(void) { return __atomic_load_n(&g_maps_gen, __ATOMIC_ACQUIRE); }
+
+// Lock-free page-validity bitmap covering [0, D1_GPU_VA_LIMIT) (32 GiB) at 16 KiB granularity:
+// 1 bit per page = 256 KiB total. Updated atomically under mem_lock on map/unmap/module load.
+static _Atomic u64 g_valid_bitmap[D1_GPU_PAGES / 64];
+static _Atomic int g_unaligned_maps;  // non-zero only if a valid map was not 16 KiB aligned
+
+static void valid_bitmap_set_pages(u64 p0, u64 p1) {
+    if (p0 >= D1_GPU_PAGES) return;
+    if (p1 >= D1_GPU_PAGES) p1 = D1_GPU_PAGES - 1;
+    u64 w0 = p0 >> 6, w1 = p1 >> 6;
+    u64 m0 = ~0ull << (p0 & 63);
+    u64 m1 = ~0ull >> (63 - (p1 & 63));
+    if (w0 == w1) {
+        __atomic_fetch_or(&g_valid_bitmap[w0], m0 & m1, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_fetch_or(&g_valid_bitmap[w0], m0, __ATOMIC_RELEASE);
+    for (u64 wi = w0 + 1; wi < w1; wi++) __atomic_store_n(&g_valid_bitmap[wi], ~0ull, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&g_valid_bitmap[w1], m1, __ATOMIC_RELEASE);
+}
+
+static void valid_bitmap_clear_pages(u64 p0, u64 p1) {
+    if (p0 >= D1_GPU_PAGES) return;
+    if (p1 >= D1_GPU_PAGES) p1 = D1_GPU_PAGES - 1;
+    u64 w0 = p0 >> 6, w1 = p1 >> 6;
+    u64 m0 = ~0ull << (p0 & 63);
+    u64 m1 = ~0ull >> (63 - (p1 & 63));
+    if (w0 == w1) {
+        __atomic_fetch_and(&g_valid_bitmap[w0], ~(m0 & m1), __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_fetch_and(&g_valid_bitmap[w0], ~m0, __ATOMIC_RELEASE);
+    for (u64 wi = w0 + 1; wi < w1; wi++) __atomic_store_n(&g_valid_bitmap[wi], 0ull, __ATOMIC_RELEASE);
+    __atomic_fetch_and(&g_valid_bitmap[w1], ~m1, __ATOMIC_RELEASE);
+}
+
+static void valid_bitmap_mark(u64 s, u64 e) {
+    if (e <= s || s >= D1_GPU_VA_LIMIT) return;
+    if (e > D1_GPU_VA_LIMIT) e = D1_GPU_VA_LIMIT;
+    if ((s | e) & (D1_GPU_PAGE - 1)) __atomic_add_fetch(&g_unaligned_maps, 1, __ATOMIC_RELEASE);
+    // Set bits only for whole 16 KiB pages completely contained in [s, e)
+    u64 ps = (s + D1_GPU_PAGE - 1) >> D1_GPU_PAGE_SHIFT;
+    u64 pe = e >> D1_GPU_PAGE_SHIFT;
+    if (ps < pe) valid_bitmap_set_pages(ps, pe - 1);
+}
+
+static void valid_bitmap_unmark(u64 s, u64 e) {
+    if (e <= s || s >= D1_GPU_VA_LIMIT) return;
+    if (e > D1_GPU_VA_LIMIT) e = D1_GPU_VA_LIMIT;
+    if ((s | e) & (D1_GPU_PAGE - 1)) __atomic_add_fetch(&g_unaligned_maps, 1, __ATOMIC_RELEASE);
+    u64 p0 = s >> D1_GPU_PAGE_SHIFT;
+    u64 p1 = (e - 1) >> D1_GPU_PAGE_SHIFT;
+    valid_bitmap_clear_pages(p0, p1);
+    // Preserve loaded module pages in case an unmap touched adjacent addresses
+    for (int i = 0; i < g_num_modules; i++) {
+        u64 ms = g_modules[i].base, me = ms + g_modules[i].size;
+        if (ms < e && me > s) valid_bitmap_mark(ms, me);
+    }
+}
+
+void d1_mem_note_module(u64 base, u64 size) {
+    if (!size) return;
+    pthread_mutex_lock(&mem_lock);
+    valid_bitmap_mark(base, base + size);
     __atomic_add_fetch(&g_maps_gen, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&mem_lock);
+}
+
+static void maps_remove_ex(u64 s, u64 e, int clear_bitmap) {
+    __atomic_add_fetch(&g_maps_gen, 1, __ATOMIC_RELEASE);
+    if (clear_bitmap) valid_bitmap_unmark(s, e);
     for (int i = 0; i < nmaps; i++) {
         MapEnt* m = &maps[i];
         if (m->end <= s || m->start >= e) continue;
@@ -1058,11 +1143,15 @@ static void maps_remove(u64 s, u64 e) {
         else { m->offset += e - m->start; m->start = e; }
     }
 }
+static void maps_remove(u64 s, u64 e) { maps_remove_ex(s, e, 1); }
 static void maps_add(u64 s, u64 len, u64 off, int prot, int type, const char* name) {
-    maps_remove(s, s + len);
+    // When replacing a region with a valid mapping, keep bitmap bits continuously set so
+    // concurrent lock-free d1_mem_valid() readers never observe a transient 0.
+    maps_remove_ex(s, s + len, type == 2);
     if (nmaps >= MAX_MAPS) return;
     MapEnt* m = &maps[nmaps++];
     m->start = s; m->end = s + len; m->offset = off; m->prot = prot; m->type = type; m->bk = 0;
+    if (type != 2) valid_bitmap_mark(s, s + len);
     __atomic_add_fetch(&g_maps_gen, 1, __ATOMIC_RELEASE);
     snprintf(m->name, sizeof m->name, "%s", name ? name : "");
 }
@@ -1121,30 +1210,45 @@ static int map_common(void** addr, u64 len, int prot, int fixed, u64 align, int 
     return 0;
 }
 
-// Is [addr, addr+len) inside memory the game mapped (or a game module)? Used by the null GPU so a
-// stale packet can't scribble over random memory.
+// Is [addr, addr+len) inside memory the game mapped (or a game module)? Used by the GPU
+// command processor so a stale packet can't scribble over random memory.
+// Fast path: lock-free 16 KiB page bitmap for [0, 32 GiB), falling back to maps[] above 32 GiB.
 int d1_mem_valid(u64 addr, u64 len) {
     if (!addr) return 0;
-    // the last maps this thread found valid, while the maps haven't changed (the GPU thread asks
-    // many times a frame, mostly about the same few maps)
-    static __thread u64 c_s[4], c_e[4], c_gen;
-    static __thread int c_next;
-    u64 gen = __atomic_load_n(&g_maps_gen, __ATOMIC_ACQUIRE);
-    if (c_gen == gen) {
-        for (int i = 0; i < 4; i++)
-            if (addr >= c_s[i] && addr + len <= c_e[i]) return 1;
-    } else { memset(c_e, 0, sizeof c_e); memset(c_s, 0, sizeof c_s); c_gen = gen; }
+    u64 end = addr + len;
+    if (end < addr) return 0;
+    u64 last = len ? end - 1 : addr;
+    if (__builtin_expect(last < D1_GPU_VA_LIMIT, 1)) {
+        u64 p0 = addr >> D1_GPU_PAGE_SHIFT;
+        u64 p1 = last >> D1_GPU_PAGE_SHIFT;
+        if (__builtin_expect(p0 == p1, 1)) {
+            u64 w = __atomic_load_n(&g_valid_bitmap[p0 >> 6], __ATOMIC_RELAXED);
+            if ((w >> (p0 & 63)) & 1) return 1;
+            if (__builtin_expect(!__atomic_load_n(&g_unaligned_maps, __ATOMIC_ACQUIRE), 1)) return 0;
+        } else {
+            u64 w0 = p0 >> 6, w1 = p1 >> 6;
+            u64 m0 = ~0ull << (p0 & 63);
+            u64 m1 = ~0ull >> (63 - (p1 & 63));
+            int ok = 1;
+            if (w0 == w1) {
+                u64 m = m0 & m1;
+                ok = (__atomic_load_n(&g_valid_bitmap[w0], __ATOMIC_RELAXED) & m) == m;
+            } else {
+                if ((__atomic_load_n(&g_valid_bitmap[w0], __ATOMIC_RELAXED) & m0) != m0) ok = 0;
+                for (u64 wi = w0 + 1; ok && wi < w1; wi++)
+                    if (__atomic_load_n(&g_valid_bitmap[wi], __ATOMIC_RELAXED) != ~0ull) ok = 0;
+                if (ok && (__atomic_load_n(&g_valid_bitmap[w1], __ATOMIC_RELAXED) & m1) != m1) ok = 0;
+            }
+            if (ok) return 1;
+            if (__builtin_expect(!__atomic_load_n(&g_unaligned_maps, __ATOMIC_ACQUIRE), 1)) return 0;
+        }
+    }
     Module* m = d1_module_by_addr(addr);
-    if (m) return addr + len <= m->base + m->size;
+    if (m) return end <= m->base + m->size;
     int ok = 0;
     pthread_mutex_lock(&mem_lock);
-    gen = g_maps_gen;
     for (int i = 0; i < nmaps; i++)
-        if (addr >= maps[i].start && addr + len <= maps[i].end && maps[i].type != 2) {
-            ok = 1;
-            if (gen == c_gen) { c_s[c_next] = maps[i].start; c_e[c_next] = maps[i].end; c_next = (c_next + 1) & 3; }
-            break;
-        }
+        if (addr >= maps[i].start && end <= maps[i].end && maps[i].type != 2) { ok = 1; break; }
     pthread_mutex_unlock(&mem_lock);
     return ok;
 }
@@ -1210,8 +1314,8 @@ HLE(libkernel)
 s32 sceKernelMunmap(void* addr, u64 len) {
     len = (len + 0x3fff) & ~0x3fffull;
     pthread_mutex_lock(&mem_lock);
-    munmap(addr, len);
     maps_remove((u64)addr, (u64)addr + len);
+    munmap(addr, len);
     pthread_mutex_unlock(&mem_lock);
     gpu_pages_set((u64)addr, len, ~0ull);
     return 0;

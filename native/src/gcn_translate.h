@@ -32,6 +32,7 @@ typedef struct {
     int image_binding_base;     // descriptor set 0 binding of the first image (default 0)
     int sampler_binding_base;   // ... of the first sampler (default 0 = GCN_MAX_RES)
     int flatten;                // scalar loads through user-data pointers read a per-draw copy (see GcnFlat)
+    int direct_flat;            // vs_flat/ps_flat push constants hold direct 64-bit Vulkan device addresses (skip mem_xlate)
 } GcnShaderIn;
 
 #define GCN_MAX_RES 32
@@ -78,7 +79,7 @@ typedef struct {
 //                                 g + mem_table[(g >> 14) & (GCN_MEM_PAGES - 1)]
 //   offset 8:  uint32 vs_user[16] the vertex shader's user SGPRs
 //   offset 72: uint32 ps_user[16] the pixel shader's user SGPRs
-//   offset 136: uint64 vs_flat   guest address of the vertex shader's flattened loads
+//   offset 136: uint64 vs_flat   guest address (or direct BDA if direct_flat=1) of VS flattened loads
 //   offset 144: uint64 ps_flat   ... the pixel shader's
 #define GCN_PUSH_SIZE 152
 #define GCN_PUSH_VS_FLAT 136

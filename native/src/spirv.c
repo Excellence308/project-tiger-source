@@ -52,6 +52,7 @@ void spv_free(Spv* m) {
     SpvWords* all[] = {&m->caps, &m->exts, &m->imports, &m->memmodel, &m->entries, &m->modes,
                        &m->names, &m->decos, &m->globals, &m->funcs};
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) free(all[i]->w);
+    free(m->cache);
     memset(m, 0, sizeof *m);
 }
 
@@ -75,23 +76,65 @@ uint32_t* spv_finish(Spv* m, size_t* nwords) {
     return out;
 }
 
+static uint32_t cache_hash(const uint32_t* key, int nkey) {
+    uint32_t h = 2166136261u ^ (uint32_t)nkey;
+    for (int i = 0; i < nkey; i++) {
+        h ^= key[i];
+        h *= 16777619u;
+    }
+    h ^= h >> 16;
+    return h;
+}
+
+static void cache_grow(Spv* m) {
+    size_t ncap = m->cache_cap ? m->cache_cap * 2 : 256;
+    SpvCacheEntry* nt = calloc(ncap, sizeof *nt);
+    if (!nt) return;
+    size_t mask = ncap - 1;
+    for (size_t i = 0; i < m->cache_cap; i++) {
+        if (!m->cache[i].id) continue;
+        size_t slot = m->cache[i].hash & mask;
+        while (nt[slot].id) slot = (slot + 1) & mask;
+        nt[slot] = m->cache[i];
+    }
+    free(m->cache);
+    m->cache = nt;
+    m->cache_cap = ncap;
+}
+
 // cache keyed by the defining instruction's opcode and operands (minus the result id)
 static SpvId cached(Spv* m, uint32_t op, const uint32_t* ops, int n, int result_first) {
     uint32_t key[8] = {op};
-    for (int i = 0; i < n && i < 7; i++) key[i + 1] = ops[i];
-    for (int i = 0; i < m->ncache; i++)
-        if (m->cache[i].nkey == n + 1 && !memcmp(m->cache[i].key, key, (n + 1) * 4)) return m->cache[i].id;
+    int kn = n < 7 ? n : 7;
+    for (int i = 0; i < kn; i++) key[i + 1] = ops[i];
+    int nkey = kn + 1;
+    uint32_t h = cache_hash(key, nkey);
+    if (m->cache_cap) {
+        size_t mask = m->cache_cap - 1;
+        size_t slot = h & mask;
+        while (m->cache[slot].id) {
+            if (m->cache[slot].hash == h && m->cache[slot].nkey == nkey &&
+                !memcmp(m->cache[slot].key, key, (size_t)nkey * 4))
+                return m->cache[slot].id;
+            slot = (slot + 1) & mask;
+        }
+    }
     SpvId id = spv_id(m);
     uint32_t w[10];
     int k = 0;
     if (result_first) { w[k++] = id; for (int i = 0; i < n; i++) w[k++] = ops[i]; }
     else { w[k++] = ops[0]; w[k++] = id; for (int i = 1; i < n; i++) w[k++] = ops[i]; }
     spv_emit(&m->globals, op, w, k);
-    if (m->ncache < (int)(sizeof m->cache / sizeof *m->cache)) {
-        memcpy(m->cache[m->ncache].key, key, sizeof key);
-        m->cache[m->ncache].nkey = n + 1;
-        m->cache[m->ncache].id = id;
-        m->ncache++;
+    if ((m->cache_n + 1) * 10 >= m->cache_cap * 7) cache_grow(m);
+    if (m->cache_cap) {
+        size_t mask = m->cache_cap - 1;
+        size_t slot = h & mask;
+        while (m->cache[slot].id) slot = (slot + 1) & mask;
+        memcpy(m->cache[slot].key, key, sizeof key);
+        m->cache[slot].hash = h;
+        m->cache[slot].nkey = nkey;
+        m->cache[slot].id = id;
+        m->cache_n++;
     }
     return id;
 }

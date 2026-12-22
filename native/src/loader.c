@@ -38,25 +38,38 @@ static FILE* g_report;
 static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
 static char log_ring[D1_LOG_RING][160];
 static int log_head;
+static unsigned log_unflushed;
 const char* d1_log_recent(int i) { return log_ring[(log_head + i) % D1_LOG_RING]; }
-void d1_log(const char* fmt, ...) {
-    va_list ap;
+void d1_log_flush(void) {
     pthread_mutex_lock(&log_lock);
+    if (g_report) { fflush(g_report); log_unflushed = 0; }
+    pthread_mutex_unlock(&log_lock);
+}
+void d1_log(const char* fmt, ...) {
+    char buf[4096];
+    va_list ap;
     va_start(ap, fmt);
-    vsnprintf(log_ring[log_head], sizeof log_ring[0], fmt, ap);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    size_t len = n < 0 ? 0 : (size_t)n >= sizeof buf ? sizeof buf - 1 : (size_t)n;
+    size_t rlen = len < sizeof log_ring[0] - 1 ? len : sizeof log_ring[0] - 1;
+
+    pthread_mutex_lock(&log_lock);
+    memcpy(log_ring[log_head], buf, rlen);
+    log_ring[log_head][rlen] = 0;
     for (char* c = log_ring[log_head]; *c; c++) if (*c == '\n') *c = ' ';
     log_head = (log_head + 1) % D1_LOG_RING;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
+    fwrite(buf, 1, len, stderr);
     fputc('\n', stderr);
     if (g_report) {
-        va_start(ap, fmt);
-        vfprintf(g_report, fmt, ap);
-        va_end(ap);
+        fwrite(buf, 1, len, g_report);
         fputc('\n', g_report);
-        fflush(g_report);
+        log_unflushed++;
+        if (log_unflushed >= 32 || strstr(buf, "***") || strstr(buf, "fatal") || strstr(buf, "fail") || strstr(buf, "error") ||
+            strstr(buf, "summary")) {
+            fflush(g_report);
+            log_unflushed = 0;
+        }
     }
     pthread_mutex_unlock(&log_lock);
 }
@@ -346,6 +359,8 @@ static int dec_id(const char* s, size_t len) {
 
 static u64 align_up(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 
+extern void d1_mem_note_module(u64 base, u64 size);
+
 static void load_module(Module* m, const char* path, u64 base) {
     m->file = read_file(path, &m->file_size);
     if (!m->file) die("cannot read %s", path);
@@ -371,6 +386,7 @@ static void load_module(Module* m, const char* path, u64 base) {
     void* p = mmap((void*)base, m->size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (p != (void*)base) die("cannot map %s at 0x%lx: %s", m->name, base, strerror(errno));
+    d1_mem_note_module(base, m->size);
 
     u64 dyn_off = 0, dyn_size = 0, dynlib_off = 0;
     for (int i = 0; i < phnum; i++) {
@@ -1051,12 +1067,19 @@ __attribute__((noreturn)) static void run_main_entry(EntryParams* params) {
 
 static volatile int g_game_running = 1;
 
+extern void d1_render_poll_summary(void);
+
 static void* status_thread(void* a) {
     pthread_setname_np(pthread_self(), "d1:status");
     d1_status_line(); // prime the fps counter
+    int ticks = 0;
     for (;;) {
-        sleep(5);
-        if (g_verbose >= 1) d1_log("[status] %s", d1_status_line() + strlen("Destiny (d1native) | "));
+        sleep(1);
+        d1_render_poll_summary();
+        if (++ticks >= 5) {
+            ticks = 0;
+            if (g_verbose >= 1) d1_log("[status] %s", d1_status_line() + strlen("Destiny (d1native) | "));
+        }
     }
     return NULL;
 }
