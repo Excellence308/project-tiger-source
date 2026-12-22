@@ -105,7 +105,10 @@ class Actions(unittest.TestCase):
 class Messages(unittest.TestCase):
     def test_secrets_never_reach_the_page(self):
         self.assertEqual(B.sanitize("connect to wss://relay.example/x"), "[redacted]")
+        self.assertEqual(B.sanitize("connect to ws://relay.example/x"), "[redacted]")
         self.assertEqual(B.sanitize("key d1t_ABCDEF"), "[redacted]")
+        self.assertEqual(B.sanitize("Authorization: Bearer secret123"), "[redacted]")
+        self.assertEqual(B.sanitize("-----BEGIN " + "PRIVATE KEY-----"), "[redacted]")
         self.assertEqual(json.loads(B.update_message("failed", failure="wss://r.example"))["payload"]["failure"], "[redacted]")
 
     def test_update_wording_and_progress(self):
@@ -274,6 +277,10 @@ class Host(unittest.TestCase):
 
     def test_the_bridge_only_runs_on_our_own_loopback_origin(self):
         self.assertIn('location.origin !== "__ORIGIN__"', B.SHIM)
+        self.assertNotIn("setTimeout(start, 20)", B.SHIM)
+        self.assertIn("DOMContentLoaded", B.SHIM)
+        self.assertIsNone(B.parse_action(json.dumps({"type": "window/close", "payload": "not-an-object"}))[0])
+        self.assertIsNone(B.parse_action("x" * (B.INFO_MAX + 1))[0])
 
     def test_home_open_takes_exactly_the_six_targets_and_activities_is_test_only(self):
         for good in B.HOME_TARGETS:

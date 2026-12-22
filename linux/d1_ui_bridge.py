@@ -51,10 +51,16 @@ def clean_text(raw):
     return " ".join(s.split())[:300]
 
 
+_SECRET_RE = re.compile(
+    r"wss?://|d1t_|-----begin\s+(?:[a-z0-9 ]+\s+)?private\s+key-----|\bbearer\s+\S+|\bauthorization\s*:|\bd1_(?:test_)?relay_(?:url|key)\s*=\s*\S",
+    re.I,
+)
+
+
 def sanitize(raw):
-    """Cleaned text; "[redacted]" when it carries a relay address or a tester key (the secret boundary: they never reach the page)."""
+    """Cleaned text; "[redacted]" when it carries a relay address, auth material or a tester key (the secret boundary: they never reach the page)."""
     s = clean_text(raw)
-    return "[redacted]" if "wss://" in s.lower() or "d1t_" in s.lower() else s
+    return "[redacted]" if _SECRET_RE.search(s) else s
 
 
 def name_ok(name):
@@ -63,14 +69,19 @@ def name_ok(name):
 
 def parse_action(text):
     """(action, "") for a valid ClientAction in JSON `text`, else (None, why): the same checks as parseClientAction in ui_bridge.cpp."""
+    if not isinstance(text, str) or len(text) > INFO_MAX:
+        return None, "action must be a JSON string within size limits"
     try:
         a = json.loads(text)
     except (TypeError, ValueError):
         return None, "action must be JSON"
     if not isinstance(a, dict) or not isinstance(a.get("type"), str):
         return None, "missing string field: type"
-    kind, p = a["type"], a.get("payload")
-    p = p if isinstance(p, dict) else {}
+    kind = a["type"]
+    raw_p = a.get("payload")
+    if raw_p is not None and not isinstance(raw_p, dict):
+        return None, "payload must be an object"
+    p = raw_p or {}
     if kind not in HANDLERS:
         return None, "unknown action type: " + kind
     if kind == "open/external" and p.get("target") not in EXTERNAL:
@@ -87,7 +98,7 @@ def parse_action(text):
             act = p.get("activity")
             if act is not None and (isinstance(act, bool) or not isinstance(act, int) or not 0 <= act <= 65535 or p["session"] != "mission1"):
                 return None, "activity must be 0-65535 and goes with mission1"
-    if kind == "settings/set-language" and (isinstance(p.get("id"), bool) or p.get("id") not in LANGUAGES):
+    if kind == "settings/set-language" and (isinstance(p.get("id"), bool) or not isinstance(p.get("id"), int) or p.get("id") not in LANGUAGES):
         return None, "settings/set-language requires a payload.id of a shipped language"
     if kind == "settings/save-display" and display_problem(p):
         return None, display_problem(p)
@@ -244,7 +255,7 @@ def update_message(phase, step="download", done=0, total=0, target="", failure="
 
 def site_api_url(release_url, path, allowed):
     """<origin of the releases address><path>, "" when that may not be fetched (`allowed` is the launcher's url_allowed)."""
-    m = re.match(r"([a-z]+://[^/?#]*)", release_url or "")
+    m = re.match(r"(https?://[^/?#]+)", release_url or "")
     url = m.group(1) + path if m else ""
     return url if url and allowed(url) else ""
 
@@ -326,21 +337,47 @@ def find_dist(here):
 SHIM = """
 (function () {
   if (location.origin !== "__ORIGIN__") return;     // only our own loopback server's page gets the bridge (the launcher fills the origin in)
-  var queue = [], listeners = [], host = null;
+  var queue = [], listeners = [], host = null, connected = false, timer = null;
   window.chrome = window.chrome || {};
   window.chrome.webview = {
     postMessage: function (m) { var s = JSON.stringify(m); if (host) host.post(s); else queue.push(s); },
     addEventListener: function (t, f) { if (t === "message") listeners.push(f); },
     removeEventListener: function (t, f) { listeners = listeners.filter(function (x) { return x !== f; }); }
   };
-  function start() {
-    if (typeof qt === "undefined" || !qt.webChannelTransport) { setTimeout(start, 20); return; }
+  function teardown() {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    document.removeEventListener("DOMContentLoaded", tryConnect);
+    window.removeEventListener("load", tryConnect);
+  }
+  function tryConnect() {
+    if (connected) return true;
+    if (typeof qt === "undefined" || !qt.webChannelTransport || typeof QWebChannel !== "function") return false;
+    connected = true;
+    teardown();
     new QWebChannel(qt.webChannelTransport, function (ch) {
       host = ch.objects.host;
-      host.message.connect(function (s) { var d = JSON.parse(s); listeners.slice().forEach(function (f) { f({ data: d }); }); });
+      host.message.connect(function (s) {
+        var d;
+        try { d = JSON.parse(s); } catch (_e) { return; }
+        listeners.slice().forEach(function (f) { f({ data: d }); });
+      });
       queue.splice(0).forEach(function (s) { host.post(s); });
     });
+    return true;
   }
-  start();
+  if (!tryConnect()) {
+    document.addEventListener("DOMContentLoaded", tryConnect, { once: true });
+    window.addEventListener("load", tryConnect, { once: true });
+    // Bounded exponential fallback only if qt.webChannelTransport is injected late.
+    var delay = 25, attempts = 0, maxAttempts = 10;
+    (function fallback() {
+      if (connected || attempts >= maxAttempts) { teardown(); return; }
+      attempts += 1;
+      if (!tryConnect()) {
+        timer = setTimeout(fallback, delay);
+        delay = Math.min(delay * 2, 1000);
+      }
+    })();
+  }
 })();
 """

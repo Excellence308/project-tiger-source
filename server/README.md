@@ -1,4 +1,6 @@
-# Local service experiments
+# Local service experiments (Legacy PS3 / BLES01857)
+
+> **Legacy PS3 server:** This Python tree (`server/`) is the retained experimental loopback stack for the PlayStation 3 (`BLES01857`) target. The canonical PS4 (build `56578`) online services workspace lives in [`ps4/d1-server/`](../ps4/d1-server/).
 
 Original experimental loopback DNS, sign-on, lobby, session and activity-host stand-ins for the retained PlayStation 3 target. Synthetic replies and schema-valid data are not complete account, mission or multiplayer implementations.
 

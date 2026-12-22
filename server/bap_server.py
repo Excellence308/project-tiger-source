@@ -2654,8 +2654,9 @@ def parse_args(argv=None):
     ap.add_argument("--bind", default="127.1.1.127")
     ap.add_argument("--port", type=int, default=12850)
     ap.add_argument("--timeout", type=float, default=120)
-    ap.add_argument("--ws-zero-bytes", type=int, default=1024,
-                    help="answer c->ws requests with the service id and this many zero bytes (0: no reply)")
+    ap.add_argument("--ws-zero-bytes", type=int, default=0,
+                    help="answer unknown c->ws requests with the service id and this many zero bytes "
+                    "(default 0: disabled; opt in e.g. 1024 only for bring-up debugging)")
     ap.add_argument("--start-rsp-body", type=bytes.fromhex, default=None, metavar="HEX",
                     help="body of the 01.24 start rsp (0x1f) answering start req (0x1e); default: echo "
                     "the 128-byte request payload (the client decodes exactly 0x80 bytes)")

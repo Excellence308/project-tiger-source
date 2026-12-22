@@ -8,6 +8,11 @@
 # We take the client patch and the game folder from that and start d1native on the update folder,
 # with the base game as D1_BASE. Its output lands in the run folder's emulator.log.
 here="$(cd "$(dirname "$0")" && pwd)"
+# Structured capability probe: forward directly to d1native without requiring game args or GameMode.
+if [[ "${1:-}" == "--capabilities" ]]; then
+    [[ -x "$here/d1native" ]] || exit 1
+    exec "$here/d1native" --capabilities
+fi
 # d1-linux.sh exports the shadPS4 profile after the native launcher clears
 # linux.env. Keep its clock patch, but let settings.ini choose the display cap.
 unset D1_FPS
@@ -40,16 +45,9 @@ for e in json.load(open(sys.argv[1])).get("Users",{}).get("user",[]):
 else
     export D1_USER_NAME_FROM="D1_USER_NAME"
 fi
-# not built (a fresh copy of the folder, or after "make clean")? build it now, with readable names
-# if the emulator source is next to this project
 if [[ ! -x "$here/d1native" ]]; then
-    names=""
-    for n in "${D1_NATIVE_NAMES:-}" "$HOME/Projects/project-tiger-shadps4/src/core/aerolib/aerolib.inl" \
-             "$here/../../project-tiger-shadps4/src/core/aerolib/aerolib.inl"; do
-        [[ -n "$n" && -f "$n" ]] && { names="$n"; break; }
-    done
-    echo "d1native-emu: d1native is not built in $here; building it now"
-    make -C "$here" ${names:+NAMES="$names"} || { echo "d1native-emu: the build failed (see above)"; exit 1; }
+    echo "d1native-emu: d1native is not built in $here; build it first (make -C \"$here\", or Setup > Build d1native)" >&2
+    exit 1
 fi
 echo "d1native-emu: game $upd (base $base), patch ${D1_PATCHES:-none}, guest IP ${D1_GUEST_IP:-10.77.0.2}"
 # Only wrap the client. An outer gamemoderun may already have added the

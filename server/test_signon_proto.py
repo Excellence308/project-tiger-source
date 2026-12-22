@@ -18,6 +18,16 @@ class TitleConfigAndManifest(unittest.TestCase):
         content = sp.decode(sp.decode(block[2][2])[0][2])
         self.assertEqual(content, [(2, 2, b"http://content.local.test/manifest"), (3, 2, b"guid-1")])
 
+    def test_ipv4_encoding_supports_arbitrary_and_symmetric_addresses(self):
+        self.assertEqual(sp.ipv4("127.1.1.127"), 0x7F01017F)
+        self.assertEqual(sp.ipv4_symmetric("127.1.1.127"), 0x7F01017F)
+        # f2.6 is little-endian packed (confirmed against d1-responder's SignOn implementation),
+        # so non-palindromic addresses encode without raising.
+        self.assertEqual(sp.ipv4("10.77.0.2"), 0x02004D0A)
+        self.assertEqual(sp.ipv4("127.0.0.1"), 0x0100007F)
+        with self.assertRaises(ValueError):
+            sp.ipv4("not-an-ip")
+
     def test_public_ip_field_for_the_title_updates(self):
         args = (b"token", b"a" * 16, b"b" * 16, b"c" * 16, 1, sp.ipv4_symmetric("127.1.1.127"), 12850)
         self.assertNotIn(14, [n for n, _, _ in sp.decode(sp.success_response(*args))])

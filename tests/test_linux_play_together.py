@@ -129,11 +129,12 @@ class LauncherPlay(unittest.TestCase):
 
 
 class NativeAndFallbackWindow(unittest.TestCase):
-    def test_the_native_launcher_joins_the_shared_set_and_has_no_switch(self):
-        text = (REPO / "native" / "launcher" / "d1-native-launcher.py").read_text(encoding="utf-8")
-        start = text[text.index("    def start_play("):text.index("    def on_stop(")]
-        self.assertLess(start.index('session = "together"'), start.index("self.watch ="))
-        self.assertNotIn("PLAY_TOGETHER", text)
+    def test_the_native_launcher_delegates_to_the_unified_launcher_with_no_switch(self):
+        wrapper = (REPO / "native" / "launcher" / "d1-native-launcher.py").read_text(encoding="utf-8")
+        self.assertIn("d1-launcher.py", wrapper)
+        self.assertIn("--native", wrapper)
+        self.assertNotIn("PLAY_TOGETHER", wrapper)
+        self.assertNotIn("native_script", wrapper)
 
     def test_no_button_offers_an_activity_that_would_start_plain_orbit(self):
         for path in (LAUNCHER, REPO / "native" / "launcher" / "d1-native-launcher.py"):
@@ -184,7 +185,7 @@ class MacTogether(unittest.TestCase):
 
 class NativeRebuild(unittest.TestCase):
     def test_source_files_from_the_future_ask_for_one_build_only(self):
-        tree = ast.parse((REPO / "native" / "launcher" / "d1-native-launcher.py").read_text(encoding="utf-8"))
+        tree = ast.parse(LAUNCHER.read_text(encoding="utf-8"))
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "native_built")
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

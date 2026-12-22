@@ -919,3 +919,7 @@ class TeleportCompletion(unittest.TestCase):
 
     def test_timer_finished_teleport_expires_without_further_slice_reports(self):
         self.complete_and_queue_next(delay=0.06)
+
+    def test_ws_zero_bytes_defaults_to_disabled(self):
+        self.assertEqual(bap.parse_args([]).ws_zero_bytes, 0)
+        self.assertEqual(bap.parse_args(["--ws-zero-bytes", "1024"]).ws_zero_bytes, 1024)

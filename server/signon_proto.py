@@ -49,6 +49,7 @@ HTTP 500 maps to _internal_server_error, 503/509 to _server_unavailable, and any
 non-2xx status to _retriable_error.
 """
 
+import ipaddress
 import socket
 import struct
 
@@ -83,12 +84,20 @@ def field(num, wire, value):
     raise ValueError(wire)
 
 
+def ipv4(addr):
+    """uint32 for SignOn field 2.6 (bap_server_ip): little-endian packed IPv4 octets.
+
+    Confirmed against live client traces in ps4/d1-server/crates/d1-responder/src/main.rs:
+    the game byte-swaps field 2.6 on read (unlike field 14, which is big-endian), so packing
+    the IPv4 octets little-endian supports arbitrary non-palindromic addresses while producing
+    the same uint32 for symmetric addresses such as 127.1.1.127.
+    """
+    return struct.unpack("<I", ipaddress.IPv4Address(addr).packed)[0]
+
+
 def ipv4_symmetric(addr):
-    """uint32 for an address that reads the same in either byte order (e.g. 127.1.1.127)."""
-    parts = [int(x) for x in addr.split(".")]
-    if parts != parts[::-1]:
-        raise ValueError(f"{addr} is not byte-order symmetric; the game byte-swaps this field")
-    return struct.unpack(">I", bytes(parts))[0]
+    """Backwards-compatible alias for ipv4(addr); supports arbitrary IPv4 addresses."""
+    return ipv4(addr)
 
 
 def title_config(manifest_url, manifest_guid):

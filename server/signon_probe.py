@@ -301,7 +301,7 @@ def signon_response(args):
         key1=signon_proto.TEST_SESSION_KEYS[0], key2=signon_proto.TEST_SESSION_KEYS[1],
         key3=signon_proto.TEST_SESSION_KEYS[2],
         expires_at=now + 86400, expires_in=86400,
-        ip=signon_proto.ipv4_symmetric(args.session_ip), port=args.session_port,
+        ip=signon_proto.ipv4(args.session_ip), port=args.session_port,
         config=config, public_ip=args.public_ip)
 
 
@@ -345,7 +345,7 @@ def main():
     ap.add_argument("--ca-dir", type=Path, default=local_ca.DEFAULT_DIR)
     ap.add_argument("--capture-dir", type=Path, default=CAPTURE_DIR)
     ap.add_argument("--session-ip", default="127.1.1.127",
-                    help="address returned in the SignOn reply; must be loopback and byte-order symmetric")
+                    help="loopback IPv4 address returned in the SignOn reply (field 2.6, little-endian packed)")
     ap.add_argument("--session-port", type=int, default=0x3232,
                     help="port returned in the SignOn reply (default 12850 = 0x3232)")
     ap.add_argument("--manifest-url", default="",
