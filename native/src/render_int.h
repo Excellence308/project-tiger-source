@@ -35,6 +35,8 @@ typedef struct ShaderEnt {
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
 int d1_draw_direct_flat(void);  // flattened loads use direct 64-bit Vulkan device addresses
+int d1_draw_promote_1d(void);   // 1D/1D_ARRAY images promoted to 2D/2D_ARRAY
+int d1_draw_crop_uv(void);      // dynamically uniform 2D UV crop for partial target reads
 
 // binding layout of the one descriptor set every draw uses
 #define BIND_VS_IMG 0
@@ -85,4 +87,5 @@ void d1_draw_flush_why(int why);
 u64 d1_draw_flush_async(void);
 void d1_draw_wait_done(u64 v);
 void d1_draw_note_gpu_write(u64 addr, u64 len);  // the command stream is about to write guest memory
+void d1_draw_note_cpu_write(u64 addr, u64 len);  // host unmap / file read wrote guest memory
 void d1_draw_capture_save(const char* dir);

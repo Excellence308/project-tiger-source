@@ -409,28 +409,44 @@ static int image_res(T* t, unsigned srsrc) {
         if (type < 8) type = 9;
     }
     i = o->nimages++;
-    o->images[i] = (GcnResource){.binding = t->in->image_binding_base + i, .ref = r, .type = type, .is_int = (int)is_int};
-    uint32_t dim = type == 8 || type == 12 ? 0 : type == 10 ? 2 : type == 11 ? 3 : 1;
+    o->images[i] = (GcnResource){
+        .binding = t->in->image_binding_base + i,
+        .ref = r,
+        .type = type,
+        .is_int = (int)is_int,
+        .load_only = 1,
+    };
+    int promoted_1d = t->in->promote_1d_to_2d && (type == 8 || type == 12);
+    uint32_t dim = (type == 8 || type == 12) ? (promoted_1d ? 1 : 0) : type == 10 ? 2 : type == 11 ? 3 : 1;
     if (dim == 0) t->use_1d = 1;
     uint32_t arrayed = type == 12 || type == 13;
+    // Depth = 2 ("no indication") allows both regular and Dref shadow ops on the same image
+    // binding; keep Depth = 0 for 3D and integer images (never depth formats in Vulkan).
+    uint32_t depth = (!is_int && type != 10) ? 2 : 0;
     SpvId st_ = is_int == 1 ? t->t_u32 : is_int == 2 ? t->t_i32 : t->t_f32;
-    t->img_type[i] = spv_type(&t->m, SpvOpTypeImage, (uint32_t[]){st_, dim, 0, arrayed, 0, 1, 0}, 7);
+    t->img_type[i] = spv_type(&t->m, SpvOpTypeImage, (uint32_t[]){st_, dim, depth, arrayed, 0, 1, 0}, 7);
     t->img_var[i] = global_var(t, t->img_type[i], SpvStorageUniformConstant, 1);
     deco(t, t->img_var[i], SpvDecorationDescriptorSet, 1, 0);
     deco(t, t->img_var[i], SpvDecorationBinding, 1, o->images[i].binding);
     return i;
 }
-static int sampler_res(T* t, unsigned ssamp) {
+static int find_sampler(const GcnResource* list, int n, const GcnRef* r, uint8_t is_cmp) {
+    for (int i = 0; i < n; i++)
+        if (!memcmp(&list[i].ref, r, sizeof *r) && list[i].is_cmp == is_cmp) return i;
+    return -1;
+}
+static int sampler_res(T* t, unsigned ssamp, int is_cmp) {
     GcnRef r;
     memset(&r, 0, sizeof r);
     if (!ref_of(t, ssamp, 4, &r)) return -1;
     GcnShaderOut* o = t->out;
-    int i = find_res(o->samplers, o->nsamplers, &r);
+    uint8_t cmp = (uint8_t)(is_cmp != 0);
+    int i = find_sampler(o->samplers, o->nsamplers, &r, cmp);
     if (i >= 0) return i;
     if (o->nsamplers >= GCN_MAX_RES) return -1;
     i = o->nsamplers++;
     int sb = t->in->sampler_binding_base ? t->in->sampler_binding_base : GCN_MAX_RES;
-    o->samplers[i] = (GcnResource){.binding = sb + i, .ref = r};
+    o->samplers[i] = (GcnResource){.binding = sb + i, .ref = r, .is_cmp = cmp};
     t->smp_var[i] = global_var(t, t->t_sampler, SpvStorageUniformConstant, 1);
     deco(t, t->smp_var[i], SpvDecorationDescriptorSet, 1, 0);
     deco(t, t->smp_var[i], SpvDecorationBinding, 1, o->samplers[i].binding);
@@ -1289,35 +1305,94 @@ static void do_mubuf(T* t, const GcnInst* in) {
 // ------------------------------------------------------------------------------------------
 // images
 
+// Coordinate for OpImageQueryLod (never includes array layer).
+static SpvId query_lod_coord(T* t, const SpvId c[3], uint32_t type, int promoted_1d) {
+    if ((type == 8 || type == 12) && !promoted_1d) return c[0];
+    if (type == 10 || type == 11) return emit(t, SpvOpCompositeConstruct, t->t_v3f, 3, c[0], c[1], c[2]);
+    return emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, c[0], c[1]);
+}
+
+// Dynamically uniform 2D UV crop for padded target region views.
+// Push constant member 4 = crop_mask (bit i = VS image i, bit 16+i = PS image i);
+// member 6 = crop_bda -> float[32][8]: {scale_x, scale_y, min_u, min_v, max_u, max_v, 0, 0}.
+static void crop_uv_2d(T* t, int slot, SpvId* u, SpvId* v, SpvId* gx, SpvId* gy) {
+    unsigned bit_idx = (unsigned)slot + (t->ps ? 16u : 0u);
+    SpvId p_mask = emit(t, SpvOpAccessChain, spv_ptr(&t->m, SpvStoragePushConstant, t->t_u32), 2, t->push_var, ku(t, 4));
+    SpvId mask = emit(t, SpvOpLoad, t->t_u32, 1, p_mask);
+    SpvId masked = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, mask, ku(t, 1u << bit_idx));
+    SpvId do_crop = emit(t, SpvOpINotEqual, t->t_bool, 2, masked, t->c0);
+    SpvId l_then = spv_id(&t->m), l_else = spv_id(&t->m), l_merge = spv_id(&t->m);
+    emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
+    emitv(t, SpvOpBranchConditional, 3, do_crop, l_then, l_else);
+
+    emitv(t, SpvOpLabel, 1, l_then);
+    SpvId p_bda = emit(t, SpvOpAccessChain, spv_ptr(&t->m, SpvStoragePushConstant, t->t_u64), 2, t->push_var, ku(t, 6));
+    SpvId bda = emit(t, SpvOpLoad, t->t_u64, 1, p_bda);
+    SpvId addr0 = bit_idx ? emit(t, SpvOpIAdd, t->t_u64, 2, bda, spv_const_u64(&t->m, (uint64_t)bit_idx * 32)) : bda;
+    SpvId addr1 = emit(t, SpvOpIAdd, t->t_u64, 2, addr0, spv_const_u64(&t->m, 16));
+    SpvId ptr0 = emit(t, SpvOpConvertUToPtr, spv_ptr(&t->m, SpvStoragePhysicalStorageBuffer, t->t_v4f), 1, addr0);
+    SpvId ptr1 = emit(t, SpvOpConvertUToPtr, spv_ptr(&t->m, SpvStoragePhysicalStorageBuffer, t->t_v2f), 1, addr1);
+    SpvId w0 = emit(t, SpvOpLoad, t->t_v4f, 3, ptr0, SpvMemoryAccessAligned, 4);
+    SpvId w1 = emit(t, SpvOpLoad, t->t_v2f, 3, ptr1, SpvMemoryAccessAligned, 4);
+    SpvId sx = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 0);
+    SpvId sy = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 1);
+    SpvId min_u = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 2);
+    SpvId min_v = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w0, 3);
+    SpvId max_u = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w1, 0);
+    SpvId max_v = emit(t, SpvOpCompositeExtract, t->t_f32, 2, w1, 1);
+    SpvId u_c = ext(t, t->t_f32, GLSLFClamp, 3, emit(t, SpvOpFMul, t->t_f32, 2, *u, sx), min_u, max_u);
+    SpvId v_c = ext(t, t->t_f32, GLSLFClamp, 3, emit(t, SpvOpFMul, t->t_f32, 2, *v, sy), min_v, max_v);
+    SpvId gx_c = 0, gy_c = 0;
+    if (*gx) {
+        SpvId sv = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, sx, sy);
+        gx_c = emit(t, SpvOpFMul, t->t_v2f, 2, *gx, sv);
+        gy_c = emit(t, SpvOpFMul, t->t_v2f, 2, *gy, sv);
+    }
+    emitv(t, SpvOpBranch, 1, l_merge);
+
+    emitv(t, SpvOpLabel, 1, l_else);
+    emitv(t, SpvOpBranch, 1, l_merge);
+
+    emitv(t, SpvOpLabel, 1, l_merge);
+    *u = emit(t, SpvOpPhi, t->t_f32, 4, u_c, l_then, *u, l_else);
+    *v = emit(t, SpvOpPhi, t->t_f32, 4, v_c, l_then, *v, l_else);
+    if (*gx) {
+        *gx = emit(t, SpvOpPhi, t->t_v2f, 4, gx_c, l_then, *gx, l_else);
+        *gy = emit(t, SpvOpPhi, t->t_v2f, 4, gy_c, l_then, *gy, l_else);
+    }
+}
+
 // Texel offsets on samples must be constants in Vulkan; GCN takes them from a VGPR. Add them to
 // the coordinates instead, scaled by the size of the level that is sampled.
-static SpvId apply_offset(T* t, SpvId img, SpvId si, SpvId coord, uint32_t ncoord, uint32_t type, SpvId offset,
-                          SpvId lod) {
-    if (ncoord == 1 || type == 11) return coord;
+static SpvId apply_offset(T* t, SpvId img, SpvId si, SpvId coord, SpvId qcoord, uint32_t vk_ncoord,
+                          uint32_t type, int promoted_1d, SpvId offset, SpvId lod) {
+    if (vk_ncoord == 1 || type == 11) return coord;
     SpvId level;
     if (lod) level = emit(t, SpvOpConvertFToS, t->t_i32, 1, lod);
     else if (t->ps) {
-        SpvId q = emit(t, SpvOpImageQueryLod, t->t_v2f, 2, si, emit(t, SpvOpVectorShuffle, t->t_v2f, 4, coord, coord, 0, 1));
+        SpvId q = emit(t, SpvOpImageQueryLod, t->t_v2f, 2, si, qcoord);
         level = emit(t, SpvOpConvertFToS, t->t_i32, 1, emit(t, SpvOpCompositeExtract, t->t_f32, 2, q, 0));
     } else level = ki(t, 0);
-    uint32_t dims = type == 10 ? 3 : type == 13 ? 3 : 2;  // size query width for this image type
+    uint32_t dims = (type == 10 || type == 13 || (type == 12 && promoted_1d)) ? 3 : 2;  // size query width
     SpvId szt = dims == 3 ? t->t_v3i : t->t_v2i;
     SpvId size = emit(t, SpvOpImageQuerySizeLod, szt, 2, img, level);
     SpvId sx = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, size, 0));
-    SpvId sy = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, size, 1));
     SpvId ox = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, offset, 0));
-    SpvId oy = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, offset, 1));
     SpvId c[3];
-    for (uint32_t i = 0; i < ncoord; i++) c[i] = emit(t, SpvOpCompositeExtract, t->t_f32, 2, coord, i);
+    for (uint32_t i = 0; i < vk_ncoord; i++) c[i] = emit(t, SpvOpCompositeExtract, t->t_f32, 2, coord, i);
     c[0] = emit(t, SpvOpFAdd, t->t_f32, 2, c[0], emit(t, SpvOpFDiv, t->t_f32, 2, ox, sx));
-    c[1] = emit(t, SpvOpFAdd, t->t_f32, 2, c[1], emit(t, SpvOpFDiv, t->t_f32, 2, oy, sy));
+    if (!promoted_1d && type != 12) {
+        SpvId sy = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, size, 1));
+        SpvId oy = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, offset, 1));
+        c[1] = emit(t, SpvOpFAdd, t->t_f32, 2, c[1], emit(t, SpvOpFDiv, t->t_f32, 2, oy, sy));
+    }
     if (type == 10) {
         SpvId sz = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, size, 2));
         SpvId oz = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, offset, 2));
         c[2] = emit(t, SpvOpFAdd, t->t_f32, 2, c[2], emit(t, SpvOpFDiv, t->t_f32, 2, oz, sz));
     }
-    return ncoord == 2 ? emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, c[0], c[1])
-                       : emit(t, SpvOpCompositeConstruct, t->t_v3f, 3, c[0], c[1], c[2]);
+    return vk_ncoord == 2 ? emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, c[0], c[1])
+                          : emit(t, SpvOpCompositeConstruct, t->t_v3f, 3, c[0], c[1], c[2]);
 }
 static void do_mimg(T* t, const GcnInst* in) {
     uint32_t d = in->w0, e = in->w1;
@@ -1333,6 +1408,7 @@ static void do_mimg(T* t, const GcnInst* in) {
     }
     GcnResource* res = &t->out->images[ii];
     int is_int = res->is_int;
+    int promoted_1d = t->in->promote_1d_to_2d && (res->type == 8 || res->type == 12);
     SpvId comp_t = is_int == 1 ? t->t_u32 : is_int ? t->t_i32 : t->t_f32;
     SpvId vec4 = is_int == 1 ? t->t_v4u : is_int ? t->t_v4i : t->t_v4f;
     SpvId img = emit(t, SpvOpLoad, t->img_type[ii], 1, t->img_var[ii]);
@@ -1340,6 +1416,7 @@ static void do_mimg(T* t, const GcnInst* in) {
     if (res->type == 9 && da) ncoord = 3;
     unsigned va = vaddr;
     SpvId result = 0;
+    int result_scalar = 0;
     int is_load = !strncmp(nm, "image_load", 10);
     int is_lod = !strcmp(nm, "image_get_lod");
     if (is_load) {
@@ -1347,50 +1424,82 @@ static void do_mimg(T* t, const GcnInst* in) {
         SpvId c[3];
         for (uint32_t i = 0; i < ncoord; i++) c[i] = I(t, ld(t, vreg(t, va++)));
         SpvId lod = !strcmp(nm, "image_load_mip") ? I(t, ld(t, vreg(t, va++))) : ki(t, 0);
-        SpvId ct = ncoord == 1 ? t->t_i32 : ncoord == 2 ? t->t_v2i : t->t_v3i;
-        SpvId coord = ncoord == 1 ? c[0] : ncoord == 2 ? emit(t, SpvOpCompositeConstruct, ct, 2, c[0], c[1])
-                                                         : emit(t, SpvOpCompositeConstruct, ct, 3, c[0], c[1], c[2]);
+        SpvId coord;
+        if (promoted_1d) {
+            coord = res->type == 8 ? emit(t, SpvOpCompositeConstruct, t->t_v2i, 2, c[0], ki(t, 0))
+                                   : emit(t, SpvOpCompositeConstruct, t->t_v3i, 3, c[0], ki(t, 0), c[1]);
+        } else {
+            SpvId ct = ncoord == 1 ? t->t_i32 : ncoord == 2 ? t->t_v2i : t->t_v3i;
+            coord = ncoord == 1 ? c[0] : ncoord == 2 ? emit(t, SpvOpCompositeConstruct, ct, 2, c[0], c[1])
+                                                     : emit(t, SpvOpCompositeConstruct, ct, 3, c[0], c[1], c[2]);
+        }
         if (res->type == 11) { unsupported(t, "image_load(cube)"); return; }
         result = emit(t, SpvOpImageFetch, vec4, 4, img, coord, 2 /*Lod*/, lod);
     } else {
-        int si = sampler_res(t, ssamp);
-        if (si < 0) { unsupported(t, "image(untraced S#)"); return; }
-        SpvId smp = emit(t, SpvOpLoad, t->t_sampler, 1, t->smp_var[si]);
-        SpvId sit = spv_type(&t->m, SpvOpTypeSampledImage, (uint32_t[]){t->img_type[ii]}, 1);
-        SpvId si_ = emit(t, SpvOpSampledImage, sit, 2, img, smp);
-        const char* mods = nm + (!strncmp(nm, "image_sample", 12) ? 12 : !strncmp(nm, "image_gather4", 13) ? 13 : 13);
+        res->load_only = 0;
+        const char* mods = nm + (!strncmp(nm, "image_sample", 12) ? 12 : 13);
         int gather = !strncmp(nm, "image_gather4", 13);
         int has_o = strstr(mods, "_o") != NULL && mods[strlen(mods) - 1] == 'o';
         const char* cpos = strstr(mods, "_c");
-        int has_c = cpos && strncmp(cpos, "_cl", 3) != 0 && strncmp(cpos, "_cd", 3) != 0;
+        int has_c = cpos && (cpos[2] == '\0' || cpos[2] == '_');
+        int has_cl = strstr(mods, "_cl") != NULL;
         int has_b = strstr(mods, "_b") != NULL;
         int has_l = strstr(mods, "_l") != NULL && strstr(mods, "_lz") == NULL;
         int has_lz = strstr(mods, "_lz") != NULL;
         int has_d = strstr(mods, "_d") != NULL || strstr(mods, "_cd") != NULL;
-        if (has_c || strstr(mods, "_cl") || (has_d && (has_b || has_l || has_lz || gather || is_lod || res->type == 11))) { unsupported(t, nm); return; }
-        SpvId offset = 0, bias = 0, lod = 0, gx = 0, gy = 0;
+        if ((has_c && (is_int || res->type == 10 || is_lod)) ||
+            (has_d && (has_b || has_l || has_lz || has_cl || gather || is_lod || res->type == 11)) ||
+            (gather && !promoted_1d && (res->type == 8 || res->type == 12 || res->type == 10)) ||
+            (gather && !has_c && (has_b || has_l || has_cl))) {
+            unsupported(t, nm);
+            return;
+        }
+        int si = sampler_res(t, ssamp, has_c);
+        if (si < 0) { unsupported(t, "image(untraced S#)"); return; }
+        // GCN Sea Islands MIMG vaddr order: [offset], [bias], [zcompare/dref], [derivs], [coords], [lod], [clamp]
+        SpvId offset = 0, bias = 0, dref = 0, lod = 0, lod_clamp = 0, gx = 0, gy = 0;
         if (has_o) {
             SpvId o = ld(t, vreg(t, va++));
             SpvId ox = emit(t, SpvOpBitFieldSExtract, t->t_i32, 3, I(t, o), ku(t, 0), ku(t, 6));
             SpvId oy = emit(t, SpvOpBitFieldSExtract, t->t_i32, 3, I(t, o), ku(t, 8), ku(t, 6));
             SpvId oz = emit(t, SpvOpBitFieldSExtract, t->t_i32, 3, I(t, o), ku(t, 16), ku(t, 6));
-            offset = ncoord >= 3 && res->type == 10 ? emit(t, SpvOpCompositeConstruct, t->t_v3i, 3, ox, oy, oz)
+            offset = promoted_1d ? emit(t, SpvOpCompositeConstruct, t->t_v2i, 2, ox, ki(t, 0))
+                     : ncoord >= 3 && res->type == 10 ? emit(t, SpvOpCompositeConstruct, t->t_v3i, 3, ox, oy, oz)
                      : ncoord == 1 ? ox : emit(t, SpvOpCompositeConstruct, t->t_v2i, 2, ox, oy);
         }
         if (has_b) bias = F(t, ld(t, vreg(t, va++)));
+        if (has_c) dref = F(t, ld(t, vreg(t, va++)));
         if (has_d) {
             // explicit gradients: d/dx for each dimension, then d/dy (array slices have none)
             unsigned nd = (res->type == 8 || res->type == 12) ? 1 : res->type == 10 ? 3 : 2;
-            SpvId gt = nd == 1 ? t->t_f32 : nd == 2 ? t->t_v2f : t->t_v3f, g[6];
+            SpvId g[6];
             for (unsigned i = 0; i < 2 * nd; i++) g[i] = F(t, ld(t, vreg(t, va++)));
-            gx = nd == 1 ? g[0] : nd == 2 ? emit(t, SpvOpCompositeConstruct, gt, 2, g[0], g[1]) : emit(t, SpvOpCompositeConstruct, gt, 3, g[0], g[1], g[2]);
-            gy = nd == 1 ? g[1] : nd == 2 ? emit(t, SpvOpCompositeConstruct, gt, 2, g[2], g[3]) : emit(t, SpvOpCompositeConstruct, gt, 3, g[3], g[4], g[5]);
+            if (promoted_1d) {
+                gx = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, g[0], t->cf0);
+                gy = emit(t, SpvOpCompositeConstruct, t->t_v2f, 2, g[1], t->cf0);
+            } else {
+                SpvId gt = nd == 1 ? t->t_f32 : nd == 2 ? t->t_v2f : t->t_v3f;
+                gx = nd == 1 ? g[0] : nd == 2 ? emit(t, SpvOpCompositeConstruct, gt, 2, g[0], g[1])
+                                              : emit(t, SpvOpCompositeConstruct, gt, 3, g[0], g[1], g[2]);
+                gy = nd == 1 ? g[1] : nd == 2 ? emit(t, SpvOpCompositeConstruct, gt, 2, g[2], g[3])
+                                              : emit(t, SpvOpCompositeConstruct, gt, 3, g[3], g[4], g[5]);
+            }
         }
-        SpvId c[3];
+        SpvId c[3] = {0, 0, 0};
         for (uint32_t i = 0; i < ncoord; i++) c[i] = F(t, ld(t, vreg(t, va++)));
         if (has_l) lod = F(t, ld(t, vreg(t, va++)));
-        if (has_lz || (!t->ps && !has_l)) lod = t->cf0;
-        if (res->type == 11) {
+        if (has_cl) lod_clamp = F(t, ld(t, vreg(t, va++)));
+        if (has_lz || (!t->ps && !has_l && !has_d && !has_cl)) lod = t->cf0;
+        uint32_t vk_ncoord = ncoord;
+        if (promoted_1d) {
+            SpvId szt = res->type == 12 ? t->t_v3i : t->t_v2i;
+            SpvId sz = emit(t, SpvOpImageQuerySizeLod, szt, 2, img, ki(t, 0));
+            SpvId h = emit(t, SpvOpConvertSToF, t->t_f32, 1, emit(t, SpvOpCompositeExtract, t->t_i32, 2, sz, 1));
+            SpvId v_row = emit(t, SpvOpFDiv, t->t_f32, 2, kf(t, 0.5f), h);
+            if (res->type == 12) c[2] = c[1];
+            c[1] = v_row;
+            vk_ncoord = res->type == 12 ? 3 : 2;
+        } else if (res->type == 11) {
             // GCN cube coordinates (s,t in [1,2] on face f) -> a direction vector
             SpvId u = emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[0], kf(t, 1.5f)), kf(t, 2.0f));
             SpvId v = emit(t, SpvOpFMul, t->t_f32, 2, emit(t, SpvOpFSub, t->t_f32, 2, c[1], kf(t, 1.5f)), kf(t, 2.0f));
@@ -1407,35 +1516,82 @@ static void do_mimg(T* t, const GcnInst* in) {
             c[0] = x; c[1] = y; c[2] = z;
             offset = 0;
         }
-        SpvId ct = ncoord == 1 ? t->t_f32 : ncoord == 2 ? t->t_v2f : t->t_v3f;
-        SpvId coord = ncoord == 1 ? c[0] : ncoord == 2 ? emit(t, SpvOpCompositeConstruct, ct, 2, c[0], c[1])
-                                                         : emit(t, SpvOpCompositeConstruct, ct, 3, c[0], c[1], c[2]);
+        if (t->in->crop_uv && ii < 16 && !is_lod && (res->type == 9 || res->type == 13 || promoted_1d))
+            crop_uv_2d(t, ii, &c[0], &c[1], &gx, &gy);
+        // Emit OpSampledImage after crop_uv_2d so it sits in the same basic block as its consumers
+        // (required by SPIR-V validation rules).
+        SpvId smp = emit(t, SpvOpLoad, t->t_sampler, 1, t->smp_var[si]);
+        SpvId sit = spv_type(&t->m, SpvOpTypeSampledImage, (uint32_t[]){t->img_type[ii]}, 1);
+        SpvId si_ = emit(t, SpvOpSampledImage, sit, 2, img, smp);
+        SpvId ct = vk_ncoord == 1 ? t->t_f32 : vk_ncoord == 2 ? t->t_v2f : t->t_v3f;
+        SpvId coord = vk_ncoord == 1 ? c[0] : vk_ncoord == 2 ? emit(t, SpvOpCompositeConstruct, ct, 2, c[0], c[1])
+                                                             : emit(t, SpvOpCompositeConstruct, ct, 3, c[0], c[1], c[2]);
+        SpvId qcoord = 0;
+        if (is_lod || (!gather && (lod_clamp || offset))) {
+            if ((res->type == 9 && vk_ncoord == 2) || (promoted_1d && res->type == 8) ||
+                res->type == 10 || res->type == 11 || (res->type == 8 && !promoted_1d))
+                qcoord = coord;
+            else
+                qcoord = query_lod_coord(t, c, res->type, promoted_1d);
+        }
         if (is_lod) {
             if (!t->ps) { unsupported(t, nm); return; }
-            SpvId q = emit(t, SpvOpImageQueryLod, t->t_v2f, 2, si_, coord);
+            SpvId q = emit(t, SpvOpImageQueryLod, t->t_v2f, 2, si_, qcoord);
             SpvId q0 = emit(t, SpvOpCompositeExtract, t->t_f32, 2, q, 0), q1 = emit(t, SpvOpCompositeExtract, t->t_f32, 2, q, 1);
             result = emit(t, SpvOpCompositeConstruct, t->t_v4f, 4, q0, q1, t->cf0, t->cf0);
             comp_t = t->t_f32;
             is_int = 0;
         } else if (gather) {
-            if (has_b || has_l) { unsupported(t, nm); return; }
-            uint32_t compi = dmask & 1 ? 0 : dmask & 2 ? 1 : dmask & 4 ? 2 : 3;
-            if (offset) result = emit(t, SpvOpImageGather, vec4, 5, si_, coord, ku(t, compi), 0x10 /*Offset*/, offset);
-            else result = emit(t, SpvOpImageGather, vec4, 3, si_, coord, ku(t, compi));
+            if (has_c) {
+                // OpImageDrefGather has no Component operand and no Lod/Bias operand (always mip 0).
+                if (offset) result = emit(t, SpvOpImageDrefGather, t->t_v4f, 5, si_, coord, dref, 0x10 /*Offset*/, offset);
+                else result = emit(t, SpvOpImageDrefGather, t->t_v4f, 3, si_, coord, dref);
+                comp_t = t->t_f32;
+                is_int = 0;
+            } else {
+                uint32_t compi = dmask & 1 ? 0 : dmask & 2 ? 1 : dmask & 4 ? 2 : 3;
+                if (offset) result = emit(t, SpvOpImageGather, vec4, 5, si_, coord, ku(t, compi), 0x10 /*Offset*/, offset);
+                else result = emit(t, SpvOpImageGather, vec4, 3, si_, coord, ku(t, compi));
+            }
             dmask = 15;
         } else {
-            if (offset) coord = apply_offset(t, img, si_, coord, ncoord, res->type, offset, lod);
-            if (gx) result = emit(t, SpvOpImageSampleExplicitLod, vec4, 5, si_, coord, 0x4 /*Grad*/, gx, gy);
-            else if (lod) result = emit(t, SpvOpImageSampleExplicitLod, vec4, 4, si_, coord, 0x2, lod);
-            else if (bias) result = emit(t, SpvOpImageSampleImplicitLod, vec4, 4, si_, coord, 0x1, bias);
-            else result = emit(t, SpvOpImageSampleImplicitLod, vec4, 2, si_, coord);
+            if (lod_clamp) {
+                SpvId base_lod;
+                if (t->ps) {
+                    SpvId q = emit(t, SpvOpImageQueryLod, t->t_v2f, 2, si_, qcoord);
+                    base_lod = emit(t, SpvOpCompositeExtract, t->t_f32, 2, q, 1);
+                } else base_lod = t->cf0;
+                if (bias) base_lod = emit(t, SpvOpFAdd, t->t_f32, 2, base_lod, bias);
+                lod = ext(t, t->t_f32, GLSLNMax, 2, base_lod, lod_clamp);
+            }
+            if (offset) coord = apply_offset(t, img, si_, coord, qcoord, vk_ncoord, res->type, promoted_1d, offset, lod);
+            if (has_c) {
+                result_scalar = 1;
+                if (gx) result = emit(t, SpvOpImageSampleDrefExplicitLod, t->t_f32, 6, si_, coord, dref, 0x4 /*Grad*/, gx, gy);
+                else if (lod) result = emit(t, SpvOpImageSampleDrefExplicitLod, t->t_f32, 5, si_, coord, dref, 0x2 /*Lod*/, lod);
+                else if (bias) result = emit(t, SpvOpImageSampleDrefImplicitLod, t->t_f32, 5, si_, coord, dref, 0x1 /*Bias*/, bias);
+                else result = emit(t, SpvOpImageSampleDrefImplicitLod, t->t_f32, 3, si_, coord, dref);
+            } else {
+                if (gx) result = emit(t, SpvOpImageSampleExplicitLod, vec4, 5, si_, coord, 0x4 /*Grad*/, gx, gy);
+                else if (lod) result = emit(t, SpvOpImageSampleExplicitLod, vec4, 4, si_, coord, 0x2, lod);
+                else if (bias) result = emit(t, SpvOpImageSampleImplicitLod, vec4, 4, si_, coord, 0x1, bias);
+                else result = emit(t, SpvOpImageSampleImplicitLod, vec4, 2, si_, coord);
+            }
         }
     }
     unsigned k = 0;
-    for (int i = 0; i < 4; i++) {
-        if (!(dmask & (1u << i))) continue;
-        SpvId c = emit(t, SpvOpCompositeExtract, comp_t, 2, result, i);
-        vset(t, vdata + k++, is_int == 1 ? c : is_int ? UI(t, c) : U(t, c));
+    if (result_scalar) {
+        SpvId bits = U(t, result);
+        for (int i = 0; i < 4; i++) {
+            if (!(dmask & (1u << i))) continue;
+            vset(t, vdata + k++, bits);
+        }
+    } else {
+        for (int i = 0; i < 4; i++) {
+            if (!(dmask & (1u << i))) continue;
+            SpvId c = emit(t, SpvOpCompositeExtract, comp_t, 2, result, i);
+            vset(t, vdata + k++, is_int == 1 ? c : is_int ? UI(t, c) : U(t, c));
+        }
     }
 }
 
@@ -2316,16 +2472,26 @@ int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
     t->t_sampler = spv_id(m);
     SPV_OP(&m->globals, SpvOpTypeSampler, t->t_sampler);
 
-    // push constants: { uint64 mem_offset; uint user_data[32]; uint64 vs_flat, ps_flat; } (user data VS: 0..15, PS: 16..31)
+    // push constants: { uint64 mem_offset; uint user_data[32]; uint64 vs_flat, ps_flat;
+    //                   [uint32 crop_mask, crop_pad; uint64 crop_bda;] } (user data VS: 0..15, PS: 16..31)
     SpvId arr = spv_array(m, t->t_u32, 32);
     deco(t, arr, SpvDecorationArrayStride, 1, 4);
     SpvId pst = spv_id(m);
-    SPV_OP(&m->globals, SpvOpTypeStruct, pst, t->t_u64, arr, t->t_u64, t->t_u64);
+    if (in->crop_uv) {
+        SPV_OP(&m->globals, SpvOpTypeStruct, pst, t->t_u64, arr, t->t_u64, t->t_u64, t->t_u32, t->t_u32, t->t_u64);
+    } else {
+        SPV_OP(&m->globals, SpvOpTypeStruct, pst, t->t_u64, arr, t->t_u64, t->t_u64);
+    }
     deco(t, pst, SpvDecorationBlock, 0);
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 0, SpvDecorationOffset, 0);
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 1, SpvDecorationOffset, 8);
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 2, SpvDecorationOffset, GCN_PUSH_VS_FLAT);
     SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 3, SpvDecorationOffset, GCN_PUSH_PS_FLAT);
+    if (in->crop_uv) {
+        SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 4, SpvDecorationOffset, GCN_PUSH_CROP_MASK);
+        SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 5, SpvDecorationOffset, GCN_PUSH_CROP_MASK + 4);
+        SPV_OP(&m->decos, SpvOpMemberDecorate, pst, 6, SpvDecorationOffset, GCN_PUSH_CROP_BDA);
+    }
     t->push_var = global_var(t, pst, SpvStoragePushConstant, 1);
     spv_name(m, t->push_var, "pc");
 
