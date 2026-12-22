@@ -272,6 +272,23 @@ impl ScriptHandle {
         self.with(|s| s.outboxes.len())
     }
 
+    /// This connection joins the instance of its handle `old` again: the player stays present when
+    /// `old` drops.
+    pub fn take_over(&self, old: &ScriptHandle) {
+        if self.same_bridge(old) {
+            self.with(|s| {
+                if let Some(key) = s.players.get(&old.member).copied() {
+                    s.players.insert(self.member, key);
+                }
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bridge<T>(&self, f: impl FnOnce(&mut ScriptBridge) -> T) -> T {
+        self.with(|s| f(&mut s.bridge))
+    }
+
     /// Whether `other` is a handle to the same bridge.
     pub fn same_bridge(&self, other: &ScriptHandle) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)
@@ -453,6 +470,10 @@ impl Drop for ScriptHandle {
         self.with(|s| {
             s.outboxes.remove(&member);
             s.areas.at.remove(&member);
+            // A player who already joined again on a new connection is still here.
+            if let Some(key) = s.players.remove(&member).filter(|key| !s.players.values().any(|k| k == key)) {
+                s.bridge.player_left(key, std::time::Instant::now());
+            }
             s.areas(None);
         });
     }
