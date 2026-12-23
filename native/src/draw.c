@@ -3761,7 +3761,8 @@ typedef struct {
     u16 slot;       // Region A fixed slot index [0 .. D.vram_chunk_cap - 1]
     u16 active_pos; // index into g_vram_cactive[] for O(1) swap-remove
     u8 watched;     // 1 if guarded by Linux mprotect+SIGSEGV write-watch
-    u8 pad[3];
+    u8 strikes;     // repeated CPU-invalidation count for exponential cooldown backoff
+    u8 pad[2];
 } VramChunk;
 
 // Region A candidate filter: O(1) 2-way set-associative.
@@ -3772,7 +3773,8 @@ typedef struct {
     u64 cool_until;
     u16 seen_frames;
     u16 hashed;
-    u32 pad;
+    u8 strikes;     // repeated invalidation / mutation count (caps at 7 -> 120..15360 frames)
+    u8 pad[3];
 } VramChunkCand;
 
 // Region B Tier 1: promoted-only exact-span entries (<= VRAM_PROM_CAP live entries, <50% load).
@@ -3954,14 +3956,29 @@ static void vram_queue_write(u64 a, u64 b) {
 }
 
 void d1_draw_note_cpu_write(u64 addr, u64 len) {
-    if (!len || (!__atomic_load_n(&D.vram_ok, __ATOMIC_RELAXED) &&
-                 !__atomic_load_n(&D.tex_on, __ATOMIC_RELAXED))) return;
+    if (!len) return;
     u64 end = vram_write_end(addr, len);
     if (addr == end) return;
     ww_disarm_range(addr, end);
+    if (!__atomic_load_n(&D.vram_ok, __ATOMIC_RELAXED) &&
+        !__atomic_load_n(&D.tex_on, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&g_vram_inv_m);
     vram_queue_write(addr, end);
     // Writers are serialized, including when the range was already covered.
+    u64 seq = atomic_load_explicit(&g_vram_inv_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_vram_inv_seq, seq + 1, memory_order_release);
+    pthread_mutex_unlock(&g_vram_inv_m);
+}
+
+void d1_draw_note_unmap(u64 addr, u64 len) {
+    if (!len) return;
+    u64 end = vram_write_end(addr, len);
+    if (addr == end) return;
+    ww_forget_range(addr, end);
+    if (!__atomic_load_n(&D.vram_ok, __ATOMIC_RELAXED) &&
+        !__atomic_load_n(&D.tex_on, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&g_vram_inv_m);
+    vram_queue_write(addr, end);
     u64 seq = atomic_load_explicit(&g_vram_inv_seq, memory_order_relaxed);
     atomic_store_explicit(&g_vram_inv_seq, seq + 1, memory_order_release);
     pthread_mutex_unlock(&g_vram_inv_m);
@@ -4229,14 +4246,18 @@ static void vram_chunk_retire(u16 slot, u64 tl) {
         g_vram_cretire[g_vram_ncretire++] = (typeof(g_vram_cretire[0])){slot, tl};
 }
 
-static void vram_chunk_note_cooldown(u64 key, u64 fid) {
+static void vram_chunk_note_cooldown(u64 key, u64 fid, u8 prev_strikes) {
     u32 set = vram_chunk_cand_set(key);
     VramChunkCand* ways = g_vram_ccand[set];
     VramChunkCand* c = NULL;
     if (ways[0].key == key) c = &ways[0];
     else if (ways[1].key == key) c = &ways[1];
     else c = (!ways[0].key || ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
-    *c = (VramChunkCand){key, 0, fid, fid + VRAM_CHUNK_COOLDOWN, 0, 0, 0};
+    u8 strikes = prev_strikes;
+    if (c->key == key && c->strikes > strikes) strikes = c->strikes;
+    if (strikes < 7) strikes++;
+    u64 cool = (u64)VRAM_CHUNK_COOLDOWN << (strikes - 1);
+    *c = (VramChunkCand){key, 0, fid, fid + cool, 0, 0, strikes, {0}};
 }
 
 static void vram_chunk_ht_rehash(void) {
@@ -4293,7 +4314,7 @@ static VramChunk* vram_chunk_ht_insert(u64 key, u64 hash, u16 slot) {
         VramChunk* e = &g_vram_cht[hslot];
         if (!e->key) {
             if (tomb != ~0u) { hslot = tomb; e = &g_vram_cht[hslot]; g_vram_ctombs--; }
-            *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, slot, (u16)g_vram_ncactive, 0, {0}};
+            *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, slot, (u16)g_vram_ncactive, 0, 0, {0}};
             g_vram_cactive[g_vram_ncactive++] = (u16)hslot;
             g_vram_cused++;
             u64 cid = key - 1;
@@ -4310,7 +4331,7 @@ static VramChunk* vram_chunk_ht_insert(u64 key, u64 hash, u16 slot) {
     if (tomb != ~0u) {
         VramChunk* e = &g_vram_cht[tomb];
         g_vram_ctombs--;
-        *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, slot, (u16)g_vram_ncactive, 0, {0}};
+        *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, slot, (u16)g_vram_ncactive, 0, 0, {0}};
         g_vram_cactive[g_vram_ncactive++] = (u16)tomb;
         g_vram_cused++;
         u64 cid = key - 1;
@@ -4348,7 +4369,7 @@ static void vram_chunk_drop(VramChunk* e, int is_invalidation) {
     if (is_invalidation) {
         D.vram_invalidations++;
         u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
-        vram_chunk_note_cooldown(key, fid);
+        vram_chunk_note_cooldown(key, fid, e->strikes);
     } else {
         D.vram_evictions++;
     }
@@ -4374,7 +4395,8 @@ static void vram_cache_invalidate_all(void) {
 static inline void vram_cool_candidate(VramChunkCand* c, u64 fid) {
     c->seen_frames = c->hashed = 0;
     c->last_frame = fid;
-    c->cool_until = fid + VRAM_CHUNK_COOLDOWN;
+    if (c->strikes < 7) c->strikes++;
+    c->cool_until = fid + ((u64)VRAM_CHUNK_COOLDOWN << (c->strikes - 1));
 }
 
 static void vram_invalidate_range(u64 a, u64 end, int cpu) {
@@ -4677,7 +4699,7 @@ static VramChunk* vram_chunk_lookup_or_promote(u64 chunk_id) {
     if (!c) {
         // Frame 1: record candidate with zero hashing and zero vram_chunk_eligible() (~5 ns).
         c = (!ways[0].key || ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
-        *c = (VramChunkCand){key, 0, fid, 0, 1, 0, 0};
+        *c = (VramChunkCand){key, 0, fid, 0, 1, 0, 0, {0}};
         return NULL;
     }
     if (c->last_frame == fid) return NULL;
@@ -4707,7 +4729,8 @@ static VramChunk* vram_chunk_lookup_or_promote(u64 chunk_id) {
         c->hash = h;
         c->seen_frames = 0;
         c->hashed = 0;
-        c->cool_until = fid + VRAM_CHUNK_COOLDOWN;
+        if (c->strikes < 7) c->strikes++;
+        c->cool_until = fid + ((u64)VRAM_CHUNK_COOLDOWN << (c->strikes - 1));
         return NULL;
     }
     if (++c->seen_frames < 3) return NULL;
@@ -4747,6 +4770,7 @@ static VramChunk* vram_chunk_lookup_or_promote(u64 chunk_id) {
         g_vram_cfree[g_vram_ncfree++] = slot;
         return NULL;
     }
+    e->strikes = c->strikes;
     if (D.write_watch_on && ww_arm(chunk_base, VRAM_CHUNK_SIZE) == 0) {
         e->watched = 1;
         // Close any TOCTOU window between candidate hash and mprotect(PROT_READ).

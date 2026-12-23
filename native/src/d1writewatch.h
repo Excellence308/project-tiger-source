@@ -29,12 +29,23 @@
 #include <ucontext.h>
 
 typedef struct {
-    _Atomic u64 region_id;     // (addr >> WW_REGION_SHIFT) + 1; 0 = empty (slots are never deleted)
-    _Atomic u64 watched_mask;  // bit p: page p is watched (valid for SIGSEGV handler to unprotect)
-    _Atomic u64 armed_mask;    // bit p: page p is currently armed PROT_READ
-    _Atomic u64 dirty_mask;    // bit p: page p faulted on write since last arm/clear
-    u16 page_refs[64];         // GPU-thread refcount per 4 KiB page
+    _Atomic u64 region_id;          // (addr >> WW_REGION_SHIFT) + 1; 0 = empty (slots are never deleted)
+    _Atomic u32 lock;               // serializes arm/unwatch/disarm/forget (never taken in SIGSEGV handler)
+    u32 pad;
+    _Atomic u64 watched_mask;       // bit p: page p currently has page_refs[p] > 0
+    _Atomic u64 ever_watched_mask;  // bit p: page p was armed since last unmap/RO-mprotect (absorbs stale faults)
+    _Atomic u64 armed_mask;         // bit p: page p is currently armed PROT_READ
+    _Atomic u64 dirty_mask;         // bit p: page p faulted on write since last arm/clear
+    u16 page_refs[64];              // GPU-thread refcount per 4 KiB page
 } WwRegion;
+
+static inline void ww_region_lock(WwRegion* r) {
+    while (__atomic_exchange_n(&r->lock, 1u, __ATOMIC_ACQUIRE))
+        __builtin_ia32_pause();
+}
+static inline void ww_region_unlock(WwRegion* r) {
+    __atomic_store_n(&r->lock, 0u, __ATOMIC_RELEASE);
+}
 
 typedef struct {
     int enabled;
@@ -86,7 +97,9 @@ static WwRegion* ww_get_or_insert_region(u64 rid) {
         if (k == rid) return r;
         if (!k) {
             if (g_ww.regions_used >= (WW_HT_CAP * 3u) / 4u) return NULL;
+            __atomic_store_n(&r->lock, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&r->watched_mask, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&r->ever_watched_mask, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&r->armed_mask, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&r->dirty_mask, 0, __ATOMIC_RELAXED);
             memset(r->page_refs, 0, sizeof r->page_refs);
@@ -116,8 +129,9 @@ static u64 ww_mprotect_runs(u64 rbase, u64 mask, int prot) {
     return ok_mask;
 }
 
-// Async-signal-safe SIGSEGV handler: intercepts write faults on watched pages, restores
-// PROT_READ | PROT_WRITE, marks the exact page dirty atomically, and resumes execution.
+// Async-signal-safe SIGSEGV handler: intercepts write faults on watched (or recently unwatched)
+// pages, restores PROT_READ | PROT_WRITE, marks the exact page dirty atomically, and resumes.
+// Never acquires r->lock so it is deadlock-free even if a signal interrupts any thread.
 static void ww_sigsegv_handler(int sig, siginfo_t* info, void* uctx) {
     if (sig == SIGSEGV && info && uctx && info->si_code == SEGV_ACCERR) {
         const ucontext_t* uc = (const ucontext_t*)uctx;
@@ -126,16 +140,23 @@ static void ww_sigsegv_handler(int sig, siginfo_t* info, void* uctx) {
             u64 rid = (fault_addr >> WW_REGION_SHIFT) + 1;
             u64 bit = 1ull << ((fault_addr >> WW_PAGE_SHIFT) & 63u);
             WwRegion* r = ww_find_region(rid);
-            if (r && (__atomic_load_n(&r->watched_mask, __ATOMIC_ACQUIRE) & bit)) {
-                u64 page = fault_addr & ~WW_PAGE_MASK;
-                (void)mprotect((void*)(uintptr_t)page, WW_PAGE_SIZE, PROT_READ | PROT_WRITE);
-                __atomic_fetch_or(&r->dirty_mask, bit, __ATOMIC_RELEASE);
-                u64 prev_armed = __atomic_fetch_and(&r->armed_mask, ~bit, __ATOMIC_RELEASE);
-                if (prev_armed & bit)
-                    __atomic_fetch_sub(&g_ww.pages_armed, 1, __ATOMIC_RELAXED);
-                __atomic_fetch_add(&g_ww.dirty_seq, 1, __ATOMIC_RELEASE);
-                __atomic_fetch_add(&g_ww.faults, 1, __ATOMIC_RELAXED);
-                return;
+            if (r) {
+                u64 watched = __atomic_load_n(&r->watched_mask, __ATOMIC_ACQUIRE);
+                u64 ever = __atomic_load_n(&r->ever_watched_mask, __ATOMIC_ACQUIRE);
+                if ((watched | ever) & bit) {
+                    u64 page = fault_addr & ~WW_PAGE_MASK;
+                    if (mprotect((void*)(uintptr_t)page, WW_PAGE_SIZE, PROT_READ | PROT_WRITE) == 0) {
+                        u64 prev_armed = __atomic_fetch_and(&r->armed_mask, ~bit, __ATOMIC_ACQ_REL);
+                        if (prev_armed & bit)
+                            __atomic_fetch_sub(&g_ww.pages_armed, 1, __ATOMIC_RELAXED);
+                        if ((watched | prev_armed) & bit) {
+                            __atomic_fetch_or(&r->dirty_mask, bit, __ATOMIC_RELEASE);
+                            __atomic_fetch_add(&g_ww.dirty_seq, 1, __ATOMIC_RELEASE);
+                        }
+                        __atomic_fetch_add(&g_ww.faults, 1, __ATOMIC_RELAXED);
+                        return;
+                    }
+                }
             }
         }
     }
@@ -170,7 +191,7 @@ static int ww_init(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = ww_sigsegv_handler;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     if (sigaction(SIGSEGV, &sa, &g_ww.prev_sa) != 0) {
         g_ww.enabled = 0;
         return 0;
@@ -181,6 +202,35 @@ static int ww_init(void) {
 }
 
 static inline int ww_active(void) { return g_ww.enabled && g_ww.installed; }
+
+// GPU-thread only: release watch refs on `mask` in region `r` (caller does NOT hold r->lock).
+static void ww_unwatch_region(WwRegion* r, u64 rbase, u64 mask) {
+    ww_region_lock(r);
+    u64 drop = 0;
+    for (u64 m = mask; m; m &= m - 1) {
+        int b = __builtin_ctzll(m);
+        if (r->page_refs[b] && --r->page_refs[b] == 0) drop |= 1ull << b;
+    }
+    if (drop) {
+        u64 was = __atomic_fetch_and(&r->armed_mask, ~drop, __ATOMIC_ACQ_REL) & drop;
+        u64 keep_watched = 0;
+        if (was) {
+            u64 ok = ww_mprotect_runs(rbase, was, PROT_READ | PROT_WRITE);
+            if (ok) __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(ok), __ATOMIC_RELAXED);
+            if (ok != was) {
+                u64 failed = was & ~ok;
+                __atomic_fetch_or(&r->armed_mask, failed, __ATOMIC_RELEASE);
+                keep_watched = failed;
+            }
+        }
+        u64 clear = drop & ~keep_watched;
+        if (clear) {
+            __atomic_fetch_and(&r->dirty_mask, ~clear, __ATOMIC_RELEASE);
+            __atomic_fetch_and(&r->watched_mask, ~clear, __ATOMIC_RELEASE);
+        }
+    }
+    ww_region_unlock(r);
+}
 
 // GPU-thread only: arm page-level write watch on [addr, addr + len).
 // Returns 0 on success (every page armed PROT_READ), -1 if unavailable/failed.
@@ -197,80 +247,65 @@ static int ww_arm(u64 addr, u64 len) {
     for (u64 ri = first_r; ri <= last_r; ri++) {
         WwRegion* r = ww_get_or_insert_region(ri + 1);
         if (!r) {
-            // Roll back any regions already ref-incremented before `ri`.
             for (u64 rj = first_r; rj < ri; rj++) {
                 WwRegion* prev = ww_find_region(rj + 1);
                 if (!prev) continue;
                 u64 rbase = rj << WW_REGION_SHIFT;
-                u64 mask = ww_region_page_mask(rbase, p0, p1);
-                u64 drop = 0;
-                for (u64 m = mask; m; m &= m - 1) {
-                    int b = __builtin_ctzll(m);
-                    if (prev->page_refs[b] && --prev->page_refs[b] == 0) drop |= 1ull << b;
-                }
-                if (drop) {
-                    u64 was = __atomic_fetch_and(&prev->armed_mask, ~drop, __ATOMIC_ACQ_REL) & drop;
-                    if (was) {
-                        ww_mprotect_runs(rbase, was, PROT_READ | PROT_WRITE);
-                        __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(was), __ATOMIC_RELAXED);
-                    }
-                    __atomic_fetch_and(&prev->dirty_mask, ~drop, __ATOMIC_RELEASE);
-                    __atomic_fetch_and(&prev->watched_mask, ~drop, __ATOMIC_RELEASE);
-                }
+                ww_unwatch_region(prev, rbase, ww_region_page_mask(rbase, p0, p1));
             }
             return -1;
         }
         u64 rbase = ri << WW_REGION_SHIFT;
         u64 mask = ww_region_page_mask(rbase, p0, p1);
+        ww_region_lock(r);
         u64 cur_armed = __atomic_load_n(&r->armed_mask, __ATOMIC_ACQUIRE);
         u64 to_arm = mask & ~cur_armed;
+        __atomic_fetch_or(&r->ever_watched_mask, mask, __ATOMIC_RELEASE);
         __atomic_fetch_or(&r->watched_mask, mask, __ATOMIC_RELEASE);
+        int arm_failed = 0;
         if (to_arm) {
             __atomic_fetch_and(&r->dirty_mask, ~to_arm, __ATOMIC_ACQ_REL);
             __atomic_fetch_or(&r->armed_mask, to_arm, __ATOMIC_RELEASE);
             u64 ok = ww_mprotect_runs(rbase, to_arm, PROT_READ);
             if (ok) __atomic_fetch_add(&g_ww.pages_armed, (u64)__builtin_popcountll(ok), __ATOMIC_RELAXED);
             if (ok != to_arm) {
+                arm_failed = 1;
                 u64 failed = to_arm & ~ok;
                 __atomic_fetch_and(&r->armed_mask, ~failed, __ATOMIC_RELEASE);
-                // Roll back current + prior regions on mprotect failure.
                 if (ok) {
-                    ww_mprotect_runs(rbase, ok, PROT_READ | PROT_WRITE);
-                    __atomic_fetch_and(&r->armed_mask, ~ok, __ATOMIC_RELEASE);
-                    __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(ok), __ATOMIC_RELAXED);
+                    u64 still = __atomic_fetch_and(&r->armed_mask, ~ok, __ATOMIC_ACQ_REL) & ok;
+                    if (still) {
+                        u64 restored = ww_mprotect_runs(rbase, still, PROT_READ | PROT_WRITE);
+                        if (restored)
+                            __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(restored), __ATOMIC_RELAXED);
+                        if (restored != still)
+                            __atomic_fetch_or(&r->armed_mask, still & ~restored, __ATOMIC_RELEASE);
+                    }
                 }
                 u64 unref = 0;
+                u64 kept_armed = __atomic_load_n(&r->armed_mask, __ATOMIC_ACQUIRE);
                 for (u64 m = mask; m; m &= m - 1) {
                     int b = __builtin_ctzll(m);
-                    if (!r->page_refs[b]) unref |= 1ull << b;
+                    if (!r->page_refs[b] && !(kept_armed & (1ull << b))) unref |= 1ull << b;
                 }
                 if (unref) __atomic_fetch_and(&r->watched_mask, ~unref, __ATOMIC_RELEASE);
-                for (u64 rj = first_r; rj < ri; rj++) {
-                    WwRegion* prev = ww_find_region(rj + 1);
-                    if (!prev) continue;
-                    u64 pb = rj << WW_REGION_SHIFT;
-                    u64 pm = ww_region_page_mask(pb, p0, p1);
-                    u64 drop = 0;
-                    for (u64 m = pm; m; m &= m - 1) {
-                        int b = __builtin_ctzll(m);
-                        if (prev->page_refs[b] && --prev->page_refs[b] == 0) drop |= 1ull << b;
-                    }
-                    if (drop) {
-                        u64 was = __atomic_fetch_and(&prev->armed_mask, ~drop, __ATOMIC_ACQ_REL) & drop;
-                        if (was) {
-                            ww_mprotect_runs(pb, was, PROT_READ | PROT_WRITE);
-                            __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(was), __ATOMIC_RELAXED);
-                        }
-                        __atomic_fetch_and(&prev->dirty_mask, ~drop, __ATOMIC_RELEASE);
-                        __atomic_fetch_and(&prev->watched_mask, ~drop, __ATOMIC_RELEASE);
-                    }
-                }
-                return -1;
             }
         }
-        for (u64 m = mask; m; m &= m - 1) {
-            int b = __builtin_ctzll(m);
-            if (r->page_refs[b] < UINT16_MAX) r->page_refs[b]++;
+        if (!arm_failed) {
+            for (u64 m = mask; m; m &= m - 1) {
+                int b = __builtin_ctzll(m);
+                if (r->page_refs[b] < UINT16_MAX) r->page_refs[b]++;
+            }
+        }
+        ww_region_unlock(r);
+        if (arm_failed) {
+            for (u64 rj = first_r; rj < ri; rj++) {
+                WwRegion* prev = ww_find_region(rj + 1);
+                if (!prev) continue;
+                u64 pb = rj << WW_REGION_SHIFT;
+                ww_unwatch_region(prev, pb, ww_region_page_mask(pb, p0, p1));
+            }
+            return -1;
         }
     }
     return 0;
@@ -291,27 +326,34 @@ static void ww_unwatch(u64 addr, u64 len) {
         WwRegion* r = ww_find_region(ri + 1);
         if (!r) continue;
         u64 rbase = ri << WW_REGION_SHIFT;
-        u64 mask = ww_region_page_mask(rbase, p0, p1);
-        u64 drop = 0;
-        for (u64 m = mask; m; m &= m - 1) {
-            int b = __builtin_ctzll(m);
-            if (r->page_refs[b] && --r->page_refs[b] == 0) drop |= 1ull << b;
-        }
-        if (drop) {
-            u64 was = __atomic_fetch_and(&r->armed_mask, ~drop, __ATOMIC_ACQ_REL) & drop;
-            if (was) {
-                ww_mprotect_runs(rbase, was, PROT_READ | PROT_WRITE);
-                __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(was), __ATOMIC_RELAXED);
-            }
-            __atomic_fetch_and(&r->dirty_mask, ~drop, __ATOMIC_RELEASE);
-            __atomic_fetch_and(&r->watched_mask, ~drop, __ATOMIC_RELEASE);
-        }
+        ww_unwatch_region(r, rbase, ww_region_page_mask(rbase, p0, p1));
     }
 }
 
-// Lock-free: disarm and mark dirty any armed pages in [addr, end) (called on host unmap/read).
-// Does not mutate page_refs, which remain exclusively owned by the GPU thread.
-static void ww_disarm_range(u64 addr, u64 end) {
+static void ww_disarm_region(WwRegion* r, u64 rbase, u64 mask, int forget) {
+    ww_region_lock(r);
+    u64 was = __atomic_fetch_and(&r->armed_mask, ~mask, __ATOMIC_ACQ_REL) & mask;
+    if (was) {
+        u64 ok = ww_mprotect_runs(rbase, was, PROT_READ | PROT_WRITE);
+        if (ok) __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(ok), __ATOMIC_RELAXED);
+        if (ok != was)
+            __atomic_fetch_or(&r->armed_mask, was & ~ok, __ATOMIC_RELEASE);
+    }
+    if (forget) {
+        __atomic_fetch_and(&r->ever_watched_mask, ~mask, __ATOMIC_RELEASE);
+        __atomic_fetch_and(&r->watched_mask, ~mask, __ATOMIC_RELEASE);
+        __atomic_fetch_and(&r->dirty_mask, ~mask, __ATOMIC_RELEASE);
+    } else if (mask & __atomic_load_n(&r->watched_mask, __ATOMIC_ACQUIRE)) {
+        __atomic_fetch_or(&r->dirty_mask, mask, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_ww.dirty_seq, 1, __ATOMIC_RELEASE);
+    }
+    ww_region_unlock(r);
+}
+
+// Serialized per-region: disarm any armed pages in [addr, end) (called before host file reads,
+// mprotect, or unmap). When `forget` is set, also clears `ever_watched_mask` so unmapped or
+// explicitly read-only guest ranges continue to deliver real SIGSEGVs.
+static void ww_disarm_range_ex(u64 addr, u64 end, int forget) {
     if (!g_ww.installed || !g_ww.regions_used || end <= addr) return;
     u64 p0 = addr & ~WW_PAGE_MASK;
     u64 p1 = (end + WW_PAGE_MASK) & ~WW_PAGE_MASK;
@@ -327,14 +369,7 @@ static void ww_disarm_range(u64 addr, u64 end) {
             u64 ri = rid - 1;
             if (ri < first_r || ri > last_r) continue;
             u64 rbase = ri << WW_REGION_SHIFT;
-            u64 mask = ww_region_page_mask(rbase, p0, p1);
-            u64 was = __atomic_fetch_and(&r->armed_mask, ~mask, __ATOMIC_ACQ_REL) & mask;
-            if (was) {
-                ww_mprotect_runs(rbase, was, PROT_READ | PROT_WRITE);
-                __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(was), __ATOMIC_RELAXED);
-            }
-            if (mask & __atomic_load_n(&r->watched_mask, __ATOMIC_ACQUIRE))
-                __atomic_fetch_or(&r->dirty_mask, mask, __ATOMIC_RELEASE);
+            ww_disarm_region(r, rbase, ww_region_page_mask(rbase, p0, p1), forget);
         }
         return;
     }
@@ -342,16 +377,12 @@ static void ww_disarm_range(u64 addr, u64 end) {
         WwRegion* r = ww_find_region(ri + 1);
         if (!r) continue;
         u64 rbase = ri << WW_REGION_SHIFT;
-        u64 mask = ww_region_page_mask(rbase, p0, p1);
-        u64 was = __atomic_fetch_and(&r->armed_mask, ~mask, __ATOMIC_ACQ_REL) & mask;
-        if (was) {
-            ww_mprotect_runs(rbase, was, PROT_READ | PROT_WRITE);
-            __atomic_fetch_sub(&g_ww.pages_armed, (u64)__builtin_popcountll(was), __ATOMIC_RELAXED);
-        }
-        if (mask & __atomic_load_n(&r->watched_mask, __ATOMIC_ACQUIRE))
-            __atomic_fetch_or(&r->dirty_mask, mask, __ATOMIC_RELEASE);
+        ww_disarm_region(r, rbase, ww_region_page_mask(rbase, p0, p1), forget);
     }
 }
+
+static void ww_disarm_range(u64 addr, u64 end) { ww_disarm_range_ex(addr, end, 0); }
+static void ww_forget_range(u64 addr, u64 end) { ww_disarm_range_ex(addr, end, 1); }
 
 // O(1) per 256 KiB region: returns 1 if any page overlapping [addr, addr + len) is marked dirty.
 static inline int ww_range_dirty(u64 addr, u64 len) {
@@ -397,6 +428,7 @@ static inline int ww_active(void) { return 0; }
 static inline int ww_arm(u64 addr, u64 len) { (void)addr; (void)len; return -1; }
 static inline void ww_unwatch(u64 addr, u64 len) { (void)addr; (void)len; }
 static inline void ww_disarm_range(u64 addr, u64 end) { (void)addr; (void)end; }
+static inline void ww_forget_range(u64 addr, u64 end) { (void)addr; (void)end; }
 static inline int ww_range_dirty(u64 addr, u64 len) { (void)addr; (void)len; return 0; }
 static inline int ww_page_dirty(u64 addr) { (void)addr; return 0; }
 static inline u64 ww_dirty_seq(void) { return 0; }

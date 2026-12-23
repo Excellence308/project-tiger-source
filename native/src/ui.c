@@ -813,11 +813,25 @@ int d1_ui_has_notice(void) {
 #include "ui.h"
 // Draws what is showing into buf (at most cap bytes), in the window's pixel format; returns the
 // number of rectangles to copy to the window image.
+static void emit_solid_rect(u8* buf, u64 cap, u64* off, int x, int y, int w, int h,
+                            u32 col, UiRect* out, int* nr, int max) {
+    if (*nr >= max || w <= 0 || h <= 0) return;
+    u64 bytes = (u64)w * (u64)h * 4;
+    if (*off + bytes > cap) return;
+    u32* dst = (u32*)(buf + *off);
+    u32 p = px_of(col);
+    for (u64 i = 0; i < (u64)w * (u64)h; i++) dst[i] = p;
+    out[(*nr)++] = (UiRect){x, y, w, h, *off};
+    *off += (bytes + 255) & ~255ull;
+}
+
 int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, int max) {
     int open = d1_ui_open();
     D1Invite inv;
     int notice = !open && notice_current(&inv);
-    if ((!open && !g_set.stats && !notice) || win_w < 320 || win_h < 240 || max < 3) return 0;
+    float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0, hfade = 1.0f;
+    int modal_hover = !open && d1_mouse_modal_hover_rect(&hx0, &hy0, &hx1, &hy1, &hfade, NULL);
+    if ((!open && !g_set.stats && !notice && !modal_hover) || win_w < 320 || win_h < 240 || max < 3) return 0;
     S = win_h / 1080.0f;
     if (S < 0.7f) S = 0.7f;
     font_bake((int)(19 * S + 0.5f));
@@ -842,6 +856,37 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
             int h = draw_notice(nw, &inv);
             out[nr++] = (UiRect){U(16), U(16), nw, h, off};
             off += ((u64)nw * h * 4 + 255) & ~255ull;
+        }
+    }
+    if (modal_hover && nr + 4 <= max) {
+        // Destiny-2-style subtle crisp hollow border around the hovered modal button (Confirm/Cancel).
+        float vx0, vy0, vdw, vdh;
+        if (win_w * 9 > win_h * 16) {
+            vdh = (float)win_h; vdw = (float)win_h * (16.0f / 9.0f);
+            vx0 = ((float)win_w - vdw) * 0.5f; vy0 = 0.0f;
+        } else {
+            vdw = (float)win_w; vdh = (float)win_w * (9.0f / 16.0f);
+            vx0 = 0.0f; vy0 = ((float)win_h - vdh) * 0.5f;
+        }
+        int bx0 = (int)lrintf(vx0 + hx0 * vdw), by0 = (int)lrintf(vy0 + hy0 * vdh);
+        int bx1 = (int)lrintf(vx0 + hx1 * vdw), by1 = (int)lrintf(vy0 + hy1 * vdh);
+        if (bx0 < 0) bx0 = 0;
+        if (by0 < 0) by0 = 0;
+        if (bx1 > win_w) bx1 = win_w;
+        if (by1 > win_h) by1 = win_h;
+        int bw = bx1 - bx0, bh = by1 - by0;
+        int t = (S >= 1.4f) ? 2 : 1;
+        if (bw > t * 2 && bh > t * 2) {
+            if (hfade < 0.0f) hfade = 0.0f; else if (hfade > 1.0f) hfade = 1.0f;
+            float e = 1.0f - (1.0f - hfade) * (1.0f - hfade); // smooth ease-out fade-in
+            u8 cr = (u8)lrintf(14.0f + e * (216.0f - 14.0f));
+            u8 cg = (u8)lrintf(16.0f + e * (222.0f - 16.0f));
+            u8 cb = (u8)lrintf(20.0f + e * (228.0f - 20.0f));
+            u32 border_col = 0xFF000000u | ((u32)cr << 16) | ((u32)cg << 8) | (u32)cb;
+            emit_solid_rect(buf, cap, &off, bx0, by0, bw, t, border_col, out, &nr, max);
+            emit_solid_rect(buf, cap, &off, bx0, by1 - t, bw, t, border_col, out, &nr, max);
+            emit_solid_rect(buf, cap, &off, bx0, by0 + t, t, bh - t * 2, border_col, out, &nr, max);
+            emit_solid_rect(buf, cap, &off, bx1 - t, by0 + t, t, bh - t * 2, border_col, out, &nr, max);
         }
     }
     if (!open) return nr;

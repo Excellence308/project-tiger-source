@@ -23,6 +23,7 @@ void d1_log(const char* fmt, ...) { (void)fmt; }
 int d1_vk_device_early(void) { return 0; }
 int d1vk_dmem_back(u64 va, u64 len, int prot) { (void)va; (void)len; (void)prot; return 0; }
 void d1_draw_note_cpu_write(u64 addr, u64 len) { (void)addr; (void)len; }
+void d1_draw_note_unmap(u64 addr, u64 len) { (void)addr; (void)len; }
 Module* d1_module_by_addr(u64 addr) { (void)addr; return NULL; }
 
 static void test_dmem_alloc_release_coalesce_reuse(void) {

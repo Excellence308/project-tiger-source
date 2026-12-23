@@ -127,17 +127,8 @@ static double sdr_ref(double x, double gamma) {
     return adjusted < 0.0031308 ? adjusted * 12.92 : 1.055 * pow(adjusted, 1.0 / 2.4) - 0.055;
 }
 
-// Evaluate the Hermite basis directly, taking the endpoint slope from
-// the reference transfer function independently of the GPU coefficients.
 static float gamma_ref(float x, float gamma) {
-    const double mid = 0.5, dx = 1e-5;
-    if (gamma <= 1 || x >= mid) return 255 * sdr_ref(x, gamma);
-    const double knee = 0.04045, span = mid - knee;
-    if (x <= knee) return 255 * x;
-    double t = (x - knee) / span, u = 1 - t;
-    double slope = (sdr_ref(mid + dx, gamma) - sdr_ref(mid - dx, gamma)) / (2 * dx);
-    return 255 * (u * u * ((1 + 2 * t) * knee + t * span) +
-                  t * t * ((1 + 2 * u) * sdr_ref(mid, gamma) - u * span * slope));
+    return 255 * sdr_ref(x, gamma);
 }
 
 static int ten_bit, max_code = 255;
@@ -153,7 +144,7 @@ static int channel(const uint8_t* data, size_t i) {
 // when individual samples are within one code of the reference.
 static int check_ramp(const uint8_t* pixels, int w, int h, float gamma) {
     int errors = 0, reversals = 0;
-    float prev = 0, worst = 0;
+    float prev = 0, prev_ref = 0, worst = 0;
     for (int x = 0; x <= max_code; x++) {
         float ref = gamma_ref((float)x / max_code, gamma) * (max_code / 255.f);
         int sum = 0;
@@ -162,15 +153,17 @@ static int check_ramp(const uint8_t* pixels, int w, int h, float gamma) {
             int value = channel(p, 0);
             errors += value != channel(p, 1) || value != channel(p, 2) || channel(p, 3) != max_code;
             errors += fabsf(value - ref) > 1;
-            if (!x || x == max_code || gamma == 1 || (gamma > 1 && x <= 0.04045 * max_code))
+            if (!x || x == max_code || gamma == 1)
                 errors += value != x;
             sum += value;
         }
         float mean = (float)sum / h;
         worst = fmaxf(worst, fabsf(mean - ref));
-        // Every input step must remain distinguishable in the spatial mean.
-        reversals += x && mean <= prev;
+        // Never allow a reversal; allow a tie only when the reference step is
+        // smaller than the 1/h resolution of a single-column mean.
+        reversals += x && (mean < prev || (mean == prev && ref - prev_ref >= 1.0f / h));
         prev = mean;
+        prev_ref = ref;
     }
     printf("ramp gamma %.4f: %d reversals, worst mean error %.4f codes, %d pixel errors\n",
            gamma, reversals, worst, errors);
@@ -194,8 +187,6 @@ static int check_light(const uint8_t* pixels, int w, float gamma, const uint8_t 
             for (int x = 0; x < 256; x++) {
                 int code = channel(pixels, (y * w + x) * 4 + c);
                 errors += code < lo || code > lo + 1;
-                if (gamma >= 1 && patch[c] <= 0.04045 * 255)
-                    errors += (code >> (ten_bit ? 2 : 0)) != patch[c];
                 if (gamma == 1) errors += code != first;
                 high_count += code == lo + 1;
             }

@@ -1536,7 +1536,10 @@ void d1_mem_note_module(u64 base, u64 size) {
 static void maps_remove_ex(u64 s, u64 e, int clear_bitmap) {
     __atomic_add_fetch(&g_maps_gen, 1, __ATOMIC_RELEASE);
     if (clear_bitmap) valid_bitmap_unmark(s, e);
-    if (e > s) d1_draw_note_cpu_write(s, e - s);
+    if (e > s) {
+        if (clear_bitmap) d1_draw_note_unmap(s, e - s);
+        else d1_draw_note_cpu_write(s, e - s);
+    }
     for (int i = 0; i < nmaps; i++) {
         MapEnt* m = &maps[i];
         if (m->end <= s || m->start >= e) continue;
@@ -1850,7 +1853,12 @@ s32 sceKernelMprotect(void* addr, u64 len, int prot) {
         if ((u64)addr >= maps[i].start && (u64)addr < maps[i].end && maps[i].type == 1) direct = 1;
     pthread_mutex_unlock(&mem_lock);
     int hp = host_prot(prot) | (direct ? PROT_READ | PROT_WRITE : 0);
-    if (mprotect(addr, (len + 0xfff) & ~0xfffull, hp)) return kerr_errno(errno);
+    u64 alen = (len + 0xfff) & ~0xfffull;
+    if (alen) {
+        if (hp & PROT_WRITE) d1_draw_note_cpu_write((u64)addr, alen);
+        else d1_draw_note_unmap((u64)addr, alen);
+    }
+    if (mprotect(addr, alen, hp)) return kerr_errno(errno);
     pthread_mutex_lock(&mem_lock);
     for (int i = 0; i < nmaps; i++)
         if ((u64)addr >= maps[i].start && (u64)addr < maps[i].end) maps[i].prot = prot;
@@ -2004,10 +2012,14 @@ static int bsd_open_flags(int f) {
     return r | O_CLOEXEC;
 }
 
+__attribute__((weak)) const char* d1_glyphs_resolve_path(const char* host_path, int is_write, char* out, size_t out_n);
+
 static int do_open(const char* path, int flags, int mode) {
-    char hp[4096];
+    char hp[4096], gp[4096];
     host_path(path, hp, sizeof hp);
-    int fd = open(hp, bsd_open_flags(flags), mode ? mode : 0644);
+    int is_write = ((flags & 3) != 0) || ((flags & (0x200 | 0x400)) != 0);
+    const char* target = d1_glyphs_resolve_path ? d1_glyphs_resolve_path(hp, is_write, gp, sizeof gp) : hp;
+    int fd = open(target, bsd_open_flags(flags), mode ? mode : 0644);
     if (fd >= 0) d1_status_note_file(path);
     if (g_verbose >= 1) {
         if (fd >= 0) d1_log("[fs] open %s -> fd %d", path, fd);
@@ -2084,10 +2096,11 @@ static void conv_stat(const struct stat* s, OrbisStat* o) {
 }
 HLE(libkernel)
 s32 sceKernelStat(const char* path, OrbisStat* out) {
-    char hp[4096];
+    char hp[4096], gp[4096];
     host_path(path, hp, sizeof hp);
+    const char* target = d1_glyphs_resolve_path ? d1_glyphs_resolve_path(hp, 0, gp, sizeof gp) : hp;
     struct stat st;
-    if (stat(hp, &st)) {
+    if (stat(target, &st)) {
         if (g_verbose >= 1) d1_log("[fs] stat %s: not found", path);
         return kerr_errno(errno);
     }

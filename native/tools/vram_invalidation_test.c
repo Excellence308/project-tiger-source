@@ -153,8 +153,8 @@ static void test_large(void) {
     add_span(10 * c - 4096, 4097);
     add_span(267 * c, 4096);
     add_span(267 * c - 1, 4096);
-    vram_chunk_note_cooldown(50, 0);
-    vram_chunk_note_cooldown(500, 0);
+    vram_chunk_note_cooldown(50, 0, 0);
+    vram_chunk_note_cooldown(500, 0, 0);
     atomic_store(&D.frame_id, 42);
     // Adjacent small writes coalesce past the old whole-cache threshold.
     for (u64 i = 10; i < 267; i++) d1_draw_note_cpu_write(i * c, c);

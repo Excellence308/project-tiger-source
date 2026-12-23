@@ -1421,10 +1421,11 @@ static void on_view_before(InterpRegs* r) {
 
 static void on_getter_after(void) {
     if (!tl_in_build_view || !tl_serve || !tl_out[0] || !tl_out[1] || !tl_out[2]) return;
+    // 0x52CE50..0x52CE65 passes stack slots (-0x40/-0x50/-0x60(%rbp)) on the host pthread stack,
+    // which are outside guest maps tracked by d1_mem_valid_fast(); the wrapped getter just wrote them.
     float* pos = (float*)tl_out[0];
     float* fwd = (float*)tl_out[1];
     float* up  = (float*)tl_out[2];
-    if (!d1_mem_valid_fast((u64)pos, 12) || !d1_mem_valid_fast((u64)fwd, 12) || !d1_mem_valid_fast((u64)up, 12)) return;
     memcpy(pos, tl_blend.pos, 12);
     memcpy(fwd, tl_blend.fwd, 12);
     memcpy(up,  tl_blend.up,  12);
@@ -1871,6 +1872,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_X6_VIEW_AFTER: case H_VIEW_AFTER:
         if (tl_in_build_view > 0) tl_in_build_view--;
         tl_serve = tl_have_late = 0;
+        tl_out[0] = tl_out[1] = tl_out[2] = 0;
         input_exchange(&g_view_input, tl_view_packet, tl_view_input);
         return 0;
     case H_PACKET_NEW: input_packet_new(r->rdi); return 0;

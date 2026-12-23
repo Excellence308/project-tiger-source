@@ -17,10 +17,22 @@ void d1_ui_frame_presented(u64 ns, const PresentSample* sample);
 void d1_ui_font_preload(void);
 int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, int max);
 // d1mouse.c
+typedef enum {
+    D1_UI_MODE_NONE   = 0,  // gameplay / no blocking UI
+    D1_UI_MODE_CURSOR = 1,  // active input screen has a menu cursor
+    D1_UI_MODE_MODAL  = 2,  // cursor-less modal overlay (Enter = confirm, Esc = cancel)
+    D1_UI_MODE_PROMPT = 3,  // standalone full-screen prompt (e.g. splash screen: LMB/Enter/Space = confirm)
+} D1MouseUiMode;
 void d1_mouse_install(void);
 void d1_mouse_add(float dx, float dy);
+D1MouseUiMode d1_mouse_ui_mode(void);
 int d1_mouse_menu(void);
 int d1_fov_available(void);
+void d1_mouse_cursor_norm(float* nx, float* ny);
+void d1_mouse_sync_cursor_norm(float nx, float ny);
+void d1_mouse_modal_set_cursor(float nx, float ny);
+u32 d1_mouse_modal_hit_button(void);
+int d1_mouse_modal_hover_rect(float* x0, float* y0, float* x1, float* y1, float* fade_out, u64* key_out);
 // d1rate.c
 void d1_rate_set(int fps);
 int d1_rate_current(void);

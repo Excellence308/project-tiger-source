@@ -1454,28 +1454,32 @@ static struct {
     u64 size;
     u64 gen;
     int nc;
-    VkBufferImageCopy copy[4];
+    VkBufferImageCopy copy[8];
 } g_ov[2];
 static struct {
-    u64 gen, last_ns;
+    u64 gen, last_ns, hover_key;
     u32 w, h;
     VkFormat fmt;
     int open, stats, notice;
 } g_ov_cache;
-static int overlay_prepare(int f, u32 W, u32 H, VkBufferImageCopy c[4]) {
+static int overlay_prepare(int f, u32 W, u32 H, VkBufferImageCopy c[8]) {
     int open = d1_ui_open();
     int stats = g_set.stats;
     int notice = !open && d1_ui_has_notice();
-    if (!open && !stats && !notice) {
+    u64 hover_key = 0;
+    int hover = !open && d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hover_key);
+    if (!open && !stats && !notice && !hover) {
         g_ov_cache.open = 0;
         g_ov_cache.stats = 0;
         g_ov_cache.notice = 0;
+        g_ov_cache.hover_key = 0;
         return 0;
     }
     u64 now = pns();
     int dirty = open || !g_ov_cache.gen || W != g_ov_cache.w || H != g_ov_cache.h ||
                 vk.sc_format != g_ov_cache.fmt || open != g_ov_cache.open ||
                 stats != g_ov_cache.stats || notice != g_ov_cache.notice ||
+                hover_key != g_ov_cache.hover_key ||
                 now - g_ov_cache.last_ns >= 50000000ull;  // 20 Hz HUD refresh
     if (dirty) {
         g_ov_cache.gen++;
@@ -1486,6 +1490,7 @@ static int overlay_prepare(int f, u32 W, u32 H, VkBufferImageCopy c[4]) {
         g_ov_cache.open = open;
         g_ov_cache.stats = stats;
         g_ov_cache.notice = notice;
+        g_ov_cache.hover_key = hover_key;
     }
     u64 need = (u64)W * H * 4;
     if (g_ov[f].size < need) {
@@ -1519,8 +1524,8 @@ static int overlay_prepare(int f, u32 W, u32 H, VkBufferImageCopy c[4]) {
         return g_ov[f].nc;
     }
     int bgra = vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM;
-    UiRect r[4];
-    int n = d1_ui_draw(g_ov[f].map, g_ov[f].size, (int)W, (int)H, bgra, r, 4);
+    UiRect r[8];
+    int n = d1_ui_draw(g_ov[f].map, g_ov[f].size, (int)W, (int)H, bgra, r, 8);
     int nc = 0;
     for (int i = 0; i < n; i++) {
         if (r[i].x < 0 || r[i].y < 0 || r[i].w <= 0 || r[i].h <= 0 || (u32)(r[i].x + r[i].w) > W || (u32)(r[i].y + r[i].h) > H) continue;
@@ -1716,7 +1721,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
         return -1;
     }
     // Render CPU overlay before acquiring draw/queue locks so UI drawing never stalls the GPU thread.
-    VkBufferImageCopy ov_copy[4];
+    VkBufferImageCopy ov_copy[8];
     int ov_nc = (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) ? overlay_prepare(f, vk.sc_extent.width, vk.sc_extent.height, ov_copy) : 0;
     u64 q2 = pns();
     d1_render_present_lock();  // lock order: draw lock, then queue lock

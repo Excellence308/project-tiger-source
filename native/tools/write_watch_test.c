@@ -6,6 +6,7 @@
 #include "../src/draw.c"
 #undef NDEBUG
 #include <assert.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <sys/mman.h>
 
@@ -116,12 +117,103 @@ static void test_write_watch_512k(void) {
     buf[4096] = 0x33;
     assert(buf[4096] == 0x33 && ww_fault_count() == faults_after);
 
+    ww_forget_range(base, base + len);
+    WwRegion* r0 = ww_find_region((base >> WW_REGION_SHIFT) + 1);
+    assert(r0 != NULL);
+    assert((__atomic_load_n(&r0->ever_watched_mask, __ATOMIC_ACQUIRE) &
+            ww_region_page_mask(base & ~WW_REGION_MASK, base, base + len)) == 0);
+
     assert(munmap(buf, len) == 0);
 
     // Verify D1_WRITE_WATCH=0 opt-out.
     setenv("D1_WRITE_WATCH", "0", 1);
     assert(!ww_opt_enabled());
     unsetenv("D1_WRITE_WATCH");
+#endif
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+typedef struct {
+    u8* buf;
+    size_t len;
+    _Atomic int stop;
+    _Atomic u64 writes;
+} WwStressCtx;
+
+static void* ww_stress_writer(void* arg) {
+    WwStressCtx* ctx = (WwStressCtx*)arg;
+    u32 v = 1;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_RELAXED)) {
+        // Sequential 48-byte stores crossing every 4 KiB page boundary (mirrors guest job workers).
+        for (size_t off = 0; off + 48 <= ctx->len; off += 48) {
+            u32* p = (u32*)(ctx->buf + off);
+            p[0] = v;
+            p[4] = v ^ 0x55AA55AAu;
+            p[11] = v + 1;
+            v++;
+        }
+        __atomic_fetch_add(&ctx->writes, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+
+static void* ww_stress_disarmer(void* arg) {
+    WwStressCtx* ctx = (WwStressCtx*)arg;
+    u64 base = (u64)(uintptr_t)ctx->buf;
+    size_t step = 0;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_RELAXED)) {
+        u64 off = (step++ * 16384u) % ctx->len;
+        ww_disarm_range(base + off, base + off + 16384u);
+    }
+    return NULL;
+}
+#endif
+
+static void test_write_watch_concurrent_race(void) {
+#if defined(__linux__) && defined(__x86_64__)
+    const size_t len = 256u << 10;
+    u8* buf = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(buf != MAP_FAILED);
+    u64 base = (u64)(uintptr_t)buf;
+
+    WwStressCtx ctx = {.buf = buf, .len = len};
+    pthread_t w1, w2, dis;
+    assert(pthread_create(&w1, NULL, ww_stress_writer, &ctx) == 0);
+    assert(pthread_create(&w2, NULL, ww_stress_writer, &ctx) == 0);
+    assert(pthread_create(&dis, NULL, ww_stress_disarmer, &ctx) == 0);
+
+    for (int i = 0; i < 400; i++) {
+        assert(ww_arm(base, len) == 0);
+        // Yield briefly so concurrent writers hit PROT_READ while ww_unwatch/ww_disarm_range race.
+        for (int spin = 0; spin < 64; spin++) __builtin_ia32_pause();
+        ww_unwatch(base, len);
+    }
+    __atomic_store_n(&ctx.stop, 1, __ATOMIC_RELAXED);
+    pthread_join(w1, NULL);
+    pthread_join(w2, NULL);
+    pthread_join(dis, NULL);
+
+    assert(__atomic_load_n(&ctx.writes, __ATOMIC_RELAXED) > 0);
+    assert(ww_pages_armed() == 0);
+    // All pages must be writable with zero new faults after teardown.
+    u64 f0 = ww_fault_count();
+    memset(buf, 0x77, len);
+    assert(ww_fault_count() == f0);
+
+    ww_forget_range(base, base + len);
+    assert(munmap(buf, len) == 0);
+
+    // Verify exponential cooldown backoff on repeatedly invalidated VRAM chunks.
+    memset(g_vram_ccand, 0, sizeof g_vram_ccand);
+    u64 key = 0x12345ull;
+    vram_chunk_note_cooldown(key, 1000, 0);
+    u32 set = vram_chunk_cand_set(key);
+    VramChunkCand* c = (g_vram_ccand[set][0].key == key) ? &g_vram_ccand[set][0] : &g_vram_ccand[set][1];
+    assert(c->strikes == 1 && c->cool_until == 1000 + VRAM_CHUNK_COOLDOWN);
+    vram_chunk_note_cooldown(key, 2000, c->strikes);
+    assert(c->strikes == 2 && c->cool_until == 2000 + (VRAM_CHUNK_COOLDOWN << 1));
+    vram_chunk_note_cooldown(key, 3000, c->strikes);
+    assert(c->strikes == 3 && c->cool_until == 3000 + (VRAM_CHUNK_COOLDOWN << 2));
 #endif
 }
 
@@ -357,9 +449,10 @@ static void test_compute_dispatch(void) {
 
 int main(void) {
     test_write_watch_512k();
+    test_write_watch_concurrent_race();
     test_target_canonical_and_crop_mask();
     test_blend_stencil_feedback();
     test_compute_dispatch();
-    puts("PASS: write-watch 512 KiB 1-byte trap, canonical scale/range, crop mask, dual-src blend, feedback, stencil, compute");
+    puts("PASS: write-watch 512 KiB 1-byte trap, concurrent arm/unwatch/disarm stress, backoff, canonical scale/range, crop mask, dual-src blend, feedback, stencil, compute");
     return 0;
 }

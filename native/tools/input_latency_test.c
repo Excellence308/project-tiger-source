@@ -25,6 +25,7 @@ static int test_detach(pthread_t thread) {
 #undef pthread_detach
 
 D1Settings g_set = {.mouse = 1, .look_sens = 1, .ads_mult = 1};
+void d1_kbm_get(D1KbmGameplayState* out) { memset(out, 0, sizeof *out); }
 static int test_cap, panel_open;
 int d1_rate_current(void) { return test_cap; }
 int d1_ui_open(void) { return panel_open; }

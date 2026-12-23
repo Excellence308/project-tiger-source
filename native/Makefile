@@ -12,7 +12,7 @@ CFLAGS ?= -O3 -g
 CFLAGS += -fPIE -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Wno-missing-field-initializers -mstackrealign -fno-omit-frame-pointer -Ibuild -Isrc
 LDFLAGS += -pthread -pie -ldl -lm
 NAMES ?=
-SRCS := src/loader.c src/fsr.c src/d1rate.c src/d1interp.c src/detour.c src/d1guard.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/shadnet.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/input.c src/hle_net.c src/gpu_capture.c \
+SRCS := src/loader.c src/fsr.c src/d1rate.c src/d1interp.c src/detour.c src/d1guard.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1glyphs.c src/shadnet.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn_tile.c src/gcn.c src/gcn_translate.c src/spirv.c
 
 all: d1native gcndis gcnxlate
@@ -87,7 +87,7 @@ check-xlate: xlate_vktest
 # Linux, Vulkan headers only. The tests include the production code and discard
 # unused sections so no device or game inputs are needed.
 PACING_TESTS := gcn_tile sampler gcn_features np_id frame_stats vram_invalidation write_watch shadow_prof detile shader_pair draw_delivery pcache descriptor_set cascade pipeline_prewarm pipeline_overlap recording translation_cache \
-                texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue kernel_hle net_contained interp mouse_device
+                texture_ranges pass_merge flat_cache gpu_work gpu_sched gpu_commands frame_pacing display_pacer input_latency event_queue kernel_hle net_contained interp mouse_device glyphs
 check-pacing: $(addprefix build/,$(addsuffix _test,$(PACING_TESTS)))
 	@set -e; for t in $^; do ./$$t; done
 	D1_SYNC_SHADERS=1 ./build/shader_pair_test
@@ -142,6 +142,7 @@ build/frame_pacing_test: EXTRA_SRC = src/draw.c
 build/display_pacer_test: src/d1rate.c src/detour.c
 build/interp_test: src/d1interp.c
 build/mouse_device_test: src/d1mouse.c src/d1tele.c
+build/glyphs_test: src/d1glyphs.c
 build/input_latency_test: src/d1interp.c src/d1mouse.c src/hle_gpu.c
 build/event_queue_test: src/hle_kernel.c
 build/swapchain_test: src/vk.c

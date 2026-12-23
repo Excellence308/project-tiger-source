@@ -366,8 +366,8 @@ static SpvId display_dither(Mod* d, SpvId rgb) {
     return vscale(b, sel(b, b->tv3, up, vadd(b, n, one), n), C(b, 1.0f / max_code));
 }
 
-// The display image holds sRGB codes. Brightening uses the linear-light
-// power curve. Darkening replaces its zero-slope shadows with a smooth toe.
+// The display image holds sRGB codes. Apply the linear-light power curve
+// across both brightening and darkening, then re-encode to sRGB and dither.
 static SpvId display_gamma(Mod* d, SpvId rgb) {
     B* b = &d->b;
     SpvId power = ext(b, b->tf, d->con[0], 1);
@@ -392,14 +392,7 @@ static SpvId display_gamma(Mod* d, SpvId rgb) {
     // Anchor at white to keep 1.0 exact even at a zero dither threshold.
     SpvId one = splat(b, C(b, 1));
     SpvId high = vadd(b, one, vmul(b, a, vsub(b, v, one)));
-    // The same coefficients serve native resolution and the fused RCAS path.
-    SpvId knee = splat(b, ext(b, b->tf, d->con[1], 0));
-    SpvId quad = splat(b, ext(b, b->tf, d->con[1], 1));
-    SpvId cubic = splat(b, ext(b, b->tf, d->con[1], 2));
-    SpvId u = vmax(b, vsub(b, rgb, knee), splat(b, C(b, 0)));
-    SpvId toe = vadd(b, rgb, vmul(b, vmul(b, u, u), vadd(b, quad, vmul(b, u, cubic))));
-    SpvId darken = op2(b, SpvOpFOrdGreaterThan, b->tb, power, C(b, 1));
-    SpvId low = sel(b, b->tv3, darken, toe, vscale(b, v, C(b, 12.92f)));
+    SpvId low = vscale(b, v, C(b, 12.92f));
     SpvId encoded = sel(b, b->tv3, out_low, low, high);
     SpvId corrected = display_dither(d, encoded);
 
@@ -460,24 +453,12 @@ void display_gamma_consts(float c[12], uint32_t w, uint32_t h, float gamma) {
     memset(c, 0, 12 * sizeof(float));
     c[1] = 2.4f / (3.4f - gamma);
     c[3] = c[1] / 2.4f;
-    if (c[1] > 1) {
-        // Keep the linear segment of sRGB at unity gain. A slope below one
-        // makes dithering choose black for some nonzero input pixels. Join
-        // the identity to the SDR power curve at half scale with a cubic
-        // matching both endpoint derivatives, expressed in u = max(x-k,0).
-        const float knee = 0.04045f, mid = 0.5f, span = mid - knee;
-        float base = (mid + 0.055f) / 1.055f;
-        float v = powf(base, c[1]);
-        float secant = (1.055f * v - 0.055f - knee) / span;
-        float tangent = c[1] * v / base;
-        c[2] = mid;
-        c[4] = knee;
-        c[5] = (3 * secant - 2 - tangent) / span;
-        c[6] = (1 + tangent - 2 * secant) / (span * span);
-    } else {
-        // For brightening the output sRGB split falls in the linear input segment.
-        c[2] = 12.92f * powf(0.0031308f, 1.0f / c[1]);
-    }
+    // Express the output sRGB linear/power split (linear_out = 0.0031308) in
+    // input sRGB codes: linear_in = 0.0031308^(1/power). For darkening
+    // (power > 1), linear_in > 0.0031308 falls in the input power segment;
+    // for brightening (power < 1), it falls in the input linear segment.
+    if (c[1] > 1) c[2] = 1.055f * powf(0.0031308f, 1.0f / (2.4f * c[1])) - 0.055f;
+    else c[2] = 12.92f * powf(0.0031308f, 1.0f / c[1]);
     c[8] = c[10] = (float)w;
     c[9] = c[11] = (float)h;
 }

@@ -5,7 +5,8 @@
 #include <assert.h>
 
 _Atomic u64 d1_valid_bitmap[D1_GPU_PAGES / 64];
-int d1_mem_valid(u64 addr, u64 len) { return addr && len; }
+static int g_reject_unmapped;
+int d1_mem_valid(u64 addr, u64 len) { return !g_reject_unmapped && addr && len; }
 
 enum { SLOT = 7, OWNER = MAX_SLOTS + SLOT };
 static u8 frame[0x38];
@@ -203,8 +204,29 @@ int main(void) {
     tl_vis_out = (u64)vis;
     on_vis_after();
     on_fov_after(&fov);
+    // Regression check: 0x52CE65 passes host pthread stack pointers (-0x40/-0x50/-0x60(%rbp))
+    // which are NOT in guest maps tracked by d1_mem_valid_fast(). on_getter_after() must still
+    // substitute tl_blend, increment c_cam_served, and stamp late-latch input timing.
+    float stack_pos[3] = {9, 9, 9}, stack_fwd[3] = {0, 1, 0}, stack_up[3] = {1, 0, 0};
+    tl_out[0] = (u64)(uintptr_t)stack_pos;
+    tl_out[1] = (u64)(uintptr_t)stack_fwd;
+    tl_out[2] = (u64)(uintptr_t)stack_up;
+    tl_rebuilding = 1;
+    tl_late_motion = 123456789ull;
+    g_input_timing = 1;
+    tl_view_input = (InputTiming){0};
+    u64 served_before = c_cam_served;
+    g_reject_unmapped = 1;
+    on_getter_after();
+    g_reject_unmapped = 0;
+    tl_rebuilding = 0;
     tl_in_build_view = 0;
     assert(vis[1] == 1.125f && fov == vis[1] && vis[2] == 0.8125f);
+    assert(c_cam_served == served_before + 1);
+    near3(stack_pos, tl_blend.pos);
+    near3(stack_fwd, tl_blend.fwd);
+    near3(stack_up, tl_blend.up);
+    assert(tl_view_input.motion_ns == 123456789ull && tl_view_input.view_ns != 0);
 
     // A new generation in the same slot starts fresh. An older draw cannot
     // resurrect its predecessor. Derived finger bones must not blend twice.

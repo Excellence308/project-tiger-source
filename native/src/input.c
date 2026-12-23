@@ -4,6 +4,7 @@
 // A gamepad works without the window having focus.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <math.h>
 #include <stdlib.h>
 #include <strings.h>
 #include <pthread.h>
@@ -40,10 +41,17 @@
 
 static pthread_mutex_t in_lock = PTHREAD_MUTEX_INITIALIZER;
 static PadState cur = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
+static D1KbmGameplayState cur_kbm = {0};
 
 void d1_input_get(PadState* out) {
     pthread_mutex_lock(&in_lock);
     *out = cur;
+    pthread_mutex_unlock(&in_lock);
+}
+
+void d1_kbm_get(D1KbmGameplayState* out) {
+    pthread_mutex_lock(&in_lock);
+    *out = cur_kbm;
     pthread_mutex_unlock(&in_lock);
 }
 
@@ -88,6 +96,14 @@ static void* pad;
 static bool (*pSDL_SetWindowFullscreen)(void*, bool);
 static bool (*pSDL_GetWindowSizeInPixels)(void*, int*, int*);
 static bool (*pSDL_GetWindowSize)(void*, int*, int*);
+static void (*pSDL_WarpMouseInWindow)(void*, float, float);
+static void* (*pSDL_CreateSurfaceFrom)(int, int, u32, void*, int);
+static bool (*pSDL_AddSurfaceAlternateImage)(void*, void*);
+static void (*pSDL_DestroySurface)(void*);
+static void* (*pSDL_CreateColorCursor)(void*, int, int);
+static bool (*pSDL_SetCursor)(void*);
+static void* (*pSDL_GetDefaultCursor)(void);
+static void* g_d2_cursor;
 static int local_url_port(const char* e);
 static bool (*pSDL_OpenURL)(const char*);
 static int fullscreen;
@@ -125,6 +141,13 @@ static int load_sdl(void) {
     pSDL_SetWindowFullscreen = dlsym(sdl, "SDL_SetWindowFullscreen");
     pSDL_GetWindowSizeInPixels = dlsym(sdl, "SDL_GetWindowSizeInPixels");
     pSDL_GetWindowSize = dlsym(sdl, "SDL_GetWindowSize");
+    pSDL_WarpMouseInWindow = dlsym(sdl, "SDL_WarpMouseInWindow");
+    pSDL_CreateSurfaceFrom = dlsym(sdl, "SDL_CreateSurfaceFrom");
+    pSDL_AddSurfaceAlternateImage = dlsym(sdl, "SDL_AddSurfaceAlternateImage");
+    pSDL_DestroySurface = dlsym(sdl, "SDL_DestroySurface");
+    pSDL_CreateColorCursor = dlsym(sdl, "SDL_CreateColorCursor");
+    pSDL_SetCursor = dlsym(sdl, "SDL_SetCursor");
+    pSDL_GetDefaultCursor = dlsym(sdl, "SDL_GetDefaultCursor");
     pSDL_OpenURL = dlsym(sdl, "SDL_OpenURL");
     pSDL_WaitEventTimeout = dlsym(sdl, "SDL_WaitEventTimeout");
     {
@@ -180,13 +203,161 @@ static void poll_pad(PadState* s) {
 }
 
 // Keyboard and mouse (settings.c has the layout; d1mouse.c feeds the mouse to the game's own look
-// and menu cursor). Mouse buttons follow the game's state: in menus left = cross (confirm) and
-// right = circle (back); in play left = R2 (fire), right = L2 (aim), middle = R3, Mouse 4 = square,
-// Mouse 5 = circle, the wheel taps triangle (switch weapon). Esc: circle in menus, else Options.
-static int g_focus = 1, g_rel = -1;
-static u32 g_mb;           // mouse buttons held: bit 0 left, 1 middle, 2 right, 3 X1, 4 X2
-static u64 g_wheel_until;  // a wheel step taps triangle until then
-static int g_blocked;      // keys held when the panel closed: ignored until all are released
+// and menu cursor). In cursor menus (Destiny 2 PC style): LMB = Cross (select/equip), RMB = Triangle
+// (inspect/details, never closes menus), Esc = Circle (back/close), A/D = L1/R1 (prev/next tab),
+// W/S & wheel = D-pad up/down (Character <-> Equipment), and WASD never moves the cursor.
+// In modal popups: a Destiny-2-style pointer moves freely above the popup so Confirm/Cancel buttons
+// are hoverable and clickable, alongside Enter (confirm) and Esc (cancel).
+static int g_focus = 1, g_rel = -1, g_modal_ptr_active;
+static u32 g_mb;                  // mouse buttons held: bit 0 left, 1 middle, 2 right, 3 X1, 4 X2
+static int g_lmb_consume;         // ignore held LMB after a modal click until physically released
+static u64 g_wheel_until;         // a wheel step taps triangle (play) or up/down (menus) until then
+static u32 g_wheel_btn;           // button pulsed by mouse wheel
+static u64 g_modal_click_until;   // a modal button click pulses its PS4 button until then
+static u32 g_modal_click_btn;
+static float g_modal_last_nx = 0.5f, g_modal_last_ny = 0.5f;
+static int g_blocked;             // keys held when the panel closed: ignored until all are released
+
+// Render an 8x8-supersampled Destiny 2 two-piece metallic chevron pointer into RGBA32 pixels.
+// Matches Destiny 2's sleek white/cool-silver split arrowhead + lower parallel chevron accent
+// with a razor-sharp dark charcoal outline and zero aliasing or halo fringing.
+static int pt_in_poly(float x, float y, const float (*p)[2], int n) {
+    int in = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float x0 = p[j][0], y0 = p[j][1], x1 = p[i][0], y1 = p[i][1];
+        if (((y0 > y) != (y1 > y)) && (x < (x1 - x0) * (y - y0) / (y1 - y0) + x0))
+            in = !in;
+    }
+    return in;
+}
+
+static float dist_poly(float x, float y, const float (*p)[2], int n) {
+    float md = 1e9f;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float x0 = p[j][0], y0 = p[j][1], dx = p[i][0] - x0, dy = p[i][1] - y0;
+        float l2 = dx * dx + dy * dy;
+        float t = l2 > 0.0f ? ((x - x0) * dx + (y - y0) * dy) / l2 : 0.0f;
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        float d = hypotf(x - (x0 + t * dx), y - (y0 + t * dy));
+        if (d < md) md = d;
+    }
+    return md;
+}
+
+static void render_d2_cursor_rgba(u32* px, int sz) {
+    // Upper main arrowhead (4 vertices, hotspot at tip (0.10, 0.08))
+    static const float main_poly[][2] = {
+        {0.10f, 0.08f}, // sharp tip
+        {0.78f, 0.54f}, // right wing
+        {0.39f, 0.56f}, // concave inner notch
+        {0.14f, 0.78f}, // left tail
+    };
+    // Lower sleek chevron accent echoing the concave notch underneath
+    static const float accent_poly[][2] = {
+        {0.18f, 0.87f},
+        {0.42f, 0.65f},
+        {0.80f, 0.64f},
+        {0.73f, 0.71f},
+        {0.45f, 0.72f},
+        {0.23f, 0.93f},
+    };
+    // Diagonal bevel ridge from tip (0.10, 0.08) to notch (0.39, 0.56)
+    const float rx = 0.39f - 0.10f, ry = 0.56f - 0.08f;
+    const float outline = 0.042f;
+    const int SS = 8;
+    const float inv_sz = 1.0f / (float)sz;
+    const float inv_ss = 1.0f / (float)SS;
+
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
+            for (int sy = 0; sy < SS; sy++) {
+                float fy = ((float)y + ((float)sy + 0.5f) * inv_ss) * inv_sz;
+                for (int sx = 0; sx < SS; sx++) {
+                    float fx = ((float)x + ((float)sx + 0.5f) * inv_ss) * inv_sz;
+                    if (pt_in_poly(fx, fy, main_poly, 4)) {
+                        // Subtle Destiny 2 two-tone metallic white bevel across the center ridge
+                        float side = (fx - 0.10f) * ry - (fy - 0.08f) * rx;
+                        float r = side > 0.0f ? 222.0f : 252.0f;
+                        float g = side > 0.0f ? 226.0f : 253.0f;
+                        float b = side > 0.0f ? 232.0f : 255.0f;
+                        sr += r; sg += g; sb += b; sa += 1.0f;
+                    } else if (pt_in_poly(fx, fy, accent_poly, 6)) {
+                        sr += 232.0f; sg += 236.0f; sb += 241.0f; sa += 1.0f;
+                    } else {
+                        float d1 = dist_poly(fx, fy, main_poly, 4);
+                        float d2 = dist_poly(fx, fy, accent_poly, 6);
+                        float d = d1 < d2 ? d1 : d2;
+                        if (d < outline) {
+                            // Crisp dark charcoal-black Destiny 2 outline
+                            sr += 14.0f; sg += 17.0f; sb += 22.0f; sa += 1.0f;
+                        }
+                    }
+                }
+            }
+            if (sa <= 0.0f) {
+                px[y * sz + x] = 0;
+            } else {
+                u8 a = (u8)lrintf((sa / (float)(SS * SS)) * 255.0f);
+                u8 r = (u8)lrintf(sr / sa);
+                u8 g = (u8)lrintf(sg / sa);
+                u8 b = (u8)lrintf(sb / sa);
+                // SDL_PIXELFORMAT_ABGR8888 = RGBA bytes in memory on little-endian
+                px[y * sz + x] = ((u32)a << 24) | ((u32)b << 16) | ((u32)g << 8) | (u32)r;
+            }
+        }
+    }
+}
+
+static void* make_d2_cursor(void) {
+    if (!pSDL_CreateSurfaceFrom || !pSDL_CreateColorCursor || !pSDL_DestroySurface) return NULL;
+    enum { SZ1 = 40, SZ2 = 80 };
+    static u32 px1[SZ1 * SZ1];
+    static u32 px2[SZ2 * SZ2];
+    render_d2_cursor_rgba(px1, SZ1);
+    void* surf1 = pSDL_CreateSurfaceFrom(SZ1, SZ1, 0x16762004u, px1, SZ1 * 4);
+    if (!surf1) return NULL;
+    void* surf2 = NULL;
+    if (pSDL_AddSurfaceAlternateImage) {
+        render_d2_cursor_rgba(px2, SZ2);
+        surf2 = pSDL_CreateSurfaceFrom(SZ2, SZ2, 0x16762004u, px2, SZ2 * 4);
+        if (surf2) pSDL_AddSurfaceAlternateImage(surf1, surf2);
+    }
+    int hx = (int)lrintf(0.10f * SZ1), hy = (int)lrintf(0.08f * SZ1);
+    void* cur_c = pSDL_CreateColorCursor(surf1, hx, hy);
+    if (surf2) pSDL_DestroySurface(surf2);
+    pSDL_DestroySurface(surf1);
+    return cur_c;
+}
+
+static void fit_16_9(int win_w, int win_h, float* x0, float* y0, float* dw, float* dh) {
+    if (win_w * 9 > win_h * 16) {
+        *dh = (float)win_h;
+        *dw = (float)win_h * (16.0f / 9.0f);
+        *x0 = ((float)win_w - *dw) * 0.5f;
+        *y0 = 0.0f;
+    } else {
+        *dw = (float)win_w;
+        *dh = (float)win_w * (9.0f / 16.0f);
+        *x0 = 0.0f;
+        *y0 = ((float)win_h - *dh) * 0.5f;
+    }
+}
+
+static int win_pixels_to_game_norm(float px, float py, float* nx, float* ny) {
+    u32 W = 0, H = 0;
+    if (d1_input_window_pixels(&W, &H) != 0 || W == 0 || H == 0) return 0;
+    float x0, y0, dw, dh;
+    fit_16_9((int)W, (int)H, &x0, &y0, &dw, &dh);
+    if (dw <= 0.0f || dh <= 0.0f) return 0;
+    float gx = (px - x0) / dw;
+    float gy = (py - y0) / dh;
+    if (gx < 0.0f) gx = 0.0f; else if (gx > 1.0f) gx = 1.0f;
+    if (gy < 0.0f) gy = 0.0f; else if (gy > 1.0f) gy = 1.0f;
+    *nx = gx;
+    *ny = gy;
+    return 1;
+}
 
 static u64 ms_now(void) {
     struct timespec t;
@@ -194,7 +365,7 @@ static u64 ms_now(void) {
     return (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static void poll_keyboard(PadState* s) {
+static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     int n = 0;
     const bool* k = pSDL_GetKeyboardState(&n);
     if (!k || n < 230) return;
@@ -213,44 +384,150 @@ static void poll_keyboard(PadState* s) {
     d1_ui_invite_poll();
     if (took_y || took_n) return;
     if (g_blocked) {
-        int any = k[41];
+        int any = k[41] || k[58];
         for (int a = 0; a < D1_NACT && !any; a++)
             for (int j = 0; j < 2; j++) any |= g_set.keys[a][j] && g_set.keys[a][j] < n && k[g_set.keys[a][j]];
         if (any) return;
         g_blocked = 0;
     }
-    int menu = d1_mouse_menu();
+
+    D1MouseUiMode ui_mode = d1_mouse_ui_mode();
     int kbm_used = 0;
+
+    if (ui_mode == D1_UI_MODE_NONE) {
+        // Gameplay: Keyboard + Mouse populates D1KbmGameplayState directly (injected into Destiny 1's
+        // c_input_abstraction canonical action slots, completely separate from PadState and immune to
+        // in-game PS4 Controller Button Layout presets). Only menu/Ghost openers (OPTIONS/TOUCHPAD)
+        // also pass to ui_pad so CUI can open overlays from gameplay.
+        for (int a = 0; a < D1_NACT; a++) {
+            u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
+            if (!((k0 && k0 < n && k[k0]) || (k1 && k1 < n && k[k1]))) continue;
+            kbm_used = 1;
+            switch (a) {
+            case 0: gp->move_fb += 1.0f; break;
+            case 1: gp->move_fb -= 1.0f; break;
+            case 2: gp->move_lr += 1.0f; break;
+            case 3: gp->move_lr -= 1.0f; break;
+            case 4: gp->actions |= (1u << D1_ACT_JUMP); break;
+            case 5: gp->actions |= (1u << D1_ACT_SPRINT); break;
+            case 6: gp->actions |= (1u << D1_ACT_CROUCH); break;
+            case 7: gp->actions |= (1u << D1_ACT_RELOAD); break;
+            case 8: gp->actions |= (1u << D1_ACT_MELEE); break;
+            case 9: gp->actions |= (1u << D1_ACT_GRENADE); break;
+            case 10: gp->actions |= (1u << D1_ACT_GRENADE) | (1u << D1_ACT_MELEE); break;
+            case 11: case 12: gp->actions |= (1u << D1_ACT_SWITCH); break;
+            case 13: gp->actions |= (1u << D1_ACT_FIRE); break;
+            case 14: gp->actions |= (1u << D1_ACT_AIM); break;
+            case 15: gp->actions |= (1u << D1_ACT_R3); break;
+            case 16: gp->actions |= (1u << D1_ACT_OPTIONS); ui_pad->buttons |= B_OPTIONS; break;
+            case 17:
+                gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
+                ui_pad->buttons |= B_TOUCHPAD;
+                break;
+            case 18: gp->actions |= (1u << D1_ACT_UP); break;
+            case 19: gp->actions |= (1u << D1_ACT_DOWN); break;
+            case 20: gp->actions |= (1u << D1_ACT_LEFT); break;
+            case 21: gp->actions |= (1u << D1_ACT_RIGHT); break;
+            case 22: gp->look_ky -= 1.0f; break;
+            case 23: gp->look_ky += 1.0f; break;
+            case 24: gp->look_kx += 1.0f; break;
+            case 25: gp->look_kx -= 1.0f; break;
+            }
+        }
+        if (gp->move_fb != 0.0f && gp->move_lr != 0.0f) {
+            gp->move_fb *= 0.70710678f;
+            gp->move_lr *= 0.70710678f;
+        }
+        if (k[58] || k[41]) { // F1 / Esc in gameplay -> Character / Menu
+            gp->actions |= (1u << D1_ACT_OPTIONS);
+            ui_pad->buttons |= B_OPTIONS;
+            kbm_used = 1;
+        }
+        if (g_set.mouse) {
+            u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
+            if (mb & 31) kbm_used = 1;
+            if (mb & 1) gp->actions |= (1u << D1_ACT_FIRE);
+            if (mb & 4) gp->actions |= (1u << D1_ACT_AIM);
+            if (mb & 2) gp->actions |= (1u << D1_ACT_R3);
+            if (mb & 8) gp->actions |= (1u << D1_ACT_RELOAD);
+            if (mb & 16) gp->actions |= (1u << D1_ACT_CROUCH);
+            if (ms_now() < g_wheel_until && g_wheel_btn == B_TRIANGLE) {
+                gp->actions |= (1u << D1_ACT_SWITCH);
+                kbm_used = 1;
+            }
+        }
+        if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
+        return;
+    }
+
+    // Blocking UI (cursor menus, modal dialogs, splash screen): route clean Destiny 2 PC UI
+    // controls to CUI without leaking gameplay binds (Q/F/V/1/2/3) or controller layout presets.
     for (int a = 0; a < D1_NACT; a++) {
         const D1Action* ac = &d1_actions[a];
+        if (ui_mode == D1_UI_MODE_MODAL) {
+            // Cursor-less modals ("ARE YOU SURE?", "Screen Bounds"): Enter confirms, Esc cancels,
+            // and clickable buttons work via mouse. Suppress Jump (Space) and Crouch (Ctrl) while
+            // allowing WASD/D-pad for screens like Screen Bounds.
+            if (ac->buttons & (B_CROSS | B_CIRCLE)) continue;
+        }
+        if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse) {
+            // Destiny 2 PC menu rules:
+            // - Melee (8), Grenade (9), Super (10) do NOT switch menu tabs (only A/D do).
+            // - Weapon switches (11, 12: 1/2/3) do NOT open item inspect (RMB does).
+            if (a == 8 || a == 9 || a == 10 || a == 11 || a == 12) continue;
+        }
         u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
         if (!((k0 && k0 < n && k[k0]) || (k1 && k1 < n && k[k1]))) continue;
         kbm_used = 1;
-        s->buttons |= ac->buttons;
+        if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse && (ac->axis == AX_LX || ac->axis == AX_LY)) {
+            // Destiny 2 PC menu navigation: A/D switch menu tabs (L1/R1), S goes down to Equipment
+            // (D-pad Down), W returns up to Character (D-pad Up), and WASD never moves the cursor.
+            if (ac->axis == AX_LX) ui_pad->buttons |= (ac->dir < 0) ? B_L1 : B_R1;
+            else ui_pad->buttons |= (ac->dir < 0) ? B_UP : B_DOWN;
+            continue;
+        }
+        if (ui_mode == D1_UI_MODE_MODAL && (ac->axis == AX_LX || ac->axis == AX_LY)) {
+            // Allow WASD to drive both D-pad and left stick in modals like Screen Bounds.
+            if (ac->axis == AX_LX) ui_pad->buttons |= (ac->dir < 0) ? B_LEFT : B_RIGHT;
+            else ui_pad->buttons |= (ac->dir < 0) ? B_UP : B_DOWN;
+        }
+        ui_pad->buttons |= ac->buttons;
         u8 v = ac->dir < 0 ? 0 : 255;
-        if (ac->axis == AX_LX) s->lx = v;
-        else if (ac->axis == AX_LY) s->ly = v;
-        else if (ac->axis == AX_RX) s->rx = v;
-        else if (ac->axis == AX_RY) s->ry = v;
+        if (ac->axis == AX_LX) ui_pad->lx = v;
+        else if (ac->axis == AX_LY) ui_pad->ly = v;
+        else if (ac->axis == AX_RX) ui_pad->rx = v;
+        else if (ac->axis == AX_RY) ui_pad->ry = v;
     }
-    if (k[41]) { s->buttons |= menu ? B_CIRCLE : B_OPTIONS; kbm_used = 1; }  // Esc
+    if (ui_mode == D1_UI_MODE_MODAL || ui_mode == D1_UI_MODE_PROMPT) {
+        if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter = confirm
+    }
+    if (k[58]) { ui_pad->buttons |= B_OPTIONS; kbm_used = 1; }          // F1 = Character / Menu
+    if (k[41]) { ui_pad->buttons |= B_CIRCLE; kbm_used = 1; }           // Esc = Cancel / Back
     if (g_set.mouse) {
-        if (g_mb & 31) kbm_used = 1;
-        if (menu) {
-            if (g_mb & 1) s->buttons |= B_CROSS;
-            if (g_mb & 4) s->buttons |= B_CIRCLE;
-        } else {
-            if (g_mb & 1) s->buttons |= B_R2;
-            if (g_mb & 4) s->buttons |= B_L2;
-            if (g_mb & 2) s->buttons |= B_R3;
-            if (g_mb & 8) s->buttons |= B_SQUARE;
-            if (g_mb & 16) s->buttons |= B_CIRCLE;
-            if (ms_now() < g_wheel_until) { s->buttons |= B_TRIANGLE; kbm_used = 1; }
+        u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
+        if (mb & 31) kbm_used = 1;
+        if (ui_mode == D1_UI_MODE_CURSOR) {
+            // Destiny 2 PC cursor menus: LMB = select/confirm, RMB = inspect/details (never closes menu).
+            if (mb & 1) ui_pad->buttons |= B_CROSS;
+            if (mb & 4) ui_pad->buttons |= B_TRIANGLE;
+            if (mb & 16) ui_pad->buttons |= B_CIRCLE; // Mouse 5 = back
+            if (ms_now() < g_wheel_until && (g_wheel_btn == B_UP || g_wheel_btn == B_DOWN)) {
+                ui_pad->buttons |= g_wheel_btn;
+                kbm_used = 1;
+            }
+        } else if (ui_mode == D1_UI_MODE_PROMPT) {
+            if (mb & 1) ui_pad->buttons |= B_CROSS;
+            if (mb & 4) ui_pad->buttons |= B_CIRCLE;
+        } else if (ui_mode == D1_UI_MODE_MODAL) {
+            if (ms_now() < g_modal_click_until && g_modal_click_btn) {
+                ui_pad->buttons |= g_modal_click_btn;
+                kbm_used = 1;
+            }
         }
     }
     if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
-    if (s->buttons & B_L2) s->l2 = 255;
-    if (s->buttons & B_R2) s->r2 = 255;
+    if (ui_pad->buttons & B_L2) ui_pad->l2 = 255;
+    if (ui_pad->buttons & B_R2) ui_pad->r2 = 255;
 }
 
 // pixels per window point (the panel works in pixels; SDL reports points)
@@ -385,7 +662,7 @@ static void handle_event(const u8* ev) {
         } else if (d1_ui_open()) {
             d1_ui_key((u16)sc);
             if (!d1_ui_open()) g_blocked = 1;
-        } else if (sc == 58) {  // F1: teleport forward (testing; F10 > Tester sets the distance)
+        } else if (sc == 66) {  // F9: teleport forward (testing; F10 > Tester sets the distance; F1 is Menu)
             char st[128];
             d1_teleport(d1_ui_teleport_distance(), st, sizeof st);
             d1_ui_teleport_status(st);
@@ -394,7 +671,18 @@ static void handle_event(const u8* ev) {
     }
     case 0x400:  // mouse motion
         memcpy(&f0, ev + 28, 4); memcpy(&f1, ev + 32, 4); memcpy(&f2, ev + 36, 4); memcpy(&f3, ev + 40, 4);
-        if (d1_ui_open()) { float k = point_scale(); d1_ui_mouse_move(f0 * k, f1 * k); }
+        if (d1_ui_open()) {
+            float k = point_scale();
+            d1_ui_mouse_move(f0 * k, f1 * k);
+        } else if (g_modal_ptr_active) {
+            float k = point_scale(), nx = 0.5f, ny = 0.5f;
+            if (win_pixels_to_game_norm(f0 * k, f1 * k, &nx, &ny)) {
+                g_modal_last_nx = nx;
+                g_modal_last_ny = ny;
+                d1_mouse_modal_set_cursor(nx, ny);
+                d1_input_note_device(D1_INPUT_DEV_KBM);
+            }
+        }
         // d1_mouse_add stamps accepted relative motion here, on the event thread.
         else if (g_rel == 1) d1_mouse_add(f2, f3);
         break;
@@ -405,28 +693,91 @@ static void handle_event(const u8* ev) {
             float k = point_scale();
             d1_ui_mouse_move(f0 * k, f1 * k);
             d1_ui_mouse_button(b == 1 ? 0 : b == 3 ? 1 : b == 2 ? 2 : -1, down);
+        } else if (g_modal_ptr_active && b == 1 && down) {
+            float k = point_scale(), nx = 0.5f, ny = 0.5f;
+            if (win_pixels_to_game_norm(f0 * k, f1 * k, &nx, &ny)) {
+                g_modal_last_nx = nx;
+                g_modal_last_ny = ny;
+                d1_mouse_modal_set_cursor(nx, ny);
+            }
+            u32 hit = d1_mouse_modal_hit_button();
+            if (hit) {
+                g_modal_click_btn = hit;
+                g_modal_click_until = ms_now() + 90;
+                g_lmb_consume = 1; // never let this click bleed into the underlying menu when modal closes
+                d1_input_note_device(D1_INPUT_DEV_KBM);
+            }
         }
         if (b >= 1 && b <= 5) {
             u32 bit = 1u << (b - 1);
             if (down && !d1_ui_open()) { g_mb |= bit; d1_input_note_device(D1_INPUT_DEV_KBM); }
-            else if (!down) g_mb &= ~bit;
+            else if (!down) {
+                g_mb &= ~bit;
+                if (b == 1) g_lmb_consume = 0;
+            }
         }
         break;
     }
     case 0x403:  // wheel
         memcpy(&f1, ev + 28, 4);
         if (d1_ui_open()) d1_ui_wheel(f1);
-        else if (f1 != 0 && g_set.mouse) { g_wheel_until = ms_now() + 90; d1_input_note_device(D1_INPUT_DEV_KBM); }
+        else if (f1 != 0 && g_set.mouse) {
+            D1MouseUiMode m = d1_mouse_ui_mode();
+            if (m == D1_UI_MODE_CURSOR) {
+                g_wheel_btn = (f1 > 0.0f) ? B_UP : B_DOWN;
+                g_wheel_until = ms_now() + 90;
+                d1_input_note_device(D1_INPUT_DEV_KBM);
+            } else if (m == D1_UI_MODE_NONE) {
+                g_wheel_btn = B_TRIANGLE;
+                g_wheel_until = ms_now() + 90;
+                d1_input_note_device(D1_INPUT_DEV_KBM);
+            }
+        }
         break;
     case 0x20E: g_focus = 1; break;
     case 0x20F: g_focus = 0; g_mb = 0; break;
     }
 }
 
-// raw mouse (relative mode) while the game has focus and the panel is closed
+// Raw mouse (relative mode) in gameplay and cursor menus; free visible Destiny-2 pointer in modal
+// popups (so the cursor floats above the popup and Confirm/Cancel buttons are clickable) and F10.
 static void update_relative(void) {
-    int want = g_set.mouse && g_focus && !d1_ui_open();
-    if (want == g_rel || !window) return;
+    if (!window) return;
+    int ui_open = d1_ui_open();
+    D1MouseUiMode mode = d1_mouse_ui_mode();
+    int modal_ptr = g_set.mouse && g_focus && !ui_open && (mode == D1_UI_MODE_MODAL);
+    int want = g_set.mouse && g_focus && !ui_open && !modal_ptr;
+
+    if (modal_ptr && !g_modal_ptr_active) {
+        // Entering a modal popup: warp the pointer to the background menu cursor's last position
+        // before disabling relative mode so the cursor never jumps.
+        float nx = 0.5f, ny = 0.5f;
+        d1_mouse_cursor_norm(&nx, &ny);
+        g_modal_last_nx = nx;
+        g_modal_last_ny = ny;
+        d1_mouse_modal_set_cursor(nx, ny);
+        u32 W = 0, H = 0;
+        if (pSDL_WarpMouseInWindow && d1_input_window_pixels(&W, &H) == 0 && W && H) {
+            float x0, y0, dw, dh;
+            fit_16_9((int)W, (int)H, &x0, &y0, &dw, &dh);
+            float k = point_scale();
+            if (k <= 0.0f) k = 1.0f;
+            pSDL_WarpMouseInWindow(window, (x0 + nx * dw) / k, (y0 + ny * dh) / k);
+        }
+        if (!g_d2_cursor) g_d2_cursor = make_d2_cursor();
+        if (g_d2_cursor && pSDL_SetCursor) pSDL_SetCursor(g_d2_cursor);
+        g_modal_ptr_active = 1;
+    } else if (!modal_ptr && g_modal_ptr_active) {
+        if (pSDL_SetCursor && pSDL_GetDefaultCursor) pSDL_SetCursor(pSDL_GetDefaultCursor());
+        if (!ui_open && mode == D1_UI_MODE_CURSOR)
+            d1_mouse_sync_cursor_norm(g_modal_last_nx, g_modal_last_ny);
+        if (g_mb & 1) g_lmb_consume = 1;
+        g_modal_ptr_active = 0;
+        g_modal_click_btn = 0;
+        g_modal_click_until = 0;
+    }
+
+    if (want == g_rel) return;
     if (!pSDL_SetWindowRelativeMouseMode(window, want)) return;
     g_rel = want;
     if (!want) {
@@ -612,11 +963,13 @@ shown:
         if (had_non_motion || now - last_pad_ms >= 2) {
             last_pad_ms = now;
             PadState s = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
-            poll_keyboard(&s);
+            D1KbmGameplayState kbm = {0};
+            poll_kbm(&kbm, &s);
             u32 kb = s.buttons;
             poll_pad(&s);
             static int seen_kb, seen_pad;
-            if (kb && !seen_kb++) d1_log("[input] first keyboard input reached the game (buttons %06x)", kb);
+            if ((kb || kbm.actions || kbm.move_fb != 0.0f || kbm.move_lr != 0.0f) && !seen_kb++)
+                d1_log("[input] first keyboard/mouse input reached the game (ui %06x, gp %05x)", kb, kbm.actions);
             if ((s.buttons & ~kb) && !seen_pad++) d1_log("[input] first gamepad input reached the game (buttons %06x)", s.buttons);
             {   // button presses and releases, with how long each was held (up to 400 lines)
                 static u32 prev; static u64 down_at[32]; static int nlog;
@@ -633,6 +986,7 @@ shown:
             }
             pthread_mutex_lock(&in_lock);
             cur = s;
+            cur_kbm = kbm;
             pthread_mutex_unlock(&in_lock);
             if (renderer && now - last_info_ms >= 32) {
                 last_info_ms = now;

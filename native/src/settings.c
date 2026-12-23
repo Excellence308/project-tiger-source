@@ -31,9 +31,9 @@ const D1Action d1_actions[D1_NACT] = {
     {"Move back", 0, AX_LY, 1, {22, 0}},                // S
     {"Move left", 0, AX_LX, -1, {4, 0}},                // A
     {"Move right", 0, AX_LX, 1, {7, 0}},                // D
-    {"Jump / confirm", B_CROSS, 0, 0, {44, 40}},        // Space, Enter
+    {"Jump", B_CROSS, 0, 0, {44, 0}},                   // Space
     {"Sprint", B_L3, 0, 0, {225, 0}},                   // Left Shift
-    {"Crouch / back", B_CIRCLE, 0, 0, {224, 42}},       // Left Ctrl, Backspace
+    {"Crouch", B_CIRCLE, 0, 0, {224, 42}},              // Left Ctrl, Backspace
     {"Reload / interact", B_SQUARE, 0, 0, {21, 8}},     // R, E
     {"Melee", B_R1, 0, 0, {6, 0}},                      // C
     {"Grenade", B_L1, 0, 0, {20, 0}},                   // Q
@@ -42,8 +42,8 @@ const D1Action d1_actions[D1_NACT] = {
     {"Heavy weapon (hold)", B_TRIANGLE, 0, 0, {32, 53}},// 3, `
     {"Fire", B_R2, 0, 0, {0, 0}},                       // left mouse button
     {"Aim", B_L2, 0, 0, {0, 0}},                        // right mouse button
-    {"R3 (stick click)", B_R3, 0, 0, {0, 0}},           // middle mouse button
-    {"Character screen", B_OPTIONS, 0, 0, {12, 0}},     // I (and Esc in play)
+    {"Highlight / R3", B_R3, 0, 0, {0, 0}},             // middle mouse button
+    {"Character / menu", B_OPTIONS, 0, 0, {12, 0}},     // I (plus F1, Esc in play)
     {"Ghost / Director", B_TOUCHPAD, 0, 0, {43, 16}},   // Tab, M
     {"Emote up", B_UP, 0, 0, {82, 0}},
     {"Emote down", B_DOWN, 0, 0, {81, 0}},
