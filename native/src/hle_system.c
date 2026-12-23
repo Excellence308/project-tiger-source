@@ -222,21 +222,21 @@ int li_vprintf(const char* f, GuestVaList ap) {
 #ifdef _WIN32
     char stack_buf[4096];
     __builtin_sysv_va_list ap2;
-    __builtin_va_copy(ap2, ap);
+    __builtin_sysv_va_copy(ap2, ap);
     int need = sysv_vsnprintf(stack_buf, sizeof stack_buf, f, ap);
     if (need < (int)sizeof stack_buf) {
-        __builtin_va_end(ap2);
+        __builtin_sysv_va_end(ap2);
         if (need > 0) fwrite(stack_buf, 1, (size_t)need, stderr);
         return need;
     }
     char* dyn = malloc((size_t)need + 1);
     if (!dyn) {
-        __builtin_va_end(ap2);
+        __builtin_sysv_va_end(ap2);
         fwrite(stack_buf, 1, sizeof stack_buf - 1, stderr);
         return need;
     }
     sysv_vsnprintf(dyn, (size_t)need + 1, f, ap2);
-    __builtin_va_end(ap2);
+    __builtin_sysv_va_end(ap2);
     fwrite(dyn, 1, (size_t)need, stderr);
     free(dyn);
     return need;
@@ -248,9 +248,9 @@ HLE(libSceLibcInternal, printf)
 int li_printf(const char* f, ...) {
 #ifdef _WIN32
     __builtin_sysv_va_list ap;
-    __builtin_va_start(ap, f);
+    __builtin_sysv_va_start(ap, f);
     int r = li_vprintf(f, ap);
-    __builtin_va_end(ap);
+    __builtin_sysv_va_end(ap);
     return r;
 #else
     va_list ap;
