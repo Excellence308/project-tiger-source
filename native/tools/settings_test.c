@@ -89,6 +89,33 @@ int main(void) {
     d1_settings_load();
     assert(g_set.fps == 120 && g_set.fullscreen == 1 && g_set.stats == 2 && g_set.prompts == 1 && g_set.keys[0][0] == 5);
 
+    // Mouse buttons (LMB, RMB, MMB, Mouse 4, Mouse 5) and scroll wheel (Up/Down) can all be bound in F10.
+    g_set.keys[D1_KEY_FIRE][0] = 0;
+    g_set.keys[D1_KEY_AIM][0] = 0;
+    g_wait_bind = D1_KEY_FIRE * 2 + 0;
+    d1_ui_mouse_button(0, 0); // releasing the click that opened rebind must not bind
+    assert(g_wait_bind == D1_KEY_FIRE * 2 + 0);
+    d1_ui_mouse_button(0, 1); // LMB binds Fire without triggering UI click
+    assert(g_wait_bind == -1 && g_pressed[0] == 0 && g_set.keys[D1_KEY_FIRE][0] == D1_BIND_LMB);
+    g_wait_bind = D1_KEY_AIM * 2 + 0;
+    d1_ui_mouse_button(1, 1); // RMB binds Aim without clearing
+    assert(g_wait_bind == -1 && g_pressed[1] == 0 && g_set.keys[D1_KEY_AIM][0] == D1_BIND_RMB);
+    g_wait_bind = D1_KEY_JUMP * 2 + 1;
+    d1_ui_wheel(-1.0f);       // Wheel Down binds secondary Jump without scrolling list
+    assert(g_wait_bind == -1 && g_wheel == 0.0f && g_set.keys[D1_KEY_JUMP][1] == D1_BIND_MWD);
+    g_wait_bind = D1_KEY_MELEE * 2 + 1;
+    d1_ui_mouse_button(3, 1); // Mouse 4
+    assert(g_wait_bind == -1 && g_set.keys[D1_KEY_MELEE][1] == D1_BIND_MB4);
+    g_wait_bind = D1_KEY_GRENADE * 2 + 1;
+    d1_ui_wheel(1.0f);        // Wheel Up
+    assert(g_wait_bind == -1 && g_wheel == 0.0f && g_set.keys[D1_KEY_GRENADE][1] == D1_BIND_MWU);
+    d1_settings_load();
+    assert(g_set.keys[D1_KEY_FIRE][0] == D1_BIND_LMB);
+    assert(g_set.keys[D1_KEY_AIM][0] == D1_BIND_RMB);
+    assert(g_set.keys[D1_KEY_JUMP][1] == D1_BIND_MWD);
+    assert(g_set.keys[D1_KEY_MELEE][1] == D1_BIND_MB4);
+    assert(g_set.keys[D1_KEY_GRENADE][1] == D1_BIND_MWU);
+
     // End successive drags by releasing the mouse, closing with F10, and pressing Esc.
     for (int i = 0; i < 3; i++) {
         if (!d1_ui_open()) d1_ui_toggle();

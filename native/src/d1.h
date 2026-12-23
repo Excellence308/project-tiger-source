@@ -89,6 +89,8 @@ void d1_guards_install(void);       // d1guard.c
 void d1_prompts_install(void);      // d1prompts.c: keys and mouse buttons in the game's prompts
 void d1_prompts_input(int pad);     // which was used last: 0 keyboard or mouse, 1 the controller
 int d1_prompts_available(void);
+int d1_prompts_interact_visible(void); // 1 while a hold-Square world/Ghost prompt texture is on screen
+int d1_prompts_orbit_visible(void);    // 1 while Ghost Nav Mode's hold-Triangle Go to Orbit texture is on screen
 int d1_prompts_classify(const u8* rgba, int n);         // which pad button an n*n texture shows, or -1
 int d1_prompts_button(int button);                      // the picture to show for it now, or -1: the game's own
 void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
@@ -104,6 +106,14 @@ void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset
 typedef struct { u64 yaw_ns, pitch_ns; } MouseTiming;
 MouseTiming d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
                                     float* in_flight_pitch, int* active_out);
+typedef enum {
+    D1_INPUT_DEV_NONE = 0,
+    D1_INPUT_DEV_KBM = 1,
+    D1_INPUT_DEV_GAMEPAD = 2,
+} D1InputDevice;
+void d1_input_note_device(D1InputDevice dev);
+D1InputDevice d1_input_active_device(void);
+int d1_mouse_controller_layout_active(void);
 void d1_mouse_reset_timing(void);
 InputTiming d1_input_take_flip(u64 dcb_array);
 void d1_mem_hugepage_report(void);  // hle_kernel.c
@@ -160,6 +170,40 @@ u64 d1_gpu_work_current(void);  // the number of the one it is executing
 // ---- input / status ----
 typedef struct { u32 buttons; u8 lx, ly, rx, ry, l2, r2; } PadState;
 void d1_input_get(PadState* out);
+
+// Canonical Destiny 1 gameplay action slots (build 56578 s_game_input_state action[0..16]).
+// Keyboard + Mouse writes directly into these slots via c_input_abstraction, completely separate
+// from PadState and immune to Destiny 1's in-game PS4 Controller Button Layout presets.
+enum {
+    D1_ACT_AIM      = 0,  // L2
+    D1_ACT_FIRE     = 1,  // R2
+    D1_ACT_UP       = 2,  // D-Pad Up (Emote)
+    D1_ACT_DOWN     = 3,  // D-Pad Down (Emote)
+    D1_ACT_LEFT     = 4,  // D-Pad Left (Emote)
+    D1_ACT_RIGHT    = 5,  // D-Pad Right (Emote)
+    D1_ACT_OPTIONS  = 6,  // Character / Menu
+    D1_ACT_TOUCHPAD = 7,  // Ghost / Director
+    D1_ACT_SPRINT   = 8,  // L3
+    D1_ACT_R3       = 9,  // R3 / Highlight
+    D1_ACT_JUMP     = 10, // Cross
+    D1_ACT_CROUCH   = 11, // Circle
+    D1_ACT_RELOAD   = 12, // Square (Reload / Interact)
+    D1_ACT_SWITCH   = 13, // Triangle (Switch / Heavy weapon)
+    D1_ACT_GRENADE  = 14, // L1
+    D1_ACT_MELEE    = 15, // R1
+    D1_ACT_TOUCH2   = 16, // Touchpad secondary slot
+    D1_ACT_COUNT    = 17,
+};
+typedef struct {
+    u32 actions;                // bitmask of (1u << D1_ACT_*) held inputs
+    u32 tap_seq[D1_ACT_COUNT];  // monotonic per-action discrete edge counters (mouse wheel notches)
+    u32 tap_flush_seq;          // incremented on focus loss to discard buffered taps
+    float move_fb;              // +1.0 forward (W), -1.0 back (S)
+    float move_lr;              // +1.0 left (A), -1.0 right (D)
+    float look_kx;              // optional keyboard look yaw
+    float look_ky;              // optional keyboard look pitch
+} D1KbmGameplayState;
+void d1_kbm_get(D1KbmGameplayState* out);
 int d1_input_loop(volatile int* game_running);
 void d1_input_check(void);  // ends the program when SDL3 is missing (unless D1_NO_WINDOW)
 int d1_input_window_pixels(u32* w, u32* h);

@@ -6,6 +6,7 @@
 
 D1Settings g_set = {.mouse = 1, .look_sens = 1, .ads_mult = 1};
 int d1_mem_valid(u64 addr, u64 len) { return addr && len; }
+void d1_kbm_get(D1KbmGameplayState* out) { memset(out, 0, sizeof *out); }
 
 static MouseTiming pending(float* yaw, float* pitch, int* active) {
     float fy, fp;

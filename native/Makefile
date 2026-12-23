@@ -24,9 +24,10 @@ all: d1native gcndis gcnxlate
 d1native: src/d1preview.h src/input_timing.h
 
 .PHONY: check-interp
-check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/event_queue_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/swapchain_test build/video_gamma_test build/earlyz_test build/controls_replay_test build/sdl_lookup_test
+check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/event_queue_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/swapchain_test build/video_gamma_test build/earlyz_test build/controls_replay_test build/sdl_lookup_test build/mouse_device_test
 	./build/controls_replay_test
 	./build/sdl_lookup_test
+	./build/mouse_device_test
 	./build/interp_test
 	./build/preview_test
 	./build/input_latency_test
@@ -163,9 +164,13 @@ build/settings_test: tools/settings_test.c src/settings.c src/ui.c src/settings.
 xlate_vktest: tools/xlate_vktest.c $(XLATE) src/gcn_translate.h src/spirv.h src/gcn.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -o $@ tools/xlate_vktest.c $(XLATE) -lvulkan -lm
 
-build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1.h src/settings.h src/ui.h
+build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse.c src/settings.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -ldl -lm
+
+build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1.h src/settings.h src/ui.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
 
 build/sdl_lookup_test: tools/sdl_lookup_test.c src/input.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -190,11 +195,11 @@ clean:
 CHECK_TESTS := $(notdir $(basename $(wildcard tools/*test.c)))
 # run by check-interp and check-settings on Linux, with rules of their own above
 CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test earlyz_test event_queue_test input_latency_test interp_test \
-    normalized_test np_id_test preview_test render_guard_test sdl_lookup_test settings_test stage_key_test swapchain_test video_gamma_test
+    mouse_device_test normalized_test np_id_test preview_test render_guard_test sdl_lookup_test settings_test stage_key_test swapchain_test video_gamma_test
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
-CHECK_SKIP := longjmp_test fsr_test xlate_vktest settings_path_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -240,6 +245,8 @@ build/check/drawq_test: CHECK_LIBS := -pthread
 build/check/drawq_test$(CHECK_SUFFIX): src/drawq.c src/drawq.h src/d1.h
 build/check/settings_path_test: CHECK_SOURCES := src/settings.c
 build/check/settings_path_test: src/settings.c src/settings.h
+build/check/cvars_test: CHECK_SOURCES := src/settings.c
+build/check/cvars_test: src/settings.c src/settings.h
 build/check/fsr_test: CHECK_SOURCES := src/fsr.c src/spirv.c
 build/check/fsr_test: CHECK_LIBS := -lvulkan
 build/check/fsr_test: src/fsr.c src/spirv.c

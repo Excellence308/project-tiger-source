@@ -65,19 +65,50 @@ void d1_ui_mouse_move(float x, float y) {
     g_mx = x; g_my = y;
     pthread_mutex_unlock(&g_um);
 }
-void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle
-    if (b < 0 || b > 2) return;
+// Called with g_um held when a key, mouse button, or scroll wheel completes a Controls rebind.
+static void commit_bind(u16 code) {
+    int a = g_wait_bind / 2, slot = g_wait_bind % 2;
+    for (int i = 0; i < D1_NACT; i++)  // a bind already on another action moves here
+        for (int k = 0; k < 2; k++)
+            if (g_set.keys[i][k] == code) g_set.keys[i][k] = 0;
+    g_set.keys[a][slot] = code;
+    d1_settings_bump_keys_gen();
+    g_dirty = 1;
+    save_changes();
+    g_wait_bind = -1;
+}
+void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle, 3 mouse 4, 4 mouse 5
+    if (b < 0 || b > 4) return;
     pthread_mutex_lock(&g_um);
-    if (down && !g_down[b]) g_pressed[b] = 1;
-    g_down[b] = down;
-    if (!b && !down && g_active) {
-        g_active = 0;
-        save_changes();
+    if (g_wait_bind >= 0) {
+        if (down) {
+            static const u16 mb_codes[5] = {
+                D1_BIND_LMB, D1_BIND_RMB, D1_BIND_MMB, D1_BIND_MB4, D1_BIND_MB5,
+            };
+            commit_bind(mb_codes[b]);
+        } else if (b <= 2) {
+            g_down[b] = 0;
+        }
+        pthread_mutex_unlock(&g_um);
+        return;
+    }
+    if (b <= 2) {
+        if (down && !g_down[b]) g_pressed[b] = 1;
+        g_down[b] = down;
+        if (!b && !down && g_active) {
+            g_active = 0;
+            save_changes();
+        }
     }
     pthread_mutex_unlock(&g_um);
 }
 void d1_ui_wheel(float dy) {
     pthread_mutex_lock(&g_um);
+    if (g_wait_bind >= 0 && dy != 0.0f) {
+        commit_bind(dy > 0.0f ? D1_BIND_MWU : D1_BIND_MWD);
+        pthread_mutex_unlock(&g_um);
+        return;
+    }
     g_wheel += dy;
     pthread_mutex_unlock(&g_um);
 }
@@ -85,16 +116,10 @@ void d1_ui_wheel(float dy) {
 void d1_ui_key(u16 sc) {
     pthread_mutex_lock(&g_um);
     if (g_wait_bind >= 0) {
-        if (sc != 41 && sc != 67 && sc != 68 && sc != 69) {  // not Esc, F10, F11, F12
-            int a = g_wait_bind / 2, slot = g_wait_bind % 2;
-            for (int i = 0; i < D1_NACT; i++)  // a key already on another action moves here
-                for (int k = 0; k < 2; k++)
-                    if (g_set.keys[i][k] == sc) g_set.keys[i][k] = 0;
-            g_set.keys[a][slot] = sc;
-            g_dirty = 1;
-            save_changes();
-        }
-        g_wait_bind = -1;
+        if (sc != 41 && sc != 67 && sc != 68 && sc != 69)  // not Esc, F10, F11, F12
+            commit_bind(sc);
+        else
+            g_wait_bind = -1;
     } else if (sc == 41) {
         close_panel();
     }
@@ -437,7 +462,7 @@ static void tab_controls(int area_h) {
         if (options("Buttons in the game's prompts", names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
     }
     heading("Keys");
-    label("Click a key and press the new one (Esc cancels). Right-click clears.", COL_DIM);
+    label("Click a slot, then press a key, mouse button or wheel (Esc cancels). Right-click clears.", COL_DIM);
     int top = cy, rowh = g_line + U(8);
     int list_h = (area_h - g_line - U(36)) - top - (g_line + U(6)) - U(24);
     if (list_h < rowh) list_h = rowh;
@@ -454,9 +479,13 @@ static void tab_controls(int area_h) {
         for (int k = 0; k < 2; k++) {
             int x = cx + cw - (2 - k) * (kw + U(6)) + U(6);
             int waiting = g_wait_bind == a * 2 + k;
-            const char* nm = waiting ? "press a key" : g_set.keys[a][k] ? d1_key_name(g_set.keys[a][k]) : "unbound";
+            const char* nm = waiting ? "press input..." : g_set.keys[a][k] ? d1_key_name(g_set.keys[a][k]) : "unbound";
             if (button_at(x, y, kw, rowh - U(6), nm, waiting)) g_wait_bind = a * 2 + k;
-            if (over(x, y, kw, rowh - U(6)) && press1 && g_set.keys[a][k]) { g_set.keys[a][k] = 0; g_dirty = 1; }
+            if (over(x, y, kw, rowh - U(6)) && press1 && g_set.keys[a][k]) {
+                g_set.keys[a][k] = 0;
+                d1_settings_bump_keys_gen();
+                g_dirty = 1;
+            }
         }
     }
     if (content > list_h) {  // a scroll bar, and a hint
@@ -465,7 +494,11 @@ static void tab_controls(int area_h) {
         fill(cx + cw + U(10), by, U(4), bh, COL_ACC);
     }
     cy = top + list_h + U(8);
-    if (button_at(cx, cy, U(220), g_line + U(6), "Restore default keys", 0)) { d1_settings_default_keys(); g_dirty = 1; }
+    if (button_at(cx, cy, U(220), g_line + U(6), "Restore default keys", 0)) {
+        d1_settings_default_keys();
+        d1_settings_bump_keys_gen();
+        g_dirty = 1;
+    }
     if (content > list_h) text(cx + U(236), cy + U(4), "Scroll the list with the mouse wheel.", COL_DIM);
     cy += g_line + U(12);
 }

@@ -13,6 +13,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -48,6 +49,7 @@ static struct {
     VkFormat sc_format;
     VkExtent2D sc_extent;
     VkImage sc_img[8];
+    VkImageView sc_view[8];
     VkSemaphore sc_done[8];
     u32 sc_n;
     int srgb;
@@ -158,6 +160,12 @@ static int make_swapchain(void) {
     vk.sc = VK_NULL_HANDLE;
     if (old) {
         vkDeviceWaitIdle(vk.dev);
+        for (u32 i = 0; i < 8; i++) {
+            if (vk.sc_view[i]) {
+                vkDestroyImageView(vk.dev, vk.sc_view[i], NULL);
+                vk.sc_view[i] = VK_NULL_HANDLE;
+            }
+        }
         vkDestroySwapchainKHR(vk.dev, old, NULL);
     }
     if (created != VK_SUCCESS) {
@@ -1529,6 +1537,180 @@ static void overlay(VkCommandBuffer cb, int f, VkImage sc) {
     vkCmdCopyBufferToImage(cb, g_ov[f].buf, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (u32)nc, c);
 }
 
+// Hardware alpha-blended (SRC_ALPHA / ONE_MINUS_SRC_ALPHA) modal button hover border.
+// Composites directly onto the swapchain image via Vulkan 1.3 dynamic rendering so the border
+// fades smoothly from alpha 0 (invisible) to 255 (white) over any background.
+static struct {
+    int state; // 0 uninit, 1 ready, -1 unavailable
+    VkFormat fmt;
+    VkPipelineLayout pl;
+    VkPipeline pipe;
+} g_ui_rect;
+
+static int ui_rect_init(void) {
+    if (g_ui_rect.state < 0) return 0;
+    if (g_ui_rect.state == 1 && g_ui_rect.fmt == vk.sc_format) return 1;
+    if (!vkCreateGraphicsPipelines || !vkCmdBeginRendering || !vkCmdEndRendering || !vkCreateImageView) {
+        g_ui_rect.state = -1;
+        return 0;
+    }
+    if (g_ui_rect.pipe) {
+        vkDestroyPipeline(vk.dev, g_ui_rect.pipe, NULL);
+        g_ui_rect.pipe = VK_NULL_HANDLE;
+    }
+    if (!g_ui_rect.pl) {
+        VkPushConstantRange pcr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 0, NULL, 1, &pcr};
+        if (vkCreatePipelineLayout(vk.dev, &pli, NULL, &g_ui_rect.pl) != VK_SUCCESS) {
+            g_ui_rect.state = -1;
+            return 0;
+        }
+    }
+    size_t vnw = 0, fnw = 0;
+    uint32_t* vcode = ui_rect_vs_spirv(&vnw);
+    uint32_t* fcode = ui_rect_fs_spirv(&fnw);
+    VkShaderModule vsm = VK_NULL_HANDLE, fsm = VK_NULL_HANDLE;
+    VkResult vr = VK_ERROR_OUT_OF_HOST_MEMORY, fr = VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (vcode && vnw) {
+        VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, vnw * 4, vcode};
+        vr = vkCreateShaderModule(vk.dev, &smi, NULL, &vsm);
+    }
+    if (fcode && fnw) {
+        VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, fnw * 4, fcode};
+        fr = vkCreateShaderModule(vk.dev, &smi, NULL, &fsm);
+    }
+    free(vcode);
+    free(fcode);
+    if (vr != VK_SUCCESS || fr != VK_SUCCESS) {
+        if (vsm) vkDestroyShaderModule(vk.dev, vsm, NULL);
+        if (fsm) vkDestroyShaderModule(vk.dev, fsm, NULL);
+        g_ui_rect.state = -1;
+        return 0;
+    }
+    VkPipelineShaderStageCreateInfo stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", NULL},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fsm, "main", NULL},
+    };
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0,
+                                                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_FALSE};
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
+        .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1.0f,
+    };
+    VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                               .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineColorBlendAttachmentState ba = {
+        .blendEnable = VK_TRUE,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
+        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+    };
+    VkPipelineColorBlendStateCreateInfo cb = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                                              .attachmentCount = 1, .pAttachments = &ba};
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkPipelineRenderingCreateInfo rend = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &vk.sc_format,
+                                          VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
+    VkGraphicsPipelineCreateInfo gpi = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rend,
+        .stageCount = 2, .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+        .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
+        .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_ui_rect.pl,
+    };
+    VkResult pr = vkCreateGraphicsPipelines(vk.dev, VK_NULL_HANDLE, 1, &gpi, NULL, &g_ui_rect.pipe);
+    vkDestroyShaderModule(vk.dev, vsm, NULL);
+    vkDestroyShaderModule(vk.dev, fsm, NULL);
+    if (pr != VK_SUCCESS) {
+        g_ui_rect.state = -1;
+        return 0;
+    }
+    g_ui_rect.fmt = vk.sc_format;
+    g_ui_rect.state = 1;
+    return 1;
+}
+
+static void ui_rect_emit(VkCommandBuffer cb, float W, float H, float x0, float y0, float x1, float y1,
+                         float r, float g, float b, float a) {
+    float pc[8] = {
+        (x0 / W) * 2.0f - 1.0f, (y0 / H) * 2.0f - 1.0f,
+        (x1 / W) * 2.0f - 1.0f, (y1 / H) * 2.0f - 1.0f,
+        r, g, b, a,
+    };
+    vkCmdPushConstants(cb, g_ui_rect.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+    vkCmdDraw(cb, 4, 1, 0, 0);
+}
+
+static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
+    if (d1_ui_open()) return 0;
+    float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0, hfade = 0.0f;
+    if (!d1_mouse_modal_hover_rect(&hx0, &hy0, &hx1, &hy1, &hfade, NULL)) return 0;
+    if (hfade <= 0.001f) return 0;
+    if (hfade > 1.0f) hfade = 1.0f;
+    if (!ui_rect_init()) return 0;
+    if (!vk.sc_view[idx]) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, sc, VK_IMAGE_VIEW_TYPE_2D,
+                                    vk.sc_format, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(vk.dev, &vi, NULL, &vk.sc_view[idx]) != VK_SUCCESS) return 0;
+    }
+    u32 W = vk.sc_extent.width, H = vk.sc_extent.height;
+    float vx0, vy0, vdw, vdh;
+    if (W * 9 > H * 16) {
+        vdh = (float)H; vdw = (float)H * (16.0f / 9.0f);
+        vx0 = ((float)W - vdw) * 0.5f; vy0 = 0.0f;
+    } else {
+        vdw = (float)W; vdh = (float)W * (9.0f / 16.0f);
+        vx0 = 0.0f; vy0 = ((float)H - vdh) * 0.5f;
+    }
+    float bx0 = floorf(vx0 + hx0 * vdw), by0 = floorf(vy0 + hy0 * vdh);
+    float bx1 = ceilf(vx0 + hx1 * vdw),  by1 = ceilf(vy0 + hy1 * vdh);
+    if (bx0 < 0.0f) bx0 = 0.0f;
+    if (by0 < 0.0f) by0 = 0.0f;
+    if (bx1 > (float)W) bx1 = (float)W;
+    if (by1 > (float)H) by1 = (float)H;
+    float t = (H >= 1440) ? 2.0f : 1.0f;
+    if (bx1 - bx0 <= t * 2.0f || by1 - by0 <= t * 2.0f) return 0;
+
+    barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+    VkRenderingAttachmentInfo ca = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = vk.sc_view[idx],
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingInfo ri = {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = {{0, 0}, {W, H}},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &ca,
+    };
+    vkCmdBeginRendering(cb, &ri);
+    VkViewport vp = {0.0f, 0.0f, (float)W, (float)H, 0.0f, 1.0f};
+    VkRect2D scis = {{0, 0}, {W, H}};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &scis);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ui_rect.pipe);
+
+    float alpha = 1.0f - (1.0f - hfade) * (1.0f - hfade);
+    float fW = (float)W, fH = (float)H;
+    ui_rect_emit(cb, fW, fH, bx0, by0, bx1, by0 + t, 0.94f, 0.96f, 0.98f, alpha);
+    ui_rect_emit(cb, fW, fH, bx0, by1 - t, bx1, by1, 0.94f, 0.96f, 0.98f, alpha);
+    ui_rect_emit(cb, fW, fH, bx0, by0 + t, bx0 + t, by1 - t, 0.94f, 0.96f, 0.98f, alpha);
+    ui_rect_emit(cb, fW, fH, bx1 - t, by0 + t, bx1, by1 - t, 0.94f, 0.96f, 0.98f, alpha);
+    vkCmdEndRendering(cb);
+    return 1;
+}
+
 // Show guest display buffer `addr` (BGRA8, `pitch` pixels per row; 0 = black) in the window.
 static u64 pt_fence, pt_acq, pt_lock, pt_rec, pt_pres, pt_n;
 static u64 pns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000ull + t.tv_nsec; }
@@ -1746,6 +1928,10 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch) {
         }
     }
     overlay(cb, f, sc);
+    if (modal_border_record(cb, idx, sc)) {
+        barrier(cb, sc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    }
     shot_record(cb, f, sc);
     barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
     vkEndCommandBuffer(cb);
