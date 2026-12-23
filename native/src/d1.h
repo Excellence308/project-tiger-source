@@ -305,6 +305,8 @@ void d1w_install_crash_handler(void);
 int d1w_where(u64 addr, char* buf, size_t n);  // code in a Windows module: "name+0xoffset" (1), else 0
 int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, char* name);  // [cpu] line
 void d1w_timer_init(void);        // D1_TIMER_RES: 0.5 ms timer resolution, power-throttling opt-out
+unsigned long long d1w_ram(void);  // bytes installed
+void d1w_error_box(const char* text);
 void d1_crash_report(const char* what, u64 rip, u64 fault, u64 rsp, u64 rax, u64 rdi, u64 rsi, int code);  // loader.c
 #endif
 

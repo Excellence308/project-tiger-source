@@ -719,7 +719,6 @@ static int local_url_port(const char* e) {
 
 #ifdef _WIN32
 void* d1w_open_url(const char* url);
-void d1w_error_box(const char* text);
 #define system_open d1w_open_url
 #endif
 static void open_in_browser(const char* url) {

@@ -19,6 +19,7 @@ on:
       emulator_repo: { description: "Emulator repo", required: true, default: "p3n1cillin/project-tiger-shadps4" }
       emulator_tag:  { description: "Emulator release tag with shadps4-d1-macos.zip (empty: d1-<commit>, else d1-latest)", required: false, default: "" }
       upload:        { description: "Attach the macOS zip to the source release", type: boolean, default: false }
+      arm_runner:    { description: "Apple Silicon machine (pick macos-15 when no macos-26 one is free)", type: choice, options: [macos-26, macos-15], default: macos-26 }
 permissions:
   contents: read
 jobs:
@@ -61,7 +62,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { runner: macos-26, arch: arm64 }          # Apple Silicon; macos-14 is retired
+          - { runner: "${{ inputs.arm_runner }}", arch: arm64 }   # Apple Silicon; macos-14 is retired
           - { runner: macos-15-intel, arch: x86_64 }   # Intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60   # a Homebrew source build must fail fast, not run for hours
@@ -133,7 +134,7 @@ jobs:
   macos-servers:
     # one universal binary per server (arm64 + x86_64): the artifact macos-zip takes
     needs: macos-servers-build
-    runs-on: macos-26
+    runs-on: ${{ inputs.arm_runner }}
     steps:
       - uses: actions/download-artifact@v8
         with: { name: macos-servers-arm64, path: arm64 }
@@ -277,7 +278,7 @@ jobs:
     needs: macos-zip
     strategy:
       matrix:
-        runner: [macos-26, macos-15-intel]   # Apple Silicon and Intel
+        runner: ["${{ inputs.arm_runner }}", macos-15-intel]   # Apple Silicon and Intel
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.macos-zip.outputs.version }}

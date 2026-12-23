@@ -85,6 +85,7 @@ static struct {
     struct ImpSpan { u64 va, end, dev; VkBuffer buf; } imp_sorted[MAX_IMPORTS];
     int nimp_sorted;
     _Atomic u64 imp_seq;  // seqlock over imp_sorted[] (even = stable, odd = updating)
+    int shown;            // the first picture is on screen
     u64 imp_gen;
     u64 imported_bytes;
     VkBuffer table_buf;       // DEVICE_LOCAL VRAM: the GPU page table (guest page -> device address offset)
@@ -496,6 +497,7 @@ static int sync_memory_cb(VkCommandBuffer cb) {
     vk.imp_gen = gen;
     for (int i = 0; i < vk.nimp; i++) vk.imp[i].seen = 0;
     int added = 0, removed = 0, failed = 0;
+    u64 refused = 0;
     for (int r = 0; r < n; r++) {
         int found = 0;
         for (int i = 0; i < vk.nimp; i++)
@@ -510,7 +512,7 @@ static int sync_memory_cb(VkCommandBuffer cb) {
         m->bk = (int)g_regions[r][2];
         m->bk_off = g_regions[r][3];
         if (import_one(m) == 0) { m->seen = 1; vk.nimp++; added++; vk.imported_bytes += m->len; }
-        else failed++;
+        else { failed++; refused += m->len; }
     }
     // maps that are gone: their imports are released after IMPORT_KEEP_NS (reap_imports)
     u64 now = vk_now_ns();
@@ -628,6 +630,17 @@ static int sync_memory_cb(VkCommandBuffer cb) {
     if (added || removed || failed)
         d1_log("[vk] guest GPU memory: %d maps (%lu MiB, %lu MiB of it driver memory)%s%s", vk.nimp, vk.imported_bytes >> 20, g_bk_bytes >> 20,
                removed ? ", some released" : "", failed ? ", some FAILED (see above)" : "");
+#ifdef _WIN32
+    if (refused >> 24 && !vk.shown) {  // before the first picture: without it AMD's driver crashes on the first draws
+        d1_log("[vk] %llu MB of the game's memory could not be shared with the GPU: stopping", (unsigned long long)(refused >> 20));
+        d1w_error_box("This PC can't share enough memory with the graphics card for the version without the emulator.\n\n"
+                      "Close other programs and try again, or play with the emulator: in the launcher's Settings, switch off "
+                      "\"Run without the emulator\".");
+        _exit(1);
+    }
+#else
+    (void)refused;
+#endif
     return 0;
 }
 static int sync_memory(void) { return sync_memory_cb(VK_NULL_HANDLE); }
@@ -2159,6 +2172,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
     else if (r) d1_log("[vk] present failed: %d", r);
     static int first;
+    vk.shown |= shown;
     if (shown && !first++) d1_log("[vk] first display buffer shown (0x%lx, %ux%u)", addr, w, h);
     static int first_drawn;
     if (drawn && !first_drawn++) d1_log("[vk] first frame drawn by the renderer is on screen");

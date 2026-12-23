@@ -118,10 +118,10 @@ static void r_isfree(u64 b, u64 s, DWORD st, void* arg) {
     *(int*)arg = 0;
 }
 // The geometry cache (vk.c) asks which pages were written, which Windows tracks only for memory
-// reserved for it. D1_GEO_CACHE=0: not asked for.
+// reserved for it. D1_GEO_CACHE=0: only asked for when vk.c may keep the largest map on the GPU.
 static DWORD write_watch(void) {
     static int on = -1;
-    if (on < 0) { const char* e = getenv("D1_GEO_CACHE"); on = !e || strtoull(e, NULL, 10) != 0; }
+    if (on < 0) { const char *e = getenv("D1_GEO_CACHE"), *m = getenv("D1_GPU_MIRROR"); on = !e || strtoull(e, NULL, 10) != 0 || (m ? strcmp(m, "0") != 0 : d1w_ram() < 12ull << 30); }
     return on ? MEM_WRITE_WATCH : 0;
 }
 static void r_reserve(u64 b, u64 s, DWORD st, void* arg) {
@@ -282,6 +282,7 @@ long d1w_sysconf(int name) {
     GetSystemInfo(&si);
     return name == _SC_NPROCESSORS_ONLN ? (long)si.dwNumberOfProcessors : 100;
 }
+unsigned long long d1w_ram(void) { MEMORYSTATUSEX m = {.dwLength = sizeof m}; return GlobalMemoryStatusEx(&m) ? m.ullTotalPhys : ~0ull; }
 void d1w_error_box(const char* text) { MessageBoxA(NULL, text, "Destiny", MB_ICONERROR | MB_SETFOREGROUND); }
 
 // ------------------------------------------------------------------------------------------

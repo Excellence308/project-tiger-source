@@ -31,6 +31,8 @@
   and fails if that release is not of the base zip's emulator commit or has no such asset. It has no other fallback.
   The fork's `d1-latest` carries the win64, linux-appimage and macOS zips, so all three platforms get the same
   emulator commit. If a macOS asset is missing the macOS run fails; the Windows and Linux zips are not affected.
+  If GitHub drops the arm64 job because no `macos-26` machine is free, start the workflow by hand with
+  `-f release_tag=vX.Y.Z -f upload=true -f arm_runner=macos-15`.
 - **Reaching testers.** CI uploads only to GitHub. Ops on the VPS side picks up a new `rolling` GitHub release, scans it
   and publishes it for the launcher; a tester's launcher then sees it at its next start (usually within about
   10 minutes of the release appearing).

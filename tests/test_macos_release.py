@@ -90,12 +90,14 @@ class StaticTests(unittest.TestCase):
             self.skipTest("PyYAML is not installed")
         wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         on = wf.get("on", wf.get(True))
-        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"release_tag", "emulator_repo", "emulator_tag", "upload"})
+        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"release_tag", "emulator_repo", "emulator_tag", "upload", "arm_runner"})
         jobs = wf["jobs"]
-        self.assertEqual(jobs["macos-servers"]["runs-on"], "macos-26")
+        arm = "${{ inputs.arm_runner }}"
+        self.assertEqual(on["workflow_dispatch"]["inputs"]["arm_runner"]["default"], "macos-26")
+        self.assertEqual(jobs["macos-servers"]["runs-on"], arm)
         runners = {i["runner"] for i in jobs["macos-servers-build"]["strategy"]["matrix"]["include"]}
-        self.assertEqual(runners, {"macos-26", "macos-15-intel"})
-        self.assertIn("macos-15-intel", jobs["macos-smoke"]["strategy"]["matrix"]["runner"])
+        self.assertEqual(runners, {arm, "macos-15-intel"})
+        self.assertEqual(jobs["macos-smoke"]["strategy"]["matrix"]["runner"], [arm, "macos-15-intel"])
         self.assertEqual(wf["permissions"], {"contents": "read"})
         self.assertEqual(jobs["attach"]["permissions"], {"contents": "write"})
         for name, job in jobs.items():

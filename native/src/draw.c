@@ -851,10 +851,11 @@ static void skip(const char* why) {
     }
 }
 
-#define CK(x)                                                         \
-    do {                                                              \
-        VkResult r_ = (x);                                            \
-        if (r_) { d1_log("[draw] %s failed: %d", #x, r_); return -1; } \
+#define CK(x)                                                                                                      \
+    do {                                                                                                           \
+        VkResult r_ = (x);                                                                                         \
+        static unsigned n_;                                                                                        \
+        if (r_) { if (n_++ < 8) d1_log("[draw] %s failed: %d%s", #x, r_, n_ == 8 ? " (not said again)" : ""); return -1; } \
     } while (0)
 
 // ------------------------------------------------------------------------------------------
