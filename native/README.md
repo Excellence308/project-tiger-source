@@ -140,7 +140,8 @@ release updates. What's different:
 - **Setup** has a **Build d1native** step (gcc and make, plus SDL3, Vulkan and OpenSSL at run
   time) instead of the emulator's settings.
 - **Settings > Display / Controls** edit d1native's own `~/.local/share/d1native/settings.ini`
-  (the same file as the in-game F10 panel). A previous `D1N_FULLSCREEN` choice in
+  (the same file as the in-game F10 panel; KBM keybindings are also stored in Destiny 2
+  `~/.local/share/d1native/cvars.xml` format). A previous `D1N_FULLSCREEN` choice in
   `native.env` remains the fallback until you save a window mode. The shadPS4 fork's settings in `linux.env` are left
   alone for the original launcher, and aren't passed to d1native.
 - The launcher selects the 60 Hz clock patch. F10 sets the frame rate.
@@ -273,7 +274,8 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 A connected controller and the keyboard and mouse work together: each stick and trigger takes
 whichever is pushed further.
 
-F10 saves choices in `<user dir>/settings.ini` (`~/.local/share/d1native`). Sliders save on
+F10 saves general choices in `<user dir>/settings.ini` and KBM keybindings in Destiny-2-format
+`<user dir>/cvars.xml` (`~/.local/share/d1native`, mirrored to `settings.ini` as a fallback). Sliders save on
 release or panel close. F11 changes window mode for the current session only.
 The Linux adapter drops the shared shadPS4 profile's `D1_FPS` so the saved rate survives relaunch.
 When running d1native directly, environment variables (`D1_FPS`, `D1_FSR`, `D1_FSR_SHARPNESS`, `D1_FPS_GUARD`, `D1_MOUSE_LOOK_SENS`,

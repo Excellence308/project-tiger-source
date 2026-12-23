@@ -192,10 +192,15 @@ static int xml_extract_attr(const char* line, const char* attr, char* out, size_
     return 1;
 }
 
-static int cvar_name_to_action(const char* name) {
+static int cvar_canonical_action(const char* name) {
     for (int i = 0; i < D1_NACT; i++)
         if (d1_actions[i].cvar && !strcmp(d1_actions[i].cvar, name)) return i;
-    // Destiny 2 aliases mapped to the corresponding D1 action
+    return -1;
+}
+
+static int cvar_alias_action(const char* name) {
+    // Destiny 2 fallback aliases mapped to the corresponding D1 action only when the canonical
+    // cvar was not set and the alias carries a non-empty binding (never unbinding via "unused").
     if (!strcmp(name, "toggle_crouch")) return D1_KEY_CROUCH;
     if (!strcmp(name, "hold_sprint")) return D1_KEY_SPRINT;
     if (!strcmp(name, "light_attack") || !strcmp(name, "charged_melee") || !strcmp(name, "uncharged_melee")) return D1_KEY_MELEE;
@@ -209,6 +214,9 @@ static time_t g_cvars_mtime;
 static long g_cvars_mtim_nsec;
 static off_t g_cvars_size;
 static int g_cvars_stamp_valid;
+static int g_cvars_damaged;
+static u16 g_saved_keys[D1_NACT][2];
+static int g_saved_keys_valid;
 
 u64 d1_settings_keys_gen(void) {
     return atomic_load_explicit(&g_keys_gen, memory_order_acquire);
@@ -236,8 +244,11 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2]) {
     FILE* f = fopen(path, "r");
     if (!f) return 0;
     char line[512];
-    int in_keys = 0, loaded = 0;
+    int saw_open = 0, saw_close = 0, in_keys = 0, loaded = 0;
+    u8 seen_canonical[D1_NACT] = {0};
     while (fgets(line, sizeof line, f)) {
+        if (strstr(line, "<cvars")) saw_open = 1;
+        if (strstr(line, "</cvars>")) saw_close = 1;
         if (strstr(line, "<namespace")) {
             char ns[64] = "";
             if (xml_extract_attr(line, "name", ns, sizeof ns))
@@ -250,21 +261,31 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2]) {
         if (!xml_extract_attr(line, "name", name, sizeof name) ||
             !xml_extract_attr(line, "value", val, sizeof val))
             continue;
-        int act = cvar_name_to_action(name);
+        int canon = cvar_canonical_action(name);
+        int act = canon >= 0 ? canon : cvar_alias_action(name);
         if (act < 0) continue;
+        u16 k0 = 0, k1 = 0;
         char* bang = strchr(val, '!');
         if (bang) {
             *bang = 0;
-            keys[act][0] = d1_cvar_parse_key(val);
-            keys[act][1] = d1_cvar_parse_key(bang + 1);
+            k0 = d1_cvar_parse_key(val);
+            k1 = d1_cvar_parse_key(bang + 1);
         } else {
-            keys[act][0] = d1_cvar_parse_key(val);
-            keys[act][1] = 0;
+            k0 = d1_cvar_parse_key(val);
         }
-        loaded++;
+        if (canon >= 0) {
+            keys[act][0] = k0;
+            keys[act][1] = k1;
+            seen_canonical[act] = 1;
+            loaded++;
+        } else if (!seen_canonical[act] && (k0 || k1)) {
+            keys[act][0] = k0;
+            keys[act][1] = k1;
+            loaded++;
+        }
     }
     fclose(f);
-    return loaded;
+    return (saw_open && saw_close) ? loaded : 0;
 }
 
 int d1_cvars_load(const char* path) {
@@ -273,6 +294,9 @@ int d1_cvars_load(const char* path) {
     int loaded = cvars_parse_into(path, tmp);
     if (loaded > 0) {
         memcpy(g_set.keys, tmp, sizeof tmp);
+        memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
+        g_saved_keys_valid = 1;
+        g_cvars_damaged = 0;
         cvars_note_stamp(path);
         d1_settings_bump_keys_gen();
         d1_log("[settings] read %s (%d key bindings)", path, loaded);
@@ -303,13 +327,23 @@ int d1_cvars_poll_reload(void) {
     g_cvars_mtim_nsec = nsec;
     g_cvars_size = st.st_size;
     g_cvars_stamp_valid = 1;
+    g_cvars_damaged = 0;
     if (memcmp(tmp, g_set.keys, sizeof tmp) != 0) {
         memcpy(g_set.keys, tmp, sizeof tmp);
+        memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
+        g_saved_keys_valid = 1;
         d1_settings_bump_keys_gen();
         d1_log("[settings] reloaded %s (%d key bindings)", cp, loaded);
         return 1;
     }
     return 0;
+}
+
+static void write_cvar_line(FILE* f, const char* indent, int act) {
+    char k0[24], k1[24];
+    snprintf(k0, sizeof k0, "%s", d1_cvar_key_token(g_set.keys[act][0]));
+    snprintf(k1, sizeof k1, "%s", d1_cvar_key_token(g_set.keys[act][1]));
+    fprintf(f, "%s<cvar name=\"%s\" value=\"%s!%s\" />\n", indent, d1_actions[act].cvar, k0, k1);
 }
 
 int d1_cvars_save(const char* path) {
@@ -319,25 +353,101 @@ int d1_cvars_save(const char* path) {
     char tmp[4096 + 48];
     memcpy(tmp, path, n);
     memcpy(tmp + n, ".tmp", 5);
-    FILE* f = fopen(tmp, "w");
-    if (!f) { d1_log("[settings] could not open %s for writing", tmp); return -1; }
-    fprintf(f, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    fprintf(f, "<cvars>\n");
-    fprintf(f, "  <namespace name=\"key_bindings\">\n");
-    for (int i = 0; i < D1_NACT; i++) {
-        char k0[24], k1[24];
-        snprintf(k0, sizeof k0, "%s", d1_cvar_key_token(g_set.keys[i][0]));
-        snprintf(k1, sizeof k1, "%s", d1_cvar_key_token(g_set.keys[i][1]));
-        fprintf(f, "    <cvar name=\"%s\" value=\"%s!%s\" />\n", d1_actions[i].cvar, k0, k1);
+
+    // Check if an existing valid cvars.xml has a key_bindings section we can update in place,
+    // preserving comments, other namespaces, and unknown cvar entries verbatim.
+    int preserve = 0;
+    FILE* old = fopen(path, "r");
+    if (old) {
+        char line[512];
+        int in_keys = 0, saw_ns_end = 0, saw_root_end = 0;
+        while (fgets(line, sizeof line, old)) {
+            if (strstr(line, "<namespace")) {
+                char ns[64] = "";
+                if (xml_extract_attr(line, "name", ns, sizeof ns) && !strcmp(ns, "key_bindings"))
+                    in_keys = 1;
+            } else if (in_keys && strstr(line, "</namespace")) {
+                saw_ns_end = 1;
+                in_keys = 0;
+            }
+            if (strstr(line, "</cvars>")) saw_root_end = 1;
+        }
+        if (saw_ns_end && saw_root_end) {
+            rewind(old);
+            preserve = 1;
+        } else {
+            fclose(old);
+            old = NULL;
+        }
     }
-    fprintf(f, "  </namespace>\n");
-    fprintf(f, "</cvars>\n");
+
+    FILE* f = fopen(tmp, "w");
+    if (!f) {
+        if (old) fclose(old);
+        d1_log("[settings] could not open %s for writing", tmp);
+        return -1;
+    }
+
+    if (preserve && old) {
+        char line[512];
+        int in_keys = 0;
+        u8 written[D1_NACT] = {0};
+        while (fgets(line, sizeof line, old)) {
+            if (strstr(line, "<namespace")) {
+                char ns[64] = "";
+                if (xml_extract_attr(line, "name", ns, sizeof ns))
+                    in_keys = !strcmp(ns, "key_bindings");
+                fputs(line, f);
+                continue;
+            }
+            if (in_keys && strstr(line, "</namespace")) {
+                for (int i = 0; i < D1_NACT; i++)
+                    if (!written[i]) write_cvar_line(f, "    ", i);
+                in_keys = 0;
+                fputs(line, f);
+                continue;
+            }
+            if (in_keys && strstr(line, "<cvar")) {
+                char name[96] = "";
+                if (xml_extract_attr(line, "name", name, sizeof name)) {
+                    int act = cvar_canonical_action(name);
+                    if (act >= 0 && !written[act]) {
+                        char indent[32] = "    ";
+                        size_t il = 0;
+                        while (il < sizeof indent - 1 && (line[il] == ' ' || line[il] == '\t')) {
+                            indent[il] = line[il];
+                            il++;
+                        }
+                        if (il > 0) indent[il] = 0;
+                        write_cvar_line(f, indent, act);
+                        written[act] = 1;
+                        continue;
+                    }
+                }
+            }
+            fputs(line, f);
+        }
+        fclose(old);
+    } else {
+        if (old) fclose(old);
+        fprintf(f, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        fprintf(f, "<cvars>\n");
+        fprintf(f, "  <namespace name=\"key_bindings\">\n");
+        for (int i = 0; i < D1_NACT; i++)
+            write_cvar_line(f, "    ", i);
+        fprintf(f, "  </namespace>\n");
+        fprintf(f, "</cvars>\n");
+    }
+
     int failed = ferror(f);
     if (fclose(f) || failed || rename(tmp, path)) {
         d1_log("[settings] could not save %s", path);
         remove(tmp);
         return -1;
     }
+    memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
+    g_saved_keys_valid = 1;
+    g_cvars_damaged = 0;
     cvars_note_stamp(path);
     return 0;
 }
@@ -351,10 +461,26 @@ static const char* envs(const char* a, const char* b) {
     return e && *e ? e : NULL;
 }
 
+static void ensure_mouse_bind(int act, u16 mbind) {
+    if (g_set.keys[act][0] == mbind || g_set.keys[act][1] == mbind) return;
+    if (!g_set.keys[act][0]) g_set.keys[act][0] = mbind;
+    else if (!g_set.keys[act][1]) g_set.keys[act][1] = mbind;
+}
+
+static int legacy_key_taken(u16 sc, int exclude_act) {
+    for (int i = 0; i < 26; i++) {
+        if (i == exclude_act) continue;
+        if (g_set.keys[i][0] == sc || g_set.keys[i][1] == sc) return 1;
+    }
+    return 0;
+}
+
 static int stats_env;  // the stats box is on because the launcher says so
 static int prompts_file, prompts_env = -1;  // the prompts in settings.ini, and what the launcher made of them (-1: nothing)
 void d1_settings_prompts_chosen(void) { prompts_env = -1; }
 void d1_settings_load(void) {
+    g_cvars_damaged = 0;
+    g_cvars_stamp_valid = 0;
     g_set.fps = 60;
     g_set.fps_guard = 1;
     g_set.fullscreen = -1;
@@ -410,29 +536,59 @@ void d1_settings_load(void) {
         fclose(f);
         d1_log("[settings] read %s", p);
     }
-    // Destiny-2-format cvars.xml owns KBM keybinds. If absent on upgrade from legacy settings.ini,
-    // clean out the obsolete secondary defaults (Enter on Jump, Backspace on Crouch, E on Reload,
-    // M on Ghost) and restore default mouse binds on Fire/Aim/R3 when left 0 0, then materialize cvars.xml.
-    int have_cvars = cn >= 0 && (size_t)cn < sizeof cp && d1_cvars_load(cp);
-    if (!have_cvars && had_legacy_keys) {
+    // Destiny-2-format cvars.xml owns KBM keybinds when present and valid; settings.ini also
+    // carries key.N lines as a fallback/mirror. If cvars.xml is empty or damaged, keep the
+    // settings.ini bindings and leave the damaged file untouched. If cvars.xml does not exist yet
+    // on upgrade from legacy settings.ini, carry over all user bindings cleanly and materialize it.
+    struct stat cv_st;
+    int cvars_exists = cn >= 0 && (size_t)cn < sizeof cp && stat(cp, &cv_st) == 0;
+    int have_cvars = cvars_exists && d1_cvars_load(cp);
+    if (cvars_exists && !have_cvars) {
+        g_cvars_damaged = 1;
+        d1_log("[settings] %s is empty or damaged: keeping settings.ini bindings and leaving it untouched", cp);
+    }
+    if (!cvars_exists && had_legacy_keys) {
+        int had_new_interact = 0, had_new_orbit = 0;
+        // Re-check whether key.26 / key.27 were already written by a newer settings.ini.
+        if (g_set.keys[D1_KEY_INTERACT][0] != 8 || g_set.keys[D1_KEY_INTERACT][1] != 0) had_new_interact = 1;
+        if (g_set.keys[D1_KEY_ORBIT][0] != 18 || g_set.keys[D1_KEY_ORBIT][1] != 0) had_new_orbit = 1;
+
         if (g_set.keys[D1_KEY_JUMP][0] == 44 && g_set.keys[D1_KEY_JUMP][1] == 40) g_set.keys[D1_KEY_JUMP][1] = 0;
         if (g_set.keys[D1_KEY_CROUCH][0] == 224 && g_set.keys[D1_KEY_CROUCH][1] == 42) g_set.keys[D1_KEY_CROUCH][1] = 0;
+        int moved_e = 0;
         if (g_set.keys[D1_KEY_RELOAD][0] == 21 && g_set.keys[D1_KEY_RELOAD][1] == 8) {
             g_set.keys[D1_KEY_RELOAD][1] = 0;
-            g_set.keys[D1_KEY_INTERACT][0] = 8;
-            g_set.keys[D1_KEY_INTERACT][1] = 0;
+            moved_e = 1;
         }
         if (g_set.keys[D1_KEY_GHOST][0] == 43 && g_set.keys[D1_KEY_GHOST][1] == 16) g_set.keys[D1_KEY_GHOST][1] = 0;
-        if (!g_set.keys[D1_KEY_FIRE][0] && !g_set.keys[D1_KEY_FIRE][1]) g_set.keys[D1_KEY_FIRE][0] = D1_BIND_LMB;
-        if (!g_set.keys[D1_KEY_AIM][0] && !g_set.keys[D1_KEY_AIM][1]) g_set.keys[D1_KEY_AIM][0] = D1_BIND_RMB;
-        if (!g_set.keys[D1_KEY_R3][0] && !g_set.keys[D1_KEY_R3][1]) g_set.keys[D1_KEY_R3][0] = D1_BIND_MMB;
+        // On legacy main, LMB/RMB/MMB always fired/aimed/R3 regardless of key.13..15: keep any
+        // custom keyboard key AND add the default mouse bind whenever a slot is free.
+        ensure_mouse_bind(D1_KEY_FIRE, D1_BIND_LMB);
+        ensure_mouse_bind(D1_KEY_AIM, D1_BIND_RMB);
+        ensure_mouse_bind(D1_KEY_R3, D1_BIND_MMB);
         if (g_set.keys[D1_KEY_MENU][0] == 12 && !g_set.keys[D1_KEY_MENU][1]) {
             g_set.keys[D1_KEY_MENU][0] = 58;
             g_set.keys[D1_KEY_MENU][1] = 12;
         }
+        // Do not collide default Interact (E) or Return to Orbit (O) with a player's existing keys.
+        if (!had_new_interact) {
+            if (legacy_key_taken(8, moved_e ? D1_KEY_RELOAD : -1)) {
+                g_set.keys[D1_KEY_INTERACT][0] = 0;
+                g_set.keys[D1_KEY_INTERACT][1] = 0;
+            } else if (moved_e) {
+                g_set.keys[D1_KEY_INTERACT][0] = 8;
+                g_set.keys[D1_KEY_INTERACT][1] = 0;
+            }
+        }
+        if (!had_new_orbit && legacy_key_taken(18, -1)) {
+            g_set.keys[D1_KEY_ORBIT][0] = 0;
+            g_set.keys[D1_KEY_ORBIT][1] = 0;
+        }
         if (g_userdir && cn >= 0 && (size_t)cn < sizeof cp)
             d1_cvars_save(cp);
     }
+    memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
+    g_saved_keys_valid = 1;
     // environment variables win where set (the launcher's linux.env)
     const char* e;
     if ((e = envs("D1_FPS", NULL))) { g_set.fps = atoi(e); have_fps = 1; }
@@ -498,15 +654,28 @@ void d1_settings_save(void) {
             g_set.look_sens, g_set.ads_mult, g_set.cursor_sens, g_set.invert_y);
     fprintf(f, "volume = %d\nstats = %d\nprompts = %d\n", g_set.volume, stats_env && g_set.stats == 2 ? 0 : g_set.stats,
             g_set.prompts == prompts_env ? prompts_file : g_set.prompts);
+    // Keep writing key.N lines to settings.ini as a fallback/mirror (protects against read-only
+    // or damaged cvars.xml and lets older builds read bindings back).
+    for (int i = 0; i < D1_NACT; i++)
+        fprintf(f, "key.%d = %u %u\n", i, (unsigned)g_set.keys[i][0], (unsigned)g_set.keys[i][1]);
     int failed = ferror(f);
     if (fclose(f) || failed || rename(tmp, p)) {
         d1_log("[settings] could not save %s", p);
         remove(tmp);
     }
+    int keys_changed = !g_saved_keys_valid || memcmp(g_saved_keys, g_set.keys, sizeof g_saved_keys) != 0;
     int cn = snprintf(cp, sizeof cp, "%s/cvars.xml", dir);
-    if (cn >= 0 && (size_t)cn < sizeof cp)
-        d1_cvars_save(cp);
-    d1_settings_bump_keys_gen();
+    if (!g_cvars_damaged && cn >= 0 && (size_t)cn < sizeof cp) {
+        struct stat st;
+        int cvars_missing = stat(cp, &st) != 0;
+        if (keys_changed || cvars_missing)
+            d1_cvars_save(cp);
+    }
+    if (keys_changed) {
+        memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
+        g_saved_keys_valid = 1;
+        d1_settings_bump_keys_gen();
+    }
 }
 
 const char* d1_key_name(u16 sc) {

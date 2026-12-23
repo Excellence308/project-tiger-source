@@ -69,33 +69,48 @@ int main(void) {
     assert(access(xml_path, R_OK) == 0);
 
     // 2b. Custom user bindings in legacy settings.ini (non-default keys on Jump, Crouch, Reload,
-    //     Ghost, Fire, and Menu) must carry over untouched into cvars.xml!
+    //     Ghost, Fire, and Menu) carry over untouched into cvars.xml; custom Fire key (H = 11)
+    //     keeps H AND gets LMB in the free secondary slot so mouse firing never stops working;
+    //     existing E (8) / O (18) binds prevent default Interact/Orbit collisions!
     unlink(xml_path);
     f = fopen(ini_path, "w");
     assert(f != NULL);
     fprintf(f,
+            "key.0 = 8 0\n"
             "key.4 = 29 0\n"
             "key.6 = 6 0\n"
             "key.7 = 10 0\n"
+            "key.8 = 18 0\n"
             "key.13 = 11 0\n"
             "key.16 = 15 0\n"
             "key.17 = 14 0\n");
     fclose(f);
     d1_settings_load();
+    assert(g_set.keys[D1_KEY_FWD][0] == 8 && g_set.keys[D1_KEY_FWD][1] == 0);
     assert(g_set.keys[D1_KEY_JUMP][0] == 29 && g_set.keys[D1_KEY_JUMP][1] == 0);
     assert(g_set.keys[D1_KEY_CROUCH][0] == 6 && g_set.keys[D1_KEY_CROUCH][1] == 0);
     assert(g_set.keys[D1_KEY_RELOAD][0] == 10 && g_set.keys[D1_KEY_RELOAD][1] == 0);
-    assert(g_set.keys[D1_KEY_FIRE][0] == 11 && g_set.keys[D1_KEY_FIRE][1] == 0);
+    assert(g_set.keys[D1_KEY_MELEE][0] == 18 && g_set.keys[D1_KEY_MELEE][1] == 0);
+    assert(g_set.keys[D1_KEY_FIRE][0] == 11 && g_set.keys[D1_KEY_FIRE][1] == D1_BIND_LMB);
     assert(g_set.keys[D1_KEY_MENU][0] == 15 && g_set.keys[D1_KEY_MENU][1] == 0);
     assert(g_set.keys[D1_KEY_GHOST][0] == 14 && g_set.keys[D1_KEY_GHOST][1] == 0);
+    assert(g_set.keys[D1_KEY_INTERACT][0] == 0 && g_set.keys[D1_KEY_INTERACT][1] == 0); // E already taken by Move forward
+    assert(g_set.keys[D1_KEY_ORBIT][0] == 0 && g_set.keys[D1_KEY_ORBIT][1] == 0);       // O already taken by Melee
     assert(access(xml_path, R_OK) == 0);
 
-    // 3. Hand-edit Destiny 2 cvars.xml directly and verify cvars.xml overrides settings.ini.
+    // 3. Hand-edit Destiny 2 cvars.xml directly (including comments, another namespace, an unknown
+    //    cvar, and a trailing unused alias `charged_melee` after canonical `melee`): verify
+    //    cvars.xml overrides settings.ini, aliases never unbind canonical keys, slider saves do
+    //    not touch cvars.xml, and keybind saves preserve comments/other sections/unknown cvars!
     f = fopen(xml_path, "w");
     assert(f != NULL);
     fprintf(f,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!-- keep user comment -->\n"
             "<cvars>\n"
+            "  <namespace name=\"graphics\">\n"
+            "    <cvar name=\"window_mode\" value=\"3\" />\n"
+            "  </namespace>\n"
             "  <namespace name=\"key_bindings\">\n"
             "    <cvar name=\"jump\" value=\"space!unused\" />\n"
             "    <cvar name=\"hold_crouch\" value=\"left_control!c\" />\n"
@@ -103,10 +118,12 @@ int main(void) {
             "    <cvar name=\"interact\" value=\"e!unused\" />\n"
             "    <cvar name=\"grenade\" value=\"f!mouse_button_4\" />\n"
             "    <cvar name=\"melee\" value=\"v!unused\" />\n"
+            "    <cvar name=\"charged_melee\" value=\"unused!unused\" />\n"
             "    <cvar name=\"super\" value=\"q!unused\" />\n"
             "    <cvar name=\"ui_open_director\" value=\"tab!unused\" />\n"
             "    <cvar name=\"fire\" value=\"left_mouse_button!unused\" />\n"
             "    <cvar name=\"aim_down_sights\" value=\"right_mouse_button!unused\" />\n"
+            "    <cvar name=\"future_custom_bind\" value=\"k!unused\" />\n"
             "  </namespace>\n"
             "</cvars>\n");
     fclose(f);
@@ -114,18 +131,74 @@ int main(void) {
     d1_settings_load();
     assert(g_set.keys[D1_KEY_CROUCH][0] == 224 && g_set.keys[D1_KEY_CROUCH][1] == 6);
     assert(g_set.keys[D1_KEY_GRENADE][0] == 9 && g_set.keys[D1_KEY_GRENADE][1] == D1_BIND_MB4);
-    assert(g_set.keys[D1_KEY_MELEE][0] == 25 && g_set.keys[D1_KEY_SUPER][0] == 20);
+    assert(g_set.keys[D1_KEY_MELEE][0] == 25 && g_set.keys[D1_KEY_SUPER][0] == 20); // V preserved despite charged_melee=unused!
     assert(g_set.keys[D1_KEY_GHOST][0] == 43 && g_set.keys[D1_KEY_GHOST][1] == 0);
 
-    // 4. Save + reload round-trip preserves exact Destiny 2 XML format.
+    // Slider-only save must NOT rewrite cvars.xml (mtime stays unchanged).
+    struct timespec old_ts[2] = {{.tv_sec = 1700000000, .tv_nsec = 0}, {.tv_sec = 1700000000, .tv_nsec = 0}};
+    assert(utimensat(-1, xml_path, old_ts, 0) == 0);
+    g_set.fov = 95.0f;
     d1_settings_save();
+    struct stat st_after_slider;
+    assert(stat(xml_path, &st_after_slider) == 0 && st_after_slider.st_mtime == 1700000000);
+
+    // Changing a binding writes cvars.xml in place while preserving comments, graphics namespace, and unknown cvars.
+    g_set.keys[D1_KEY_SUPER][1] = D1_BIND_MB5;
+    d1_settings_save();
+    f = fopen(xml_path, "r");
+    assert(f != NULL);
+    char xml_buf[4096] = {0};
+    size_t nread = fread(xml_buf, 1, sizeof xml_buf - 1, f);
+    fclose(f);
+    assert(nread > 0);
+    assert(strstr(xml_buf, "<!-- keep user comment -->") != NULL);
+    assert(strstr(xml_buf, "<namespace name=\"graphics\">") != NULL);
+    assert(strstr(xml_buf, "window_mode") != NULL);
+    assert(strstr(xml_buf, "future_custom_bind") != NULL);
+    assert(strstr(xml_buf, "name=\"super\" value=\"q!mouse_button_5\"") != NULL);
+
+    // 4. Save + reload round-trip preserves exact Destiny 2 XML format and mirrors key.N into settings.ini.
     memset(g_set.keys, 0, sizeof g_set.keys);
     d1_settings_load();
     assert(g_set.keys[D1_KEY_GRENADE][0] == 9 && g_set.keys[D1_KEY_GRENADE][1] == D1_BIND_MB4);
+    assert(g_set.keys[D1_KEY_SUPER][0] == 20 && g_set.keys[D1_KEY_SUPER][1] == D1_BIND_MB5);
     assert(g_set.keys[D1_KEY_RELOAD][0] == 21 && g_set.keys[D1_KEY_INTERACT][0] == 8);
     assert(!strcmp(d1_cvar_key_token(D1_BIND_LMB), "left_mouse_button"));
     assert(!strcmp(d1_cvar_key_token(44), "space"));
     assert(d1_cvar_parse_key("left_control") == 224);
+
+    // 4b. Damaged cvars.xml falls back to settings.ini bindings and is left untouched after slider save!
+    f = fopen(xml_path, "w");
+    assert(f != NULL);
+    fprintf(f, "CORRUPT_BROKEN_XML\n");
+    fclose(f);
+    memset(g_set.keys, 0, sizeof g_set.keys);
+    d1_settings_load();
+    assert(g_set.keys[D1_KEY_GRENADE][0] == 9 && g_set.keys[D1_KEY_GRENADE][1] == D1_BIND_MB4);
+    g_set.volume = 80;
+    d1_settings_save();
+    f = fopen(xml_path, "r");
+    assert(f != NULL);
+    char broken_check[64] = {0};
+    assert(fgets(broken_check, sizeof broken_check, f) != NULL);
+    fclose(f);
+    assert(!strcmp(broken_check, "CORRUPT_BROKEN_XML\n")); // damaged file untouched!
+
+    // 4c. Read-only cvars.xml: settings.ini mirror still saves updated bindings cleanly!
+    f = fopen(xml_path, "w");
+    assert(f != NULL);
+    fprintf(f, "<?xml version=\"1.0\"?>\n<cvars><namespace name=\"key_bindings\">\n"
+               "<cvar name=\"grenade\" value=\"f!unused\" />\n</namespace></cvars>\n");
+    fclose(f);
+    d1_settings_load();
+    assert(chmod(xml_path, 0444) == 0);
+    g_set.keys[D1_KEY_GRENADE][0] = 10; // G
+    d1_settings_save();
+    assert(chmod(xml_path, 0644) == 0);
+    // Remove cvars.xml and verify settings.ini kept the updated Grenade=G binding!
+    unlink(xml_path);
+    d1_settings_load();
+    assert(g_set.keys[D1_KEY_GRENADE][0] == 10);
 
     // 5. Live hot-reload of external cvars.xml edits (e.g. swapping Grenade F <-> Super Q):
     //    no change returns 0; valid edit reloads keys and bumps d1_settings_keys_gen();

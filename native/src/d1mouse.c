@@ -65,6 +65,7 @@
 enum {
     VA_PLAYER0_INPUT   = 0x273EFE0,
     VA_LOOK_STATE_PTR  = 0x273EB28,
+    VA_VIDEO_PLAYER    = 0x274DBB8, // 0x958D30 (0x274C2C8) + 0x18F0: video skip struct (0xAC4500)
     VA_CUI_MGR         = 0x2757090, // 0x982110: (0x275709F & ~0xF)
     VA_CUI_INIT        = 0x2757990, // 0x982160: CUI manager initialized byte
     CUI_WIN0_LIST_OFF  = 0xD0,      // Window 0 screen list head (stride 0x38 -> Window 1 at 0x108)
@@ -175,6 +176,10 @@ D1InputDevice d1_input_active_device(void) {
     return (D1InputDevice)atomic_load_explicit(&g_active_input_dev, memory_order_relaxed);
 }
 
+int d1_mouse_kbm_gp_active(void) {
+    return g_kbm_gp_ok;
+}
+
 int d1_mouse_controller_layout_active(void) {
     return atomic_load_explicit(&g_on_controller_layout, memory_order_relaxed) != 0;
 }
@@ -203,7 +208,6 @@ void d1_mouse_add(float dx, float dy) {
     g_dx += dx;
     g_dy += dy;
     pthread_mutex_unlock(&g_mm);
-    d1_input_note_device(D1_INPUT_DEV_KBM);
 }
 
 // Focus or capture lost. Leave the game's raw counts and look state alone.
@@ -310,10 +314,25 @@ static int cui_ui_blocks_gameplay(u64 mgr) {
     return (combined & k_cui_blocking_mask) != 0;
 }
 
+// Mirror of 0xAC4500 (video skip handler called from 0x959961 before CUI routing):
+// returns 1 while a skippable film/cutscene is playing at EB+0x274DBB8 so Esc routes B_CIRCLE
+// directly to PadState and skips the film from the keyboard.
+static int cui_video_skippable(void) {
+    u64 vp = EB + VA_VIDEO_PLAYER;
+    if (!d1_mem_valid(vp, 0x668)) return 0;
+    u32 id = 0;
+    u8 skipped = 0, skippable = 0;
+    memcpy(&id, (const void*)vp, 4);
+    memcpy(&skipped, (const void*)(vp + 0x660), 1);
+    memcpy(&skippable, (const void*)(vp + 0x648), 1);
+    return id != 0x811c9dc5u && skipped == 0 && skippable != 0;
+}
+
 static D1MouseUiMode cui_classify_ui(u64 mgr) {
     u64 top = cui_top_input_screen(mgr);
-    if (!top) return D1_UI_MODE_NONE;
+    if (!top) return cui_video_skippable() ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE;
     if (cui_screen_has_cursor(top)) return D1_UI_MODE_CURSOR;
+    if (cui_video_skippable()) return D1_UI_MODE_PROMPT;
     // Use Destiny 1's own blocking bitmask (0x8de9d0) so the in-game HUD is never mistaken for
     // a modal dialog or splash prompt.
     if (!cui_ui_blocks_gameplay(mgr))
@@ -711,31 +730,21 @@ int d1_mouse_modal_hover_rect(float* x0, float* y0, float* x1, float* y1, float*
     return 1;
 }
 
-// Detect Settings -> Button Layout controller diagram so its controller graphic keeps PS4 icons.
-static int utf16_contains_ci(const u16* s, u32 len, const char* needle) {
-    size_t nlen = strlen(needle);
-    if (!s || len < nlen) return 0;
-    for (u32 i = 0; i + nlen <= len; i++) {
-        size_t j = 0;
-        for (; j < nlen; j++) {
-            u16 c = s[i + j];
-            if (c >= 'A' && c <= 'Z') c = (u16)(c - 'A' + 'a');
-            char nc = needle[j];
-            if (nc >= 'A' && nc <= 'Z') nc = (char)(nc - 'A' + 'a');
-            if (c != (u16)(unsigned char)nc) break;
-        }
-        if (j == nlen) return 1;
-    }
-    return 0;
-}
+// Language-independent detection of Settings -> Button Layout controller diagram:
+// only the controller diagram displays R3 (0xE011), L3 (0xE013), and all four D-pad arrows
+// (0xE014..0xE017) together on the same screen, regardless of game language (and none of these
+// six codepoints are rewritten by d1prompts.c).
+static const u32 k_ctrl_layout_icon_mask = (1u << 0x11) | (1u << 0x13) | (0xFu << 0x14);
 
 typedef struct {
-    int on_ctrl;
+    u32 icon_mask;
     int visited;
 } CtrlLayoutScan;
 
 static void cui_scan_ctrl_layout(u64 w, int depth, CtrlLayoutScan* sc) {
-    if (!w || depth > 18 || sc->visited >= 2048 || sc->on_ctrl) return;
+    if (!w || depth > 18 || sc->visited >= 2048 ||
+        (sc->icon_mask & k_ctrl_layout_icon_mask) == k_ctrl_layout_icon_mask)
+        return;
     sc->visited++;
     if (!d1_mem_valid(w, CUI_WIDGET_CHILDS + 8)) return;
     u64 vt = 0;
@@ -746,20 +755,14 @@ static void cui_scan_ctrl_layout(u64 w, int depth, CtrlLayoutScan* sc) {
         if (rich && d1_mem_valid(rich, 8)) {
             u64 run = 0;
             memcpy(&run, (const void*)rich, 8);
-            for (int r = 0; r < 16 && run && run != rich && !sc->on_ctrl; r++) {
+            for (int r = 0; r < 16 && run && run != rich; r++) {
                 const u16* s = NULL;
                 u32 ln = 0;
                 if (run_read_u16(run, &s, &ln)) {
-                    if (utf16_contains_ci(s, ln, "aim down sights") ||
-                        utf16_contains_ci(s, ln, "super ability") ||
-                        utf16_contains_ci(s, ln, "player highlight") ||
-                        utf16_contains_ci(s, ln, "game status") ||
-                        utf16_contains_ci(s, ln, "reload / interact") ||
-                        utf16_contains_ci(s, ln, "green thumb") ||
-                        utf16_contains_ci(s, ln, "cold shoulder") ||
-                        utf16_contains_ci(s, ln, "puppeteer") ||
-                        utf16_contains_ci(s, ln, "swap l1"))
-                        sc->on_ctrl = 1;
+                    for (u32 i = 0; i < ln; i++) {
+                        if (s[i] >= 0xE000u && s[i] <= 0xE01Fu)
+                            sc->icon_mask |= 1u << (s[i] - 0xE000u);
+                    }
                 }
                 if (!d1_mem_valid(run, 8)) break;
                 u64 next = 0;
@@ -772,7 +775,8 @@ static void cui_scan_ctrl_layout(u64 w, int depth, CtrlLayoutScan* sc) {
     u64 head = w + CUI_WIDGET_CHILDS;
     u64 node = 0;
     memcpy(&node, (const void*)head, 8);
-    for (int i = 0; i < 64 && node && node != head && !sc->on_ctrl; i++) {
+    for (int i = 0; i < 64 && node && node != head &&
+                    (sc->icon_mask & k_ctrl_layout_icon_mask) != k_ctrl_layout_icon_mask; i++) {
         if (node <= CUI_WIDGET_NODE || !d1_mem_valid(node, 8)) break;
         u64 child = node - CUI_WIDGET_NODE;
         if (d1_mem_valid(child + CUI_WIDGET_FLAGS, 1)) {
@@ -788,12 +792,15 @@ static void cui_scan_ctrl_layout(u64 w, int depth, CtrlLayoutScan* sc) {
 }
 
 static void cui_scan_window_ctrl_flag(u64 head, u64 skip_screen, CtrlLayoutScan* sc) {
-    if (!head || sc->on_ctrl || !d1_mem_valid(head, 16)) return;
+    if (!head || (sc->icon_mask & k_ctrl_layout_icon_mask) == k_ctrl_layout_icon_mask ||
+        !d1_mem_valid(head, 16))
+        return;
     u64 first = 0, node = 0;
     memcpy(&first, (const void*)head, 8);
     if (!first || first == head) return;
     memcpy(&node, (const void*)(head + 8), 8);
-    for (int i = 0; i < 64 && node && node != head && !sc->on_ctrl; i++) {
+    for (int i = 0; i < 64 && node && node != head &&
+                    (sc->icon_mask & k_ctrl_layout_icon_mask) != k_ctrl_layout_icon_mask; i++) {
         if (node <= CUI_SCREEN_NODE || !d1_mem_valid(node, 16)) break;
         u64 screen = node - CUI_SCREEN_NODE;
         if (screen != skip_screen && d1_mem_valid(screen + CUI_SCREEN_STATE, 1)) {
@@ -814,15 +821,16 @@ static void refresh_ctrl_layout_flag(u64 mgr, u64 top) {
     CtrlLayoutScan sc = {0};
     if (top && cui_ui_blocks_gameplay(mgr)) {
         cui_scan_ctrl_layout(top, 0, &sc);
-        if (!sc.on_ctrl) {
+        if ((sc.icon_mask & k_ctrl_layout_icon_mask) != k_ctrl_layout_icon_mask) {
             cui_scan_window_ctrl_flag(mgr + CUI_WIN1_LIST_OFF, top, &sc);
             cui_scan_window_ctrl_flag(mgr + CUI_WIN0_LIST_OFF, top, &sc);
         }
     }
-    int prev = atomic_exchange_explicit(&g_on_controller_layout, sc.on_ctrl, memory_order_relaxed);
-    if (sc.on_ctrl != prev)
+    int on_ctrl = (sc.icon_mask & k_ctrl_layout_icon_mask) == k_ctrl_layout_icon_mask ? 1 : 0;
+    int prev = atomic_exchange_explicit(&g_on_controller_layout, on_ctrl, memory_order_relaxed);
+    if (on_ctrl != prev)
         d1_log("[input] %s controller button layout screen (%s prompts)",
-               sc.on_ctrl ? "entered" : "left", sc.on_ctrl ? "PS4" : "PC");
+               on_ctrl ? "entered" : "left", on_ctrl ? "PS4" : "PC");
 }
 
 static void on_cui_update(u64* r, float* x) {
@@ -1034,12 +1042,12 @@ static void on_kbm_gameplay_update(u64* r, float* x) {
 }
 
 // 0x746A81: return value packer of 0x746830 (live gameplay action-binding table selector).
-// Forces canonical Default layout (r12 = 1) and swap_l1l2 = 0 (al = 0) whenever KBM is active,
-// preserving vehicle/sparrow/turret context flags (bx). Controller mode uses the player's chosen
-// PS4 Controller Button Layout and Swap L1/L2 setting unmodified.
+// Forces canonical Default layout (r12 = 1) and swap_l1l2 = 0 (al = 0) ONLY when KBM is active,
+// preserving vehicle/sparrow/turret context flags (bx). Controller and initial NONE states leave
+// the player's chosen PS4 Controller Button Layout and Swap L1/L2 setting unmodified.
 static void on_gameplay_layout_flags(u64* r, float* x) {
     (void)x;
-    if (d1_input_active_device() == D1_INPUT_DEV_GAMEPAD) return;
+    if (d1_input_active_device() != D1_INPUT_DEV_KBM) return;
     r[4] = 1ull;          // r12 = 1 << 0 (Default canonical action table)
     r[15] &= ~0xFFull;    // al = 0 (Swap L1/L2 & R1/R2 off for KBM)
 }

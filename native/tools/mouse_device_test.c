@@ -78,9 +78,12 @@ static void test_active_device(void) {
     assert(*(float*)(rbp - 0x280) == 0.25f && look_state[LOOK_RECENTER_OFF] == 1);
     assert(*(float*)(rbp - 0x260) == 0.6f);
 
-    // 2. Mouse input switches active device to KBM; even with tl_lp.mouse_pass == 0 (mouse held
-    //    completely still, zero wall-clock expiry), assist/recenter/spring remain suppressed.
+    // 2. Switching active device to KBM (deliberate input; raw 1-count d1_mouse_add desk bump does
+    //    NOT flip active device by itself): even with tl_lp.mouse_pass == 0 (mouse held completely
+    //    still, zero wall-clock expiry), assist/recenter/spring remain suppressed.
     d1_mouse_add(1.0f, 0.0f);
+    assert(d1_input_active_device() == D1_INPUT_DEV_NONE);
+    d1_input_note_device(D1_INPUT_DEV_KBM);
     assert(d1_input_active_device() == D1_INPUT_DEV_KBM);
     tl_lp.mouse_pass = 0;
     on_assist(regs_assist, xmm);
@@ -152,6 +155,11 @@ static void test_cui_focus_and_modals(void) {
     void* p = mmap((void*)cui_page, 8192, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     assert(p == (void*)cui_page);
+    u64 vp_page = (EB + VA_VIDEO_PLAYER) & ~0xFFFull;
+    void* vpp = mmap((void*)vp_page, 8192, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    assert(vpp == (void*)vp_page);
+    *(u32*)(EB + VA_VIDEO_PLAYER) = 0x811c9dc5u; // video inactive initially
 
     u64 mgr = EB + VA_CUI_MGR;
     *(u8*)(EB + VA_CUI_INIT) = 1;
@@ -367,6 +375,20 @@ static void test_cui_focus_and_modals(void) {
     on_cui_update(r_cui, xmm);
     assert(d1_mouse_ui_mode() == D1_UI_MODE_NONE);
     assert(d1_mouse_menu() == 0);
+
+    // 8. Skippable film/video at EB + VA_VIDEO_PLAYER (0x274DBB8, mirroring 0xAC4500) classifies
+    //    as D1_UI_MODE_PROMPT even with no blocking CUI screen so holding Esc sends B_CIRCLE to PadState.
+    u64 vp = EB + VA_VIDEO_PLAYER;
+    *(u32*)(vp + 0x000) = 0x12345678u; // active video hash (!= 0x811c9dc5)
+    *(u8*)(vp + 0x648) = 1;            // skippable
+    *(u8*)(vp + 0x660) = 0;            // not yet skipped
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_PROMPT);
+    *(u8*)(vp + 0x660) = 1;            // already skipped -> back to NONE
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_NONE);
+    *(u32*)(vp + 0x000) = 0x811c9dc5u; // inactive
+    *(u8*)(vp + 0x660) = 0;
 }
 
 static void test_kbm_gameplay_and_layout_immunity(void) {
@@ -430,7 +452,7 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
     assert(jump[2] == 0 && jump[3] == 0 && *(float*)(jump + 8) == 0.0f);
 
     // Gameplay layout immunity (0x746A81): KBM forces Default (r12=1) & swap_l1l2=0 while
-    // preserving vehicle context (bx); Gamepad preserves custom layout (r12=0x10) & swap_l1l2=1.
+    // preserving vehicle context (bx); BOTH Gamepad AND initial NONE preserve custom layout!
     u64 r_lay[16] = {0};
     r_lay[4] = 0x10ull;    // r12 = Jumper layout
     r_lay[12] = 0x0104ull; // bx = vehicle context
@@ -438,16 +460,22 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 1ull && (r_lay[15] & 0xFFull) == 0 && r_lay[12] == 0x0104ull);
 
+    atomic_store_explicit(&g_active_input_dev, (int)D1_INPUT_DEV_NONE, memory_order_relaxed);
+    r_lay[4] = 0x10ull; r_lay[15] = 1ull;
+    on_gameplay_layout_flags(r_lay, xmm);
+    assert(r_lay[4] == 0x10ull && (r_lay[15] & 0xFFull) == 1ull);
+
     force_dev(D1_INPUT_DEV_GAMEPAD);
     r_lay[4] = 0x10ull; r_lay[15] = 1ull;
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 0x10ull && (r_lay[15] & 0xFFull) == 1ull);
 
-    // Button Layout screen detection ("Swap L1 / L2") marks controller layout active even under KBM.
+    // Language-independent Button Layout screen detection: PS4 icons R3 (0xE011), L3 (0xE013),
+    // and all 4 D-pad arrows (0xE014..0xE017) with ZERO English text mark controller layout active!
     force_dev(D1_INPUT_DEV_KBM);
     u64 mgr = EB + VA_CUI_MGR;
     static _Alignas(16) u8 screen_bl[0x600], w_bl[0x240], rich_bl[32], run_bl[48];
-    static u16 txt_bl[] = {'S','w','a','p',' ','L','1',' ','/',' ','L','2'};
+    static u16 txt_bl[] = {0xE011, 0xE013, 0xE014, 0xE015, 0xE016, 0xE017};
     memset(screen_bl, 0, sizeof screen_bl);
     memset(w_bl, 0, sizeof w_bl);
     u64 s_bl = (u64)(uintptr_t)screen_bl;

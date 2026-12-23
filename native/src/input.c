@@ -161,11 +161,19 @@ static int load_sdl(void) {
 static u8 axis8(s16 v) { int r = (v + 32768) >> 8; return r < 0 ? 0 : r > 255 ? 255 : (u8)r; }
 static u8 trig8(s16 v) { int r = v >> 7; return r < 0 ? 0 : r > 255 ? 255 : (u8)r; }
 
+static u32 g_pad_prev_btn;
+static u8  g_pad_prev_stick[4], g_pad_prev_trig[2];
+static s16 g_pad_prev_axis[4];
+
 static void poll_pad(PadState* s) {
     if (pad && !pSDL_GamepadConnected(pad)) {
         d1_log("[input] gamepad disconnected");
         pSDL_CloseGamepad(pad);
         pad = NULL;
+        g_pad_prev_btn = 0;
+        memset(g_pad_prev_stick, 0, sizeof g_pad_prev_stick);
+        memset(g_pad_prev_trig, 0, sizeof g_pad_prev_trig);
+        memset(g_pad_prev_axis, 0, sizeof g_pad_prev_axis);
     }
     if (!pad) {
         static time_t last;
@@ -187,20 +195,43 @@ static void poll_pad(PadState* s) {
         {7, B_L3}, {8, B_R3}, {9, B_L1}, {10, B_R1}, {11, B_UP}, {12, B_DOWN}, {13, B_LEFT},
         {14, B_RIGHT}, {20, B_TOUCHPAD},
     };
-    int pad_active = 0;
+    u32 pad_btn = 0;
     for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
-        if (pSDL_GetGamepadButton(pad, map[i].sdl)) { s->buttons |= map[i].ps; pad_active = 1; }
+        if (pSDL_GetGamepadButton(pad, map[i].sdl)) pad_btn |= map[i].ps;
+    s->buttons |= pad_btn;
+    // Switch active device on rising edges (a new press, a stick crossing main's 16000 threshold
+    // or moving deliberately past it, or a trigger crossing 100/255) rather than held levels, so
+    // a plugged-in controller with stick drift never fights held keyboard keys every 250 ms.
+    int pad_edge = (pad_btn & ~g_pad_prev_btn) != 0;
+    g_pad_prev_btn = pad_btn;
     // merged with the keyboard and mouse: each stick and trigger takes whichever is pushed further
     // (a connected pad at rest used to overwrite WASD and the mouse's fire and aim)
-#define STICK(f, a) { s16 raw_ = pSDL_GetGamepadAxis(pad, a); if (abs((int)raw_) > 6000) pad_active = 1; u8 v = axis8(raw_); if (abs((int)v - 128) > abs((int)s->f - 128)) s->f = v; }
+#define STICK(f, a) { \
+    s16 raw_ = pSDL_GetGamepadAxis(pad, a); \
+    int mag_ = abs((int)raw_); \
+    if (mag_ > 16000) { \
+        if (!g_pad_prev_stick[a] || abs((int)raw_ - (int)g_pad_prev_axis[a]) > 4000) { \
+            pad_edge = 1; \
+            g_pad_prev_axis[a] = raw_; \
+        } \
+        g_pad_prev_stick[a] = 1; \
+    } else if (mag_ < 12000) { \
+        g_pad_prev_stick[a] = 0; \
+        g_pad_prev_axis[a] = raw_; \
+    } \
+    u8 v = axis8(raw_); \
+    if (abs((int)v - 128) > abs((int)s->f - 128)) s->f = v; \
+}
     STICK(lx, 0) STICK(ly, 1) STICK(rx, 2) STICK(ry, 3)
 #undef STICK
-    s16 raw_l2 = pSDL_GetGamepadAxis(pad, 4), raw_r2 = pSDL_GetGamepadAxis(pad, 5);
-    if (raw_l2 > 3000 || raw_r2 > 3000) pad_active = 1;
-    u8 l2 = trig8(raw_l2), r2 = trig8(raw_r2);
+    u8 l2 = trig8(pSDL_GetGamepadAxis(pad, 4)), r2 = trig8(pSDL_GetGamepadAxis(pad, 5));
+    if (l2 > 100) { if (!g_pad_prev_trig[0]) pad_edge = 1; g_pad_prev_trig[0] = 1; }
+    else if (l2 < 60) g_pad_prev_trig[0] = 0;
+    if (r2 > 100) { if (!g_pad_prev_trig[1]) pad_edge = 1; g_pad_prev_trig[1] = 1; }
+    else if (r2 < 60) g_pad_prev_trig[1] = 0;
     if (l2 > s->l2) s->l2 = l2;
     if (r2 > s->r2) s->r2 = r2;
-    if (pad_active) {
+    if (pad_edge) {
         d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
         d1_prompts_input(1);
     }
@@ -218,6 +249,10 @@ static int g_lmb_consume;         // ignore held LMB after a modal click until p
 static int g_esc_mode;            // 0 = released, 1 = latched in gameplay (OPTIONS), 2 = latched in UI (CIRCLE)
 static u64 g_wheel_until;         // a menu wheel step pulses up/down until then
 static u32 g_wheel_btn;           // menu button pulsed by mouse wheel
+static u64 g_gp_wheel_until;      // fallback PadState wheel tap when direct action hooks are inactive
+static u32 g_gp_wheel_btn;
+static u32 g_kbm_prev_act, g_kbm_prev_ui;
+static int g_kbm_prev_move;
 static float g_wheel_accum;       // fractional/high-res scroll accumulator (Wayland/libinput)
 static u64 g_wheel_accum_ms;
 static u32 g_kbm_tap_seq[D1_ACT_COUNT]; // monotonic discrete gameplay pulse counters (wheel notches)
@@ -401,42 +436,83 @@ static int any_action_uses_bind(u16 code) {
 
 static void queue_wheel_bind(u16 wbind, u32 steps) {
     int matched = 0;
+    u32 pad_btn = 0;
     for (int a = 0; a < D1_NACT; a++) {
         if (g_set.keys[a][0] != wbind && g_set.keys[a][1] != wbind) continue;
         matched = 1;
         switch (a) {
-        case D1_KEY_JUMP:     g_kbm_tap_seq[D1_ACT_JUMP]     += steps; break;
-        case D1_KEY_SPRINT:   g_kbm_tap_seq[D1_ACT_SPRINT]   += steps; break;
-        case D1_KEY_CROUCH:   g_kbm_tap_seq[D1_ACT_CROUCH]   += steps; break;
-        case D1_KEY_RELOAD:   g_kbm_tap_seq[D1_ACT_RELOAD]   += steps; break;
+        case D1_KEY_JUMP:     g_kbm_tap_seq[D1_ACT_JUMP]     += steps; pad_btn |= B_CROSS; break;
+        case D1_KEY_SPRINT:   g_kbm_tap_seq[D1_ACT_SPRINT]   += steps; pad_btn |= B_L3; break;
+        case D1_KEY_CROUCH:   g_kbm_tap_seq[D1_ACT_CROUCH]   += steps; pad_btn |= B_CIRCLE; break;
+        case D1_KEY_RELOAD:   g_kbm_tap_seq[D1_ACT_RELOAD]   += steps; pad_btn |= B_SQUARE; break;
         case D1_KEY_INTERACT:
             if ((d1_prompts_interact_visible && d1_prompts_interact_visible()) ||
-                (d1_prompts_orbit_visible && d1_prompts_orbit_visible()))
+                (d1_prompts_orbit_visible && d1_prompts_orbit_visible())) {
                 g_kbm_tap_seq[D1_ACT_RELOAD] += steps;
+                pad_btn |= B_SQUARE;
+            }
             break;
         case D1_KEY_ORBIT:
-            if (d1_prompts_orbit_visible && d1_prompts_orbit_visible())
+            if (d1_prompts_orbit_visible && d1_prompts_orbit_visible()) {
                 g_kbm_tap_seq[D1_ACT_SWITCH] += steps;
+                pad_btn |= B_TRIANGLE;
+            }
             break;
-        case D1_KEY_MELEE:    g_kbm_tap_seq[D1_ACT_MELEE]    += steps; break;
-        case D1_KEY_GRENADE:  g_kbm_tap_seq[D1_ACT_GRENADE]  += steps; break;
+        case D1_KEY_MELEE:    g_kbm_tap_seq[D1_ACT_MELEE]    += steps; pad_btn |= B_R1; break;
+        case D1_KEY_GRENADE:  g_kbm_tap_seq[D1_ACT_GRENADE]  += steps; pad_btn |= B_L1; break;
         case D1_KEY_SUPER:
             g_kbm_tap_seq[D1_ACT_GRENADE] += steps;
             g_kbm_tap_seq[D1_ACT_MELEE]   += steps;
+            pad_btn |= B_L1 | B_R1;
             break;
         case D1_KEY_SWITCH:
-        case D1_KEY_HEAVY:    g_kbm_tap_seq[D1_ACT_SWITCH]   += steps; break;
-        case D1_KEY_FIRE:     g_kbm_tap_seq[D1_ACT_FIRE]     += steps; break;
-        case D1_KEY_AIM:      g_kbm_tap_seq[D1_ACT_AIM]      += steps; break;
-        case D1_KEY_R3:       g_kbm_tap_seq[D1_ACT_R3]       += steps; break;
-        case D1_KEY_EMOTE_UP: g_kbm_tap_seq[D1_ACT_UP]       += steps; break;
-        case D1_KEY_EMOTE_DN: g_kbm_tap_seq[D1_ACT_DOWN]     += steps; break;
-        case D1_KEY_EMOTE_LT: g_kbm_tap_seq[D1_ACT_LEFT]     += steps; break;
-        case D1_KEY_EMOTE_RT: g_kbm_tap_seq[D1_ACT_RIGHT]    += steps; break;
+        case D1_KEY_HEAVY:    g_kbm_tap_seq[D1_ACT_SWITCH]   += steps; pad_btn |= B_TRIANGLE; break;
+        case D1_KEY_FIRE:     g_kbm_tap_seq[D1_ACT_FIRE]     += steps; pad_btn |= B_R2; break;
+        case D1_KEY_AIM:      g_kbm_tap_seq[D1_ACT_AIM]      += steps; pad_btn |= B_L2; break;
+        case D1_KEY_R3:       g_kbm_tap_seq[D1_ACT_R3]       += steps; pad_btn |= B_R3; break;
+        case D1_KEY_EMOTE_UP: g_kbm_tap_seq[D1_ACT_UP]       += steps; pad_btn |= B_UP; break;
+        case D1_KEY_EMOTE_DN: g_kbm_tap_seq[D1_ACT_DOWN]     += steps; pad_btn |= B_DOWN; break;
+        case D1_KEY_EMOTE_LT: g_kbm_tap_seq[D1_ACT_LEFT]     += steps; pad_btn |= B_LEFT; break;
+        case D1_KEY_EMOTE_RT: g_kbm_tap_seq[D1_ACT_RIGHT]    += steps; pad_btn |= B_RIGHT; break;
         default: break;
         }
     }
-    if (!matched) g_kbm_tap_seq[D1_ACT_SWITCH] += steps;
+    if (!matched) {
+        g_kbm_tap_seq[D1_ACT_SWITCH] += steps;
+        pad_btn |= B_TRIANGLE;
+    }
+    if (pad_btn) {
+        g_gp_wheel_btn = pad_btn;
+        g_gp_wheel_until = ms_now() + 90;
+    }
+}
+
+// Fallback PadState mapping used only when direct KBM gameplay action hooks did not match
+// (d1_mouse_kbm_gp_active() == 0), preserving full keyboard/mouse play via PadState.
+static void kbm_apply_to_pad(const D1KbmGameplayState* gp, PadState* s, u64 now) {
+    if (gp->move_fb > 0.25f) s->ly = 0; else if (gp->move_fb < -0.25f) s->ly = 255;
+    if (gp->move_lr > 0.25f) s->lx = 0; else if (gp->move_lr < -0.25f) s->lx = 255;
+    if (gp->look_ky < -0.25f) s->ry = 0; else if (gp->look_ky > 0.25f) s->ry = 255;
+    if (gp->look_kx > 0.25f) s->rx = 0; else if (gp->look_kx < -0.25f) s->rx = 255;
+    if (gp->actions & (1u << D1_ACT_FIRE))    { s->buttons |= B_R2; s->r2 = 255; }
+    if (gp->actions & (1u << D1_ACT_AIM))     { s->buttons |= B_L2; s->l2 = 255; }
+    if (gp->actions & (1u << D1_ACT_GRENADE)) s->buttons |= B_L1;
+    if (gp->actions & (1u << D1_ACT_MELEE))   s->buttons |= B_R1;
+    if (gp->actions & (1u << D1_ACT_JUMP))    s->buttons |= B_CROSS;
+    if (gp->actions & (1u << D1_ACT_CROUCH))  s->buttons |= B_CIRCLE;
+    if (gp->actions & (1u << D1_ACT_RELOAD))  s->buttons |= B_SQUARE;
+    if (gp->actions & (1u << D1_ACT_SWITCH))  s->buttons |= B_TRIANGLE;
+    if (gp->actions & (1u << D1_ACT_SPRINT))  s->buttons |= B_L3;
+    if (gp->actions & (1u << D1_ACT_R3))      s->buttons |= B_R3;
+    if (gp->actions & (1u << D1_ACT_UP))      s->buttons |= B_UP;
+    if (gp->actions & (1u << D1_ACT_DOWN))    s->buttons |= B_DOWN;
+    if (gp->actions & (1u << D1_ACT_LEFT))    s->buttons |= B_LEFT;
+    if (gp->actions & (1u << D1_ACT_RIGHT))   s->buttons |= B_RIGHT;
+    if (now < g_gp_wheel_until && g_gp_wheel_btn) {
+        s->buttons |= g_gp_wheel_btn;
+        if (g_gp_wheel_btn & B_L2) s->l2 = 255;
+        if (g_gp_wheel_btn & B_R2) s->r2 = 255;
+    }
 }
 
 static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
@@ -543,11 +619,18 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         u16 tri = d1_spare_key(SPARE_TRIANGLE);
         if (tri && tri < n && k[tri]) { gp->actions |= (1u << D1_ACT_SWITCH); kbm_used = 1; }
         if (g_set.mouse) {
-            if (mb & 31) kbm_used = 1;
             if ((mb & 8) && !any_action_uses_bind(D1_BIND_MB4)) gp->actions |= (1u << D1_ACT_RELOAD);
             if ((mb & 16) && !any_action_uses_bind(D1_BIND_MB5)) gp->actions |= (1u << D1_ACT_CROUCH);
         }
-        if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
+        int cur_move = (gp->move_fb > 0.25f ? 1 : 0) | (gp->move_fb < -0.25f ? 2 : 0) |
+                       (gp->move_lr > 0.25f ? 4 : 0) | (gp->move_lr < -0.25f ? 8 : 0) |
+                       (gp->look_kx != 0.0f ? 16 : 0) | (gp->look_ky != 0.0f ? 32 : 0);
+        int kbm_edge = ((gp->actions & ~g_kbm_prev_act) != 0) || ((cur_move & ~g_kbm_prev_move) != 0);
+        g_kbm_prev_act = gp->actions;
+        g_kbm_prev_move = cur_move;
+        g_kbm_prev_ui = 0;
+        if (kbm_edge) d1_input_note_device(D1_INPUT_DEV_KBM);
+        if (!d1_mouse_kbm_gp_active()) kbm_apply_to_pad(gp, ui_pad, now);
         return;
     }
 
@@ -594,8 +677,8 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         else if (ac->axis == AX_RX) ui_pad->rx = v;
         else if (ac->axis == AX_RY) ui_pad->ry = v;
     }
-    if (ui_mode == D1_UI_MODE_MODAL || ui_mode == D1_UI_MODE_PROMPT) {
-        if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter = confirm
+    if (ui_mode != D1_UI_MODE_NONE) {
+        if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter confirms in all UI modes (including cursor menus with Mouse off)
     }
     if (ui_mode == D1_UI_MODE_PROMPT) {
         if (k[44]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Space advances the title splash screen only
@@ -610,7 +693,6 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         if (r2 && r2 < n && k[r2]) { ui_pad->buttons |= B_R2; kbm_used = 1; }
     }
     if (g_set.mouse) {
-        if (mb & 31) kbm_used = 1;
         if (ui_mode == D1_UI_MODE_CURSOR) {
             // Destiny 2 PC cursor menus: LMB = select/confirm, RMB = inspect/details (never closes menu).
             if (mb & 1) ui_pad->buttons |= B_CROSS;
@@ -629,7 +711,12 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
             }
         }
     }
-    if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
+    (void)kbm_used;
+    int ui_edge = (ui_pad->buttons & ~g_kbm_prev_ui) != 0;
+    g_kbm_prev_ui = ui_pad->buttons;
+    g_kbm_prev_act = 0;
+    g_kbm_prev_move = 0;
+    if (ui_edge) d1_input_note_device(D1_INPUT_DEV_KBM);
     if (ui_pad->buttons & B_L2) ui_pad->l2 = 255;
     if (ui_pad->buttons & B_R2) ui_pad->r2 = 255;
 }
@@ -873,7 +960,7 @@ static void handle_event(const u8* ev) {
         break;
     case 0x20E: g_focus = 1; break;
     case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
-        g_focus = 0; g_mb = 0; g_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; break;
+        g_focus = 0; g_mb = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; break;
     }
 }
 

@@ -28,6 +28,11 @@ static int orbit_vis;
 int d1_prompts_orbit_visible(void) { return orbit_vis; }
 
 static const bool *key_state(int *n) { *n=512; return keys; }
+static bool mock_pad_btn[32];
+static s16 mock_pad_axis[8];
+static bool mock_pad_connected(void *p) { (void)p; return true; }
+static bool mock_pad_get_btn(void *p, int b) { (void)p; return b >= 0 && b < 32 ? mock_pad_btn[b] : false; }
+static s16 mock_pad_get_axis(void *p, int a) { (void)p; return a >= 0 && a < 8 ? mock_pad_axis[a] : 0; }
 
 
 int d1_ui_open(void) { return panel; }
@@ -71,7 +76,7 @@ static PadState sample(void) {
 }
 int main(void) {
     pSDL_GetKeyboardState=key_state; d1_settings_default_keys(); d1_settings_default_mouse(); g_rel=1;
-    g_installed=1; g_native_look_ok=1; g_last_look_ms=now_ms(); // authored active-look state, not a guest hook
+    g_installed=1; g_native_look_ok=1; g_kbm_gp_ok=1; g_last_look_ms=now_ms(); // authored active-look state, not a guest hook
     event(0x400,0,12,-4); assert(g_dx==12 && g_dy==-4);
     float sy,sp,fy,fp; int active;
     d1_mouse_pending_angles(&sy,&sp,&fy,&fp,&active); assert(active && sy!=0 && sp!=0);
@@ -164,5 +169,69 @@ int main(void) {
     orbit_vis = 0; assert(!(sample().buttons & B_TRIANGLE));
     orbit_vis = 1; assert(sample().buttons & B_TRIANGLE);
     orbit_vis = 0; keys[18] = 0;
-    puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons and same-batch focus replay");
+
+    // Review point 5: Enter confirms (B_CROSS) in CURSOR menus even with Mouse off.
+    g_cursor_ms = now_ms();
+    g_set.mouse = 0;
+    keys[40] = 1; assert(sample().buttons & B_CROSS); keys[40] = 0;
+    g_set.mouse = 1;
+    g_cursor_ms = 0;
+
+    // Review point 6: when direct KBM gameplay hooks did not match (g_kbm_gp_ok == 0),
+    // poll_kbm falls back to PadState directly so keyboard and mouse still work completely.
+    g_kbm_gp_ok = 0;
+    keys[26] = 1; keys[44] = 1; event(0x401, 1, 0, 0);
+    {
+        PadState raw_pad = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &raw_pad);
+        assert(raw_pad.ly == 0 && (raw_pad.buttons & B_CROSS) && (raw_pad.buttons & B_R2) && raw_pad.r2 == 255);
+    }
+    keys[26] = 0; keys[44] = 0; event(0x402, 1, 0, 0);
+    g_kbm_gp_ok = 1;
+    sample(); // poll sees W / Space release before dual-device test
+
+    // Review point 3 & 4: edge-based device switching with both devices held simultaneously over > 1s.
+    // A plugged-in controller with a drifted stick (18000) held steadily while W is held on keyboard
+    // must NOT ping-pong every 250 ms, and a small desk bump (2, 1) must NOT kick Gamepad off!
+    pSDL_GamepadConnected = mock_pad_connected;
+    pSDL_GetGamepadButton = mock_pad_get_btn;
+    pSDL_GetGamepadAxis = mock_pad_get_axis;
+    pad = (void*)1;
+    memset(mock_pad_btn, 0, sizeof mock_pad_btn);
+    memset(mock_pad_axis, 0, sizeof mock_pad_axis);
+    mock_pad_axis[0] = 18000; // steady stick drift past 16000
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        poll_pad(&ps); // initial rising edge latches drift
+        assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
+    }
+    // Small mouse bump (2, 1) leaves active device as GAMEPAD (slow walk / aim assist preserved).
+    replay_ms += 500;
+    event(0x400, 0, 2, 1);
+    assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
+    // Press W -> rising edge switches cleanly to KBM. Holding both W and the drifted stick for
+    // 1.5 seconds (150 polls x 10 ms) must keep active device pinned to KBM with zero flip-flops!
+    replay_ms += 300;
+    keys[26] = 1;
+    for (int i = 0; i < 150; i++) {
+        replay_ms += 10;
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        poll_pad(&ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_KBM);
+        assert(gp.move_fb > 0.5f);
+    }
+    keys[26] = 0;
+    // New gamepad button press edge switches back cleanly to GAMEPAD.
+    replay_ms += 300;
+    mock_pad_btn[0] = true;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        poll_pad(&ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
+    }
+    pad = NULL;
+    puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons, fallback, and dual-device edge replay");
 }

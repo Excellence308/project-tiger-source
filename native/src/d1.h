@@ -113,6 +113,7 @@ typedef enum {
 } D1InputDevice;
 void d1_input_note_device(D1InputDevice dev);
 D1InputDevice d1_input_active_device(void);
+int d1_mouse_kbm_gp_active(void);
 int d1_mouse_controller_layout_active(void);
 void d1_mouse_reset_timing(void);
 InputTiming d1_input_take_flip(u64 dcb_array);

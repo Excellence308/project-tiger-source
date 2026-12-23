@@ -461,6 +461,12 @@ static void fix_runs(u64 head) {
         u32 n = *(u32*)(run + 0x40);
         if (!t || n > 1024) continue;
         for (u32 i = 0; i < n && t[i]; i++) {
+            // World/Ghost text prompts built in code (0xA66A52 / 0x9B6D58) also expose Square
+            // (Interact) and Triangle (Go to Orbit) visibility even when not drawn as textures.
+            if (t[i] == 0xE002u)
+                atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
+            else if (t[i] == 0xE003u)
+                atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);
             int pic = loose_icon(t[i], "a prompt in the world");
             if (pic < 0) continue;
             t[i] = (u16)(PIC_CHAR + pic);
