@@ -117,9 +117,24 @@ static atomic_int g_on_controller_layout; // 1 while Settings -> Button Layout s
 static u64 g_last_look_ms;    // last time player 0's look pass ran outside menus
 static int g_installed;
 static int g_cui_ok;
+static int g_cui_dirty_ok;
 static int g_native_look_ok;
 static int g_kbm_gp_ok;
+static int g_last_glyph_ctx = -1;
+static u64 g_last_keys_gen;
+static u64 g_last_glyph_refresh_ms;
 static _Atomic u64 g_dev_switch_ms;
+
+// Measure-pass, MODE 1 preceding-text, and Super-combo TLS context for on_glyph_lookup (0x8D68D0).
+static __thread u64 tl_meas_run;
+static __thread u64 tl_meas_head;
+static __thread u64 tl_super_l1_ptr;
+static __thread u64 tl_super_plus_ptr;
+static __thread u64 tl_super_end_ptr;
+static __thread u64 tl_m1_end;
+static __thread u64 tl_m1_last_ptr;
+static __thread u16 tl_m1_buf[32];
+static __thread int tl_m1_n;
 
 // Persistent KBM gameplay button hold/latch and discrete wheel-tap state (Game:Main, player 0)
 static u8  g_kbm_frames[D1_ACT_COUNT];
@@ -149,6 +164,17 @@ static float g_last_cursor_nx = 0.5f, g_last_cursor_ny = 0.5f;
 static float g_sync_cursor_nx = 0.5f, g_sync_cursor_ny = 0.5f;
 static int g_sync_cursor_pending;
 static u64 g_logged_modal_screen;
+static u64 g_ctrl_checked_top;
+
+static int ptr_readable(u64 addr, u64 len) {
+    if (!addr || !len) return 0;
+    if (d1_mem_valid(addr, len)) return 1;
+    // Allow reads inside the current thread's own live stack frame (d1_mem_valid only tracks guest
+    // heap/direct memory and loaded modules, not host pthread stack frames).
+    volatile int stack_anchor = 0;
+    u64 sp = (u64)(uintptr_t)&stack_anchor;
+    return addr + len >= addr && addr >= sp - 0x40000ull && addr + len <= sp + 0x40000ull;
+}
 
 static u64 now_ms(void) {
     struct timespec t;
@@ -181,6 +207,21 @@ int d1_mouse_controller_layout_active(void) {
 
 static int kbm_active(void) {
     return g_set.mouse && d1_input_active_device() == D1_INPUT_DEV_KBM;
+}
+
+// True when KBM PC glyphs (U+E200+) should be shown instead of authentic PS4 controller icons:
+// disabled when Controller prompts are forced, when Gamepad is the active device (in Auto mode),
+// or on the Settings -> Button Layout controller diagram screen.
+__attribute__((weak)) int d1_glyphs_active(void) { return g_set.mouse != 0; }
+static void refresh_ctrl_layout_cached(int force_scan);
+
+static int pc_glyphs_live(void) {
+    if (!d1_glyphs_active() || g_set.prompts == 2)
+        return 0;
+    if (g_set.prompts == 0 && d1_input_active_device() == D1_INPUT_DEV_GAMEPAD)
+        return 0;
+    refresh_ctrl_layout_cached(0);
+    return !atomic_load_explicit(&g_on_controller_layout, memory_order_relaxed);
 }
 
 static u64 look_state_base(void) {
@@ -428,12 +469,12 @@ static u32 glyph_cp_to_ps_button(u16 cp) {
 }
 
 static int run_read_u16(u64 run, const u16** chars_out, u32* len_out) {
-    if (!run || run <= 0x10 || !d1_mem_valid(run - 0x10, 12)) return 0;
+    if (!run || run <= 0x10 || !ptr_readable(run - 0x10, 12)) return 0;
     u64 cv = 0;
     u32 ln = 0;
     memcpy(&cv, (const void*)(run - 0x10), 8);
     memcpy(&ln, (const void*)(run - 0x8), 4);
-    if (!cv || ln == 0 || ln > 256 || !d1_mem_valid(cv, (u64)ln * 2)) return 0;
+    if (!cv || ln == 0 || ln > 256 || !ptr_readable(cv, (u64)ln * 2)) return 0;
     *chars_out = (const u16*)cv;
     *len_out = ln;
     return 1;
@@ -821,8 +862,569 @@ static void refresh_ctrl_layout_flag(u64 mgr, u64 top) {
     }
     int prev = atomic_exchange_explicit(&g_on_controller_layout, sc.on_ctrl, memory_order_relaxed);
     if (sc.on_ctrl != prev)
-        d1_log("[input] %s controller button layout screen (%s prompts)",
+        d1_log("[input] %s controller button layout screen (%s glyphs)",
                sc.on_ctrl ? "entered" : "left", sc.on_ctrl ? "PS4" : "PC");
+}
+
+static void refresh_ctrl_layout_cached(int force_scan) {
+    u64 mgr = cui_mgr_live();
+    if (!mgr) return;
+    u64 top = cui_top_input_screen(mgr);
+    if (!force_scan && top == g_ctrl_checked_top) return;
+    g_ctrl_checked_top = top;
+    refresh_ctrl_layout_flag(mgr, top);
+}
+
+// Build 56578 dual-device text layout, style, and glyph-lookup hooks:
+//   0x8DB9F4 (rendered per-run style builder) & 0x8DC3D4 (text measure pass):
+//     When pc_glyphs_live() is true, neutralize PlayStation dark-grey button color tags on
+//     controller glyph runs (U+E000..U+E026) by restoring the widget's white base text color.
+//     Zero writes to UTF-16 s_rich_text buffers.
+//   0x8D68D0 (the sole glyph lookup function, called from 0x8DB30D render and 0x8DC44F measure):
+//     When pc_glyphs_live() is true, non-destructively remap PS4 codepoints (U+E000..U+E026,
+//     plus Super "[L1]+[R1]") to the pre-baked PC keycap atlas (U+E200..U+E259) appended in
+//     destiny_symbols_pc.ttf. When Gamepad is active or on the Settings -> Button Layout screen,
+//     leaves U+E000..U+E026 and PS4 colors 100% untouched for instant live device switching.
+
+static int run_is_controller_glyph_only(u64 run) {
+    const u16* s = NULL;
+    u32 len = 0;
+    if (!run_read_u16(run, &s, &len) || len > 8) return 0;
+    int has_ctrl = 0;
+    for (u32 i = 0; i < len; i++) {
+        u16 cp = s[i];
+        if (cp >= 0xE000u && cp <= 0xE026u) has_ctrl = 1;
+        else if (cp != 0x0020u && cp != 0x00A0u) return 0;
+    }
+    return has_ctrl;
+}
+
+typedef struct {
+    char before[64]; // lowercase ASCII before glyph (in reading order)
+    char after[64];  // lowercase ASCII after glyph (in reading order)
+    int has_alnum_before;
+    int has_alnum_after;
+    u16 prev_sig;
+    u16 prev2_sig;
+    u16 next_sig;
+    u16 next2_sig;
+} GlyphCtx;
+
+static int is_ignorable_space(u16 cp) {
+    return cp <= 0x0020u || cp == 0x00A0u || (cp >= 0xE020u && cp <= 0xE026u) ||
+           (cp >= 0x2000u && cp <= 0x200Fu) || cp == 0xFEFFu;
+}
+
+static int is_ascii_alnum(u16 cp) {
+    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+}
+
+static char to_lower_ascii(u16 cp) {
+    if (cp >= 'A' && cp <= 'Z') return (char)(cp - 'A' + 'a');
+    if (cp >= 0x20u && cp < 0x7Fu) return (char)cp;
+    return ' ';
+}
+
+static void ctx_push_before_cp(GlyphCtx* ctx, char rev_buf[64], int* rev_n, u16 cp) {
+    if (!is_ignorable_space(cp)) {
+        if (!ctx->prev_sig) ctx->prev_sig = cp;
+        else if (!ctx->prev2_sig) ctx->prev2_sig = cp;
+    }
+    if (is_ascii_alnum(cp)) ctx->has_alnum_before = 1;
+    if (cp < 0x80u && *rev_n < 63) {
+        char c = to_lower_ascii(cp);
+        if (c != ' ' || (*rev_n > 0 && rev_buf[*rev_n - 1] != ' '))
+            rev_buf[(*rev_n)++] = c;
+    }
+}
+
+static void ctx_push_after_cp(GlyphCtx* ctx, int* an, u16 cp) {
+    if (!is_ignorable_space(cp)) {
+        if (!ctx->next_sig) ctx->next_sig = cp;
+        else if (!ctx->next2_sig) ctx->next2_sig = cp;
+    }
+    if (is_ascii_alnum(cp)) ctx->has_alnum_after = 1;
+    if (cp < 0x80u && *an < 63) {
+        char c = to_lower_ascii(cp);
+        if (c != ' ' || (*an > 0 && ctx->after[*an - 1] != ' '))
+            ctx->after[(*an)++] = c;
+    }
+}
+
+static void collect_glyph_ctx(GlyphCtx* ctx, u64 run, u64 list_head, u64 cur_ptr, u64 end_ptr) {
+    memset(ctx, 0, sizeof *ctx);
+    char rev_before[64];
+    int rev_n = 0, an = 0;
+
+    if (run && list_head) {
+        const u16* s = NULL;
+        u32 ln = 0;
+        if (run_read_u16(run, &s, &ln)) {
+            u64 s_va = (u64)(uintptr_t)s;
+            u32 idx = ln;
+            if (cur_ptr >= s_va && cur_ptr < s_va + (u64)ln * 2u && ((cur_ptr - s_va) & 1u) == 0)
+                idx = (u32)((cur_ptr - s_va) / 2u);
+            if (idx < ln) {
+                for (u32 i = idx; i > 0; i--)
+                    ctx_push_before_cp(ctx, rev_before, &rev_n, s[i - 1]);
+                for (u32 i = idx + 1; i < ln; i++)
+                    ctx_push_after_cp(ctx, &an, s[i]);
+            }
+        }
+        // Walk forward from list_head to collect up to 8 runs preceding `run`.
+        // Build 56578 s_rich_text run lists link forward via *(u64*)node; +8 is NOT a prev link.
+        if (ptr_readable(list_head, 8)) {
+            u64 prev_runs[8];
+            int pn = 0;
+            u64 cur = 0;
+            memcpy(&cur, (const void*)list_head, 8);
+            for (int step = 0; step < 64 && cur && cur != list_head && cur != run && ptr_readable(cur, 8); step++) {
+                prev_runs[pn & 7] = cur;
+                pn++;
+                u64 nxt = 0;
+                memcpy(&nxt, (const void*)cur, 8);
+                if (nxt == cur) break;
+                cur = nxt;
+            }
+            if (cur == run) {
+                int take = pn < 8 ? pn : 8;
+                for (int k = 0; k < take; k++) {
+                    u64 pr = prev_runs[(pn - 1 - k) & 7];
+                    if (run_read_u16(pr, &s, &ln)) {
+                        for (u32 i = ln; i > 0; i--)
+                            ctx_push_before_cp(ctx, rev_before, &rev_n, s[i - 1]);
+                    }
+                }
+            }
+        }
+        u64 cur = run;
+        for (int step = 0; step < 8 && ptr_readable(cur, 8); step++) {
+            u64 next = 0;
+            memcpy(&next, (const void*)cur, 8);
+            if (!next || next == list_head || next == cur) break;
+            if (run_read_u16(next, &s, &ln)) {
+                for (u32 i = 0; i < ln; i++)
+                    ctx_push_after_cp(ctx, &an, s[i]);
+            }
+            cur = next;
+        }
+    } else if (cur_ptr && end_ptr > cur_ptr && (end_ptr - cur_ptr) <= 512) {
+        if (tl_m1_end == end_ptr && tl_m1_last_ptr + 2u == cur_ptr && tl_m1_n > 0) {
+            int take = tl_m1_n < 32 ? tl_m1_n : 32;
+            for (int k = 0; k < take; k++) {
+                u16 bcp = tl_m1_buf[(tl_m1_n - 1 - k) & 31];
+                ctx_push_before_cp(ctx, rev_before, &rev_n, bcp);
+            }
+        }
+        u32 rem = (u32)((end_ptr - cur_ptr) / 2u);
+        if (rem > 1 && ptr_readable(cur_ptr, (u64)rem * 2u)) {
+            const u16* s = (const u16*)cur_ptr;
+            for (u32 i = 1; i < rem; i++)
+                ctx_push_after_cp(ctx, &an, s[i]);
+        }
+    }
+
+    int bn = 0;
+    for (int i = rev_n - 1; i >= 0 && bn < 63; i--) ctx->before[bn++] = rev_before[i];
+    ctx->before[bn] = 0;
+    ctx->after[an] = 0;
+}
+
+static int str_starts_with_trimmed(const char* s, const char* pref) {
+    while (*s == ' ') s++;
+    return strncmp(s, pref, strlen(pref)) == 0;
+}
+
+static int ctx_is_modal_verb(const GlyphCtx* c) {
+    // Only verbs exclusive to Frame-0 modal/splash screens before on_cui_update classifies the
+    // screen (cursor menus such as Bounty Tracker / Vendors use LMB for "Accept" / "Acquire").
+    return str_starts_with_trimmed(c->after, "confirm") ||
+           str_starts_with_trimmed(c->after, "to confirm") ||
+           str_starts_with_trimmed(c->after, "set screen") ||
+           str_starts_with_trimmed(c->after, "to set screen") ||
+           str_starts_with_trimmed(c->after, "to play") ||
+           str_starts_with_trimmed(c->after, "play");
+}
+
+static int ctx_is_damage_or_compare_text(const GlyphCtx* c) {
+    return strstr(c->after, "damage") || strstr(c->before, "damage") ||
+           strstr(c->after, "compare") || strstr(c->before, "compare");
+}
+
+static int ctx_is_tab_bar(const GlyphCtx* c, D1MouseUiMode mode) {
+    if (strstr(c->after, "roster") || strstr(c->after, "progress") ||
+        strstr(c->after, "character") || strstr(c->after, "inventory") ||
+        strstr(c->after, "settings") || strstr(c->before, "settings") ||
+        strstr(c->before, "inventory") || strstr(c->before, "roster"))
+        return 1;
+    if (mode == D1_UI_MODE_CURSOR) {
+        // Standalone L1/R1 widgets in any cursor menu (Character/Settings/Inventory, Tower vendors,
+        // Vault, Postmaster, Quests, Bounties, etc.) switch tabs/pages -> A/D, whereas ability
+        // tooltips ("Binds to [L1]", "Press [L1]...") carry surrounding alphanumeric text.
+        if (!c->has_alnum_before && !c->has_alnum_after)
+            return 1;
+        if (strstr(c->after, "previous") || strstr(c->after, "next") ||
+            strstr(c->after, "page") || strstr(c->before, "page"))
+            return 1;
+    }
+    return 0;
+}
+
+static int ctx_is_crouch_text(const GlyphCtx* c) {
+    return strstr(c->before, "crouch") || strstr(c->after, "crouch") ||
+           strstr(c->before, "slide") || strstr(c->after, "slide") ||
+           strstr(c->before, "evade") || strstr(c->after, "evade") ||
+           strstr(c->before, "dodge") || strstr(c->after, "dodge") ||
+           strstr(c->before, "shadestep") || strstr(c->after, "shadestep");
+}
+
+static int ctx_is_jump_text(const GlyphCtx* c) {
+    return c->has_alnum_before ||
+           strstr(c->after, "airborne") || strstr(c->after, "midair") ||
+           strstr(c->after, "jump") || strstr(c->after, "again");
+}
+
+static int ctx_is_weapon_text(const GlyphCtx* c) {
+    return strstr(c->before, "weapon") || strstr(c->after, "weapon") ||
+           strstr(c->before, "heavy") || strstr(c->after, "heavy") ||
+           strstr(c->before, "switch") || strstr(c->after, "switch");
+}
+
+static int ctx_is_reload_text(const GlyphCtx* c) {
+    return strstr(c->before, "reload") || strstr(c->after, "reload");
+}
+
+static int ctx_is_orbit_text(const GlyphCtx* c) {
+    return strstr(c->before, "orbit") || strstr(c->after, "orbit");
+}
+
+static int is_plus_cp(u16 cp) { return cp == '+' || cp == 0xFF0Bu; }
+
+// Non-destructive PS4 (U+E000..U+E026) -> pre-baked PC keycap atlas (U+E200..U+E259) mapping.
+// Resolves each action's live keybind dynamically from g_set.keys so cvars.xml / F10 edits
+// reflect immediately on screen without reloading fonts.
+static u16 map_pc_glyph(u16 cp, u64 run, u64 list_head, u64 cur_ptr, u64 end_ptr) {
+    GlyphCtx ctx;
+    collect_glyph_ctx(&ctx, run, list_head, cur_ptr, end_ptr);
+
+    if (cp == ' ' || cp == 0x00A0u) {
+        int same_slice = (end_ptr == tl_super_end_ptr);
+        if ((ctx.prev_sig == 0xE008u && is_plus_cp(ctx.next_sig) && ctx.next2_sig == 0xE009u) ||
+            (is_plus_cp(ctx.prev_sig) && ctx.prev2_sig == 0xE008u && ctx.next_sig == 0xE009u) ||
+            (same_slice && tl_super_l1_ptr && cur_ptr > tl_super_l1_ptr && cur_ptr - tl_super_l1_ptr <= 4 && is_plus_cp(ctx.next_sig)) ||
+            (same_slice && tl_super_plus_ptr && cur_ptr > tl_super_plus_ptr && cur_ptr - tl_super_plus_ptr <= 4 && ctx.next_sig == 0xE009u))
+            return D1_PC_CP_EMPTY;
+        return cp;
+    }
+    if (is_plus_cp(cp)) {
+        int same_slice = (end_ptr == tl_super_end_ptr);
+        int after_l1 = (ctx.prev_sig == 0xE008u) ||
+                       (same_slice && tl_super_l1_ptr && cur_ptr > tl_super_l1_ptr && cur_ptr - tl_super_l1_ptr <= 8);
+        if (after_l1 && ctx.next_sig == 0xE009u) {
+            tl_super_plus_ptr = cur_ptr;
+            tl_super_end_ptr = end_ptr;
+            return D1_PC_CP_EMPTY;
+        }
+        return cp;
+    }
+    if (cp < 0xE000u || cp > 0xE026u) return cp;
+
+    D1MouseUiMode mode = d1_mouse_ui_mode();
+
+    if (cp == 0xE008u) {
+        if (is_plus_cp(ctx.next_sig) && ctx.next2_sig == 0xE009u) {
+            tl_super_l1_ptr = cur_ptr;
+            tl_super_plus_ptr = 0;
+            tl_super_end_ptr = end_ptr;
+            return d1_glyphs_cp_for_action(D1_KEY_SUPER, 0, D1_PC_CP_A + ('F' - 'A'));
+        }
+        if (ctx_is_tab_bar(&ctx, mode))
+            return d1_glyphs_cp_for_action(D1_KEY_LEFT, 0, D1_PC_CP_A);
+        return d1_glyphs_cp_for_action(D1_KEY_GRENADE, 0, D1_PC_CP_A + ('Q' - 'A'));
+    }
+    if (cp == 0xE009u) {
+        int same_slice = (end_ptr == tl_super_end_ptr);
+        int after_super = (is_plus_cp(ctx.prev_sig) && ctx.prev2_sig == 0xE008u) ||
+                          (same_slice && tl_super_plus_ptr && cur_ptr > tl_super_plus_ptr && cur_ptr - tl_super_plus_ptr <= 8) ||
+                          (same_slice && tl_super_l1_ptr && cur_ptr > tl_super_l1_ptr && cur_ptr - tl_super_l1_ptr <= 12);
+        if (after_super) {
+            tl_super_l1_ptr = 0;
+            tl_super_plus_ptr = 0;
+            tl_super_end_ptr = 0;
+            return D1_PC_CP_EMPTY;
+        }
+        if (ctx_is_tab_bar(&ctx, mode))
+            return d1_glyphs_cp_for_action(D1_KEY_RIGHT, 0, D1_PC_CP_A + ('D' - 'A'));
+        return d1_glyphs_cp_for_action(D1_KEY_MELEE, 0, D1_PC_CP_A + ('C' - 'A'));
+    }
+    if (cp == 0xE000u) {
+        if (ctx_is_modal_verb(&ctx)) return D1_PC_CP_ENTER; // Confirm / Set Screen / Play -> [Enter]
+        if (mode == D1_UI_MODE_NONE)
+            return d1_glyphs_cp_for_action(D1_KEY_JUMP, 0, D1_PC_CP_SPACE);
+        if (mode == D1_UI_MODE_CURSOR) {
+            if (ctx_is_jump_text(&ctx))
+                return d1_glyphs_cp_for_action(D1_KEY_JUMP, 0, D1_PC_CP_SPACE);
+            return D1_PC_CP_LMB; // Cursor menu Select / Accept / Track / Equip / Set Brightness -> [LMB]
+        }
+        return D1_PC_CP_ENTER; // Modal / Splash -> [Enter]
+    }
+    if (cp == 0xE001u) {
+        if (ctx_is_crouch_text(&ctx))
+            return d1_glyphs_cp_for_action(D1_KEY_CROUCH, 0, D1_PC_CP_CTRL);
+        return D1_PC_CP_ESC; // Cancel countdown / Cancel / Back / Dismiss -> [Esc]
+    }
+    if (cp == 0xE002u) {
+        if (ctx_is_reload_text(&ctx))
+            return d1_glyphs_cp_for_action(D1_KEY_RELOAD, 0, D1_PC_CP_A + ('R' - 'A'));
+        if (mode == D1_UI_MODE_CURSOR &&
+            !strstr(ctx.after, "interact") && !strstr(ctx.before, "interact") &&
+            !strstr(ctx.after, "summon") && !strstr(ctx.before, "summon"))
+            return d1_glyphs_cp_for_action(D1_KEY_RELOAD, 0, D1_PC_CP_A + ('R' - 'A'));
+        return d1_glyphs_cp_for_action(D1_KEY_INTERACT, 0, D1_PC_CP_A + ('E' - 'A'));
+    }
+    if (cp == 0xE003u) {
+        if (ctx_is_orbit_text(&ctx))
+            return d1_glyphs_cp_for_action(D1_KEY_ORBIT, 0, D1_PC_CP_A + ('O' - 'A'));
+        if (mode == D1_UI_MODE_NONE || ctx_is_weapon_text(&ctx))
+            return d1_glyphs_cp_for_action(D1_KEY_SWITCH, 0, D1_PC_CP_0 + 1);
+        return D1_PC_CP_RMB; // Menu Details / Inspect / Invite -> [RMB]
+    }
+    if (cp == 0xE007u) {
+        if (mode == D1_UI_MODE_CURSOR || ctx_is_damage_or_compare_text(&ctx))
+            return d1_glyphs_cp_for_action(D1_KEY_INTERACT, 0, D1_PC_CP_A + ('E' - 'A'));
+        return d1_glyphs_cp_for_action(D1_KEY_AIM, 0, D1_PC_CP_RMB);
+    }
+
+    switch (cp) {
+    case 0xE004u: case 0xE005u: return d1_glyphs_cp_for_action(D1_KEY_GHOST, 0, D1_PC_CP_TAB);
+    case 0xE006u: return d1_glyphs_cp_for_action(D1_KEY_FIRE, 0, D1_PC_CP_LMB);
+    case 0xE010u: return D1_PC_CP_MOUSE;
+    case 0xE011u: return d1_glyphs_cp_for_action(D1_KEY_R3, 0, D1_PC_CP_MMB);
+    case 0xE012u: return D1_PC_CP_WASD;
+    case 0xE013u: return d1_glyphs_cp_for_action(D1_KEY_SPRINT, 0, D1_PC_CP_SHIFT);
+    case 0xE014u: return d1_glyphs_cp_for_action(D1_KEY_EMOTE_UP, 0, D1_PC_CP_UP);
+    case 0xE015u: return d1_glyphs_cp_for_action(D1_KEY_EMOTE_RT, 0, D1_PC_CP_RIGHT);
+    case 0xE016u: return d1_glyphs_cp_for_action(D1_KEY_EMOTE_DN, 0, D1_PC_CP_DOWN);
+    case 0xE017u: return d1_glyphs_cp_for_action(D1_KEY_EMOTE_LT, 0, D1_PC_CP_LEFT);
+    case 0xE018u: case 0xE019u: return d1_glyphs_cp_for_action(D1_KEY_MENU, 58, D1_PC_CP_F1);
+    case 0xE020u: case 0xE021u: case 0xE022u: case 0xE023u:
+    case 0xE024u: case 0xE025u: case 0xE026u:
+        return D1_PC_CP_EMPTY;
+    default: return cp;
+    }
+}
+
+__attribute__((weak)) void d1_prompts_note_glyph(u32 cp);
+
+static void on_glyph_lookup(u64* r, float* x) {
+    (void)x;
+    u32 cp = (u32)(r[14] & 0xFFFFu); // rcx
+    if (cp >= 0xE000u && cp < 0xE100u && d1_prompts_note_glyph)
+        d1_prompts_note_glyph(cp);
+    u64 ret_va = 0;
+    memcpy(&ret_va, (const u8*)r + 256, 8);
+    u64 run = 0, list_head = 0, cur_ptr = 0, end_ptr = 0;
+    int is_mode1 = 0;
+    if (ret_va == EB + 0x8DB312ull) {
+        u64 r14 = r[2];
+        u64 iter = (r14 + 0xFull) & ~7ull;
+        if (ptr_readable(r14, 4) && ptr_readable(iter, 24)) {
+            u32 iter_mode = 0;
+            memcpy(&iter_mode, (const void*)r14, 4);
+            if (iter_mode == 0) {
+                memcpy(&run, (const void*)iter, 8);
+                memcpy(&list_head, (const void*)(iter + 8), 8);
+                memcpy(&cur_ptr, (const void*)(iter + 16), 8);
+            } else if (iter_mode == 1) {
+                is_mode1 = 1;
+                memcpy(&cur_ptr, (const void*)iter, 8);
+                memcpy(&end_ptr, (const void*)(iter + 8), 8);
+            }
+        }
+    } else if (ret_va == EB + 0x8DC454ull) {
+        run = tl_meas_run;
+        list_head = tl_meas_head;
+        cur_ptr = r[4]; // r12 = current UTF-16 char ptr in 0x8DC410 loop
+    }
+
+    int super_space = (cp == ' ' || cp == 0x00A0u) && (tl_super_l1_ptr || tl_super_plus_ptr);
+    if (((cp >= 0xE000u && cp <= 0xE026u) || is_plus_cp((u16)cp) || super_space) && pc_glyphs_live()) {
+        u16 mapped = map_pc_glyph((u16)cp, run, list_head, cur_ptr, end_ptr);
+        if (mapped != (u16)cp)
+            r[14] = (r[14] & ~0xFFFFFFFFull) | (u64)mapped;
+    }
+
+    if (is_mode1 && cur_ptr && end_ptr > cur_ptr) {
+        if (tl_m1_end != end_ptr || cur_ptr != tl_m1_last_ptr + 2u) tl_m1_n = 0;
+        tl_m1_end = end_ptr;
+        tl_m1_last_ptr = cur_ptr;
+        tl_m1_buf[tl_m1_n & 31] = (u16)cp;
+        tl_m1_n++;
+    }
+}
+
+static void on_text_quad_style(u64* r, float* x) {
+    (void)x;
+    if (!pc_glyphs_live()) return;
+    u64 r14 = r[2], r12 = r[4], rbx = r[12];
+    if (!r12 || !r14 || !rbx) return;
+    if (!run_is_controller_glyph_only(rbx)) return;
+    if (!ptr_readable(r14 + 0x18, 20) || !ptr_readable(r12 + 0x18, 20)) return;
+    memcpy((void*)(r12 + 0x18), (const void*)(r14 + 0x18), 20);
+}
+
+static void on_text_run_style(u64* r, float* x) {
+    (void)x;
+    u64 rbp = r[11], rbx = r[12];
+    u64 list_head = 0;
+    if (rbp && ptr_readable(rbp - 0xB8, 8))
+        memcpy(&list_head, (const void*)(rbp - 0xB8), 8);
+    tl_meas_run = rbx;
+    tl_meas_head = list_head;
+    if (!pc_glyphs_live() || !rbp || !rbx) return;
+    if (!run_is_controller_glyph_only(rbx)) return;
+    if (!ptr_readable(rbp - 0xB0, 8) || !ptr_readable(rbp - 0x80, 20)) return;
+    u64 base = 0;
+    memcpy(&base, (const void*)(rbp - 0xB0), 8);
+    if (!base || !ptr_readable(base + 0x18, 20)) return;
+    memcpy((void*)(rbp - 0x80), (const void*)(base + 0x18), 20);
+}
+
+static void on_ui_layout_def(u64* r, float* x) {
+    (void)x;
+    refresh_ctrl_layout_cached(1);
+    if (!pc_glyphs_live()) return;
+    r[9] = 0ull;  // edi = 0 (Default)
+    r[13] = 0ull; // edx = 0 (swap_l1l2 = 0)
+}
+
+static void on_ui_super_swap(u64* r, float* x) {
+    (void)x;
+    refresh_ctrl_layout_cached(1);
+    if (!pc_glyphs_live()) return;
+    r[15] &= ~0xFFull; // al = 0 (always emit [L1]+[R1] for Super)
+}
+
+static int cui_text_widget_has_glyph(u64 w) {
+    if (!d1_mem_valid(w + CUI_TEXT_RICH, 8)) return 0;
+    u64 rich = 0;
+    memcpy(&rich, (const void*)(w + CUI_TEXT_RICH), 8);
+    if (!rich || !d1_mem_valid(rich, 8)) return 0;
+    u64 run = 0;
+    memcpy(&run, (const void*)rich, 8);
+    for (int r = 0; r < 32 && run && run != rich; r++) {
+        const u16* s = NULL;
+        u32 ln = 0;
+        if (run_read_u16(run, &s, &ln)) {
+            for (u32 i = 0; i < ln; i++) {
+                u16 cp = s[i];
+                if ((cp >= 0xE000u && cp <= 0xE026u) || (cp >= D1_PC_CP_ENTER && cp <= D1_PC_CP_LAST))
+                    return 1;
+            }
+        }
+        if (!d1_mem_valid(run, 8)) break;
+        u64 next = 0;
+        memcpy(&next, (const void*)run, 8);
+        if (next == run) break;
+        run = next;
+    }
+    return 0;
+}
+
+static void cui_invalidate_text_tree(u64 w, int depth, int* visited, int* invalidated) {
+    if (!w || depth > 18 || *visited >= 2048) return;
+    (*visited)++;
+    if (!d1_mem_valid(w, CUI_WIDGET_CHILDS + 8)) return;
+    u64 vt = 0;
+    memcpy(&vt, (const void*)w, 8);
+    if (vt == EB + CUI_TEXT_VT && cui_text_widget_has_glyph(w)) {
+        u8 fl_aa = 0;
+        if (d1_mem_valid(w + 0xAA, 1))
+            memcpy(&fl_aa, (const void*)(w + 0xAA), 1);
+        if (!(fl_aa & 0x80u)) {
+            if (d1_mem_valid(w + 0x1C0, 16)) {
+                u64 alloc = 0, lay = 0;
+                memcpy(&alloc, (const void*)(w + 0x1C0), 8);
+                memcpy(&lay, (const void*)(w + 0x1C8), 8);
+                if (lay) {
+                    u64 zero = 0;
+                    memcpy((void*)(w + 0x1C8), &zero, 8);
+                    if (g_cui_dirty_ok && alloc) {
+                        u64 pair[2] = {alloc, lay};
+                        ((PS4_SYSV_ABI void (*)(void*, u64))(EB + 0x8DB540ull))(pair, lay);
+                    }
+                }
+            }
+            if (g_cui_dirty_ok)
+                ((PS4_SYSV_ABI void (*)(u64, u32))(EB + 0x9777C0ull))(w, 1);
+        }
+        if (d1_mem_valid(w + 0x187, 1)) {
+            u8 rev = 0;
+            memcpy(&rev, (const void*)(w + 0x187), 1);
+            rev++;
+            memcpy((void*)(w + 0x187), &rev, 1);
+        }
+        if (d1_mem_valid(w + 0x112, 1)) {
+            s8 st = 0;
+            memcpy(&st, (const void*)(w + 0x112), 1);
+            if (st >= 4) {
+                s8 s4 = 4;
+                memcpy((void*)(w + 0x112), &s4, 1);
+            }
+        }
+        if (g_cui_dirty_ok)
+            ((PS4_SYSV_ABI void (*)(u64, u32))(EB + 0x977670ull))(w, 1);
+        (*invalidated)++;
+    }
+    u64 head = w + CUI_WIDGET_CHILDS;
+    u64 node = 0;
+    memcpy(&node, (const void*)head, 8);
+    for (int i = 0; i < 64 && node && node != head; i++) {
+        if (node <= CUI_WIDGET_NODE || !d1_mem_valid(node, 8)) break;
+        u64 child = node - CUI_WIDGET_NODE;
+        if (d1_mem_valid(child + CUI_WIDGET_FLAGS, 1)) {
+            u8 fl = 0;
+            memcpy(&fl, (const void*)(child + CUI_WIDGET_FLAGS), 1);
+            if (fl & 0x01u)
+                cui_invalidate_text_tree(child, depth + 1, visited, invalidated);
+        }
+        u64 next = 0;
+        memcpy(&next, (const void*)node, 8);
+        if (next == node) break;
+        node = next;
+    }
+}
+
+static void cui_invalidate_window_list(u64 head, int* invalidated) {
+    if (!head || !d1_mem_valid(head, 16)) return;
+    u64 first = 0, node = 0;
+    memcpy(&first, (const void*)head, 8);
+    if (!first || first == head) return;
+    memcpy(&node, (const void*)(head + 8), 8);
+    for (int i = 0; i < 64 && node && node != head; i++) {
+        if (node <= CUI_SCREEN_NODE || !d1_mem_valid(node, 16)) break;
+        u64 screen = node - CUI_SCREEN_NODE;
+        if (d1_mem_valid(screen + CUI_SCREEN_STATE, 1)) {
+            u8 state = 0;
+            memcpy(&state, (const void*)(screen + CUI_SCREEN_STATE), 1);
+            if ((state & 0x02u) == 0) {
+                int visited = 0;
+                cui_invalidate_text_tree(screen, 0, &visited, invalidated);
+            }
+        }
+        if (node == first) break;
+        u64 prev = 0;
+        memcpy(&prev, (const void*)(node + 8), 8);
+        if (prev == node) break;
+        node = prev;
+    }
+}
+
+static int cui_invalidate_all_text(u64 mgr) {
+    int invalidated = 0;
+    cui_invalidate_window_list(mgr + CUI_WIN1_LIST_OFF, &invalidated);
+    cui_invalidate_window_list(mgr + CUI_WIN0_LIST_OFF, &invalidated);
+    return invalidated;
 }
 
 static void on_cui_update(u64* r, float* x) {
@@ -830,7 +1432,37 @@ static void on_cui_update(u64* r, float* x) {
     u64 mgr = r[1]; // r15 = CUI manager singleton
     u64 top = cui_top_input_screen(mgr);
     D1MouseUiMode mode = cui_classify_ui(mgr);
+    g_ctrl_checked_top = top;
     refresh_ctrl_layout_flag(mgr, top);
+    int prev_pc = (g_last_glyph_ctx >= 0) ? (g_last_glyph_ctx >> 4) : -1;
+    int cur_pc = pc_glyphs_live();
+    int cur_ctx = (cur_pc << 4) | ((int)mode & 7);
+    u64 kgen = d1_settings_keys_gen();
+    int keys_changed = (g_last_keys_gen != 0 && kgen != g_last_keys_gen);
+    if (g_last_glyph_ctx < 0) {
+        g_last_glyph_ctx = cur_ctx;
+        g_last_keys_gen = kgen;
+    } else if (cur_ctx != g_last_glyph_ctx || keys_changed) {
+        int pc_changed = (cur_pc != prev_pc);
+        if (pc_changed || cur_pc) {
+            u64 now = now_ms();
+            int immediate = !pc_changed || keys_changed ||
+                            atomic_load_explicit(&g_on_controller_layout, memory_order_relaxed);
+            if (!g_installed || immediate || !g_last_glyph_refresh_ms || (now - g_last_glyph_refresh_ms) >= 250) {
+                int n = cui_invalidate_all_text(mgr);
+                if (pc_changed) g_last_glyph_refresh_ms = now;
+                g_last_glyph_ctx = cur_ctx;
+                g_last_keys_gen = kgen;
+                if (n > 0)
+                    d1_log("[glyphs] live %s -> %s glyphs (refreshed %d glyph widget%s)",
+                           keys_changed ? "keybind reload" : "switch",
+                           cur_pc ? "PC" : "PS4", n, n == 1 ? "" : "s");
+            }
+        } else {
+            g_last_glyph_ctx = cur_ctx;
+            g_last_keys_gen = kgen;
+        }
+    }
     if (mode == D1_UI_MODE_PROMPT && top) {
         // Probe quietly (allow_log = 0) so standalone prompts never spam the log; if >= 2 distinct
         // clickable buttons exist (e.g. first-boot Confirm+Cancel), promote to D1_UI_MODE_MODAL.
@@ -1371,9 +2003,14 @@ static void on_fov(u64* r, float* x) {
 
 void d1_mouse_install(void) {
     static const u8 s_cui[11]     = {0x41, 0xC7, 0x87, 0xEC, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static const u8 s_glyph[8]    = {0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xEC, 0x20};
+    static const u8 s_quad_col[7] = {0x49, 0x83, 0xC4, 0x2C, 0x48, 0x8B, 0x1B};
+    static const u8 s_text_col[8] = {0x8B, 0x45, 0xC8, 0xB9, 0xFF, 0xFF, 0x0F, 0x00};
     static const u8 s_kbm_sv[7]   = {0x31, 0xDB, 0x88, 0xC1, 0x4C, 0x89, 0xE0};
     static const u8 s_kbm_gp[7]   = {0x48, 0x81, 0xC4, 0xC8, 0x00, 0x00, 0x00};
     static const u8 s_gp_lay[7]   = {0x0F, 0xB7, 0xCB, 0x48, 0xC1, 0xE1, 0x10};
+    static const u8 s_ui_lay[7]   = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53};
+    static const u8 s_ui_sup[6]   = {0x84, 0xC0, 0x48, 0x0F, 0x45, 0xD1};
     static const u8 s_cursor[7]   = {0x41, 0x8B, 0x9F, 0x10, 0x02, 0x00, 0x00};
     static const u8 s_look[7]     = {0x48, 0x89, 0x9D, 0xE0, 0xFC, 0xFF, 0xFF};
     static const u8 s_restore[10] = {0x4D, 0x89, 0xF5, 0x4C, 0x89, 0xBD, 0xF8, 0xFC, 0xFF, 0xFF};
@@ -1383,21 +2020,34 @@ void d1_mouse_install(void) {
     static const u8 s_recenter[12]= {0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xFA, 0x10, 0x8D, 0x80, 0xFD, 0xFF, 0xFF};
     static const u8 s_spring[8]   = {0xC5, 0xFA, 0x10, 0x9D, 0xA0, 0xFD, 0xFF, 0xFF};
     static const u8 s_fov[8]      = {0x49, 0x8B, 0x45, 0x08, 0xF6, 0x40, 0x01, 0x80};
+    static const u8 s_dirty[8]    = {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x89};
+    static const u8 s_free_lay[8] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56};
 
     int u = d1_detour(0x980635, s_cui, 11, on_cui_update);
+    int gl = d1_detour(0x8D68D0, s_glyph, 8, on_glyph_lookup);
+    int qc = d1_detour(0x8DB9F4, s_quad_col, 7, on_text_quad_style);
+    int tc = d1_detour(0x8DC3D4, s_text_col, 8, on_text_run_style);
     int ks = d1_detour(0x927060, s_kbm_sv, 7, on_kbm_save_latch);
     int kg = d1_detour(0x928504, s_kbm_gp, 7, on_kbm_gameplay_update);
     int gpl = d1_detour(0x746A81, s_gp_lay, 7, on_gameplay_layout_flags);
+    int uil = d1_detour(0x748FE0, s_ui_lay, 7, on_ui_layout_def);
+    int uis = d1_detour(0x94BA84, s_ui_sup, 6, on_ui_super_swap);
     int c = d1_detour(0x985D00, s_cursor, 7, on_cursor);
     g_cui_ok = u;
+    g_cui_dirty_ok = d1_module_by_addr(EB + 0x977670ull) &&
+                     d1_module_by_addr(EB + 0x9777C0ull) &&
+                     d1_module_by_addr(EB + 0x8DB540ull) &&
+                     memcmp((const void*)(EB + 0x977670ull), s_dirty, sizeof s_dirty) == 0 &&
+                     memcmp((const void*)(EB + 0x9777C0ull), s_dirty, sizeof s_dirty) == 0 &&
+                     memcmp((const void*)(EB + 0x8DB540ull), s_free_lay, sizeof s_free_lay) == 0;
     g_kbm_gp_ok = kg && gpl;
     g_fov_ok = !memcmp((void*)(EB + 0x8F0308), k_jne, 2) && d1_detour(0x8F0300, s_fov, 8, on_fov);
     if (!d1_interp_enabled()) {
         int rates = d1_detour(0x91C7DC, s_look, 7, on_look_rates);
         g_installed = c && rates;
-        d1_log("[mouse] menu cursor %s (CUI focus %s, kbm-gp %d/%d/%d), mouse look %s, custom field of view %s",
-               c ? "on" : "NOT FOUND", u ? "on" : "off", ks, kg, gpl, rates ? "on" : "NOT FOUND",
-               g_fov_ok ? "available" : "NOT FOUND");
+        d1_log("[mouse] menu cursor %s (CUI focus %s, dual-glyphs %d/%d/%d, live-refresh %d, kbm-gp %d/%d/%d, ui-layout %d/%d), mouse look %s, custom field of view %s",
+               c ? "on" : "NOT FOUND", u ? "on" : "off", gl, qc, tc, g_cui_dirty_ok, ks, kg, gpl, uil, uis,
+               rates ? "on" : "NOT FOUND", g_fov_ok ? "available" : "NOT FOUND");
         return;
     }
     int l = d1_detour(0x91C7DC, s_look, 7, on_look);
@@ -1409,8 +2059,8 @@ void d1_mouse_install(void) {
     int sp = d1_detour(0x921F6F, s_spring, 8, on_pitch_spring);
     g_installed = c && l;
     g_native_look_ok = l && r;
-    d1_log("[mouse] menu cursor %s (CUI focus %s, kbm-gp %d/%d/%d), native KBM look %s (restore %d zoom %d assist %d recoil %d recenter %d spring %d), custom FOV %s",
-           c ? "on" : "NOT FOUND", u ? "on" : "off", ks, kg, gpl,
+    d1_log("[mouse] menu cursor %s (CUI focus %s, dual-glyphs %d/%d/%d, live-refresh %d, kbm-gp %d/%d/%d, ui-layout %d/%d), native KBM look %s (restore %d zoom %d assist %d recoil %d recenter %d spring %d), custom FOV %s",
+           c ? "on" : "NOT FOUND", u ? "on" : "off", gl, qc, tc, g_cui_dirty_ok, ks, kg, gpl, uil, uis,
            g_native_look_ok ? "on (1:1, sprint-free)" : "fallback",
            r, z, a, rc, rn, sp, g_fov_ok ? "available" : "NOT FOUND");
 }

@@ -14,7 +14,7 @@ CFLAGS ?= -O3 -g
 CFLAGS += -fPIE -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Wno-missing-field-initializers -mstackrealign -fno-omit-frame-pointer -Ibuild -Isrc
 LDFLAGS += -pthread -pie -ldl -lm
 NAMES ?=
-SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
+SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1glyphs.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
 SRCS += src/d1interp.c
@@ -73,10 +73,12 @@ build/stage_key_test: tools/stage_key_test.c src/render_int.h src/d1.h src/gcn_t
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $<
 
-build/input_latency_test: tools/input_latency_test.c src/d1mouse.c
+build/input_latency_test: tools/input_latency_test.c src/d1mouse.c src/d1glyphs.c src/d1interp.c src/d1.h src/d1preview.h src/input_timing.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c src/d1glyphs.c -pthread -lm
 build/interp_test: tools/interp_test.c
 build/audio_port_lifetime_test: tools/audio_port_lifetime_test.c src/hle_av.c
-build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/d1.h src/d1preview.h src/input_timing.h
+build/interp_test build/audio_port_lifetime_test: src/d1interp.c src/d1.h src/d1preview.h src/input_timing.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c -pthread -lm
 
@@ -164,13 +166,13 @@ build/settings_test: tools/settings_test.c src/settings.c src/ui.c src/settings.
 xlate_vktest: tools/xlate_vktest.c $(XLATE) src/gcn_translate.h src/spirv.h src/gcn.h
 	$(CC) -O2 -g -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -o $@ tools/xlate_vktest.c $(XLATE) -lvulkan -lm
 
-build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse.c src/settings.c src/d1.h src/settings.h src/ui.h
+build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse.c src/settings.c src/d1glyphs.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1glyphs.c -pthread -ldl -lm
 
-build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1.h src/settings.h src/ui.h
+build/mouse_device_test: tools/mouse_device_test.c src/d1mouse.c src/d1glyphs.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1glyphs.c -pthread -lm
 
 build/sdl_lookup_test: tools/sdl_lookup_test.c src/input.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -199,7 +201,7 @@ CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test e
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
-CHECK_SKIP := longjmp_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test fsr_test xlate_vktest settings_path_test cvars_test glyphs_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -247,6 +249,7 @@ build/check/settings_path_test: CHECK_SOURCES := src/settings.c
 build/check/settings_path_test: src/settings.c src/settings.h
 build/check/cvars_test: CHECK_SOURCES := src/settings.c
 build/check/cvars_test: src/settings.c src/settings.h
+build/check/glyphs_test: src/d1glyphs.c src/d1.h src/settings.h
 build/check/fsr_test: CHECK_SOURCES := src/fsr.c src/spirv.c
 build/check/fsr_test: CHECK_LIBS := -lvulkan
 build/check/fsr_test: src/fsr.c src/spirv.c

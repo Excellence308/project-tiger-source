@@ -94,7 +94,62 @@ int d1_prompts_orbit_visible(void);    // 1 while Ghost Nav Mode's hold-Triangle
 int d1_prompts_classify(const u8* rgba, int n);         // which pad button an n*n texture shows, or -1
 int d1_prompts_button(int button);                      // the picture to show for it now, or -1: the game's own
 void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
+void d1_prompts_note_glyph(u32 cp);                     // records symbols U+E000..U+E0FF seen in text lookup
 void d1_prompts_report(void);      // logs the symbols drawn as text (with a frame capture)
+// d1glyphs.c: procedural Destiny-2-style PC keycap glyph atlas for destiny_symbols_ps4.ttf.
+// All physical PC keycaps are pre-baked at U+E200..U+E259 so rebinding keys updates glyphs live.
+enum {
+    D1_PC_CP_ENTER  = 0xE200,
+    D1_PC_CP_ESC    = 0xE201,
+    D1_PC_CP_SPACE  = 0xE202,
+    D1_PC_CP_TAB    = 0xE203,
+    D1_PC_CP_SHIFT  = 0xE204,
+    D1_PC_CP_CTRL   = 0xE205,
+    D1_PC_CP_ALT    = 0xE206,
+    D1_PC_CP_BKSP   = 0xE207,
+    D1_PC_CP_CAPS   = 0xE208,
+    D1_PC_CP_WASD   = 0xE209,
+    D1_PC_CP_LMB    = 0xE20A,
+    D1_PC_CP_RMB    = 0xE20B,
+    D1_PC_CP_MMB    = 0xE20C,
+    D1_PC_CP_MOUSE  = 0xE20D,
+    D1_PC_CP_M4     = 0xE20E,
+    D1_PC_CP_M5     = 0xE20F,
+    D1_PC_CP_MWU    = 0xE210,
+    D1_PC_CP_MWD    = 0xE211,
+    D1_PC_CP_UP     = 0xE212,
+    D1_PC_CP_RIGHT  = 0xE213,
+    D1_PC_CP_DOWN   = 0xE214,
+    D1_PC_CP_LEFT   = 0xE215,
+    D1_PC_CP_MINUS  = 0xE216,
+    D1_PC_CP_EQUAL  = 0xE217,
+    D1_PC_CP_LBRACK = 0xE218,
+    D1_PC_CP_RBRACK = 0xE219,
+    D1_PC_CP_BSLASH = 0xE21A,
+    D1_PC_CP_SEMI   = 0xE21B,
+    D1_PC_CP_APOS   = 0xE21C,
+    D1_PC_CP_GRAVE  = 0xE21D,
+    D1_PC_CP_EMPTY  = 0xE21F,
+    D1_PC_CP_A      = 0xE220, // 0xE220..0xE239 = A..Z
+    D1_PC_CP_0      = 0xE23A, // 0xE23A..0xE243 = 0..9
+    D1_PC_CP_F1     = 0xE244, // 0xE244..0xE24F = F1..F12
+    D1_PC_CP_COMMA  = 0xE250,
+    D1_PC_CP_PERIOD = 0xE251,
+    D1_PC_CP_SLASH  = 0xE252,
+    D1_PC_CP_INS    = 0xE253,
+    D1_PC_CP_DEL    = 0xE254,
+    D1_PC_CP_HOME   = 0xE255,
+    D1_PC_CP_END    = 0xE256,
+    D1_PC_CP_PGUP   = 0xE257,
+    D1_PC_CP_PGDN   = 0xE258,
+    D1_PC_CP_QMARK  = 0xE259,
+    D1_PC_CP_LAST   = 0xE259,
+};
+int d1_glyphs_active(void);
+u16 d1_glyphs_cp_for_bind(u16 bind_code);
+u16 d1_glyphs_cp_for_action(int action_idx, u16 prefer_sc, u16 fallback_cp);
+int d1_glyphs_patch_ttf(const u8* src, u32 src_len, const char* font_dir, u8** out_buf, u32* out_len);
+const char* d1_glyphs_resolve_path(const char* host_path, int is_write, char* out, size_t out_n);
 void d1_guards_poll(void);
 void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
 int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)

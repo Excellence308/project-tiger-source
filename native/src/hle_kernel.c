@@ -1428,10 +1428,14 @@ static int bsd_open_flags(int f) {
     return r | O_CLOEXEC;
 }
 
+__attribute__((weak)) const char* d1_glyphs_resolve_path(const char* host_path, int is_write, char* out, size_t out_n);
+
 static int do_open(const char* path, int flags, int mode) {
-    char hp[4096];
+    char hp[4096], gp[4096];
     host_path(path, hp, sizeof hp);
-    int fd = open(hp, bsd_open_flags(flags), mode ? mode : 0644);
+    int is_write = ((flags & 3) != 0) || ((flags & (0x200 | 0x400)) != 0);
+    const char* target = d1_glyphs_resolve_path ? d1_glyphs_resolve_path(hp, is_write, gp, sizeof gp) : hp;
+    int fd = open(target, bsd_open_flags(flags), mode ? mode : 0644);
     if (fd >= 0) d1_status_note_file(path);
     if (g_verbose >= 1) {
         if (fd >= 0) d1_log("[fs] open %s -> fd %d", path, fd);
@@ -1505,10 +1509,11 @@ static void conv_stat(const struct stat* s, OrbisStat* o) {
 }
 HLE(libkernel)
 s32 sceKernelStat(const char* path, OrbisStat* out) {
-    char hp[4096];
+    char hp[4096], gp[4096];
     host_path(path, hp, sizeof hp);
+    const char* target = d1_glyphs_resolve_path ? d1_glyphs_resolve_path(hp, 0, gp, sizeof gp) : hp;
     struct stat st;
-    if (stat(hp, &st)) {
+    if (stat(target, &st)) {
         if (g_verbose >= 1) d1_log("[fs] stat %s: not found", path);
         return kerr_errno(errno);
     }
