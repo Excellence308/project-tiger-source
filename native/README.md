@@ -275,7 +275,8 @@ A connected controller and the keyboard and mouse work together: each stick and 
 whichever is pushed further.
 
 F10 saves general choices in `<user dir>/settings.ini` and KBM keybindings in Destiny-2-format
-`<user dir>/cvars.xml` (`~/.local/share/d1native`, mirrored to `settings.ini` as a fallback). Sliders save on
+`<user dir>/cvars.xml` (`~/.local/share/d1native`, mirrored to `settings.ini` as a fallback; note
+that 0.1.37 and earlier builds do not read `key.26`/`key.27` or mouse bind codes from `settings.ini`). Sliders save on
 release or panel close. F11 changes window mode for the current session only.
 The Linux adapter drops the shared shadPS4 profile's `D1_FPS` so the saved rate survives relaunch.
 When running d1native directly, environment variables (`D1_FPS`, `D1_FSR`, `D1_FSR_SHARPNESS`, `D1_FPS_GUARD`, `D1_MOUSE_LOOK_SENS`,

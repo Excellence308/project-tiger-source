@@ -215,6 +215,7 @@ static long g_cvars_mtim_nsec;
 static off_t g_cvars_size;
 static int g_cvars_stamp_valid;
 static int g_cvars_damaged;
+static int g_keys_newer; // 1 when settings.ini holds newer bindings than a read-only/locked cvars.xml
 static u16 g_saved_keys[D1_NACT][2];
 static int g_saved_keys_valid;
 
@@ -481,6 +482,7 @@ void d1_settings_prompts_chosen(void) { prompts_env = -1; }
 void d1_settings_load(void) {
     g_cvars_damaged = 0;
     g_cvars_stamp_valid = 0;
+    g_keys_newer = 0;
     g_set.fps = 60;
     g_set.fps_guard = 1;
     g_set.fullscreen = -1;
@@ -499,7 +501,7 @@ void d1_settings_load(void) {
     int n = snprintf(p, sizeof p, "%s/settings.ini", dir);
     int cn = snprintf(cp, sizeof cp, "%s/cvars.xml", dir);
     FILE* f = n >= 0 && (size_t)n < sizeof p ? fopen(p, "r") : NULL;
-    int have_fps = 0, had_legacy_keys = 0;
+    int have_fps = 0, had_legacy_keys = 0, ini_keys_newer = 0;
     if (f) {
         char line[256];
         while (fgets(line, sizeof line, f)) {
@@ -523,6 +525,7 @@ void d1_settings_load(void) {
             else if (!strcmp(k, "volume")) g_set.volume = atoi(v);
             else if (!strcmp(k, "stats")) g_set.stats = atoi(v);
             else if (!strcmp(k, "prompts")) g_set.prompts = atoi(v);
+            else if (!strcmp(k, "keys_newer")) ini_keys_newer = atoi(v) != 0;
             else if (!strncmp(k, "key.", 4)) {
                 int a = atoi(k + 4);
                 unsigned k0 = 0, k1 = 0;
@@ -542,12 +545,23 @@ void d1_settings_load(void) {
     // on upgrade from legacy settings.ini, carry over all user bindings cleanly and materialize it.
     struct stat cv_st;
     int cvars_exists = cn >= 0 && (size_t)cn < sizeof cp && stat(cp, &cv_st) == 0;
-    int have_cvars = cvars_exists && d1_cvars_load(cp);
-    if (cvars_exists && !have_cvars) {
-        g_cvars_damaged = 1;
-        d1_log("[settings] %s is empty or damaged: keeping settings.ini bindings and leaving it untouched", cp);
+    int have_cvars = 0;
+    if (ini_keys_newer && had_legacy_keys) {
+        // A previous save wrote newer bindings to settings.ini because cvars.xml could not be
+        // updated (e.g. read-only or locked on Windows): keep settings.ini bindings and retry
+        // writing cvars.xml on the next save.
+        g_keys_newer = 1;
+        g_saved_keys_valid = 0;
+        if (cvars_exists) cvars_note_stamp(cp);
+        d1_log("[settings] settings.ini has newer keybindings than %s: keeping settings.ini bindings", cp);
+    } else {
+        have_cvars = cvars_exists && d1_cvars_load(cp);
+        if (cvars_exists && !have_cvars) {
+            g_cvars_damaged = 1;
+            d1_log("[settings] %s is empty or damaged: keeping settings.ini bindings and leaving it untouched", cp);
+        }
     }
-    if (!cvars_exists && had_legacy_keys) {
+    if (!cvars_exists && had_legacy_keys && !ini_keys_newer) {
         int had_new_interact = 0, had_new_orbit = 0;
         // Re-check whether key.26 / key.27 were already written by a newer settings.ini.
         if (g_set.keys[D1_KEY_INTERACT][0] != 8 || g_set.keys[D1_KEY_INTERACT][1] != 0) had_new_interact = 1;
@@ -587,8 +601,10 @@ void d1_settings_load(void) {
         if (g_userdir && cn >= 0 && (size_t)cn < sizeof cp)
             d1_cvars_save(cp);
     }
-    memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
-    g_saved_keys_valid = 1;
+    if (!g_keys_newer) {
+        memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
+        g_saved_keys_valid = 1;
+    }
     // environment variables win where set (the launcher's linux.env)
     const char* e;
     if ((e = envs("D1_FPS", NULL))) { g_set.fps = atoi(e); have_fps = 1; }
@@ -640,6 +656,27 @@ void d1_settings_save(void) {
     const char* dir = g_userdir ? g_userdir : ".";
     int n = snprintf(p, sizeof p, "%s/settings.ini", dir);
     if (n < 0 || (size_t)n >= sizeof p) return;
+
+    int keys_changed = !g_saved_keys_valid || memcmp(g_saved_keys, g_set.keys, sizeof g_saved_keys) != 0;
+    int cn = snprintf(cp, sizeof cp, "%s/cvars.xml", dir);
+    if (!g_cvars_damaged && cn >= 0 && (size_t)cn < sizeof cp) {
+        struct stat st;
+        int cvars_missing = stat(cp, &st) != 0;
+        if (keys_changed || cvars_missing || g_keys_newer) {
+            if (d1_cvars_save(cp) == 0) {
+                g_keys_newer = 0;
+            } else {
+                // cvars.xml could not be written (read-only or locked on Windows): mark settings.ini
+                // as newer so it wins on next load and leave g_saved_keys stale to retry later.
+                g_keys_newer = 1;
+                g_saved_keys_valid = 0;
+            }
+        }
+    } else if (g_cvars_damaged && keys_changed) {
+        g_keys_newer = 1;
+        g_saved_keys_valid = 0;
+    }
+
     memcpy(tmp, p, (size_t)n);
     memcpy(tmp + n, ".tmp", sizeof ".tmp");
     FILE* f = fopen(tmp, "w");
@@ -654,6 +691,7 @@ void d1_settings_save(void) {
             g_set.look_sens, g_set.ads_mult, g_set.cursor_sens, g_set.invert_y);
     fprintf(f, "volume = %d\nstats = %d\nprompts = %d\n", g_set.volume, stats_env && g_set.stats == 2 ? 0 : g_set.stats,
             g_set.prompts == prompts_env ? prompts_file : g_set.prompts);
+    if (g_keys_newer) fprintf(f, "keys_newer = 1\n");
     // Keep writing key.N lines to settings.ini as a fallback/mirror (protects against read-only
     // or damaged cvars.xml and lets older builds read bindings back).
     for (int i = 0; i < D1_NACT; i++)
@@ -663,19 +701,8 @@ void d1_settings_save(void) {
         d1_log("[settings] could not save %s", p);
         remove(tmp);
     }
-    int keys_changed = !g_saved_keys_valid || memcmp(g_saved_keys, g_set.keys, sizeof g_saved_keys) != 0;
-    int cn = snprintf(cp, sizeof cp, "%s/cvars.xml", dir);
-    if (!g_cvars_damaged && cn >= 0 && (size_t)cn < sizeof cp) {
-        struct stat st;
-        int cvars_missing = stat(cp, &st) != 0;
-        if (keys_changed || cvars_missing)
-            d1_cvars_save(cp);
-    }
-    if (keys_changed) {
-        memcpy(g_saved_keys, g_set.keys, sizeof g_saved_keys);
-        g_saved_keys_valid = 1;
+    if (keys_changed)
         d1_settings_bump_keys_gen();
-    }
 }
 
 const char* d1_key_name(u16 sc) {

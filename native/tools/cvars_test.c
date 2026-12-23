@@ -184,19 +184,30 @@ int main(void) {
     fclose(f);
     assert(!strcmp(broken_check, "CORRUPT_BROKEN_XML\n")); // damaged file untouched!
 
-    // 4c. Read-only cvars.xml: settings.ini mirror still saves updated bindings cleanly!
+    // 4c. Locked / unwriteable cvars.xml (simulated portably via a directory blocking cvars.xml.tmp,
+    //     matching Windows rename failure on a locked or read-only cvars.xml): settings.ini sets
+    //     keys_newer = 1 and wins on next load EVEN WITH the stale cvars.xml still on disk; once
+    //     unlocked, the next save catches cvars.xml up and clears keys_newer!
     f = fopen(xml_path, "w");
     assert(f != NULL);
     fprintf(f, "<?xml version=\"1.0\"?>\n<cvars><namespace name=\"key_bindings\">\n"
                "<cvar name=\"grenade\" value=\"f!unused\" />\n</namespace></cvars>\n");
     fclose(f);
     d1_settings_load();
-    assert(chmod(xml_path, 0444) == 0);
-    g_set.keys[D1_KEY_GRENADE][0] = 10; // G
+    char tmp_block[280];
+    snprintf(tmp_block, sizeof tmp_block, "%s.tmp", xml_path);
+    assert(mkdir(tmp_block, 0700) == 0); // forces d1_cvars_save() to fail!
+    g_set.keys[D1_KEY_GRENADE][0] = 10;  // G
     d1_settings_save();
-    assert(chmod(xml_path, 0644) == 0);
-    // Remove cvars.xml and verify settings.ini kept the updated Grenade=G binding!
-    unlink(xml_path);
+    // Stale cvars.xml (with Grenade=F) is STILL on disk; reload must keep Grenade=G from settings.ini!
+    memset(g_set.keys, 0, sizeof g_set.keys);
+    d1_settings_load();
+    assert(g_set.keys[D1_KEY_GRENADE][0] == 10);
+    // Unlock cvars.xml and save again (even without changing keys): cvars.xml catches up to G!
+    assert(rmdir(tmp_block) == 0);
+    d1_settings_save();
+    unlink(ini_path);
+    memset(g_set.keys, 0, sizeof g_set.keys);
     d1_settings_load();
     assert(g_set.keys[D1_KEY_GRENADE][0] == 10);
 

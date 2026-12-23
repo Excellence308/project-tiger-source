@@ -229,9 +229,91 @@ int main(void) {
     mock_pad_btn[0] = true;
     {
         PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
         poll_pad(&ps);
         assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
     }
+    mock_pad_btn[0] = false;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        poll_pad(&ps);
+    }
+
+    // Second-review point 1: held pad stick + deliberate mouse bump (> 8 px) while KBM holds
+    // nothing -> device briefly switches to KBM, then after the 250 ms cooldown the held pad stick
+    // reclaims GAMEPAD automatically without needing a new stick delta or button press!
+    replay_ms += 300;
+    event(0x400, 0, 12, -4); // bump past 8 px switches to KBM
+    assert(d1_input_active_device() == D1_INPUT_DEV_KBM);
+    replay_ms += 260;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps); // KBM holds nothing
+        poll_pad(&ps);      // held stick (18000) reclaims GAMEPAD
+        assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
+    }
+
+    // Second-review point 2: edge inside the 250 ms cooldown is NOT lost!
+    // Switch KBM -> GAMEPAD at t=0 (tap pad button), press and hold W 100 ms later -> deferred
+    // during cooldown, then takes over automatically once 250 ms elapses without re-pressing W!
+    mock_pad_axis[0] = 0;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        poll_pad(&ps);
+    }
+    replay_ms += 300;
+    event(0x400, 0, 12, -4); // start on KBM so the pad tap below starts a fresh 250 ms cooldown
+    assert(d1_input_active_device() == D1_INPUT_DEV_KBM);
+    replay_ms += 300;
+    mock_pad_btn[0] = true;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        poll_pad(&ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
+    }
+    mock_pad_btn[0] = false;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        poll_pad(&ps);
+    }
+    replay_ms += 100; // inside 250 ms cooldown
+    keys[26] = 1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD); // still cooling down
+    }
+    replay_ms += 160; // total 260 ms elapsed, W still held!
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_KBM); // remembered edge applied!
+        assert(gp.move_fb > 0.5f);
+    }
+    // Symmetric reverse: press and hold pad Cross 100 ms after switching to KBM -> applies at 260 ms!
+    keys[26] = 0;
+    replay_ms += 100;
+    mock_pad_btn[0] = true;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        poll_pad(&ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_KBM); // still cooling down
+    }
+    replay_ms += 160;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        poll_pad(&ps);
+        assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD); // remembered pad edge applied!
+    }
+    mock_pad_btn[0] = false;
     pad = NULL;
     puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons, fallback, and dual-device edge replay");
 }
