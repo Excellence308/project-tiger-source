@@ -57,6 +57,7 @@ const D1Action d1_actions[D1_NACT] = {
     {"Look left (keys)",    "look_left",                         0,             AX_RX, -1, {0, 0}},
     {"Look right (keys)",   "look_right",                        0,             AX_RX,  1, {0, 0}},
     {"Interact",            "interact",                          B_SQUARE,      0,      0, {8, 0}},             // E
+    {"Return to Orbit",     "return_to_orbit",                   0,             0,      0, {18, 0}},            // O
 };
 
 D1Settings g_set;

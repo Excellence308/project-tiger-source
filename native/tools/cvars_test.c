@@ -27,6 +27,7 @@ int main(void) {
     assert(g_set.keys[D1_KEY_CROUCH][0] == 224 && g_set.keys[D1_KEY_CROUCH][1] == 0);
     assert(g_set.keys[D1_KEY_RELOAD][0] == 21 && g_set.keys[D1_KEY_RELOAD][1] == 0);
     assert(g_set.keys[D1_KEY_INTERACT][0] == 8 && g_set.keys[D1_KEY_INTERACT][1] == 0);
+    assert(g_set.keys[D1_KEY_ORBIT][0] == 18 && g_set.keys[D1_KEY_ORBIT][1] == 0);
     assert(g_set.keys[D1_KEY_GHOST][0] == 43 && g_set.keys[D1_KEY_GHOST][1] == 0);
     assert(g_set.keys[D1_KEY_FIRE][0] == D1_BIND_LMB && g_set.keys[D1_KEY_FIRE][1] == 0);
     assert(g_set.keys[D1_KEY_AIM][0] == D1_BIND_RMB && g_set.keys[D1_KEY_AIM][1] == 0);

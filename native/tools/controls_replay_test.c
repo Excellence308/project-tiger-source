@@ -24,6 +24,8 @@ static int render_h=1080;
 int d1_render_height(void) { return render_h; }
 static int prompts_pad=-1; // what the prompts were last told was used
 void d1_prompts_input(int pad) { prompts_pad=pad; }
+static int orbit_vis;
+int d1_prompts_orbit_visible(void) { return orbit_vis; }
 
 static const bool *key_state(int *n) { *n=512; return keys; }
 
@@ -157,5 +159,10 @@ int main(void) {
     assert(g_kbm_tap_seq[D1_ACT_JUMP] == j0 + 3);
     event(0x403, 0, 0, 1.0f);  // unbound Wheel Up -> Switch Weapon
     assert(g_kbm_tap_seq[D1_ACT_SWITCH] == sw0 + 1 && g_kbm_tap_seq[D1_ACT_JUMP] == j0 + 3);
+    // Return to Orbit (O, scancode 18) only holds Triangle when Ghost Nav Mode is visible.
+    keys[18] = 1;
+    orbit_vis = 0; assert(!(sample().buttons & B_TRIANGLE));
+    orbit_vis = 1; assert(sample().buttons & B_TRIANGLE);
+    orbit_vis = 0; keys[18] = 0;
     puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons and same-batch focus replay");
 }

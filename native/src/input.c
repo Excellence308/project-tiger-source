@@ -399,11 +399,6 @@ static int any_action_uses_bind(u16 code) {
     return 0;
 }
 
-static int g_ghost_tab_down;
-static int g_ghost_tab_in_nav;
-static u64 g_ghost_tab_ms;
-static u64 g_ghost_stow_until;
-
 static void queue_wheel_bind(u16 wbind, u32 steps) {
     int matched = 0;
     for (int a = 0; a < D1_NACT; a++) {
@@ -418,6 +413,10 @@ static void queue_wheel_bind(u16 wbind, u32 steps) {
             if ((d1_prompts_interact_visible && d1_prompts_interact_visible()) ||
                 (d1_prompts_orbit_visible && d1_prompts_orbit_visible()))
                 g_kbm_tap_seq[D1_ACT_RELOAD] += steps;
+            break;
+        case D1_KEY_ORBIT:
+            if (d1_prompts_orbit_visible && d1_prompts_orbit_visible())
+                g_kbm_tap_seq[D1_ACT_SWITCH] += steps;
             break;
         case D1_KEY_MELEE:    g_kbm_tap_seq[D1_ACT_MELEE]    += steps; break;
         case D1_KEY_GRENADE:  g_kbm_tap_seq[D1_ACT_GRENADE]  += steps; break;
@@ -482,7 +481,6 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         // c_input_abstraction canonical action slots, completely separate from PadState and immune to
         // in-game PS4 Controller Button Layout presets). Only menu/Ghost openers (OPTIONS/TOUCHPAD)
         // also pass to ui_pad so CUI can open overlays from gameplay.
-        int ghost_key_down = 0;
         for (int a = 0; a < D1_NACT; a++) {
             u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
             if (!bind_down(k0, k, n, mb, 0) && !bind_down(k1, k, n, mb, 0)) continue;
@@ -503,6 +501,12 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
                     (d1_prompts_orbit_visible && d1_prompts_orbit_visible()))
                     gp->actions |= (1u << D1_ACT_RELOAD);
                 break;
+            case D1_KEY_ORBIT:
+                // Return to Orbit (O) only activates hold-Triangle while Ghost Nav Mode is open,
+                // so pressing O in normal gameplay never switches weapons.
+                if (d1_prompts_orbit_visible && d1_prompts_orbit_visible())
+                    gp->actions |= (1u << D1_ACT_SWITCH);
+                break;
             case D1_KEY_MELEE:    gp->actions |= (1u << D1_ACT_MELEE); break;
             case D1_KEY_GRENADE:  gp->actions |= (1u << D1_ACT_GRENADE); break;
             case D1_KEY_SUPER:    gp->actions |= (1u << D1_ACT_GRENADE) | (1u << D1_ACT_MELEE); break;
@@ -512,7 +516,10 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
             case D1_KEY_AIM:      gp->actions |= (1u << D1_ACT_AIM); break;
             case D1_KEY_R3:       gp->actions |= (1u << D1_ACT_R3); break;
             case D1_KEY_MENU:     gp->actions |= (1u << D1_ACT_OPTIONS); ui_pad->buttons |= B_OPTIONS; break;
-            case D1_KEY_GHOST:    ghost_key_down = 1; break;
+            case D1_KEY_GHOST:
+                gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
+                ui_pad->buttons |= B_TOUCHPAD;
+                break;
             case D1_KEY_EMOTE_UP: gp->actions |= (1u << D1_ACT_UP); break;
             case D1_KEY_EMOTE_DN: gp->actions |= (1u << D1_ACT_DOWN); break;
             case D1_KEY_EMOTE_LT: gp->actions |= (1u << D1_ACT_LEFT); break;
@@ -522,33 +529,6 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
             case D1_KEY_LOOK_LT:  gp->look_kx += 1.0f; break;
             case D1_KEY_LOOK_RT:  gp->look_kx -= 1.0f; break;
             }
-        }
-        // Ghost / Go to Orbit (Tab):
-        // - Outside Ghost Nav Mode: Tab toggles Ghost open immediately (TOUCHPAD).
-        // - Inside Ghost Nav Mode: holding Tab holds Go to Orbit (Triangle / D1_ACT_SWITCH);
-        //   releasing a quick tap (< 250 ms) pulses TOUCHPAD to stow Ghost cleanly.
-        if (ghost_key_down) {
-            if (!g_ghost_tab_down) {
-                g_ghost_tab_down = 1;
-                g_ghost_tab_ms = now;
-                g_ghost_tab_in_nav = (d1_prompts_orbit_visible && d1_prompts_orbit_visible()) ? 1 : 0;
-            }
-            if (g_ghost_tab_in_nav) {
-                gp->actions |= (1u << D1_ACT_SWITCH);
-            } else {
-                gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
-                ui_pad->buttons |= B_TOUCHPAD;
-            }
-        } else if (g_ghost_tab_down) {
-            g_ghost_tab_down = 0;
-            if (g_ghost_tab_in_nav && (now - g_ghost_tab_ms) < 250)
-                g_ghost_stow_until = now + 70;
-            g_ghost_tab_in_nav = 0;
-        }
-        if (now < g_ghost_stow_until) {
-            gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
-            ui_pad->buttons |= B_TOUCHPAD;
-            kbm_used = 1;
         }
 
         if (gp->move_fb != 0.0f && gp->move_lr != 0.0f) {
@@ -570,10 +550,6 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
         return;
     }
-
-    g_ghost_tab_down = 0;
-    g_ghost_tab_in_nav = 0;
-    g_ghost_stow_until = 0;
 
     // Blocking UI (cursor menus, modal dialogs, splash screen): route clean Destiny 2 PC UI
     // controls to CUI without leaking gameplay binds (Ctrl/Space/Q/F/V/1/2/3) or controller presets.

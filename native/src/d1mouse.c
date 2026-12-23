@@ -1086,7 +1086,7 @@ static u16 map_pc_glyph(u16 cp, u64 run, u64 list_head, u64 cur_ptr, u64 end_ptr
     }
     if (cp == 0xE003u) {
         if (ctx_is_orbit_text(&ctx))
-            return d1_glyphs_cp_for_action(D1_KEY_GHOST, 0, D1_PC_CP_TAB);
+            return d1_glyphs_cp_for_action(D1_KEY_ORBIT, 0, D1_PC_CP_A + ('O' - 'A'));
         if (mode == D1_UI_MODE_NONE || ctx_is_weapon_text(&ctx))
             return d1_glyphs_cp_for_action(D1_KEY_SWITCH, 0, D1_PC_CP_0 + 1);
         return D1_PC_CP_RMB; // Menu Details / Inspect / Invite -> [RMB]

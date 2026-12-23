@@ -816,7 +816,7 @@ static void test_subclass_super_and_live_refresh(void) {
     static const u16 s_orb[] = {0xE003, ' ', 'G', 'o', ' ', 't', 'o', ' ', 'O', 'r', 'b', 'i', 't'};
     assert(call_glyph_lookup_mode1(0xE002u, s_rel, s_rel + 8) == D1_PC_CP_A + ('R' - 'A'));
     assert(call_glyph_lookup_mode1(0xE002u, s_sum, s_sum + 8) == D1_PC_CP_A + ('E' - 'A'));
-    assert(call_glyph_lookup_mode1(0xE003u, s_orb, s_orb + 13) == D1_PC_CP_TAB);
+    assert(call_glyph_lookup_mode1(0xE003u, s_orb, s_orb + 13) == D1_PC_CP_A + ('O' - 'A'));
     for (u16 disc = 0xE020u; disc <= 0xE026u; disc++)
         assert(call_glyph_lookup_mode1(disc, &disc, &disc + 1) == D1_PC_CP_EMPTY);
 

@@ -126,8 +126,8 @@ static void icon_label(u32 ic, char* out, size_t n) {
         if (!out[0]) action_label(D1_KEY_RELOAD, out, n);
         break;
     case IC_TRIANGLE:
-        // World/Ghost hold-Triangle texture is "GO TO ORBIT" -> Ghost/Orbit key (Tab)
-        action_label(D1_KEY_GHOST, out, n);
+        // World/Ghost hold-Triangle texture is "GO TO ORBIT" -> Return to Orbit key (O)
+        action_label(D1_KEY_ORBIT, out, n);
         if (!out[0]) key_label(d1_spare_key(SPARE_TRIANGLE), out, n);
         break;
     }

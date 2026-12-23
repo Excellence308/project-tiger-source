@@ -44,7 +44,8 @@ enum {
     D1_KEY_LOOK_LT  = 24,
     D1_KEY_LOOK_RT  = 25,
     D1_KEY_INTERACT = 26,
-    D1_NACT         = 27,
+    D1_KEY_ORBIT    = 27,
+    D1_NACT         = 28,
 };
 
 enum { AX_NONE, AX_LX, AX_LY, AX_RX, AX_RY };
