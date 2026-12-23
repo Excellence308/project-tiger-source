@@ -11,6 +11,8 @@
 #include "../src/d1tele.c"
 
 D1Settings g_set = {.mouse = 1, .look_sens = 1.0f, .ads_mult = 1.0f, .cursor_sens = 1.0f};
+static u64 g_test_keys_gen = 1;
+u64 d1_settings_keys_gen(void) { return g_test_keys_gen; }
 static D1KbmGameplayState g_test_kbm;
 void d1_kbm_get(D1KbmGameplayState* out) { *out = g_test_kbm; }
 void d1_log(const char* fmt, ...) { (void)fmt; }
@@ -395,6 +397,12 @@ static u16 call_glyph_lookup_render(u16 cp, u64 run, u64 lh, u64 cur_ptr) {
     return (u16)(r[14] & 0xFFFFu);
 }
 
+static void force_dev(D1InputDevice dev) {
+    atomic_store_explicit(&g_dev_switch_ms, 0, memory_order_relaxed);
+    g_last_glyph_refresh_ms = 0;
+    d1_input_note_device(dev);
+}
+
 static void test_glyph_tint_and_dual_device_mapping(void) {
     // Fake stack frame matching 0x8DC3D4: base style ptr at [rbp-0xB0], effective style color
     // block at [rbp-0x80..rbp-0x6C], run node in rbx (r[12]) with chars ptr at [rbx-0x10] and len at [rbx-0x8].
@@ -405,7 +413,7 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     memset(base_style, 0, sizeof base_style);
     memset(run_buf, 0, sizeof run_buf);
 
-    d1_input_note_device(D1_INPUT_DEV_KBM);
+    force_dev(D1_INPUT_DEV_KBM);
     atomic_store_explicit(&g_on_controller_layout, 0, memory_order_relaxed);
 
     u64 rbp = (u64)(uintptr_t)(stack + 0x180);
@@ -435,11 +443,11 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     assert(cross_run[0] == 0xE000u); // non-destructive: UTF-16 buffer untouched!
 
     // 2. Under GAMEPAD, PS4 button tint stays authentic PS blue.
-    d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
+    force_dev(D1_INPUT_DEV_GAMEPAD);
     memcpy((void*)(rbp - 0x7C), ps_blue, 16);
     on_text_run_style(regs, xmm);
     assert(memcmp((void*)(rbp - 0x7C), ps_blue, 16) == 0);
-    d1_input_note_device(D1_INPUT_DEV_KBM);
+    force_dev(D1_INPUT_DEV_KBM);
 
     // 3. Element/weapon icon run (U+E140 Arc) and normal text keep their colors untouched.
     u16 arc_run[] = {0xE140};
@@ -475,7 +483,7 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     qregs[4] = (u64)(uintptr_t)out_style;
     qregs[12] = rbx;
 
-    // 4a. Cursor menu "[X] Select" -> U+E205 (LMB); original UTF-16 stays 0xE000.
+    // 4a. Cursor menu "[X] Select" -> D1_PC_CP_LMB; original UTF-16 stays 0xE000.
     u16 select_glyph[] = {0xE000};
     u16 select_lbl[] = {' ', 'S', 'e', 'l', 'e', 'c', 't'};
     *(u64*)lh = rbx; *(u64*)(lh + 8) = nr;
@@ -488,17 +496,18 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     on_text_quad_style(qregs, xmm);
     assert(memcmp(out_style + 0x1C, white, 16) == 0);
     assert(select_glyph[0] == 0xE000u);
-    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&select_glyph[0]) == 0xE205u);
+    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&select_glyph[0]) == D1_PC_CP_LMB);
     // Gamepad returns untouched PS4 Cross (0xE000)!
-    d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
+    force_dev(D1_INPUT_DEV_GAMEPAD);
     assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&select_glyph[0]) == 0xE000u);
     // Button Layout screen also returns untouched PS4 Cross (0xE000) even under KBM!
-    d1_input_note_device(D1_INPUT_DEV_KBM);
+    force_dev(D1_INPUT_DEV_KBM);
     atomic_store_explicit(&g_on_controller_layout, 1, memory_order_relaxed);
     assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&select_glyph[0]) == 0xE000u);
     atomic_store_explicit(&g_on_controller_layout, 0, memory_order_relaxed);
 
-    // 4b. 2-run standalone tab header "[U+E020][L1]" -> empty (U+E21F) + [A] (U+E20E).
+    // 4b. 2-run standalone tab header "[U+E020][L1]" -> empty (D1_PC_CP_EMPTY) + [A] on tabbed menu,
+    //     or Grenade ([F]) on non-tabbed screens (e.g. Subclass tree).
     u16 bg_cp[] = {0xE020};
     u16 tab_l1[] = {0xE008};
     *(u64*)lh = br; *(u64*)(lh + 8) = rbx;
@@ -506,11 +515,14 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     *(u64*)rbx = lh; *(u64*)(rbx + 8) = br;
     *(u64*)(br - 0x10) = (u64)(uintptr_t)bg_cp; *(u32*)(br - 0x08) = 1;
     *(u64*)(rbx - 0x10) = (u64)(uintptr_t)tab_l1; *(u32*)(rbx - 0x08) = 1;
-    assert(call_glyph_lookup_render(0xE020u, br, lh, (u64)(uintptr_t)&bg_cp[0]) == 0xE21Fu);
-    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&tab_l1[0]) == 0xE20Eu);
+    assert(call_glyph_lookup_render(0xE020u, br, lh, (u64)(uintptr_t)&bg_cp[0]) == D1_PC_CP_EMPTY);
+    atomic_store_explicit(&g_on_tabbed_menu, 1, memory_order_relaxed);
+    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&tab_l1[0]) == D1_PC_CP_A);
+    atomic_store_explicit(&g_on_tabbed_menu, 0, memory_order_relaxed);
+    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&tab_l1[0]) == D1_PC_CP_A + ('F' - 'A'));
     assert(tab_l1[0] == 0xE008u);
 
-    // 4c. Ability tooltip "[L1] Grenade" -> Grenade keybind (U+E207).
+    // 4c. Ability tooltip "[L1] Grenade" -> Grenade keybind ([F]).
     u16 gren_l1[] = {0xE008};
     u16 gren_lbl[] = {' ', 'G', 'r', 'e', 'n', 'a', 'd', 'e'};
     *(u64*)lh = rbx; *(u64*)(lh + 8) = nr;
@@ -518,37 +530,42 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     *(u64*)nr = lh; *(u64*)(nr + 8) = rbx;
     *(u64*)(rbx - 0x10) = (u64)(uintptr_t)gren_l1; *(u32*)(rbx - 0x08) = 1;
     *(u64*)(nr - 0x10) = (u64)(uintptr_t)gren_lbl; *(u32*)(nr - 0x08) = 8;
-    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&gren_l1[0]) == 0xE207u);
+    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&gren_l1[0]) == D1_PC_CP_A + ('F' - 'A'));
 
-    // 4d. Single-run Jump description "Press [X] while airborne" -> Jump keybind (U+E20A).
+    // 4d. Single-run Jump description "Press [X] while airborne" -> Jump keybind (Space).
     u16 jump_single[] = {'P','r','e','s','s',' ',0xE000,' ','w','h','i','l','e',' ','a','i','r','b','o','r','n','e'};
     *(u64*)lh = rbx; *(u64*)(lh + 8) = rbx;
     *(u64*)rbx = lh; *(u64*)(rbx + 8) = lh;
     *(u64*)(rbx - 0x10) = (u64)(uintptr_t)jump_single;
     *(u32*)(rbx - 0x08) = (u32)(sizeof jump_single / sizeof *jump_single);
-    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&jump_single[6]) == 0xE20Au);
+    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&jump_single[6]) == D1_PC_CP_SPACE);
 
-    // 4e. Single-run Screen Bounds "[X] Set" even while ui_mode is CURSOR (Frame 0) -> Enter (U+E200).
-    u16 set_single[] = {0xE000, ' ', 'S', 'e', 't'};
-    *(u64*)(rbx - 0x10) = (u64)(uintptr_t)set_single;
-    *(u32*)(rbx - 0x08) = 5;
-    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&set_single[0]) == 0xE200u);
+    // 4e. Single-run Screen Bounds "[X] Set Screen Bounds" even on Frame 0 (CURSOR) -> Enter,
+    //     while cursor-driven Brightness "[X] Set Brightness" -> LMB!
+    u16 set_bounds[] = {0xE000,' ','S','e','t',' ','S','c','r','e','e','n',' ','B','o','u','n','d','s'};
+    *(u64*)(rbx - 0x10) = (u64)(uintptr_t)set_bounds;
+    *(u32*)(rbx - 0x08) = (u32)(sizeof set_bounds / sizeof *set_bounds);
+    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&set_bounds[0]) == D1_PC_CP_ENTER);
+    u16 set_bright[] = {0xE000,' ','S','e','t',' ','B','r','i','g','h','t','n','e','s','s'};
+    *(u64*)(rbx - 0x10) = (u64)(uintptr_t)set_bright;
+    *(u32*)(rbx - 0x08) = (u32)(sizeof set_bright / sizeof *set_bright);
+    assert(call_glyph_lookup_render(0xE000u, rbx, lh, (u64)(uintptr_t)&set_bright[0]) == D1_PC_CP_LMB);
 
-    // 4f. Orbit "Press [Circle] to cancel countdown." (mode NONE) -> Esc (U+E201), NOT Ctrl!
+    // 4f. Orbit "Press [Circle] to cancel countdown." (mode NONE) -> Esc, NOT Ctrl!
     atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_NONE, memory_order_relaxed);
     u16 cancel_cd[] = {'P','r','e','s','s',' ',0xE001,' ','t','o',' ','c','a','n','c','e','l',' ','c','o','u','n','t','d','o','w','n'};
     *(u64*)(rbx - 0x10) = (u64)(uintptr_t)cancel_cd;
     *(u32*)(rbx - 0x08) = (u32)(sizeof cancel_cd / sizeof *cancel_cd);
-    assert(call_glyph_lookup_render(0xE001u, rbx, lh, (u64)(uintptr_t)&cancel_cd[6]) == 0xE201u);
+    assert(call_glyph_lookup_render(0xE001u, rbx, lh, (u64)(uintptr_t)&cancel_cd[6]) == D1_PC_CP_ESC);
 
-    // 4g. Actual crouch description "Press [Circle] to crouch" -> Ctrl (U+E20B).
+    // 4g. Actual crouch description "Press [Circle] to crouch" -> Ctrl.
     u16 crouch_txt[] = {'P','r','e','s','s',' ',0xE001,' ','t','o',' ','c','r','o','u','c','h'};
     *(u64*)(rbx - 0x10) = (u64)(uintptr_t)crouch_txt;
     *(u32*)(rbx - 0x08) = (u32)(sizeof crouch_txt / sizeof *crouch_txt);
-    assert(call_glyph_lookup_render(0xE001u, rbx, lh, (u64)(uintptr_t)&crouch_txt[6]) == 0xE20Bu);
+    assert(call_glyph_lookup_render(0xE001u, rbx, lh, (u64)(uintptr_t)&crouch_txt[6]) == D1_PC_CP_CTRL);
     atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_CURSOR, memory_order_relaxed);
 
-    // 4h. Super description "Press [L1] + [R1]" -> Super keybind (U+E209) + empty + empty (UTF-16 untouched!).
+    // 4h. Super description "Press [L1] + [R1]" -> Super keybind ([Q]) + empty + empty (UTF-16 untouched!).
     u16 prefix_txt[] = {'P', 'r', 'e', 's', 's', ' '};
     u16 sup_l1[] = {0xE008};
     u16 plus_txt[] = {' ', '+', ' '};
@@ -562,9 +579,9 @@ static void test_glyph_tint_and_dual_device_mapping(void) {
     *(u64*)(rbx - 0x10) = (u64)(uintptr_t)sup_l1; *(u32*)(rbx - 0x08) = 1;
     *(u64*)(nr - 0x10) = (u64)(uintptr_t)plus_txt; *(u32*)(nr - 0x08) = 3;
     *(u64*)(rr - 0x10) = (u64)(uintptr_t)sup_r1; *(u32*)(rr - 0x08) = 1;
-    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&sup_l1[0]) == 0xE209u);
-    assert(call_glyph_lookup_render('+', nr, lh, (u64)(uintptr_t)&plus_txt[1]) == 0xE21Fu);
-    assert(call_glyph_lookup_render(0xE009u, rr, lh, (u64)(uintptr_t)&sup_r1[0]) == 0xE21Fu);
+    assert(call_glyph_lookup_render(0xE008u, rbx, lh, (u64)(uintptr_t)&sup_l1[0]) == D1_PC_CP_A + ('Q' - 'A'));
+    assert(call_glyph_lookup_render('+', nr, lh, (u64)(uintptr_t)&plus_txt[1]) == D1_PC_CP_EMPTY);
+    assert(call_glyph_lookup_render(0xE009u, rr, lh, (u64)(uintptr_t)&sup_r1[0]) == D1_PC_CP_EMPTY);
     assert(sup_l1[0] == 0xE008u && plus_txt[1] == '+' && sup_r1[0] == 0xE009u);
 }
 
@@ -573,7 +590,7 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
     memset((void*)base, 0, 0x300);
     atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_NONE, memory_order_relaxed);
     __atomic_store_n(&g_cui_ms, now_ms(), __ATOMIC_RELAXED);
-    d1_input_note_device(D1_INPUT_DEV_KBM);
+    force_dev(D1_INPUT_DEV_KBM);
 
     u64 r_sv[16] = {0};
     u64 r_gp[16] = {0};
@@ -609,6 +626,25 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
     on_kbm_gameplay_update(r_gp, xmm);
     assert(jump[2] == 0 && jump[3] == 2 && jump[4] == 0 && *(float*)(jump + 8) == 0.0f);
 
+    // Rapid 2-notch scroll wheel Jump (both notches arrive before the next 30 Hz sim tick):
+    // must fire two guaranteed rising edges (Tick 4: 0->1, Tick 5: 1->0, Tick 6: 0->1, Tick 7: 1->0)
+    // without merging into a single hold or dropping either notch!
+    g_test_kbm.tap_seq[D1_ACT_JUMP] += 2;
+    on_kbm_save_latch(r_sv, xmm); on_kbm_gameplay_update(r_gp, xmm);
+    assert(jump[2] == 1 && jump[3] == 0 && *(float*)(jump + 8) == 1.0f); // Notch 1 rising edge
+    on_kbm_save_latch(r_sv, xmm); on_kbm_gameplay_update(r_gp, xmm);
+    assert(jump[2] == 0 && jump[3] == 1 && *(float*)(jump + 8) == 0.0f); // Clean 1-tick release
+    on_kbm_save_latch(r_sv, xmm); on_kbm_gameplay_update(r_gp, xmm);
+    assert(jump[2] == 1 && jump[3] == 0 && *(float*)(jump + 8) == 1.0f); // Notch 2 rising edge
+    on_kbm_save_latch(r_sv, xmm); on_kbm_gameplay_update(r_gp, xmm);
+    assert(jump[2] == 0 && jump[3] == 1 && *(float*)(jump + 8) == 0.0f); // Clean release
+
+    // Focus-loss tap_flush_seq discards any buffered wheel taps cleanly.
+    g_test_kbm.tap_seq[D1_ACT_JUMP] += 2;
+    g_test_kbm.tap_flush_seq++;
+    on_kbm_save_latch(r_sv, xmm); on_kbm_gameplay_update(r_gp, xmm);
+    assert(jump[2] == 0 && jump[3] == 0 && *(float*)(jump + 8) == 0.0f);
+
     // Gameplay layout immunity (0x746A81): KBM forces Default (r12=1) & swap_l1l2=0 while
     // preserving vehicle context (bx); Gamepad preserves custom layout (r12=0x10) & swap_l1l2=1!
     u64 r_lay[16] = {0};
@@ -618,13 +654,13 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 1ull && (r_lay[15] & 0xFFull) == 0 && r_lay[12] == 0x0104ull);
 
-    d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
+    force_dev(D1_INPUT_DEV_GAMEPAD);
     r_lay[4] = 0x10ull; r_lay[15] = 1ull;
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 0x10ull && (r_lay[15] & 0xFFull) == 1ull);
 
     // UI layout immunity (0x748FE0 & 0x94BA84): KBM forces Default + swap=0 except on Button Layout.
-    d1_input_note_device(D1_INPUT_DEV_KBM);
+    force_dev(D1_INPUT_DEV_KBM);
     atomic_store_explicit(&g_on_controller_layout, 0, memory_order_relaxed);
     u64 r_ui[16] = {0};
     r_ui[9] = 4; r_ui[13] = 1; r_ui[15] = 1;
@@ -668,8 +704,247 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
 
     cui_list_init(mgr + CUI_WIN1_LIST_OFF);
     *(u64*)(mgr + CUI_WIN1_MASK_OFF) = 0;
-    refresh_controller_layout_flag(1);
+    refresh_screen_flags(1);
     assert(atomic_load_explicit(&g_on_controller_layout, memory_order_relaxed) == 0);
+}
+
+static u16 call_glyph_lookup_mode1(u16 cp, const u16* cur, const u16* end) {
+    struct { u32 mode; u32 pad; u64 cur_ptr, end_ptr, pad2; } iter = {
+        1, 0, (u64)(uintptr_t)cur, (u64)(uintptr_t)end, 0
+    };
+    u8 frame[300];
+    memset(frame, 0, sizeof frame);
+    u64* regs = (u64*)frame;
+    regs[2] = (u64)(uintptr_t)&iter; // r14
+    regs[14] = (u64)cp;              // rcx
+    u64 ret_va = EB + 0x8DB312ull;
+    memcpy(frame + 256, &ret_va, 8);
+    float xmm[128] = {0};
+    on_glyph_lookup(regs, xmm);
+    return (u16)(regs[14] & 0xFFFFu);
+}
+
+static void test_subclass_super_and_live_refresh(void) {
+    force_dev(D1_INPUT_DEV_KBM);
+    atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_CURSOR, memory_order_relaxed);
+    atomic_store_explicit(&g_on_controller_layout, 0, memory_order_relaxed);
+
+    // 1. Subclass screen (NOT top-level tabbed menu): standalone [L1] = Grenade ([F]),
+    //    standalone [R1] = Melee ([V]), NOT menu tabs [A]/[D]!
+    atomic_store_explicit(&g_on_tabbed_menu, 0, memory_order_relaxed);
+    static const u16 s_l1[] = {0xE008};
+    static const u16 s_r1[] = {0xE009};
+    assert(call_glyph_lookup_mode1(0xE008u, s_l1, s_l1 + 1) == D1_PC_CP_A + ('F' - 'A'));
+    assert(call_glyph_lookup_mode1(0xE009u, s_r1, s_r1 + 1) == D1_PC_CP_A + ('V' - 'A'));
+
+    // 2. Subclass Super "[L1] + [R1]" in MODE 1: collapses completely to [Q],
+    //    turning spaces, '+', and [R1] into empty (D1_PC_CP_EMPTY) -> zero "+ D"!
+    static const u16 s_sup[] = {0xE008, ' ', '+', ' ', 0xE009};
+    assert(call_glyph_lookup_mode1(s_sup[0], &s_sup[0], s_sup + 5) == D1_PC_CP_A + ('Q' - 'A'));
+    assert(call_glyph_lookup_mode1(s_sup[1], &s_sup[1], s_sup + 5) == D1_PC_CP_EMPTY);
+    assert(call_glyph_lookup_mode1(s_sup[2], &s_sup[2], s_sup + 5) == D1_PC_CP_EMPTY);
+    assert(call_glyph_lookup_mode1(s_sup[3], &s_sup[3], s_sup + 5) == D1_PC_CP_EMPTY);
+    assert(call_glyph_lookup_mode1(s_sup[4], &s_sup[4], s_sup + 5) == D1_PC_CP_EMPTY);
+
+    // 2b. Subclass Jump "Binds to [X]" in MODE 1 sequential walk -> Jump (Space), NOT LMB!
+    static const u16 s_bind_jmp[] = {'B','i','n','d','s',' ','t','o',' ',0xE000};
+    for (int i = 0; i < 9; i++)
+        assert(call_glyph_lookup_mode1(s_bind_jmp[i], &s_bind_jmp[i], s_bind_jmp + 10) == s_bind_jmp[i]);
+    assert(call_glyph_lookup_mode1(s_bind_jmp[9], &s_bind_jmp[9], s_bind_jmp + 10) == D1_PC_CP_SPACE);
+
+    // 2c. Singly-linked multi-run (matching build 56578 where +8 is NOT prev!):
+    //     "Binds to " -> [X] => Jump (Space), and "Binds to " -> [L1] -> " + " -> [R1] => [Q] + empty x4!
+    {
+        u8 sl_head[16] = {0}, r_pre[0x40] = {0}, r_a[0x40] = {0}, r_p[0x40] = {0}, r_b[0x40] = {0};
+        u64 lh = (u64)(uintptr_t)sl_head;
+        u64 rp = (u64)(uintptr_t)(r_pre + 0x20);
+        u64 ra = (u64)(uintptr_t)(r_a + 0x20);
+        u64 rpl = (u64)(uintptr_t)(r_p + 0x20);
+        u64 rb = (u64)(uintptr_t)(r_b + 0x20);
+        static const u16 t_pre[] = {'B','i','n','d','s',' ','t','o',' '};
+        static const u16 t_x[] = {0xE000};
+        static const u16 t_l1[] = {0xE008};
+        static const u16 t_pl[] = {' ', '+', ' '};
+        static const u16 t_r1[] = {0xE009};
+
+        // Singly-linked "Binds to " -> [X] (+8 intentionally zero!)
+        *(u64*)lh = rp;
+        *(u64*)rp = ra;
+        *(u64*)ra = lh;
+        *(u64*)(rp - 0x10) = (u64)(uintptr_t)t_pre; *(u32*)(rp - 0x08) = 9;
+        *(u64*)(ra - 0x10) = (u64)(uintptr_t)t_x;   *(u32*)(ra - 0x08) = 1;
+        assert(call_glyph_lookup_render(0xE000u, ra, lh, (u64)(uintptr_t)&t_x[0]) == D1_PC_CP_SPACE);
+
+        // Singly-linked "Binds to " -> [L1] -> " + " -> [R1] (+8 intentionally zero!)
+        *(u64*)lh = rp;
+        *(u64*)rp = ra;
+        *(u64*)ra = rpl;
+        *(u64*)rpl = rb;
+        *(u64*)rb = lh;
+        *(u64*)(ra - 0x10)  = (u64)(uintptr_t)t_l1; *(u32*)(ra - 0x08)  = 1;
+        *(u64*)(rpl - 0x10) = (u64)(uintptr_t)t_pl; *(u32*)(rpl - 0x08) = 3;
+        *(u64*)(rb - 0x10)  = (u64)(uintptr_t)t_r1; *(u32*)(rb - 0x08)  = 1;
+        assert(call_glyph_lookup_render(0xE008u, ra, lh, (u64)(uintptr_t)&t_l1[0]) == D1_PC_CP_A + ('Q' - 'A'));
+        assert(call_glyph_lookup_render(' ',     rpl, lh, (u64)(uintptr_t)&t_pl[0]) == D1_PC_CP_EMPTY);
+        assert(call_glyph_lookup_render('+',     rpl, lh, (u64)(uintptr_t)&t_pl[1]) == D1_PC_CP_EMPTY);
+        assert(call_glyph_lookup_render(' ',     rpl, lh, (u64)(uintptr_t)&t_pl[2]) == D1_PC_CP_EMPTY);
+        assert(call_glyph_lookup_render(0xE009u, rb, lh, (u64)(uintptr_t)&t_r1[0]) == D1_PC_CP_EMPTY);
+    }
+
+    // 2d. Live keybind swap (e.g. cvars.xml hot-reload swapping Grenade F <-> Super Q and Jump -> RMB):
+    //     resolved glyphs flip immediately without font rebuild!
+    g_set.keys[D1_KEY_GRENADE][0] = 20; // Q
+    g_set.keys[D1_KEY_SUPER][0] = 9;    // F
+    g_set.keys[D1_KEY_JUMP][0] = D1_BIND_RMB;
+    assert(call_glyph_lookup_mode1(0xE008u, s_l1, s_l1 + 1) == D1_PC_CP_A + ('Q' - 'A'));
+    assert(call_glyph_lookup_mode1(s_sup[0], &s_sup[0], s_sup + 5) == D1_PC_CP_A + ('F' - 'A'));
+    for (int i = 0; i < 9; i++)
+        assert(call_glyph_lookup_mode1(s_bind_jmp[i], &s_bind_jmp[i], s_bind_jmp + 10) == s_bind_jmp[i]);
+    assert(call_glyph_lookup_mode1(s_bind_jmp[9], &s_bind_jmp[9], s_bind_jmp + 10) == D1_PC_CP_RMB);
+    g_set.keys[D1_KEY_GRENADE][0] = 0;
+    g_set.keys[D1_KEY_SUPER][0] = 0;
+    g_set.keys[D1_KEY_JUMP][0] = 0;
+
+    // 3. Top-level tabbed menu (g_on_tabbed_menu == 1): standalone [L1]/[R1] map to [A]/[D].
+    atomic_store_explicit(&g_on_tabbed_menu, 1, memory_order_relaxed);
+    assert(call_glyph_lookup_mode1(0xE008u, s_l1, s_l1 + 1) == D1_PC_CP_A);
+    assert(call_glyph_lookup_mode1(0xE009u, s_r1, s_r1 + 1) == D1_PC_CP_A + ('D' - 'A'));
+
+    // 4. Reload vs Interact vs Go to Orbit vs PS4 solid backdrops (U+E020..U+E026).
+    static const u16 s_rel[] = {0xE002, ' ', 'R', 'e', 'l', 'o', 'a', 'd'};
+    static const u16 s_sum[] = {0xE002, ' ', 'S', 'u', 'm', 'm', 'o', 'n'};
+    static const u16 s_orb[] = {0xE003, ' ', 'G', 'o', ' ', 't', 'o', ' ', 'O', 'r', 'b', 'i', 't'};
+    assert(call_glyph_lookup_mode1(0xE002u, s_rel, s_rel + 8) == D1_PC_CP_A + ('R' - 'A'));
+    assert(call_glyph_lookup_mode1(0xE002u, s_sum, s_sum + 8) == D1_PC_CP_A + ('E' - 'A'));
+    assert(call_glyph_lookup_mode1(0xE003u, s_orb, s_orb + 13) == D1_PC_CP_TAB);
+    for (u16 disc = 0xE020u; disc <= 0xE026u; disc++)
+        assert(call_glyph_lookup_mode1(disc, &disc, &disc + 1) == D1_PC_CP_EMPTY);
+
+    // 4b. Show Damage Types (L2 = 0xE007): [E] in CURSOR menu AND whenever text says
+    //     "Show Damage Types" (even while a modal above is closing!), [RMB] in gameplay.
+    static const u16 s_l2[] = {0xE007, ' ', 'S', 'h', 'o', 'w'};
+    static const u16 s_l2_dmg[] = {0xE007,' ','S','h','o','w',' ','D','a','m','a','g','e',' ','T','y','p','e','s'};
+    atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_CURSOR, memory_order_relaxed);
+    assert(call_glyph_lookup_mode1(0xE007u, s_l2, s_l2 + 6) == D1_PC_CP_A + ('E' - 'A'));
+    atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_MODAL, memory_order_relaxed);
+    assert(call_glyph_lookup_mode1(0xE007u, s_l2_dmg, s_l2_dmg + 19) == D1_PC_CP_A + ('E' - 'A'));
+    atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_NONE, memory_order_relaxed);
+    assert(call_glyph_lookup_mode1(0xE007u, s_l2, s_l2 + 6) == D1_PC_CP_RMB);
+
+    // 5. DS4 modal hover suppression: hover rect returns 0 under GAMEPAD, 1 under KBM.
+    atomic_store_explicit(&g_cui_ui_mode, (int)D1_UI_MODE_MODAL, memory_order_relaxed);
+    pthread_mutex_lock(&g_modal_mu);
+    g_modal_nbtns = 1;
+    g_modal_btns[0] = (ModalBtn){0.3f, 0.5f, 0.5f, 0.6f, 0x4000u};
+    g_modal_nx = 0.4f; g_modal_ny = 0.55f; g_modal_cursor_valid = 1;
+    pthread_mutex_unlock(&g_modal_mu);
+    force_dev(D1_INPUT_DEV_GAMEPAD);
+    assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, NULL) == 0);
+    force_dev(D1_INPUT_DEV_KBM);
+    assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, NULL) == 1);
+
+    // 6. Live device-switch invalidation: refreshes ONLY glyph-bearing c_text_widgets
+    //    (nulls cached layout [w+0x1C8], sets state=4, bumps rev), leaving plain text untouched!
+    u64 mgr = EB + VA_CUI_MGR;
+    static _Alignas(16) u8 screen_live[0x600], w_glyph[0x240], w_plain[0x240], lay_g[0x80], lay_p[0x80];
+    static _Alignas(16) u8 rh_g[16], rn_g[0x40], rh_p[16], rn_p[0x40];
+    static const u16 txt_g[] = {0xE000, ' ', 'S', 'e', 't'};
+    static const u16 txt_p[] = {'S', 'e', 't', 't', 'i', 'n', 'g', 's'};
+    memset(screen_live, 0, sizeof screen_live);
+    memset(w_glyph, 0, sizeof w_glyph);
+    memset(w_plain, 0, sizeof w_plain);
+    memset(lay_g, 0, sizeof lay_g);
+    memset(lay_p, 0, sizeof lay_p);
+    memset(rh_g, 0, sizeof rh_g); memset(rn_g, 0, sizeof rn_g);
+    memset(rh_p, 0, sizeof rh_p); memset(rn_p, 0, sizeof rn_p);
+
+    u64 rnode_g = (u64)(uintptr_t)(rn_g + 0x20);
+    *(u64*)rh_g = rnode_g; *(u64*)rnode_g = (u64)(uintptr_t)rh_g;
+    *(u64*)(rnode_g - 0x10) = (u64)(uintptr_t)txt_g; *(u32*)(rnode_g - 0x08) = 5;
+
+    u64 rnode_p = (u64)(uintptr_t)(rn_p + 0x20);
+    *(u64*)rh_p = rnode_p; *(u64*)rnode_p = (u64)(uintptr_t)rh_p;
+    *(u64*)(rnode_p - 0x10) = (u64)(uintptr_t)txt_p; *(u32*)(rnode_p - 0x08) = 8;
+
+    u64 s_live = (u64)(uintptr_t)screen_live;
+    *(u32*)(s_live + CUI_SCREEN_FLAGS) = 0x04u;
+    u64 head = s_live + CUI_WIDGET_CHILDS;
+    u64 wg_node = (u64)(uintptr_t)(w_glyph + CUI_WIDGET_NODE);
+    u64 wp_node = (u64)(uintptr_t)(w_plain + CUI_WIDGET_NODE);
+    *(u64*)head = wg_node; *(u64*)wg_node = wp_node; *(u64*)wp_node = head;
+    *(u64*)(w_glyph + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(w_glyph + CUI_WIDGET_CHILDS);
+    *(u64*)(w_plain + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(w_plain + CUI_WIDGET_CHILDS);
+
+    *(u64*)w_glyph = EB + CUI_TEXT_VT;
+    w_glyph[CUI_WIDGET_FLAGS] = 0x01;
+    *(u64*)(w_glyph + CUI_TEXT_RICH) = (u64)(uintptr_t)rh_g;
+    *(u64*)(w_glyph + CUI_TEXT_LAYOUT) = (u64)(uintptr_t)lay_g;
+    w_glyph[0x112] = 8;
+    w_glyph[0x187] = 10;
+
+    *(u64*)w_plain = EB + CUI_TEXT_VT;
+    w_plain[CUI_WIDGET_FLAGS] = 0x01;
+    *(u64*)(w_plain + CUI_TEXT_RICH) = (u64)(uintptr_t)rh_p;
+    *(u64*)(w_plain + CUI_TEXT_LAYOUT) = (u64)(uintptr_t)lay_p;
+    w_plain[0x112] = 8;
+    w_plain[0x187] = 20;
+
+    cui_list_init(mgr + CUI_WIN0_LIST_OFF);
+    cui_list_init(mgr + CUI_WIN1_LIST_OFF);
+    cui_list_push_top(mgr + CUI_WIN1_LIST_OFF, s_live);
+    *(u64*)(mgr + CUI_WIN1_MASK_OFF) = 1ull;
+
+    u64 r_cui[16] = {0};
+    r_cui[1] = mgr;
+    float xmm[128] = {0};
+    g_last_glyph_ctx = -1;
+    force_dev(D1_INPUT_DEV_GAMEPAD);
+    on_cui_update(r_cui, xmm); // baseline: PS4 glyphs
+    assert(w_glyph[0x112] == 8 && *(u64*)(w_glyph + CUI_TEXT_LAYOUT) == (u64)(uintptr_t)lay_g && w_glyph[0x187] == 10);
+    assert(w_plain[0x112] == 8 && *(u64*)(w_plain + CUI_TEXT_LAYOUT) == (u64)(uintptr_t)lay_p && w_plain[0x187] == 20);
+
+    // Simultaneous rapid ping-pong within < 250 ms is damped under live g_installed=1.
+    d1_input_note_device(D1_INPUT_DEV_KBM);
+    assert(d1_input_active_device() == D1_INPUT_DEV_GAMEPAD);
+
+    force_dev(D1_INPUT_DEV_KBM);
+    on_cui_update(r_cui, xmm); // switch to KBM -> glyph widget refreshed, plain widget UNTOUCHED!
+    assert(w_glyph[0x112] == 4 && *(u64*)(w_glyph + CUI_TEXT_LAYOUT) == 0 && w_glyph[0x187] == 11);
+    assert(w_plain[0x112] == 8 && *(u64*)(w_plain + CUI_TEXT_LAYOUT) == (u64)(uintptr_t)lay_p && w_plain[0x187] == 20);
+
+    // Mode transition (e.g. closing Screen Bounds modal back to CURSOR menu) while staying on KBM
+    // must immediately refresh the revealed screen's glyph widgets (bypassing device cooldown)!
+    w_glyph[0x112] = 8;
+    *(u64*)(w_glyph + CUI_TEXT_LAYOUT) = (u64)(uintptr_t)lay_g;
+    *(u64*)(s_live + CUI_SCREEN_CURSOR) = 0x1234ull; // transitions PROMPT -> CURSOR
+    on_cui_update(r_cui, xmm);
+    assert(w_glyph[0x112] == 4 && *(u64*)(w_glyph + CUI_TEXT_LAYOUT) == 0 && w_glyph[0x187] == 12);
+    *(u64*)(s_live + CUI_SCREEN_CURSOR) = 0;
+
+    // Live cvars.xml / F10 keybind generation bump while staying on KBM must immediately
+    // invalidate glyph-bearing widgets while leaving plain text untouched!
+    w_glyph[0x112] = 8;
+    *(u64*)(w_glyph + CUI_TEXT_LAYOUT) = (u64)(uintptr_t)lay_g;
+    g_test_keys_gen++;
+    on_cui_update(r_cui, xmm);
+    assert(w_glyph[0x112] == 4 && *(u64*)(w_glyph + CUI_TEXT_LAYOUT) == 0 && w_glyph[0x187] == 13);
+    assert(w_plain[0x112] == 8 && *(u64*)(w_plain + CUI_TEXT_LAYOUT) == (u64)(uintptr_t)lay_p && w_plain[0x187] == 20);
+
+    // Simulate engine rebuilding layout back to state 8, then switch back to DS4 -> refreshes again!
+    w_glyph[0x112] = 8;
+    *(u64*)(w_glyph + CUI_TEXT_LAYOUT) = (u64)(uintptr_t)lay_g;
+    force_dev(D1_INPUT_DEV_GAMEPAD);
+    on_cui_update(r_cui, xmm);
+    assert(w_glyph[0x112] == 4 && *(u64*)(w_glyph + CUI_TEXT_LAYOUT) == 0 && w_glyph[0x187] == 14);
+    assert(w_plain[0x112] == 8 && w_plain[0x187] == 20);
+
+    // 7. Button Layout screen detection ("Aim Down Sights") forces PS4 glyphs even under KBM!
+    static const u16 txt_ads[] = {'A','i','m',' ','D','o','w','n',' ','S','i','g','h','t','s'};
+    *(u64*)(rnode_p - 0x10) = (u64)(uintptr_t)txt_ads; *(u32*)(rnode_p - 0x08) = 15;
+    force_dev(D1_INPUT_DEV_KBM);
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_controller_layout_active() == 1);
+    assert(pc_glyphs_live() == 0);
 }
 
 int main(void) {
@@ -677,6 +952,7 @@ int main(void) {
     test_cui_focus_and_modals();
     test_glyph_tint_and_dual_device_mapping();
     test_kbm_gameplay_and_layout_immunity();
+    test_subclass_super_and_live_refresh();
     puts("Dual-input separation, controller-layout immunity, non-destructive dual-device glyphs, and CUI modal routing passed");
     return 0;
 }

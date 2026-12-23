@@ -31,6 +31,15 @@ static void roundtrip(const char* dir) {
     fclose(saved);
     assert(unlink(expected) == 0);
     free(expected);
+    size_t cn = strlen(g_userdir) + sizeof "/cvars.xml";
+    char* cvars = malloc(cn);
+    assert(cvars);
+    snprintf(cvars, cn, "%s/cvars.xml", g_userdir);
+    FILE* cf = fopen(cvars, "r");
+    assert(cf);
+    fclose(cf);
+    assert(unlink(cvars) == 0);
+    free(cvars);
 }
 int main(int argc, char** argv) {
     assert(argc == 2);

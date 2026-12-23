@@ -57,6 +57,19 @@ static void test_intervals(void) {
     input_window_add(&input, &s, 12);
     assert(input.stages.n == 1 && input.stages.sum[LAT_PACE] == 3);
     assert(input.stages.sum[LAT_PRESENT] == 1 && input.stages.worst_ns == 10);
+    // Pacing before acquire: contiguous telescoping phases pass both stages and guest accounting,
+    // while an unaccounted clock gap between fence and pace_ns (e.g., two separate clock reads) is rejected.
+    PresentSample paced = {.work = {.flip = {.input = {.motion_ns = 2, .view_ns = 10},
+                                             .gnm_ns = 100, .queued_ns = 110},
+                                    .worker_ns = 120, .video_ns = 130},
+                           .begin_ns = 140, .fence = 10, .pace_ns = 25, .acquire = 15,
+                           .lock = 12, .draw_lock_ns = 5, .submit = 8, .present = 10};
+    for (unsigned j = 0; j < GUEST_GNM; ++j) paced.work.flip.input.guest_ns[j] = 10 + (j + 1) * 5;
+    input_window_add(&input, &paced, 220); // 10+25+15+12+8+10 == 80 == 220-140
+    assert(input.stages.n == 2 && input.guest.n == 1 && input.stages.sum[LAT_PACE] == 28);
+    paced.work.flip.input.motion_ns = 3;
+    input_window_add(&input, &paced, 225); // 5 ns unaccounted gap between fence and pace_ns
+    assert(input.n == 3 && input.stages.n == 2 && input.guest.n == 1);
     s.work.flip.gnm_ns = 20;
     s.work.video_ns = 26;
     s.begin_ns = 29;

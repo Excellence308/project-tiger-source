@@ -97,10 +97,13 @@ void* dq_put(DrawQ* q, u32 kind, u32 bytes) {
     u64 n = (sizeof(DqMsg) + bytes + 15) & ~15ull, left = q->size - (q->put & (q->size - 1));
     u64 need = n <= left ? n : left + n;  // a message is in one piece: the end of the buffer is skipped when it is too small
     if (q->put + need - q->seen > q->size) {
-        // full: once waiting, wait for half of it, not for one message
-        u64 until = q->put + need - q->size, half = q->put - q->size / 2;
-        q->waits++;
-        dq_wait(q, until > half ? until : half);
+        q->seen = atomic_load_explicit(&q->done, memory_order_acquire);
+        if (q->put + need - q->seen > q->size) {
+            // full: once waiting, wait for half of it, not for one message
+            u64 until = q->put + need - q->size, half = q->put - q->size / 2;
+            q->waits++;
+            dq_wait(q, until > half ? until : half);
+        }
     }
     if (n > left) {
         *(DqMsg*)(q->buf + (q->put & (q->size - 1))) = (DqMsg){DQ_SKIP, (u32)left, 0};

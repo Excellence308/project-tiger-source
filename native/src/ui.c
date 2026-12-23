@@ -65,19 +65,50 @@ void d1_ui_mouse_move(float x, float y) {
     g_mx = x; g_my = y;
     pthread_mutex_unlock(&g_um);
 }
-void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle
-    if (b < 0 || b > 2) return;
+// Called with g_um held when a key, mouse button, or scroll wheel completes a Controls rebind.
+static void commit_bind(u16 code) {
+    int a = g_wait_bind / 2, slot = g_wait_bind % 2;
+    for (int i = 0; i < D1_NACT; i++)  // a bind already on another action moves here
+        for (int k = 0; k < 2; k++)
+            if (g_set.keys[i][k] == code) g_set.keys[i][k] = 0;
+    g_set.keys[a][slot] = code;
+    d1_settings_bump_keys_gen();
+    g_dirty = 1;
+    save_changes();
+    g_wait_bind = -1;
+}
+void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle, 3 mouse 4, 4 mouse 5
+    if (b < 0 || b > 4) return;
     pthread_mutex_lock(&g_um);
-    if (down && !g_down[b]) g_pressed[b] = 1;
-    g_down[b] = down;
-    if (!b && !down && g_active) {
-        g_active = 0;
-        save_changes();
+    if (g_wait_bind >= 0) {
+        if (down) {
+            static const u16 mb_codes[5] = {
+                D1_BIND_LMB, D1_BIND_RMB, D1_BIND_MMB, D1_BIND_MB4, D1_BIND_MB5,
+            };
+            commit_bind(mb_codes[b]);
+        } else if (b <= 2) {
+            g_down[b] = 0;
+        }
+        pthread_mutex_unlock(&g_um);
+        return;
+    }
+    if (b <= 2) {
+        if (down && !g_down[b]) g_pressed[b] = 1;
+        g_down[b] = down;
+        if (!b && !down && g_active) {
+            g_active = 0;
+            save_changes();
+        }
     }
     pthread_mutex_unlock(&g_um);
 }
 void d1_ui_wheel(float dy) {
     pthread_mutex_lock(&g_um);
+    if (g_wait_bind >= 0 && dy != 0.0f) {
+        commit_bind(dy > 0.0f ? D1_BIND_MWU : D1_BIND_MWD);
+        pthread_mutex_unlock(&g_um);
+        return;
+    }
     g_wheel += dy;
     pthread_mutex_unlock(&g_um);
 }
@@ -85,16 +116,10 @@ void d1_ui_wheel(float dy) {
 void d1_ui_key(u16 sc) {
     pthread_mutex_lock(&g_um);
     if (g_wait_bind >= 0) {
-        if (sc != 41 && sc != 67 && sc != 68 && sc != 69) {  // not Esc, F10, F11, F12
-            int a = g_wait_bind / 2, slot = g_wait_bind % 2;
-            for (int i = 0; i < D1_NACT; i++)  // a key already on another action moves here
-                for (int k = 0; k < 2; k++)
-                    if (g_set.keys[i][k] == sc) g_set.keys[i][k] = 0;
-            g_set.keys[a][slot] = sc;
-            g_dirty = 1;
-            save_changes();
-        }
-        g_wait_bind = -1;
+        if (sc != 41 && sc != 67 && sc != 68 && sc != 69)  // not Esc, F10, F11, F12
+            commit_bind(sc);
+        else
+            g_wait_bind = -1;
     } else if (sc == 41) {
         close_panel();
     }
@@ -681,7 +706,7 @@ static void tab_controls(int area_h) {
         if (options("Buttons in the game's prompts", names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
     }
     heading("Keys");
-    label("Click a key and press the new one (Esc cancels). Right-click clears.", COL_DIM);
+    label("Click a slot, then press a key, mouse button or wheel (Esc cancels). Right-click clears.", COL_DIM);
     int top = cy, rowh = g_line + U(8);
     int list_h = (area_h - g_line - U(36)) - top - (g_line + U(6)) - U(24);
     if (list_h < rowh) list_h = rowh;
@@ -698,9 +723,13 @@ static void tab_controls(int area_h) {
         for (int k = 0; k < 2; k++) {
             int x = cx + cw - (2 - k) * (kw + U(6)) + U(6);
             int waiting = g_wait_bind == a * 2 + k;
-            const char* nm = waiting ? "press a key" : g_set.keys[a][k] ? d1_key_name(g_set.keys[a][k]) : "unbound";
+            const char* nm = waiting ? "press input..." : g_set.keys[a][k] ? d1_key_name(g_set.keys[a][k]) : "unbound";
             if (button_at(x, y, kw, rowh - U(6), nm, waiting)) g_wait_bind = a * 2 + k;
-            if (over(x, y, kw, rowh - U(6)) && press1 && g_set.keys[a][k]) { g_set.keys[a][k] = 0; g_dirty = 1; }
+            if (over(x, y, kw, rowh - U(6)) && press1 && g_set.keys[a][k]) {
+                g_set.keys[a][k] = 0;
+                d1_settings_bump_keys_gen();
+                g_dirty = 1;
+            }
         }
     }
     if (content > list_h) {  // a scroll bar, and a hint
@@ -709,7 +738,11 @@ static void tab_controls(int area_h) {
         fill(cx + cw + U(10), by, U(4), bh, COL_ACC);
     }
     cy = top + list_h + U(8);
-    if (button_at(cx, cy, U(220), g_line + U(6), "Restore default keys", 0)) { d1_settings_default_keys(); g_dirty = 1; }
+    if (button_at(cx, cy, U(220), g_line + U(6), "Restore default keys", 0)) {
+        d1_settings_default_keys();
+        d1_settings_bump_keys_gen();
+        g_dirty = 1;
+    }
     if (content > list_h) text(cx + U(236), cy + U(4), "Scroll the list with the mouse wheel.", COL_DIM);
     cy += g_line + U(12);
 }
@@ -902,25 +935,11 @@ int d1_ui_has_notice(void) {
 #include "ui.h"
 // Draws what is showing into buf (at most cap bytes), in the window's pixel format; returns the
 // number of rectangles to copy to the window image.
-static void emit_solid_rect(u8* buf, u64 cap, u64* off, int x, int y, int w, int h,
-                            u32 col, UiRect* out, int* nr, int max) {
-    if (*nr >= max || w <= 0 || h <= 0) return;
-    u64 bytes = (u64)w * (u64)h * 4;
-    if (*off + bytes > cap) return;
-    u32* dst = (u32*)(buf + *off);
-    u32 p = px_of(col);
-    for (u64 i = 0; i < (u64)w * (u64)h; i++) dst[i] = p;
-    out[(*nr)++] = (UiRect){x, y, w, h, *off};
-    *off += (bytes + 255) & ~255ull;
-}
-
 int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, int max) {
     int open = d1_ui_open();
     D1Invite inv;
     int notice = !open && notice_current(&inv);
-    float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0, hfade = 1.0f;
-    int modal_hover = !open && d1_mouse_modal_hover_rect(&hx0, &hy0, &hx1, &hy1, &hfade, NULL);
-    if ((!open && !g_set.stats && !notice && !modal_hover) || win_w < 320 || win_h < 240 || max < 3) return 0;
+    if ((!open && !g_set.stats && !notice) || win_w < 320 || win_h < 240 || max < 3) return 0;
     S = win_h / 1080.0f;
     if (S < 0.7f) S = 0.7f;
     font_bake((int)(19 * S + 0.5f));
@@ -945,37 +964,6 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
             int h = draw_notice(nw, &inv);
             out[nr++] = (UiRect){U(16), U(16), nw, h, off};
             off += ((u64)nw * h * 4 + 255) & ~255ull;
-        }
-    }
-    if (modal_hover && nr + 4 <= max) {
-        // Destiny-2-style subtle crisp hollow border around the hovered modal button (Confirm/Cancel).
-        float vx0, vy0, vdw, vdh;
-        if (win_w * 9 > win_h * 16) {
-            vdh = (float)win_h; vdw = (float)win_h * (16.0f / 9.0f);
-            vx0 = ((float)win_w - vdw) * 0.5f; vy0 = 0.0f;
-        } else {
-            vdw = (float)win_w; vdh = (float)win_w * (9.0f / 16.0f);
-            vx0 = 0.0f; vy0 = ((float)win_h - vdh) * 0.5f;
-        }
-        int bx0 = (int)lrintf(vx0 + hx0 * vdw), by0 = (int)lrintf(vy0 + hy0 * vdh);
-        int bx1 = (int)lrintf(vx0 + hx1 * vdw), by1 = (int)lrintf(vy0 + hy1 * vdh);
-        if (bx0 < 0) bx0 = 0;
-        if (by0 < 0) by0 = 0;
-        if (bx1 > win_w) bx1 = win_w;
-        if (by1 > win_h) by1 = win_h;
-        int bw = bx1 - bx0, bh = by1 - by0;
-        int t = (S >= 1.4f) ? 2 : 1;
-        if (bw > t * 2 && bh > t * 2) {
-            if (hfade < 0.0f) hfade = 0.0f; else if (hfade > 1.0f) hfade = 1.0f;
-            float e = 1.0f - (1.0f - hfade) * (1.0f - hfade); // smooth ease-out fade-in
-            u8 cr = (u8)lrintf(14.0f + e * (216.0f - 14.0f));
-            u8 cg = (u8)lrintf(16.0f + e * (222.0f - 16.0f));
-            u8 cb = (u8)lrintf(20.0f + e * (228.0f - 20.0f));
-            u32 border_col = 0xFF000000u | ((u32)cr << 16) | ((u32)cg << 8) | (u32)cb;
-            emit_solid_rect(buf, cap, &off, bx0, by0, bw, t, border_col, out, &nr, max);
-            emit_solid_rect(buf, cap, &off, bx0, by1 - t, bw, t, border_col, out, &nr, max);
-            emit_solid_rect(buf, cap, &off, bx0, by0 + t, t, bh - t * 2, border_col, out, &nr, max);
-            emit_solid_rect(buf, cap, &off, bx1 - t, by0 + t, t, bh - t * 2, border_col, out, &nr, max);
         }
     }
     if (!open) return nr;

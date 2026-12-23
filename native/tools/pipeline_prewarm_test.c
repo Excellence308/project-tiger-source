@@ -15,7 +15,7 @@ int d1vk_pipe_fs_stats(VkPipeline p, u32* r, u32* b, u32* s, u32* l) { return 0;
 int d1vk_depth_bounds(void) { return 0; }
 int d1vk_cache_control(void) { return 1; }
 
-static _Atomic int modules, next_module, probes, builds;
+static _Atomic int modules, next_module, probes, builds, destroyed_pipes;
 static int cached, block, fail;
 static VkPipelineCreationFeedbackFlags feedback;
 static pthread_barrier_t gate;
@@ -31,6 +31,10 @@ static void* save_worker(void* arg) {
     prewarm_save();
     return NULL;
 }
+static void* hint_worker(void* arg) {
+    prewarm_hint_run(arg);
+    return NULL;
+}
 
 static VkResult VKAPI_CALL module(VkDevice dev, const VkShaderModuleCreateInfo* ci,
                                   const VkAllocationCallbacks* a, VkShaderModule* m) {
@@ -42,10 +46,14 @@ static VkResult VKAPI_CALL module(VkDevice dev, const VkShaderModuleCreateInfo* 
 static void VKAPI_CALL destroy(VkDevice dev, VkShaderModule m, const VkAllocationCallbacks* a) {
     modules--;
 }
+static void VKAPI_CALL destroy_pipe(VkDevice dev, VkPipeline p, const VkAllocationCallbacks* a) {
+    assert(p);
+    destroyed_pipes++;
+}
 static VkResult VKAPI_CALL build(VkDevice dev, VkPipelineCache pc, u32 count,
                                  const VkGraphicsPipelineCreateInfo* ci,
                                  const VkAllocationCallbacks* a, VkPipeline* p) {
-    assert(count == 1 && ci->stageCount == 3);
+    assert(count == 1 && (ci->stageCount == 2 || ci->stageCount == 3));
     assert(ci->pInputAssemblyState->topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
     assert(ci->layout == D.pl && pc == D.pcache);
     if (pc) {
@@ -68,10 +76,12 @@ static VkResult VKAPI_CALL build(VkDevice dev, VkPipelineCache pc, u32 count,
 }
 PFN_vkCreateShaderModule vkCreateShaderModule = module;
 PFN_vkDestroyShaderModule vkDestroyShaderModule = destroy;
+PFN_vkDestroyPipeline vkDestroyPipeline = destroy_pipe;
 PFN_vkCreateGraphicsPipelines vkCreateGraphicsPipelines = build;
 
 // Simulate process boundaries only once both replay workers have finished.
 static void reset_session(void) {
+    prewarm_hint_reset();
     for (int i = 0; i < warm.count; i++) {
         warm_free(warm.items[i].recipe);
         warm.items[i] = (WarmItem){0};
@@ -82,7 +92,7 @@ static void reset_session(void) {
     warm.bytes = warm.count = 0;
     warm.retained = warm.rejected = warm.ready = warm.failed = 0;
     warm.pauses = warm.hits = warm.late = warm.skipped = warm.compiled = 0;
-    probes = builds = 0;
+    probes = builds = destroyed_pipes = 0;
     memset(warm.early, 0, sizeof warm.early);
 }
 
@@ -459,6 +469,158 @@ int main(void) {
     assert(warm.items[limit].recipe->stage[0] == warm.items[0].recipe->stage[0]);
     reset_session();
     free(big);
+
+    // Feedback-loop flags in PipeState.depth_clamp (bits 1 and 2) must validate
+    // when D.feedback_loop_ok is enabled, reject when disabled, and never
+    // truncate subsequent recipes in a saved journal.
+    vm.spirv = vs;
+    vm.spirv_words = 10;
+    vm.module = key.vs = vs;
+    pm.crop_module = key.ps = ps;
+    key.gs = gs;
+    D.depth_clamp_ok = 1;
+    D.feedback_loop_ok = 0;
+    warm.header.depth_clamp = 1;
+    PipeKey fb_key = key;
+    fb_key.state.depth_clamp = 2;
+    prewarm_learn(&fb_key, &vm, &pm, WARM_MIN_NS, 0);
+    assert(warm.n == 1 && !warm_valid(warm.learned[0].recipe, 0));
+    D.feedback_loop_ok = 1;
+    assert(warm_valid(warm.learned[0].recipe, 0));
+    warm.learned[0].recipe->state.depth_clamp = 4;
+    assert(warm_valid(warm.learned[0].recipe, 0));
+    warm.learned[0].recipe->state.depth_clamp = 7;
+    assert(warm_valid(warm.learned[0].recipe, 0));
+    D.depth_clamp_ok = 0;
+    assert(!warm_valid(warm.learned[0].recipe, 0)); // bit 0 requires depth_clamp_ok
+    warm.learned[0].recipe->state.depth_clamp = 6;
+    assert(warm_valid(warm.learned[0].recipe, 0));
+    D.depth_clamp_ok = 1;
+    warm.learned[0].recipe->state.depth_clamp = 8;
+    assert(!warm_valid(warm.learned[0].recipe, 0)); // undefined bit always rejected
+    reset_session();
+    u16 dc_seq[5] = {0, 1, 2, 4, 7};
+    for (int i = 0; i < 5; i++) {
+        vs[3] = (u32)(20 + i);
+        fb_key = key;
+        fb_key.state.depth_clamp = dc_seq[i];
+        prewarm_learn(&fb_key, &vm, &pm, WARM_MIN_NS * (5 - i), 0);
+    }
+    prewarm_save();
+    assert(warm.saved == 5);
+    reset_session();
+    cached = 1;
+    warm.count = -1;
+    prewarm_worker(NULL);
+    assert(warm.count == 5 && warm.ready == 5 && !warm.failed && !modules);
+    for (int i = 0; i < 5; i++) {
+        vs[3] = (u32)(20 + i);
+        fb_key = key;
+        fb_key.state.depth_clamp = dc_seq[i];
+        struct PipeEnt e = {.key = fb_key};
+        assert(prewarm_claim(&e, &vm, &pm) && e.p && !e.job);
+    }
+    assert(warm.hits == 5);
+    reset_session();
+
+    // Reader-side speculative pipeline lookahead: works even with warm.count == 0,
+    // deduplicates via reader MRU/seen table and startup warm.items, promotes
+    // adopted in-flight hints ahead of queued hints, falls back cleanly on build
+    // failure, and bounds unclaimed ready pipelines without leaks.
+    unsetenv("D1_SYNC_PIPELINES");
+    unsetenv("D1_NO_PIPELINE_LOOKAHEAD");
+    ShaderEnt hvm = {.module = vs, .spirv = vs, .spirv_words = 10};
+    ShaderEnt hpm = {.module = ps, .spirv = ps, .spirv_words = 10};
+    PipeKey hkey = {.vs = vs, .ps = ps, .state = {.topo_class = 2}};
+    cached = 0;
+    vs[3] = 100;
+    prewarm_hint(&hkey.state, &hvm, &hpm);
+    prewarm_hint(&hkey.state, &hvm, &hpm); // MRU hit
+    assert(hint.queued == 1 && hint.live == 1 && hint.inflight == 1);
+    pthread_mutex_lock(&g_pj_m);
+    struct PipeJob* hj = prewarm_hint_pop_locked();
+    pthread_mutex_unlock(&g_pj_m);
+    assert(hj != NULL);
+    prewarm_hint_run(hj);
+    assert(!modules && hint.inflight == 0 && hint.nready == 1 && hint.compiled == 1);
+    struct PipeEnt hent = {.key = hkey};
+    assert(prewarm_claim(&hent, &hvm, &hpm) && hent.p == (VkPipeline)(uintptr_t)71 && !hent.job);
+    assert(hint.hits == 1 && hint.live == 0 && hint.nready == 0);
+    reset_session();
+
+    // In-flight adoption promotes h2 ahead of queued h1; pipe_resolve joins and frees h2.
+    u32 vs2[10];
+    memcpy(vs2, vs, sizeof vs);
+    vs[3] = 101;
+    vs2[3] = 102;
+    ShaderEnt hvm2 = {.module = vs2, .spirv = vs2, .spirv_words = 10};
+    PipeKey hkey2 = {.vs = vs2, .ps = ps, .state = {.topo_class = 2}};
+    prewarm_hint(&hkey.state, &hvm, &hpm);
+    prewarm_hint(&hkey2.state, &hvm2, &hpm);
+    assert(hint.queued == 2 && hint.inflight == 2);
+    struct PipeEnt hent2 = {.key = hkey2};
+    assert(prewarm_claim(&hent2, &hvm2, &hpm) && !hent2.p && hent2.job && hint.late == 1);
+    pthread_mutex_lock(&g_pj_m);
+    struct PipeJob* first_pop = prewarm_hint_pop_locked();
+    struct PipeJob* second_pop = prewarm_hint_pop_locked();
+    pthread_mutex_unlock(&g_pj_m);
+    assert(first_pop == hent2.job && second_pop != NULL && second_pop != first_pop);
+    block = 1;
+    assert(!pthread_barrier_init(&gate, NULL, 2));
+    assert(!pthread_create(&worker, NULL, hint_worker, first_pop));
+    pthread_barrier_wait(&gate);
+    pthread_barrier_wait(&gate);
+    assert(pipe_resolve(&hent2, &hvm2, &hpm) == (VkPipeline)(uintptr_t)71 && !hent2.job);
+    assert(!pthread_join(worker, NULL));
+    assert(!pthread_barrier_destroy(&gate));
+    block = 0;
+    prewarm_hint_run(second_pop);
+    hent = (struct PipeEnt){.key = hkey};
+    assert(prewarm_claim(&hent, &hvm, &hpm) && hent.p == (VkPipeline)(uintptr_t)71);
+    assert(!modules && hint.inflight == 0 && hint.live == 0);
+    reset_session();
+
+    // Startup warm.items suppresses duplicate reader hints.
+    vs[3] = 103;
+    prewarm_learn(&hkey, &hvm, &hpm, WARM_MIN_NS, 0);
+    prewarm_save();
+    reset_session();
+    warm.count = warm_load();
+    assert(warm.count == 1);
+    prewarm_hint(&hkey.state, &hvm, &hpm);
+    assert(hint.queued == 0 && hint.live == 0);
+    reset_session();
+
+    // Failed speculative hint returns 0 on claim without poisoning slot.
+    vs[3] = 104;
+    fail = 1;
+    prewarm_hint(&hkey.state, &hvm, &hpm);
+    pthread_mutex_lock(&g_pj_m);
+    hj = prewarm_hint_pop_locked();
+    pthread_mutex_unlock(&g_pj_m);
+    assert(hj != NULL);
+    prewarm_hint_run(hj);
+    fail = 0;
+    hent = (struct PipeEnt){.key = hkey};
+    assert(!prewarm_claim(&hent, &hvm, &hpm) && !hent.p && !hent.job && hint.live == 0);
+    reset_session();
+
+    // Ready list eviction bounds unclaimed hints and destroys their VkPipelines.
+    cached = 1;
+    for (int i = 0; i < HINT_MAX_READY + 10; i++) {
+        hkey.state.target_mask = (u32)(i & 0xf);
+        hkey.state.blend[0] = (u32)(i + 1); // distinct PipeState per hint
+        prewarm_hint(&hkey.state, &hvm, &hpm);
+        pthread_mutex_lock(&g_pj_m);
+        hj = prewarm_hint_pop_locked();
+        pthread_mutex_unlock(&g_pj_m);
+        assert(hj != NULL);
+        prewarm_hint_run(hj);
+    }
+    assert(hint.nready == HINT_MAX_READY && hint.evicted == 10 && destroyed_pipes == 10);
+    reset_session();
+    assert(destroyed_pipes == 0 && hint.nready == 0 && hint.live == 0);
+
     assert(!unlink(warm.path) && !rmdir(dir));
     free(D.pt);
     puts("pipeline prewarm: ok");

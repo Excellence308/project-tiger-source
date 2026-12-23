@@ -3,12 +3,11 @@
 //
 // Destiny 1 extracts destiny_symbols_ps4.ttf into temp/fonts/ and opens it through FreeType.
 // Weapon, subclass, and element icons (U+E100..U+E153, U+E052) live in the same font alongside
-// the PS4 controller button icons (U+E000..U+E021). When mouse/KBM is active (and D1_PC_GLYPHS
-// is not 0), this module reads the game's own extracted font, maps the controller button codepoints
-// dynamically via its cmap table, replaces only those glyph outlines and advance widths with crisp
-// TrueType rounded keycap / mouse-button outlines matching the active keybinds in settings.ini,
-// and writes a sibling destiny_symbols_pc.ttf without modifying any game files on disk or bundling
-// any copyrighted font assets.
+// the PS4 controller button icons (U+E000..U+E026). This module preserves ALL original PS4 and
+// icon glyphs untouched, appends a complete 89-glyph pre-baked physical PC keycap / mouse-button
+// vector atlas at U+E200..U+E259 (styled with Destiny's own Neue Haas Grotesk Bold when present),
+// and caches the synthesized destiny_symbols_pc.ttf in <user dir> so the game directory stays
+// strictly read-only and zero copyrighted font assets are bundled.
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <math.h>
@@ -203,6 +202,16 @@ static void load_label_font(LabelFont* lf, const char* font_dir) {
         snprintf(d1_med, sizeof d1_med, "%s/nhaasgrotesktxpro-65md.otf", font_dir);
         if (load_font_file(d1_med, lf)) return;
     }
+#ifdef _WIN32
+    const char* win = getenv("WINDIR");
+    if (!win || !*win) win = "C:/Windows";
+    char segb[512], seg[512], arlb[512], arl[512];
+    snprintf(segb, sizeof segb, "%s/Fonts/segoeuib.ttf", win);
+    snprintf(seg, sizeof seg, "%s/Fonts/segoeui.ttf", win);
+    snprintf(arlb, sizeof arlb, "%s/Fonts/arialbd.ttf", win);
+    snprintf(arl, sizeof arl, "%s/Fonts/arial.ttf", win);
+    const char* candidates[] = {segb, seg, arlb, arl, NULL};
+#else
     char fc_path[512] = "";
     FILE* p = popen("fc-match -f '%{file}' 'sans-serif:bold' 2>/dev/null", "r");
     if (p) {
@@ -223,6 +232,7 @@ static void load_label_font(LabelFont* lf, const char* font_dir) {
         "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
         NULL,
     };
+#endif
     for (int i = 0; candidates[i]; i++) {
         if (load_font_file(candidates[i], lf)) return;
     }
@@ -559,45 +569,63 @@ static u8* serialize_glyf(const GlyphBuild* g, u32* len_out, s16 bbox_out[4]) {
     return out;
 }
 
-// ---- Keybind -> concise Destiny-2-style keycap label ----
-static const char* scancode_label(u16 sc, int* arrow_dir) {
-    static char single[4];
-    if (arrow_dir) *arrow_dir = -1;
-    if (sc >= 4 && sc <= 29) { single[0] = (char)('A' + sc - 4); single[1] = 0; return single; }
-    if (sc >= 30 && sc <= 38) { single[0] = (char)('1' + sc - 30); single[1] = 0; return single; }
+// ---- Physical PC bind code -> pre-baked PUA glyph codepoint (U+E200..U+E259) ----
+u16 d1_glyphs_cp_for_bind(u16 sc) {
+    if (sc >= 4 && sc <= 29) return (u16)(D1_PC_CP_A + (sc - 4));
+    if (sc >= 30 && sc <= 38) return (u16)(D1_PC_CP_0 + 1 + (sc - 30));
+    if (sc >= 58 && sc <= 69) return (u16)(D1_PC_CP_F1 + (sc - 58));
+    if (sc >= 89 && sc <= 97) return (u16)(D1_PC_CP_0 + 1 + (sc - 89));
     switch (sc) {
-    case 39: return "0";
-    case 40: case 88: return "Enter";
-    case 41: return "Esc";
-    case 42: return "Bksp";
-    case 43: return "Tab";
-    case 44: return "Space";
-    case 45: return "-";
-    case 46: return "=";
-    case 47: return "[";
-    case 48: return "]";
-    case 51: return ";";
-    case 53: return "`";
-    case 54: return ",";
-    case 55: return ".";
-    case 56: return "/";
-    case 57: return "Caps";
-    case 79: if (arrow_dir) *arrow_dir = 1; return "R";
-    case 80: if (arrow_dir) *arrow_dir = 3; return "L";
-    case 81: if (arrow_dir) *arrow_dir = 2; return "D";
-    case 82: if (arrow_dir) *arrow_dir = 0; return "U";
-    case 224: case 228: return "Ctrl";
-    case 225: case 229: return "Shift";
-    case 226: case 230: return "Alt";
-    default: return NULL;
+    case 39: case 98: return D1_PC_CP_0;
+    case 40: case 88: return D1_PC_CP_ENTER;
+    case 41: return D1_PC_CP_ESC;
+    case 42: return D1_PC_CP_BKSP;
+    case 43: return D1_PC_CP_TAB;
+    case 44: return D1_PC_CP_SPACE;
+    case 45: return D1_PC_CP_MINUS;
+    case 46: return D1_PC_CP_EQUAL;
+    case 47: return D1_PC_CP_LBRACK;
+    case 48: return D1_PC_CP_RBRACK;
+    case 49: return D1_PC_CP_BSLASH;
+    case 51: return D1_PC_CP_SEMI;
+    case 52: return D1_PC_CP_APOS;
+    case 53: return D1_PC_CP_GRAVE;
+    case 54: return D1_PC_CP_COMMA;
+    case 55: return D1_PC_CP_PERIOD;
+    case 56: return D1_PC_CP_SLASH;
+    case 57: return D1_PC_CP_CAPS;
+    case 73: return D1_PC_CP_INS;
+    case 74: return D1_PC_CP_HOME;
+    case 75: return D1_PC_CP_PGUP;
+    case 76: return D1_PC_CP_DEL;
+    case 77: return D1_PC_CP_END;
+    case 78: return D1_PC_CP_PGDN;
+    case 79: return D1_PC_CP_RIGHT;
+    case 80: return D1_PC_CP_LEFT;
+    case 81: return D1_PC_CP_DOWN;
+    case 82: return D1_PC_CP_UP;
+    case 224: case 228: return D1_PC_CP_CTRL;
+    case 225: case 229: return D1_PC_CP_SHIFT;
+    case 226: case 230: return D1_PC_CP_ALT;
+    case D1_BIND_LMB: return D1_PC_CP_LMB;
+    case D1_BIND_RMB: return D1_PC_CP_RMB;
+    case D1_BIND_MMB: return D1_PC_CP_MMB;
+    case D1_BIND_MB4: return D1_PC_CP_M4;
+    case D1_BIND_MB5: return D1_PC_CP_M5;
+    case D1_BIND_MWU: return D1_PC_CP_MWU;
+    case D1_BIND_MWD: return D1_PC_CP_MWD;
+    default: return 0;
     }
 }
 
-static u16 action_key(int action_idx, u16 prefer_sc) {
-    if (action_idx < 0 || action_idx >= D1_NACT) return 0;
-    u16 k0 = g_set.keys[action_idx][0], k1 = g_set.keys[action_idx][1];
-    if (prefer_sc && (k0 == prefer_sc || k1 == prefer_sc)) return prefer_sc;
-    return k0 ? k0 : k1;
+u16 d1_glyphs_cp_for_action(int action_idx, u16 prefer_sc, u16 fallback_cp) {
+    if (action_idx >= 0 && action_idx < D1_NACT) {
+        u16 k0 = g_set.keys[action_idx][0], k1 = g_set.keys[action_idx][1];
+        u16 sc = (prefer_sc && (k0 == prefer_sc || k1 == prefer_sc)) ? prefer_sc : (k0 ? k0 : k1);
+        u16 cp = d1_glyphs_cp_for_bind(sc);
+        if (cp) return cp;
+    }
+    return fallback_cp ? fallback_cp : D1_PC_CP_QMARK;
 }
 
 // ---- Parse cmap format 4 (platform 3/1 or 0/3) to extract all existing BMP mappings ----
@@ -784,40 +812,75 @@ int d1_glyphs_patch_ttf(const u8* src, u32 src_len, const char* font_dir, u8** o
     u32 loca_need = (idx_fmt == 0) ? ((u32)(orig_nglyphs + 1) * 2u) : ((u32)(orig_nglyphs + 1) * 4u);
     if (l_loca < loca_need || l_hmtx < (u32)nhm * 4u) return -1;
 
-    // Dedicated PC KBM glyph table appended at U+E200..U+E21F (PS4 U+E000..U+E026 stay untouched).
+    // Complete pre-baked PC KBM glyph atlas appended at U+E200..U+E259 (PS4 U+E000..U+E026 stay
+    // untouched). Decoupled from specific actions so live cvars.xml / F10 keybind changes update
+    // every on-screen glyph immediately without rebuilding or reloading the font.
     typedef struct {
         u16 cp;
-        int kind; // 0 = fixed label, 1 = action key, 2 = mouse icon, 4 = empty, 5 = enter return arrow
+        int kind; // 0 = keycap label, 2 = mouse icon, 3 = arrow keycap, 4 = empty, 5 = enter arrow
         const char* label;
         int param;
-        u16 prefer_sc;
     } GlyphSpec;
 
     static const GlyphSpec specs[] = {
-        {0xE200, 5, NULL,    0, 0},   // Enter return arrow (modal confirm / splash)
-        {0xE201, 0, "Esc",   0, 0},   // Esc (cancel / back / close)
-        {0xE202, 1, "E",     7, 8},   // Reload / Interact (prefer E if bound)
-        {0xE203, 2, NULL,    2, 0},   // RMB (Aim / Details / Inspect / Invite)
-        {0xE204, 1, "Tab",   17, 0},  // Ghost / Director
-        {0xE205, 2, NULL,    1, 0},   // LMB (Fire / Select / Track / Equip)
-        {0xE206, 0, "F1",    0, 0},   // Character / Menu
-        {0xE207, 1, "Q",     9, 0},   // Grenade (active keybind, e.g. F)
-        {0xE208, 1, "C",     8, 0},   // Melee (active keybind, e.g. V)
-        {0xE209, 1, "F",     10, 0},  // Super (active keybind, e.g. Q)
-        {0xE20A, 1, "Space", 4, 0},   // Jump (active keybind, e.g. Space)
-        {0xE20B, 1, "Ctrl",  6, 0},   // Crouch (active keybind, e.g. Ctrl)
-        {0xE20C, 1, "Shift", 5, 0},   // Sprint (active keybind, e.g. Shift)
-        {0xE20D, 1, "1",     11, 0},  // Switch weapon (active keybind, e.g. 1)
-        {0xE20E, 1, "A",     2, 0},   // Prev menu tab (Move left = A)
-        {0xE20F, 1, "D",     3, 0},   // Next menu tab (Move right = D)
-        {0xE210, 2, NULL,    0, 0},   // Mouse (look)
-        {0xE211, 2, NULL,    3, 0},   // MMB (Highlight / R3)
-        {0xE212, 0, "WASD",  0, 0},   // Movement
-        {0xE214, 1, NULL,    18, 0},  // Emote Up
-        {0xE215, 1, NULL,    21, 0},  // Emote Right
-        {0xE216, 1, NULL,    19, 0},  // Emote Down
-        {0xE217, 1, NULL,    20, 0},  // Emote Left
-        {0xE21F, 4, NULL,    0, 0},   // Zero-width empty (hides PS4 halo / second half of L1+R1)
+        {D1_PC_CP_ENTER,  5, NULL,    0},
+        {D1_PC_CP_ESC,    0, "Esc",   0},
+        {D1_PC_CP_SPACE,  0, "Space", 0},
+        {D1_PC_CP_TAB,    0, "Tab",   0},
+        {D1_PC_CP_SHIFT,  0, "Shift", 0},
+        {D1_PC_CP_CTRL,   0, "Ctrl",  0},
+        {D1_PC_CP_ALT,    0, "Alt",   0},
+        {D1_PC_CP_BKSP,   0, "Bksp",  0},
+        {D1_PC_CP_CAPS,   0, "Caps",  0},
+        {D1_PC_CP_WASD,   0, "WASD",  0},
+        {D1_PC_CP_LMB,    2, NULL,    1},
+        {D1_PC_CP_RMB,    2, NULL,    2},
+        {D1_PC_CP_MMB,    2, NULL,    3},
+        {D1_PC_CP_MOUSE,  2, NULL,    0},
+        {D1_PC_CP_M4,     0, "M4",    0},
+        {D1_PC_CP_M5,     0, "M5",    0},
+        {D1_PC_CP_MWU,    0, "MWU",   0},
+        {D1_PC_CP_MWD,    0, "MWD",   0},
+        {D1_PC_CP_UP,     3, NULL,    0},
+        {D1_PC_CP_RIGHT,  3, NULL,    1},
+        {D1_PC_CP_DOWN,   3, NULL,    2},
+        {D1_PC_CP_LEFT,   3, NULL,    3},
+        {D1_PC_CP_MINUS,  0, "-",     0},
+        {D1_PC_CP_EQUAL,  0, "=",     0},
+        {D1_PC_CP_LBRACK, 0, "[",     0},
+        {D1_PC_CP_RBRACK, 0, "]",     0},
+        {D1_PC_CP_BSLASH, 0, "\\",    0},
+        {D1_PC_CP_SEMI,   0, ";",     0},
+        {D1_PC_CP_APOS,   0, "'",     0},
+        {D1_PC_CP_GRAVE,  0, "`",     0},
+        {D1_PC_CP_EMPTY,  4, NULL,    0},
+        {D1_PC_CP_A +  0, 0, "A", 0}, {D1_PC_CP_A +  1, 0, "B", 0}, {D1_PC_CP_A +  2, 0, "C", 0},
+        {D1_PC_CP_A +  3, 0, "D", 0}, {D1_PC_CP_A +  4, 0, "E", 0}, {D1_PC_CP_A +  5, 0, "F", 0},
+        {D1_PC_CP_A +  6, 0, "G", 0}, {D1_PC_CP_A +  7, 0, "H", 0}, {D1_PC_CP_A +  8, 0, "I", 0},
+        {D1_PC_CP_A +  9, 0, "J", 0}, {D1_PC_CP_A + 10, 0, "K", 0}, {D1_PC_CP_A + 11, 0, "L", 0},
+        {D1_PC_CP_A + 12, 0, "M", 0}, {D1_PC_CP_A + 13, 0, "N", 0}, {D1_PC_CP_A + 14, 0, "O", 0},
+        {D1_PC_CP_A + 15, 0, "P", 0}, {D1_PC_CP_A + 16, 0, "Q", 0}, {D1_PC_CP_A + 17, 0, "R", 0},
+        {D1_PC_CP_A + 18, 0, "S", 0}, {D1_PC_CP_A + 19, 0, "T", 0}, {D1_PC_CP_A + 20, 0, "U", 0},
+        {D1_PC_CP_A + 21, 0, "V", 0}, {D1_PC_CP_A + 22, 0, "W", 0}, {D1_PC_CP_A + 23, 0, "X", 0},
+        {D1_PC_CP_A + 24, 0, "Y", 0}, {D1_PC_CP_A + 25, 0, "Z", 0},
+        {D1_PC_CP_0 +  0, 0, "0", 0}, {D1_PC_CP_0 +  1, 0, "1", 0}, {D1_PC_CP_0 +  2, 0, "2", 0},
+        {D1_PC_CP_0 +  3, 0, "3", 0}, {D1_PC_CP_0 +  4, 0, "4", 0}, {D1_PC_CP_0 +  5, 0, "5", 0},
+        {D1_PC_CP_0 +  6, 0, "6", 0}, {D1_PC_CP_0 +  7, 0, "7", 0}, {D1_PC_CP_0 +  8, 0, "8", 0},
+        {D1_PC_CP_0 +  9, 0, "9", 0},
+        {D1_PC_CP_F1 +  0, 0, "F1",  0}, {D1_PC_CP_F1 +  1, 0, "F2",  0}, {D1_PC_CP_F1 +  2, 0, "F3",  0},
+        {D1_PC_CP_F1 +  3, 0, "F4",  0}, {D1_PC_CP_F1 +  4, 0, "F5",  0}, {D1_PC_CP_F1 +  5, 0, "F6",  0},
+        {D1_PC_CP_F1 +  6, 0, "F7",  0}, {D1_PC_CP_F1 +  7, 0, "F8",  0}, {D1_PC_CP_F1 +  8, 0, "F9",  0},
+        {D1_PC_CP_F1 +  9, 0, "F10", 0}, {D1_PC_CP_F1 + 10, 0, "F11", 0}, {D1_PC_CP_F1 + 11, 0, "F12", 0},
+        {D1_PC_CP_COMMA,  0, ",",    0},
+        {D1_PC_CP_PERIOD, 0, ".",    0},
+        {D1_PC_CP_SLASH,  0, "/",    0},
+        {D1_PC_CP_INS,    0, "Ins",  0},
+        {D1_PC_CP_DEL,    0, "Del",  0},
+        {D1_PC_CP_HOME,   0, "Home", 0},
+        {D1_PC_CP_END,    0, "End",  0},
+        {D1_PC_CP_PGUP,   0, "PgUp", 0},
+        {D1_PC_CP_PGDN,   0, "PgDn", 0},
+        {D1_PC_CP_QMARK,  0, "?",    0},
     };
     const u16 nspecs = (u16)(sizeof specs / sizeof *specs);
     u16 nglyphs = (u16)(orig_nglyphs + nspecs);
@@ -882,17 +945,10 @@ int d1_glyphs_patch_ttf(const u8* src, u32 src_len, const char* font_dir, u8** o
             build_enter_keycap(&gb, &adv, &lsb);
         } else if (specs[i].kind == 2) {
             build_mouse_icon(&gb, specs[i].param, &adv, &lsb);
-        } else if (specs[i].kind == 0) {
+        } else if (specs[i].kind == 3) {
+            build_arrow_keycap(&gb, specs[i].param, &adv, &lsb);
+        } else {
             build_keycap(&gb, &lf, specs[i].label, &adv, &lsb);
-        } else if (specs[i].kind == 1) {
-            u16 sc = action_key(specs[i].param, specs[i].prefer_sc);
-            int arrow = -1;
-            const char* lbl = sc ? scancode_label(sc, &arrow) : NULL;
-            if (arrow >= 0) {
-                build_arrow_keycap(&gb, arrow, &adv, &lsb);
-            } else {
-                build_keycap(&gb, &lf, lbl ? lbl : (specs[i].label ? specs[i].label : "?"), &adv, &lsb);
-            }
         }
 
         s16 bbox[4] = {0};
@@ -1055,16 +1111,6 @@ static pthread_mutex_t g_glyph_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_glyph_built;
 static time_t g_glyph_src_mtime;
 static off_t g_glyph_src_size;
-static u64 g_glyph_key_hash;
-
-static u64 hash_keybinds(void) {
-    u64 h = 1469598103934665603ull;
-    for (int i = 0; i < D1_NACT; i++) {
-        h = (h ^ g_set.keys[i][0]) * 1099511628211ull;
-        h = (h ^ g_set.keys[i][1]) * 1099511628211ull;
-    }
-    return h;
-}
 
 int d1_glyphs_active(void) {
     const char* e = getenv("D1_PC_GLYPHS");
@@ -1074,23 +1120,32 @@ int d1_glyphs_active(void) {
 
 static int pc_glyphs_enabled(void) { return d1_glyphs_active(); }
 
+static const char* last_sep(const char* p) {
+    const char* s1 = strrchr(p, '/');
+    const char* s2 = strrchr(p, '\\');
+    return (!s1 || (s2 && s2 > s1)) ? s2 : s1;
+}
+
 static int is_ps4_symbols_font(const char* p) {
     if (!p) return 0;
-    static const char suffix[] = "/destiny_symbols_ps4.ttf";
-    size_t lp = strlen(p), ls = sizeof(suffix) - 1;
-    return lp >= ls && strcasecmp(p + lp - ls, suffix) == 0;
+    const char* base = last_sep(p);
+    base = base ? base + 1 : p;
+    return strcasecmp(base, "destiny_symbols_ps4.ttf") == 0;
 }
 
 const char* d1_glyphs_resolve_path(const char* host_path, int is_write, char* out, size_t out_n) {
     if (!is_ps4_symbols_font(host_path)) return host_path;
-    char pc_path[4096];
-    size_t lp = strlen(host_path);
-    if (lp + 8 >= sizeof pc_path || lp + 8 >= out_n) return host_path;
-    const char* slash = strrchr(host_path, '/');
+    const char* slash = last_sep(host_path);
     if (!slash) return host_path;
     char font_dir[4096];
-    snprintf(font_dir, sizeof font_dir, "%.*s", (int)(slash - host_path), host_path);
-    snprintf(pc_path, sizeof pc_path, "%s/destiny_symbols_pc.ttf", font_dir);
+    int fn = snprintf(font_dir, sizeof font_dir, "%.*s", (int)(slash - host_path), host_path);
+    if (fn < 0 || (size_t)fn >= sizeof font_dir) return host_path;
+
+    // Cache the synthesized dual-device font in <user dir> so the game directory stays read-only.
+    const char* cache_dir = (g_userdir && g_userdir[0]) ? g_userdir : font_dir;
+    char pc_path[4096];
+    int pn = snprintf(pc_path, sizeof pc_path, "%s/destiny_symbols_pc.ttf", cache_dir);
+    if (pn < 0 || (size_t)pn >= sizeof pc_path || (size_t)pn >= out_n) return host_path;
 
     pthread_mutex_lock(&g_glyph_mu);
     if (is_write) {
@@ -1109,8 +1164,7 @@ const char* d1_glyphs_resolve_path(const char* host_path, int is_write, char* ou
         pthread_mutex_unlock(&g_glyph_mu);
         return host_path;
     }
-    u64 kh = hash_keybinds();
-    if (!g_glyph_built || st.st_mtime != g_glyph_src_mtime || st.st_size != g_glyph_src_size || kh != g_glyph_key_hash ||
+    if (!g_glyph_built || st.st_mtime != g_glyph_src_mtime || st.st_size != g_glyph_src_size ||
         access(pc_path, R_OK) != 0) {
         FILE* f = fopen(host_path, "rb");
         if (f) {
@@ -1129,8 +1183,8 @@ const char* d1_glyphs_resolve_path(const char* host_path, int is_write, char* ou
                             g_glyph_built = 1;
                             g_glyph_src_mtime = st.st_mtime;
                             g_glyph_src_size = st.st_size;
-                            g_glyph_key_hash = kh;
-                            d1_log("[glyphs] synthesized dual-device font (PS4 glyphs preserved, %d PC glyphs appended at U+E200+, %u bytes)", n, plen);
+                            d1_log("[glyphs] synthesized dual-device PC keycap atlas (PS4 preserved, %d PC glyphs at U+E200..U+%04X, %u bytes)",
+                                   n, D1_PC_CP_LAST, plen);
                         } else {
                             unlink(tmp);
                         }

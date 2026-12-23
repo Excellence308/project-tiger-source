@@ -36,7 +36,9 @@ typedef struct {
     _Atomic u64 ever_watched_mask;  // bit p: page p was armed since last unmap/RO-mprotect (absorbs stale faults)
     _Atomic u64 armed_mask;         // bit p: page p is currently armed PROT_READ
     _Atomic u64 dirty_mask;         // bit p: page p faulted on write since last arm/clear
+    _Atomic u64 tex_mask;           // bit p: page p currently has tex_refs[p] > 0 (texture watch)
     u16 page_refs[64];              // GPU-thread refcount per 4 KiB page
+    u16 tex_refs[64];               // GPU-thread texture-only refcount per 4 KiB page
 } WwRegion;
 
 static inline void ww_region_lock(WwRegion* r) {
@@ -52,6 +54,7 @@ typedef struct {
     int installed;
     struct sigaction prev_sa;
     _Atomic u64 dirty_seq;
+    _Atomic u64 tex_dirty_seq;
     _Atomic u64 faults;
     _Atomic u64 pages_armed;
     u32 regions_used;
@@ -102,7 +105,9 @@ static WwRegion* ww_get_or_insert_region(u64 rid) {
             __atomic_store_n(&r->ever_watched_mask, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&r->armed_mask, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&r->dirty_mask, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&r->tex_mask, 0, __ATOMIC_RELAXED);
             memset(r->page_refs, 0, sizeof r->page_refs);
+            memset(r->tex_refs, 0, sizeof r->tex_refs);
             __atomic_store_n(&r->region_id, rid, __ATOMIC_RELEASE);
             g_ww.regions_used++;
             return r;
@@ -152,6 +157,8 @@ static void ww_sigsegv_handler(int sig, siginfo_t* info, void* uctx) {
                         if ((watched | prev_armed) & bit) {
                             __atomic_fetch_or(&r->dirty_mask, bit, __ATOMIC_RELEASE);
                             __atomic_fetch_add(&g_ww.dirty_seq, 1, __ATOMIC_RELEASE);
+                            if (__atomic_load_n(&r->tex_mask, __ATOMIC_ACQUIRE) & bit)
+                                __atomic_fetch_add(&g_ww.tex_dirty_seq, 1, __ATOMIC_RELEASE);
                         }
                         __atomic_fetch_add(&g_ww.faults, 1, __ATOMIC_RELAXED);
                         return;
@@ -204,13 +211,15 @@ static int ww_init(void) {
 static inline int ww_active(void) { return g_ww.enabled && g_ww.installed; }
 
 // GPU-thread only: release watch refs on `mask` in region `r` (caller does NOT hold r->lock).
-static void ww_unwatch_region(WwRegion* r, u64 rbase, u64 mask) {
+static void ww_unwatch_region(WwRegion* r, u64 rbase, u64 mask, int is_tex) {
     ww_region_lock(r);
-    u64 drop = 0;
+    u64 drop = 0, tex_drop = 0;
     for (u64 m = mask; m; m &= m - 1) {
         int b = __builtin_ctzll(m);
+        if (is_tex && r->tex_refs[b] && --r->tex_refs[b] == 0) tex_drop |= 1ull << b;
         if (r->page_refs[b] && --r->page_refs[b] == 0) drop |= 1ull << b;
     }
+    if (tex_drop) __atomic_fetch_and(&r->tex_mask, ~tex_drop, __ATOMIC_RELEASE);
     if (drop) {
         u64 was = __atomic_fetch_and(&r->armed_mask, ~drop, __ATOMIC_ACQ_REL) & drop;
         u64 keep_watched = 0;
@@ -234,7 +243,7 @@ static void ww_unwatch_region(WwRegion* r, u64 rbase, u64 mask) {
 
 // GPU-thread only: arm page-level write watch on [addr, addr + len).
 // Returns 0 on success (every page armed PROT_READ), -1 if unavailable/failed.
-static int ww_arm(u64 addr, u64 len) {
+static int ww_arm_ex(u64 addr, u64 len, int is_tex) {
     if (!ww_active() || !addr || !len) return -1;
     u64 end = addr + len;
     if (end < addr) return -1;
@@ -251,7 +260,7 @@ static int ww_arm(u64 addr, u64 len) {
                 WwRegion* prev = ww_find_region(rj + 1);
                 if (!prev) continue;
                 u64 rbase = rj << WW_REGION_SHIFT;
-                ww_unwatch_region(prev, rbase, ww_region_page_mask(rbase, p0, p1));
+                ww_unwatch_region(prev, rbase, ww_region_page_mask(rbase, p0, p1), is_tex);
             }
             return -1;
         }
@@ -292,9 +301,11 @@ static int ww_arm(u64 addr, u64 len) {
             }
         }
         if (!arm_failed) {
+            if (is_tex) __atomic_fetch_or(&r->tex_mask, mask, __ATOMIC_RELEASE);
             for (u64 m = mask; m; m &= m - 1) {
                 int b = __builtin_ctzll(m);
                 if (r->page_refs[b] < UINT16_MAX) r->page_refs[b]++;
+                if (is_tex && r->tex_refs[b] < UINT16_MAX) r->tex_refs[b]++;
             }
         }
         ww_region_unlock(r);
@@ -303,7 +314,7 @@ static int ww_arm(u64 addr, u64 len) {
                 WwRegion* prev = ww_find_region(rj + 1);
                 if (!prev) continue;
                 u64 pb = rj << WW_REGION_SHIFT;
-                ww_unwatch_region(prev, pb, ww_region_page_mask(pb, p0, p1));
+                ww_unwatch_region(prev, pb, ww_region_page_mask(pb, p0, p1), is_tex);
             }
             return -1;
         }
@@ -311,8 +322,11 @@ static int ww_arm(u64 addr, u64 len) {
     return 0;
 }
 
+static inline int ww_arm(u64 addr, u64 len) { return ww_arm_ex(addr, len, 0); }
+static inline int ww_arm_tex(u64 addr, u64 len) { return ww_arm_ex(addr, len, 1); }
+
 // GPU-thread only: release one watch reference on [addr, addr + len).
-static void ww_unwatch(u64 addr, u64 len) {
+static void ww_unwatch_ex(u64 addr, u64 len, int is_tex) {
     if (!g_ww.installed || !addr || !len) return;
     u64 end = addr + len;
     if (end < addr) return;
@@ -326,9 +340,12 @@ static void ww_unwatch(u64 addr, u64 len) {
         WwRegion* r = ww_find_region(ri + 1);
         if (!r) continue;
         u64 rbase = ri << WW_REGION_SHIFT;
-        ww_unwatch_region(r, rbase, ww_region_page_mask(rbase, p0, p1));
+        ww_unwatch_region(r, rbase, ww_region_page_mask(rbase, p0, p1), is_tex);
     }
 }
+
+static inline void ww_unwatch(u64 addr, u64 len) { ww_unwatch_ex(addr, len, 0); }
+static inline void ww_unwatch_tex(u64 addr, u64 len) { ww_unwatch_ex(addr, len, 1); }
 
 static void ww_disarm_region(WwRegion* r, u64 rbase, u64 mask, int forget) {
     ww_region_lock(r);
@@ -343,9 +360,12 @@ static void ww_disarm_region(WwRegion* r, u64 rbase, u64 mask, int forget) {
         __atomic_fetch_and(&r->ever_watched_mask, ~mask, __ATOMIC_RELEASE);
         __atomic_fetch_and(&r->watched_mask, ~mask, __ATOMIC_RELEASE);
         __atomic_fetch_and(&r->dirty_mask, ~mask, __ATOMIC_RELEASE);
+        __atomic_fetch_and(&r->tex_mask, ~mask, __ATOMIC_RELEASE);
     } else if (mask & __atomic_load_n(&r->watched_mask, __ATOMIC_ACQUIRE)) {
         __atomic_fetch_or(&r->dirty_mask, mask, __ATOMIC_RELEASE);
         __atomic_fetch_add(&g_ww.dirty_seq, 1, __ATOMIC_RELEASE);
+        if (mask & __atomic_load_n(&r->tex_mask, __ATOMIC_ACQUIRE))
+            __atomic_fetch_add(&g_ww.tex_dirty_seq, 1, __ATOMIC_RELEASE);
     }
     ww_region_unlock(r);
 }
@@ -411,8 +431,15 @@ static inline int ww_page_dirty(u64 addr) {
 }
 
 static inline u64 ww_dirty_seq(void) { return __atomic_load_n(&g_ww.dirty_seq, __ATOMIC_ACQUIRE); }
+static inline u64 ww_tex_dirty_seq(void) { return __atomic_load_n(&g_ww.tex_dirty_seq, __ATOMIC_ACQUIRE); }
 static inline int ww_has_new_faults(u64* seen) {
     u64 cur = __atomic_load_n(&g_ww.dirty_seq, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(cur == *seen, 1)) return 0;
+    *seen = cur;
+    return 1;
+}
+static inline int ww_has_new_tex_faults(u64* seen) {
+    u64 cur = __atomic_load_n(&g_ww.tex_dirty_seq, __ATOMIC_ACQUIRE);
     if (__builtin_expect(cur == *seen, 1)) return 0;
     *seen = cur;
     return 1;
@@ -426,13 +453,17 @@ static inline int ww_opt_enabled(void) { return 0; }
 static inline int ww_init(void) { return 0; }
 static inline int ww_active(void) { return 0; }
 static inline int ww_arm(u64 addr, u64 len) { (void)addr; (void)len; return -1; }
+static inline int ww_arm_tex(u64 addr, u64 len) { (void)addr; (void)len; return -1; }
 static inline void ww_unwatch(u64 addr, u64 len) { (void)addr; (void)len; }
+static inline void ww_unwatch_tex(u64 addr, u64 len) { (void)addr; (void)len; }
 static inline void ww_disarm_range(u64 addr, u64 end) { (void)addr; (void)end; }
 static inline void ww_forget_range(u64 addr, u64 end) { (void)addr; (void)end; }
 static inline int ww_range_dirty(u64 addr, u64 len) { (void)addr; (void)len; return 0; }
 static inline int ww_page_dirty(u64 addr) { (void)addr; return 0; }
 static inline u64 ww_dirty_seq(void) { return 0; }
+static inline u64 ww_tex_dirty_seq(void) { return 0; }
 static inline int ww_has_new_faults(u64* seen) { (void)seen; return 0; }
+static inline int ww_has_new_tex_faults(u64* seen) { (void)seen; return 0; }
 static inline u64 ww_fault_count(void) { return 0; }
 static inline u64 ww_pages_armed(void) { return 0; }
 

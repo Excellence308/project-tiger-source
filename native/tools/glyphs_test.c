@@ -6,27 +6,31 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "../src/d1glyphs.c"
+
+const char* g_userdir;
 
 D1Settings g_set = {
     .mouse = 1,
     .keys = {
         [2] = {4, 0},     // Move left: A (L1 prev tab)
         [3] = {7, 0},     // Move right: D (R1 next tab)
-        [4] = {44, 40},   // Jump: Space, Enter
+        [4] = {44, 0},    // Jump: Space
         [5] = {225, 0},   // Sprint: Left Shift
-        [7] = {21, 8},    // Reload / interact: R, E
+        [7] = {21, 0},    // Reload: R
         [8] = {25, 0},    // Melee: V
         [9] = {9, 0},     // Grenade: F
         [10] = {20, 0},   // Super: Q
         [11] = {30, 31},  // Switch weapon: 1, 2
-        [16] = {12, 0},   // Character screen: I
-        [17] = {43, 16},  // Ghost / Director: Tab, M
+        [16] = {58, 12},  // Character screen: F1, I
+        [17] = {43, 0},   // Ghost / Director: Tab
         [18] = {82, 0},   // Up
         [19] = {81, 0},   // Down
         [20] = {80, 0},   // Left
         [21] = {79, 0},   // Right
+        [26] = {8, 0},    // Interact: E
     },
 };
 void d1_log(const char* fmt, ...) { (void)fmt; }
@@ -130,7 +134,7 @@ int main(void) {
     u8* patched = NULL;
     u32 patched_len = 0;
     int added = d1_glyphs_patch_ttf(src, src_len, NULL, &patched, &patched_len);
-    assert(added == 24);
+    assert(added == 89);
     assert(patched && patched_len > 128);
 
     // Whole-file TrueType checksum must equal 0xB1B0AFBA.
@@ -151,20 +155,16 @@ int main(void) {
         assert(adv == 1125);
     }
 
-    // U+E21F (PC empty glyph used to hide PS4 halo / second half of Super) must be zero advance & empty.
-    stbtt_GetCodepointHMetrics(&fi, 0xE21F, &adv, &lsb);
+    // D1_PC_CP_EMPTY (U+E21F, used to hide PS4 halo / second half of Super) must be zero advance & empty.
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_EMPTY, &adv, &lsb);
     assert(adv == 0);
-    assert(stbtt_IsGlyphEmpty(&fi, stbtt_FindGlyphIndex(&fi, 0xE21F)));
+    assert(stbtt_IsGlyphEmpty(&fi, stbtt_FindGlyphIndex(&fi, D1_PC_CP_EMPTY)));
 
-    // Dedicated PC KBM glyphs (U+E200..U+E217) must all map and rasterize cleanly.
-    const int pc_cps[] = {
-        0xE200, 0xE201, 0xE202, 0xE203, 0xE204, 0xE205, 0xE206, 0xE207, 0xE208, 0xE209,
-        0xE20A, 0xE20B, 0xE20C, 0xE20D, 0xE20E, 0xE20F, 0xE210, 0xE211, 0xE212,
-        0xE214, 0xE215, 0xE216, 0xE217,
-    };
+    // Every pre-baked physical PC keycap glyph in U+E200..U+E259 (except unused 0xE21E and empty 0xE21F)
+    // must map and rasterize cleanly so ANY live cvars.xml / F10 keybind renders immediately.
     float scale = stbtt_ScaleForPixelHeight(&fi, 48.0f);
-    for (unsigned i = 0; i < sizeof pc_cps / sizeof *pc_cps; i++) {
-        int cp = pc_cps[i];
+    for (int cp = D1_PC_CP_ENTER; cp <= D1_PC_CP_LAST; cp++) {
+        if (cp == 0xE21E || cp == D1_PC_CP_EMPTY) continue;
         int gid = stbtt_FindGlyphIndex(&fi, cp);
         assert(gid > 0 && !stbtt_IsGlyphEmpty(&fi, gid));
         int w = 0, h = 0, x0 = 0, y0 = 0;
@@ -176,21 +176,59 @@ int main(void) {
         stbtt_FreeBitmap(bm, NULL);
     }
 
-    // Enter return arrow (U+E200), Esc (U+E201), and E (U+E202) share the square Destiny 2 keycap
-    // advance; multi-letter Shift (U+E20C) is wider than E; LMB (U+E205) and RMB (U+E203) match.
+    // Enter return arrow, Esc, and E share the square Destiny 2 keycap advance; multi-letter Shift
+    // is wider than E; LMB and RMB share identical mouse icon advance.
     int adv_enter = 0, adv_esc = 0, adv_e = 0, adv_shift = 0, adv_lmb = 0, adv_rmb = 0;
-    stbtt_GetCodepointHMetrics(&fi, 0xE200, &adv_enter, &lsb);
-    stbtt_GetCodepointHMetrics(&fi, 0xE201, &adv_esc, &lsb);
-    stbtt_GetCodepointHMetrics(&fi, 0xE202, &adv_e, &lsb);
-    stbtt_GetCodepointHMetrics(&fi, 0xE20C, &adv_shift, &lsb);
-    stbtt_GetCodepointHMetrics(&fi, 0xE205, &adv_lmb, &lsb);
-    stbtt_GetCodepointHMetrics(&fi, 0xE203, &adv_rmb, &lsb);
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_ENTER, &adv_enter, &lsb);
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_ESC, &adv_esc, &lsb);
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_A + ('E' - 'A'), &adv_e, &lsb);
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_SHIFT, &adv_shift, &lsb);
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_LMB, &adv_lmb, &lsb);
+    stbtt_GetCodepointHMetrics(&fi, D1_PC_CP_RMB, &adv_rmb, &lsb);
     assert(adv_enter == adv_esc && adv_esc == adv_e);
     assert(adv_shift > adv_e);
     assert(adv_lmb == adv_rmb);
 
+    // Dynamic bind -> codepoint resolution works for scancodes, mouse tokens, and live bind swaps.
+    assert(d1_glyphs_cp_for_bind(9) == D1_PC_CP_A + ('F' - 'A'));
+    assert(d1_glyphs_cp_for_bind(20) == D1_PC_CP_A + ('Q' - 'A'));
+    assert(d1_glyphs_cp_for_bind(44) == D1_PC_CP_SPACE);
+    assert(d1_glyphs_cp_for_bind(D1_BIND_LMB) == D1_PC_CP_LMB);
+    assert(d1_glyphs_cp_for_bind(D1_BIND_RMB) == D1_PC_CP_RMB);
+    assert(d1_glyphs_cp_for_bind(D1_BIND_MB4) == D1_PC_CP_M4);
+    assert(d1_glyphs_cp_for_action(D1_KEY_GRENADE, 0, D1_PC_CP_QMARK) == D1_PC_CP_A + ('F' - 'A'));
+    assert(d1_glyphs_cp_for_action(D1_KEY_SUPER, 0, D1_PC_CP_QMARK) == D1_PC_CP_A + ('Q' - 'A'));
+    // Live swap of Grenade (F -> Q) and Super (Q -> F) updates resolved glyphs immediately.
+    g_set.keys[D1_KEY_GRENADE][0] = 20;
+    g_set.keys[D1_KEY_SUPER][0] = 9;
+    assert(d1_glyphs_cp_for_action(D1_KEY_GRENADE, 0, D1_PC_CP_QMARK) == D1_PC_CP_A + ('Q' - 'A'));
+    assert(d1_glyphs_cp_for_action(D1_KEY_SUPER, 0, D1_PC_CP_QMARK) == D1_PC_CP_A + ('F' - 'A'));
+
+    // d1_glyphs_resolve_path() must cache destiny_symbols_pc.ttf in g_userdir without writing to
+    // the game font directory (even when the game font directory is read-only).
+    char game_tmpl[] = "/tmp/d1glyph_gameXXXXXX";
+    char user_tmpl[] = "/tmp/d1glyph_userXXXXXX";
+    char* game_dir = mkdtemp(game_tmpl);
+    char* user_dir = mkdtemp(user_tmpl);
+    assert(game_dir && user_dir);
+    char ps4_font[512], expected_pc[512], resolved[512];
+    snprintf(ps4_font, sizeof ps4_font, "%s/destiny_symbols_ps4.ttf", game_dir);
+    snprintf(expected_pc, sizeof expected_pc, "%s/destiny_symbols_pc.ttf", user_dir);
+    FILE* wf = fopen(ps4_font, "wb");
+    assert(wf && fwrite(src, 1, src_len, wf) == src_len && fclose(wf) == 0);
+    assert(chmod(game_dir, 0555) == 0);
+    g_userdir = user_dir;
+    const char* got = d1_glyphs_resolve_path(ps4_font, 0, resolved, sizeof resolved);
+    assert(got == resolved && strcmp(resolved, expected_pc) == 0);
+    assert(access(expected_pc, R_OK) == 0);
+    assert(chmod(game_dir, 0755) == 0);
+    unlink(expected_pc);
+    unlink(ps4_font);
+    rmdir(user_dir);
+    rmdir(game_dir);
+
     free(patched);
     free(src);
-    puts("Dual-device PS4 + Destiny 2 PC keycap glyph patcher passed");
+    puts("Dual-device PS4 + pre-baked 89-glyph Destiny 2 PC keycap atlas tests passed");
     return 0;
 }

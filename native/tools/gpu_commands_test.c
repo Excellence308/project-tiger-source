@@ -45,6 +45,9 @@ void d1_render_batch_resume(void) { abort(); }
 void d1_render_wait_done(u64 v) { abort(); }
 void d1_submit_irq(u64 gnm, u64 dispatch) { abort(); }
 void d1_eq_trigger(u64 ident, s16 filter, u64 data, int display) { abort(); }
+int d1_render_has_pending(void) { return 0; }
+void d1_capture_frame_boundary(u32 idx) { (void)idx; }
+u64 d1_render_frame(FrameWork* work) { (void)work; return 0; }
 
 STUB void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* drawinfo) {
     const DrawInfo* di = drawinfo;
@@ -247,6 +250,38 @@ static void test_default_hw_state(void) {
     assert(g_sh[0x20c] == 0 && g_sh[0x240] == 0);
 }
 
+// Verify split-thread mode forwards every SET_CONTEXT_REG packet (including the 1- and
+// 2-register fast paths for CB_BLEND0_CONTROL, PA_SC_SCREEN_SCISSOR, etc.) to g_rctx.
+static void test_split_ctx(void) {
+    DrawQ q;
+    assert(dq_start(&q, 1u << 20, recorder_run) == 0);
+    memcpy(g_rctx, g_ctx, sizeof g_rctx);
+    d1_split = &q;
+
+    // 1-reg (CB_BLEND0_CONTROL), 2-reg (PA_SC_SCREEN_SCISSOR_TL/BR), PS-input overlap,
+    // multi-reg, and clipped tail write.
+    u32 pkt[] = {
+        PK(0x69, 1), 0x1E0, 0x40010504u,
+        PK(0x69, 2), 0x00C, 0x00000000u, 0x04380780u,
+        PK(0x69, 1), 0x202, 0x00CC0010u,
+        PK(0x69, 2), 0x191, 0x11112222u, 0x33334444u,
+        PK(0x69, 4), 0x080, 0xAAAAAAAAu, 0xBBBBBBBBu, 0xCCCCCCCCu, 0xDDDDDDDDu,
+        PK(0x69, 2), 0x3FF, 0xCAFEBABEu, 0xDEADBEEFu,
+    };
+    process(pkt, sizeof(pkt) / 4, 0, 0x40);
+    dq_drain(&q);
+    assert(g_rctx[0x1E0] == 0x40010504u);
+    assert(g_rctx[0x00C] == 0x00000000u && g_rctx[0x00D] == 0x04380780u);
+    assert(g_rctx[0x202] == 0x00CC0010u);
+    assert(g_rctx[0x191] == 0x11112222u && g_rctx[0x192] == 0x33334444u);
+    assert(g_rctx[0x080] == 0xAAAAAAAAu && g_rctx[0x083] == 0xDDDDDDDDu);
+    assert(g_rctx[0x3FF] == 0xCAFEBABEu);
+    assert(memcmp(g_rctx, g_ctx, sizeof g_rctx) == 0);
+
+    d1_split = NULL;
+    dq_stop(&q);
+}
+
 int main(int argc, char** argv) {
     unsetenv("D1_TEX_CENSUS");
     memset(d1_valid_bitmap, 0xff, sizeof(d1_valid_bitmap));
@@ -255,6 +290,7 @@ int main(int argc, char** argv) {
     test_constants();
     test_pair();
     test_default_hw_state();
+    test_split_ctx();
     puts("gpu command streams passed");
     if (argc == 2 && !strcmp(argv[1], "--bench"))
         for (int i = MIXED; i <= CONSTANTS; i++) bench(i, 120);

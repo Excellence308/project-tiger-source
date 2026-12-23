@@ -150,6 +150,21 @@ static void test_pipeline_keys(void) {
         assert(D.pipe_mru_hits - hits == (draw_cache_on() ? PIPE_MRU_N : 0));
         if (!pass) assert(pipe_grow());
     }
+    // Feedback-loop flags in depth_clamp (bits 1..2) must produce distinct keys.
+    static const u16 dc_vals[] = {0, 1, 2, 4, 6, 7};
+    for (size_t i = 0; i < sizeof dc_vals / sizeof *dc_vals; i++) {
+        PipeKey k = {.vs = (void*)(uintptr_t)99, .state = {.topo_class = 2, .depth_clamp = dc_vals[i]}};
+        u32 h = key_hash(&k);
+        struct PipeEnt* e = pipe_slot(&k, h);
+        assert(!e->used);
+        *e = (struct PipeEnt){.used = 1, .h = h, .key = k, .p = (VkPipeline)(uintptr_t)(200 + i)};
+        D.npipes++;
+    }
+    for (size_t i = 0; i < sizeof dc_vals / sizeof *dc_vals; i++) {
+        PipeKey k = {.vs = (void*)(uintptr_t)99, .state = {.topo_class = 2, .depth_clamp = dc_vals[i]}};
+        struct PipeEnt* pending = NULL;
+        assert((uintptr_t)get_pipeline(&k, NULL, NULL, &pending) == (uintptr_t)(200 + i) && !pending);
+    }
     draw_caches_reset();
     g_gpu_prof = GPU_PROF_OFF;
 }

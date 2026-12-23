@@ -12,6 +12,7 @@ void d1_log(const char* fmt, ...) {}
 int d1vk_pipe_fs_stats(VkPipeline p, u32* r, u32* b, u32* s, u32* l) { return 0; }
 int d1vk_depth_bounds(void) { return 0; }
 int d1vk_sep_ds_layout(void) { return 0; }
+int d1vk_extra2_ok(void) { return 0; }
 int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) { abort(); }
 u32 d1vk_find_mem(u32 bits, VkMemoryPropertyFlags want) { return 0; }
 VkPhysicalDevice d1vk_physical(void) { return VK_NULL_HANDLE; }

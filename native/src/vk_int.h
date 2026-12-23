@@ -46,7 +46,7 @@ static inline int d1vk_profile_mode(void) {
     X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdSetBlendConstants) \
     X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule) X(vkDestroyShaderModule)              \
     X(vkCreateImageView) X(vkCreateSampler) X(vkDestroyImage) X(vkDestroyImageView)             \
-    X(vkResetCommandPool) X(vkGetPhysicalDeviceFormatProperties) X(vkDestroyPipeline)            \
+    X(vkResetCommandPool) X(vkGetPhysicalDeviceFormatProperties) X(vkGetPhysicalDeviceImageFormatProperties) X(vkDestroyPipeline)            \
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdCopyImageToBuffer) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue)
 
 

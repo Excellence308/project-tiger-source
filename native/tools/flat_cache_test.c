@@ -145,8 +145,23 @@ static void test_targets(void) {
     g_wb_watch[1] = (WbWatch){.addr = (u64)constants[2], .end = g_wb_hi};
     g_nwb_watch++;
     vsh_static_epoch_bump();
+    vsh_frame_epoch_bump();
     block(&e, v);
-    assert(g_wb_watch[1].v_reads == 1);
+    assert(g_wb_watch[1].v_reads == 1 && g_wb_watch[1].v_reads_direct == 1);
+
+    // DEVICE_LOCAL linear writeback V# redirect: redirects straight to vram_dev.
+    g_wb_watch[1].vram_buf = (VkBuffer)(uintptr_t)1;
+    g_wb_watch[1].vram_dev = 1ull << 38;
+    g_wb_watch[1].vram_size = 128;
+    g_wb_watch[1].vram_only = 1;
+    g_wb_mode_gen++;
+    vsh_static_epoch_bump();
+    vsh_frame_epoch_bump();
+    assert(direct(block(&e, v)) == (1ull << 38));
+    g_wb_watch[1].vram_only = 0;
+    g_wb_mode_gen++;
+    vsh_static_epoch_bump();
+    vsh_frame_epoch_bump();
 
     u64 base = 1ull << 32;
     descriptor(v, base);

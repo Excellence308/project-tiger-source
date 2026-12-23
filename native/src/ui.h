@@ -7,7 +7,7 @@ int d1_ui_open(void);
 int d1_ui_has_notice(void);
 void d1_ui_toggle(void);
 void d1_ui_mouse_move(float x, float y);  // window pixels
-void d1_ui_mouse_button(int b, int down); // 0 left, 1 right, 2 middle
+void d1_ui_mouse_button(int b, int down); // 0 left, 1 right, 2 middle, 3 mouse 4, 4 mouse 5
 void d1_ui_wheel(float dy);
 void d1_ui_key(u16 scancode);             // a key press while the panel is open
 int d1_ui_take_fullscreen_request(void);

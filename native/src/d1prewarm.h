@@ -148,9 +148,324 @@ static unsigned warm_bucket(const PipeState* state, const u32 words[3]) {
     return (hash_bytes(state, sizeof *state) ^ hash_bytes(words, 3 * sizeof *words)) % WARM_MAX;
 }
 
+static u32 warm_dc_mask(void) {
+    u32 mask = D.depth_clamp_ok ? 1u : 0u;
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    if (D.feedback_loop_ok) mask |= 6u;
+#endif
+    return mask;
+}
+
+// Reader-side speculative pipeline lookahead (used under d1_split so the reader
+// thread can kick compiles for upcoming passes ahead of the recorder thread).
+// job must stay at offset 0: once adopted in-flight by prewarm_hint_claim(),
+// pipe_join() owns and frees (struct PipeJob*)h upon completion.
+#define HINT_BUCKETS 512
+#define HINT_SEEN_SETS 2048
+#define HINT_SEEN_WAYS 4
+#define HINT_MAX_INFLIGHT 64
+#define HINT_MAX_READY 256
+
+typedef struct HintItem {
+    struct PipeJob job;
+    PipeState state;
+    const u32* spirv[3];
+    u32 words[3];
+    unsigned bucket;
+    struct HintItem* bnext;
+    struct HintItem* qnext;
+    struct HintItem *rprev, *rnext;
+    u8 queued, urgent, ready, adopted;
+} HintItem;
+_Static_assert(offsetof(HintItem, job) == 0, "HintItem.job must be at offset 0");
+
+static struct {
+    const ShaderEnt *last_vm, *last_pm;
+    PipeState last_state;
+    u64 seen[HINT_SEEN_SETS][HINT_SEEN_WAYS];
+    HintItem* buckets[HINT_BUCKETS];
+    HintItem *q_head, *q_tail;
+    HintItem *urgent_head, *urgent_tail;
+    HintItem *ready_head, *ready_tail;
+    int inflight, nready;
+    _Atomic int live;
+    _Atomic u32 queued, hits, late, compiled, evicted;
+} hint;
+
+static unsigned hint_bucket(const PipeState* state, const u32 words[3]) {
+    return (unsigned)((hash_bytes(state, sizeof *state) ^ hash_bytes(words, 3 * sizeof *words)) % HINT_BUCKETS);
+}
+
+static void hint_unlink_bucket_locked(HintItem* h) {
+    HintItem** pp = &hint.buckets[h->bucket];
+    while (*pp && *pp != h) pp = &(*pp)->bnext;
+    if (*pp == h) {
+        *pp = h->bnext;
+        h->bnext = NULL;
+        atomic_fetch_sub_explicit(&hint.live, 1, memory_order_release);
+    }
+}
+
+static void hint_unlink_ready_locked(HintItem* h) {
+    if (!h->ready) return;
+    if (h->rprev) h->rprev->rnext = h->rnext;
+    else hint.ready_head = h->rnext;
+    if (h->rnext) h->rnext->rprev = h->rprev;
+    else hint.ready_tail = h->rprev;
+    h->rprev = h->rnext = NULL;
+    h->ready = 0;
+    hint.nready--;
+}
+
+static int hint_remove_queue_locked(HintItem** head, HintItem** tail, HintItem* h) {
+    HintItem *prev = NULL, *cur = *head;
+    while (cur && cur != h) { prev = cur; cur = cur->qnext; }
+    if (!cur) return 0;
+    if (prev) prev->qnext = cur->qnext;
+    else *head = cur->qnext;
+    if (*tail == cur) *tail = prev;
+    cur->qnext = NULL;
+    return 1;
+}
+
+static int hint_warm_has(const PipeState* state, const u32* code[3], const u32 words[3]) {
+    if (atomic_load_explicit(&warm.count, memory_order_acquire) <= 0) return 0;
+    const WarmStage *matched[3] = {0}, *mismatch[3] = {0};
+    for (int i = warm.buckets[warm_bucket(state, words)]; i; i = warm.items[i - 1].link) {
+        const WarmRecipe* r = warm.items[i - 1].recipe;
+        if (memcmp(&r->state, state, sizeof r->state) ||
+            memcmp(r->words, words, sizeof r->words)) continue;
+        int j = 0;
+        for (; j < 3; j++) {
+            if (!words[j] || matched[j] == r->stage[j]) continue;
+            if (mismatch[j] == r->stage[j] || memcmp(code[j], r->stage[j]->data, 4ull * words[j])) {
+                mismatch[j] = r->stage[j];
+                break;
+            }
+            matched[j] = r->stage[j];
+        }
+        if (j == 3) return 1;
+    }
+    return 0;
+}
+
+static void prewarm_learn(const PipeKey* k, const ShaderEnt* vm, const ShaderEnt* pm, u64 wait_ns, u64 build_ns);
+
+static int prewarm_hint_claim(struct PipeEnt* slot, const ShaderEnt* vm, const ShaderEnt* pm,
+                              const u32* code[3], const u32 words[3]) {
+    unsigned b = hint_bucket(&slot->key.state, words);
+    pthread_mutex_lock(&g_pj_m);
+    HintItem* h = hint.buckets[b];
+    for (; h; h = h->bnext) {
+        if (memcmp(&h->state, &slot->key.state, sizeof h->state) ||
+            memcmp(h->words, words, sizeof h->words)) continue;
+        int j = 0;
+        for (; j < 3; j++) {
+            if (!words[j]) continue;
+            if (h->spirv[j] != code[j] && memcmp(h->spirv[j], code[j], 4ull * words[j])) break;
+        }
+        if (j == 3) break;
+    }
+    if (!h) {
+        pthread_mutex_unlock(&g_pj_m);
+        return 0;
+    }
+    hint_unlink_bucket_locked(h);
+    int done = atomic_load_explicit(&h->job.done, memory_order_relaxed);
+    if (done) {
+        hint_unlink_ready_locked(h);
+        VkPipeline p = h->job.p;
+        u64 build_ns = h->job.build_ns;
+        pthread_mutex_unlock(&g_pj_m);
+        free(h);
+        if (!p) return 0;
+        slot->p = p;
+        hint.hits++;
+        if (build_ns >= WARM_MIN_NS) prewarm_learn(&slot->key, vm, pm, 0, build_ns);
+        return 1;
+    }
+    h->adopted = 1;
+    if (h->queued && hint_remove_queue_locked(&hint.q_head, &hint.q_tail, h)) {
+        h->queued = 0;
+        h->urgent = 1;
+        h->qnext = NULL;
+        if (hint.urgent_tail) hint.urgent_tail->qnext = h;
+        else hint.urgent_head = h;
+        hint.urgent_tail = h;
+        pthread_cond_signal(&g_pj_c);
+    }
+    slot->job = &h->job;
+    hint.late++;
+    pthread_mutex_unlock(&g_pj_m);
+    return 1;
+}
+
+__attribute__((unused)) static void prewarm_hint(const PipeState* state, const ShaderEnt* vm, const ShaderEnt* pm) {
+    if (!state || !vm || !vm->spirv || !vm->spirv_words) return;
+    if (pm && (!pm->spirv || !pm->spirv_words)) return;
+    static int off = -1;
+    if (__builtin_expect(off < 0, 0))
+        off = getenv("D1_SYNC_PIPELINES") != NULL || getenv("D1_NO_PIPELINE_LOOKAHEAD") != NULL;
+    if (__builtin_expect(off, 0)) return;
+    if (__builtin_expect(vm == hint.last_vm && pm == hint.last_pm &&
+                         !memcmp(state, &hint.last_state, sizeof *state), 1))
+        return;
+    hint.last_vm = vm;
+    hint.last_pm = pm;
+    hint.last_state = *state;
+    u64 sh = hash_bytes(state, sizeof *state);
+    u64 ptrs[2] = {(uintptr_t)vm, (uintptr_t)pm};
+    u64 tag = (sh ^ hash_bytes(ptrs, sizeof ptrs)) | 1ull;
+    u64* set = hint.seen[(unsigned)(tag ^ (tag >> 32)) & (HINT_SEEN_SETS - 1)];
+    for (int w = 0; w < HINT_SEEN_WAYS; w++) {
+        if (set[w] == tag) {
+            if (w) {
+                u64 t = set[w];
+                memmove(&set[1], &set[0], (size_t)w * sizeof t);
+                set[0] = t;
+            }
+            return;
+        }
+    }
+    memmove(&set[1], &set[0], (HINT_SEEN_WAYS - 1) * sizeof *set);
+    set[0] = tag;
+    if (vm->spirv_words > WARM_WORDS || (pm && pm->spirv_words > WARM_WORDS - vm->spirv_words))
+        return;
+    const u32* code[3] = {vm->spirv, NULL, pm ? pm->spirv : NULL};
+    u32 words[3] = {(u32)vm->spirv_words, 0, pm ? (u32)pm->spirv_words : 0};
+    if (hint_warm_has(state, code, words)) return;
+    HintItem* h = calloc(1, sizeof *h);
+    if (!h) return;
+    unsigned b = hint_bucket(state, words);
+    h->state = *state;
+    memcpy(h->spirv, code, sizeof code);
+    memcpy(h->words, words, sizeof words);
+    h->bucket = b;
+    HintItem* ev = NULL;
+    pthread_mutex_lock(&g_pj_m);
+    if (hint.inflight >= HINT_MAX_INFLIGHT) {
+        pthread_mutex_unlock(&g_pj_m);
+        free(h);
+        return;
+    }
+    for (HintItem* c = hint.buckets[b]; c; c = c->bnext) {
+        if (memcmp(&c->state, state, sizeof c->state) || memcmp(c->words, words, sizeof c->words)) continue;
+        int j = 0;
+        for (; j < 3; j++) {
+            if (!words[j]) continue;
+            if (c->spirv[j] != code[j] && memcmp(c->spirv[j], code[j], 4ull * words[j])) break;
+        }
+        if (j == 3) {
+            pthread_mutex_unlock(&g_pj_m);
+            free(h);
+            return;
+        }
+    }
+    if (hint.nready >= HINT_MAX_READY && hint.ready_head) {
+        ev = hint.ready_head;
+        hint_unlink_bucket_locked(ev);
+        hint_unlink_ready_locked(ev);
+        hint.evicted++;
+    }
+    h->bnext = hint.buckets[b];
+    hint.buckets[b] = h;
+    h->queued = 1;
+    if (hint.q_tail) hint.q_tail->qnext = h;
+    else hint.q_head = h;
+    hint.q_tail = h;
+    hint.inflight++;
+    atomic_fetch_add_explicit(&hint.live, 1, memory_order_release);
+    hint.queued++;
+    pthread_cond_signal(&g_pj_c);
+    pthread_mutex_unlock(&g_pj_m);
+    if (ev) {
+        if (ev->job.p && vkDestroyPipeline) vkDestroyPipeline(D.dev, ev->job.p, NULL);
+        free(ev);
+    }
+}
+
+__attribute__((unused)) static struct PipeJob* prewarm_hint_pop_locked(void) {
+    HintItem* h = hint.urgent_head;
+    if (h) {
+        hint.urgent_head = h->qnext;
+        if (!hint.urgent_head) hint.urgent_tail = NULL;
+        h->urgent = 0;
+    } else if ((h = hint.q_head) != NULL) {
+        hint.q_head = h->qnext;
+        if (!hint.q_head) hint.q_tail = NULL;
+        h->queued = 0;
+    } else {
+        return NULL;
+    }
+    h->qnext = NULL;
+    return &h->job;
+}
+
+__attribute__((unused)) static void prewarm_hint_run(struct PipeJob* j) {
+    HintItem* h = (HintItem*)j;
+    VkShaderModule m[3] = {0};
+    VkPipeline p = VK_NULL_HANDLE;
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (int i = 0; i < 3; i++) if (h->words[i]) {
+        m[i] = make_module(h->spirv[i], h->words[i]);
+        if (!m[i]) goto out;
+    }
+    PipeKey k = {.vs = m[0], .gs = m[1], .ps = m[2], .state = h->state};
+    if (!d1vk_cache_control() ||
+        create_pipeline(&k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &p) == VK_PIPELINE_COMPILE_REQUIRED) {
+        hint.compiled++;
+        create_pipeline(&k, 0, &p);
+    }
+out:
+    for (int i = 0; i < 3; i++) if (m[i]) vkDestroyShaderModule(D.dev, m[i], NULL);
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    j->build_ns = (u64)((end.tv_sec - start.tv_sec) * 1000000000ll + end.tv_nsec - start.tv_nsec);
+    pthread_mutex_lock(&g_pj_m);
+    hint.inflight--;
+    j->p = p;
+    atomic_store_explicit(&j->done, 1, memory_order_relaxed);
+    if (!h->adopted) {
+        h->rprev = hint.ready_tail;
+        h->rnext = NULL;
+        if (hint.ready_tail) hint.ready_tail->rnext = h;
+        else hint.ready_head = h;
+        hint.ready_tail = h;
+        h->ready = 1;
+        hint.nready++;
+    }
+    pthread_cond_broadcast(&g_pj_done);
+    pthread_mutex_unlock(&g_pj_m);
+}
+
+__attribute__((unused)) static void prewarm_hint_reset(void) {
+    pthread_mutex_lock(&g_pj_m);
+    for (int i = 0; i < HINT_BUCKETS; i++) {
+        HintItem* h = hint.buckets[i];
+        hint.buckets[i] = NULL;
+        while (h) {
+            HintItem* next = h->bnext;
+            if (h->job.p && vkDestroyPipeline) vkDestroyPipeline(D.dev, h->job.p, NULL);
+            free(h);
+            h = next;
+        }
+    }
+    hint.q_head = hint.q_tail = NULL;
+    hint.urgent_head = hint.urgent_tail = NULL;
+    hint.ready_head = hint.ready_tail = NULL;
+    hint.inflight = hint.nready = 0;
+    atomic_store_explicit(&hint.live, 0, memory_order_release);
+    hint.queued = hint.hits = hint.late = hint.compiled = hint.evicted = 0;
+    pthread_mutex_unlock(&g_pj_m);
+    hint.last_vm = hint.last_pm = NULL;
+    memset(&hint.last_state, 0, sizeof hint.last_state);
+    memset(hint.seen, 0, sizeof hint.seen);
+}
+
 static int prewarm_claim(struct PipeEnt* slot, const ShaderEnt* vm, const ShaderEnt* pm) {
     int n = atomic_load(&warm.count);
-    if (!n) return 0;
+    int have_hint = atomic_load_explicit(&hint.live, memory_order_acquire) != 0;
+    if (!n && !have_hint) return 0;
     const u32* code[3];
     u32 words[3];
     if (!warm_sources(&slot->key, vm, pm, code, words)) return 0;
@@ -164,49 +479,52 @@ static int prewarm_claim(struct PipeEnt* slot, const ShaderEnt* vm, const Shader
         }
         pthread_mutex_unlock(&g_pj_m);
     }
-    if (n <= 0) return 0;
-    // Same-sized variants can share a large VS. Compare that immutable
-    // stage once per lookup even when many pixel shaders share the bucket.
-    const WarmStage* matched[3] = {0}, *mismatch[3] = {0};
-    for (int i = warm.buckets[warm_bucket(&slot->key.state, words)]; i; i = warm.items[i - 1].link) {
-        WarmItem* w = &warm.items[i - 1];
-        const WarmRecipe* r = w->recipe;
-        if (memcmp(&r->state, &slot->key.state, sizeof r->state) ||
-            memcmp(r->words, words, sizeof r->words)) continue;
-        int j = 0;
-        for (; j < 3; j++) {
-            if (matched[j] == r->stage[j]) continue;
-            if (mismatch[j] == r->stage[j] || memcmp(code[j], r->stage[j]->data, words[j] * 4)) {
-                mismatch[j] = r->stage[j];
-                break;
+    if (n > 0) {
+        // Same-sized variants can share a large VS. Compare that immutable
+        // stage once per lookup even when many pixel shaders share the bucket.
+        const WarmStage* matched[3] = {0}, *mismatch[3] = {0};
+        for (int i = warm.buckets[warm_bucket(&slot->key.state, words)]; i; i = warm.items[i - 1].link) {
+            WarmItem* w = &warm.items[i - 1];
+            const WarmRecipe* r = w->recipe;
+            if (memcmp(&r->state, &slot->key.state, sizeof r->state) ||
+                memcmp(r->words, words, sizeof r->words)) continue;
+            int j = 0;
+            for (; j < 3; j++) {
+                if (matched[j] == r->stage[j]) continue;
+                if (mismatch[j] == r->stage[j] || memcmp(code[j], r->stage[j]->data, words[j] * 4)) {
+                    mismatch[j] = r->stage[j];
+                    break;
+                }
+                matched[j] = r->stage[j];
             }
-            matched[j] = r->stage[j];
-        }
-        if (j != 3) continue;
-        pthread_mutex_lock(&g_pj_m);
-        w->claimed = 1;
-        int found = w->started && (!w->job.done || w->job.p);
-        // Demand can beat replay while the workers yield to other builds.
-        // A fast driver hit then bypasses prewarm_learn entirely. Preserve
-        // the exact match in the next snapshot without reporting a replay hit.
-        if (!w->used && (!w->started || found)) {
-            w->used = 1;
-            warm.usage_changed = 1;
-        }
-        if (found) {
-            // A completed replay is already a cache hit. No deferred draw
-            // group or second acquisition of the job mutex is needed.
-            if (w->job.done) {
-                slot->p = w->job.p;
-                warm.hits++;
-            } else {
-                slot->job = &w->job;
-                warm.late++;
+            if (j != 3) continue;
+            pthread_mutex_lock(&g_pj_m);
+            w->claimed = 1;
+            int found = w->started && (!w->job.done || w->job.p);
+            // Demand can beat replay while the workers yield to other builds.
+            // A fast driver hit then bypasses prewarm_learn entirely. Preserve
+            // the exact match in the next snapshot without reporting a replay hit.
+            if (!w->used && (!w->started || found)) {
+                w->used = 1;
+                warm.usage_changed = 1;
             }
+            if (found) {
+                // A completed replay is already a cache hit. No deferred draw
+                // group or second acquisition of the job mutex is needed.
+                if (w->job.done) {
+                    slot->p = w->job.p;
+                    warm.hits++;
+                } else {
+                    slot->job = &w->job;
+                    warm.late++;
+                }
+            }
+            pthread_mutex_unlock(&g_pj_m);
+            if (found) return 1;
+            break;
         }
-        pthread_mutex_unlock(&g_pj_m);
-        return found;
     }
+    if (have_hint) return prewarm_hint_claim(slot, vm, pm, code, words);
     return 0;
 }
 
@@ -428,7 +746,7 @@ static void prewarm_save(void) {
 static int warm_valid(const WarmRecipe* r, u32 refs) {
     const PipeState* s = &r->state;
     if (!r->words[0] || s->topo_class > 2 ||
-        (r->words[1] && s->topo_class != 2) || s->depth_clamp > (u32)D.depth_clamp_ok ||
+        (r->words[1] && s->topo_class != 2) || (s->depth_clamp & ~warm_dc_mask()) ||
         (s->depth && s->depth != (D.dfmt ? D.dfmt : VK_FORMAT_D32_SFLOAT))) return 0;
     for (int i = 0; i < 8; i++) {
         if (s->blend[i] != pipeline_blend(s->blend[i])) return 0;
@@ -518,22 +836,43 @@ static int warm_load(void) {
     int n = 0;
     WarmHeader legacy = warm.header;
     legacy.version = 1;
-    if (fread(&header, sizeof header, 1, f) &&
-        (!memcmp(&header, &warm.header, sizeof header) || !memcmp(&header, &legacy, sizeof header))) {
-        u64 meta[2];
-        size_t left = WARM_BYTES;
-        WarmRecord* rec = malloc(sizeof *rec + WARM_WORDS * 4);
-        while (rec && n < WARM_MAX && fread(meta, sizeof meta, 1, f)) {
-            if (meta[0] > left || meta[0] < sizeof *rec || meta[0] > sizeof *rec + WARM_WORDS * 4 ||
-                !fread(rec, meta[0], 1, f) || hash_bytes(rec, meta[0]) != meta[1]) break;
-            WarmRecipe* r = warm_decode(rec, meta[0], header.version == 1 ? 0 : n, &left);
-            if (!r) break;
-            unsigned bucket = warm_bucket(&r->state, r->words);
-            warm.items[n].recipe = r;
-            warm.items[n].link = warm.buckets[bucket];
-            warm.buckets[bucket] = ++n;
+    if (fread(&header, sizeof header, 1, f)) {
+        if (!memcmp(&header, &warm.header, sizeof header) || !memcmp(&header, &legacy, sizeof header)) {
+            u64 meta[2];
+            size_t left = WARM_BYTES;
+            const char* stop = NULL;
+            WarmRecord* rec = malloc(sizeof *rec + WARM_WORDS * 4);
+            while (rec && n < WARM_MAX && fread(meta, sizeof meta, 1, f)) {
+                if (meta[0] > left || meta[0] < sizeof *rec || meta[0] > sizeof *rec + WARM_WORDS * 4) {
+                    stop = "bad record size";
+                    break;
+                }
+                if (!fread(rec, meta[0], 1, f)) {
+                    stop = "truncated record";
+                    break;
+                }
+                if (hash_bytes(rec, meta[0]) != meta[1]) {
+                    stop = "checksum mismatch";
+                    break;
+                }
+                WarmRecipe* r = warm_decode(rec, meta[0], header.version == 1 ? 0 : n, &left);
+                if (!r) {
+                    stop = "invalid or unsupported recipe";
+                    break;
+                }
+                unsigned bucket = warm_bucket(&r->state, r->words);
+                warm.items[n].recipe = r;
+                warm.items[n].link = warm.buckets[bucket];
+                warm.buckets[bucket] = ++n;
+            }
+            if (stop)
+                d1_log("[draw] pipeline prewarm: stopped reading %s at record %d (%s)", warm.path, n, stop);
+            free(rec);
+        } else {
+            d1_log("[draw] pipeline prewarm: ignoring %s (header mismatch: v%u vs v%u, driver %#x vs %#x, push %u vs %u)",
+                   warm.path, header.version, warm.header.version, header.driver, warm.header.driver,
+                   header.push_bytes, warm.header.push_bytes);
         }
-        free(rec);
     }
     fclose(f);
     return n;
@@ -610,6 +949,7 @@ static void* prewarm_worker(void* arg) {
         pthread_t th;
         int extra = n > 1 && sysconf(_SC_NPROCESSORS_ONLN) >= 8 &&
                     !pthread_create(&th, NULL, warm_replay, &warm);
+        if (extra) pthread_setname_np(th, "d1 prewarm");
         warm_replay(NULL);
         if (extra) pthread_join(th, NULL);
     }
@@ -629,6 +969,7 @@ static void prewarm_start(void) {
     pthread_t th;
     atomic_store(&warm.count, -1);
     if (pthread_create(&th, NULL, prewarm_worker, NULL)) { atomic_store(&warm.count, 0); return; }
+    pthread_setname_np(th, "d1 prewarm");
     pthread_detach(th);
 }
 
@@ -642,6 +983,10 @@ static void prewarm_stats(void) {
                D.replay_waits, D.replay_wait_ns / 1e6,
                warm.compiled, warm.skipped, warm.retained, warm.hidden, warm.rejected, warm.pauses,
                warm.saved, warm.saved_kib, warm.shared_kib, warm.budget_skips);
+    if (hint.queued)
+        d1_log("[draw] pipeline lookahead (reader): %u queued, %u ready on demand, %u in flight on demand, "
+               "%u compile attempts, %u evicted unused",
+               hint.queued, hint.hits, hint.late, hint.compiled, hint.evicted);
 }
 #else
 static void prewarm_start(void) {}
@@ -649,4 +994,8 @@ static void prewarm_save(void) {}
 static void prewarm_stats(void) {}
 static int prewarm_claim(struct PipeEnt* slot, const ShaderEnt* vm, const ShaderEnt* pm) { return 0; }
 static void prewarm_learn(const PipeKey* k, const ShaderEnt* vm, const ShaderEnt* pm, u64 wait_ns, u64 build_ns) {}
+__attribute__((unused)) static void prewarm_hint(const PipeState* state, const ShaderEnt* vm, const ShaderEnt* pm) { (void)state; (void)vm; (void)pm; }
+__attribute__((unused)) static struct PipeJob* prewarm_hint_pop_locked(void) { return NULL; }
+__attribute__((unused)) static void prewarm_hint_run(struct PipeJob* j) { (void)j; }
+__attribute__((unused)) static void prewarm_hint_reset(void) {}
 #endif

@@ -157,7 +157,10 @@ int d1_split_dma(u64 dst, u64 src, u64 n);
 int d1_draw_split(DrawQ* q);
 void d1_draw_run(const u32* ctx, const void* msg);
 void d1_draw_region(u32 r);
+void d1_draw_split_region_after_flush(void);
 void d1_draw_note_sync(void);
+void d1_draw_dma_seq_begin(void);
+void d1_draw_dma_seq_end(void);
 
 // Pending GPU DMA count and aggregate [lo, hi) address envelope (hi == 0 when ndma == 0).
 extern int d1_draw_ndma;

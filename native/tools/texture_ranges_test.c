@@ -78,14 +78,14 @@ static void check_image_key(void) {
     u32 a[7], b[7], t[8] = {0};
     for (u32 type = 8; type <= 13; type++) {
         tex_image_key(a, t, type);
-        // Change sampling hints and unused bits without changing the image.
-        u32 other[8] = {0, 0xfffu << 8, 0xfu << 28, 3u << 26, 0x1fu << 27, 0x3fu << 26};
+        // Change sampling hints, swizzle bits (t[3] bits 0..11), and unused bits without changing the image.
+        u32 other[8] = {0, 0xfffu << 8, 0xfu << 28, (3u << 26) | 0xfffu, 0x1fu << 27, 0x3fu << 26};
         tex_image_key(b, other, type);
         assert(!memcmp(a, b, sizeof a));
         for (int word = 0; word <= 5; word++) {
             t[word] = 1;
             tex_image_key(b, t, type);
-            int used = word < 4 || (word == 4 ? type == 10 : type == 12 || type == 13);
+            int used = word < 3 || (word == 4 ? type == 10 : word == 5 ? (type == 12 || type == 13) : 0);
             assert(!!memcmp(a, b, sizeof a) == used);
             t[word] = 0;
         }
@@ -94,6 +94,39 @@ static void check_image_key(void) {
         assert(memcmp(a, b, sizeof a));
         t[3] = 0;
     }
+}
+
+static void check_bc3d_and_span_hash(void) {
+    // 3D BC5 texture (dfmt=39, nfmt=0, tile=13, type=10), 64x64x16
+    u32 desc[8] = {0, 39u << 20, 63u | (63u << 14), 13u << 20, 15u | (63u << 13), 0};
+    TexLayout l;
+    D.bc_ok = 1;
+    D.bc3d_ok = 0;
+    assert(tex_layout(desc, 10, &l) == -2);
+    D.bc3d_ok = 1;
+    assert(!tex_layout(desc, 10, &l));
+    assert(l.vol == 1 && l.blk == 4 && l.bpe == 16 && l.fmt == VK_FORMAT_BC5_UNORM_BLOCK);
+    assert(l.w == 64 && l.h == 64 && l.depth == 16 && l.levels == 1 && l.total > 0);
+    VkBufferImageCopy rg[16];
+    u64 upload_bytes = tex_regions(&l, rg);
+    assert(upload_bytes == 16ull * 16ull * 16ull * 16ull);
+    assert(rg[0].imageExtent.width == 64 && rg[0].imageExtent.height == 64 && rg[0].imageExtent.depth == 16);
+
+    // tex_view_span narrows mip-view and single-mip slice-view spans
+    u32 t2[8] = {0, 10u << 20, 255 | (127u << 14), (13u << 20) | (2u << 16) | (1u << 12), 255u << 13, (2u << 13) | 1u};
+    assert(!tex_layout(t2, 13, &l));
+    u64 va = 0, vs = 0;
+    tex_view_span(0x100000ull, &l, &va, &vs);
+    assert(va == 0x100000ull + l.off[1] && vs == l.total - l.off[1] && vs < l.total);
+
+    // tex_sum128 covers all bytes up to 512 KiB (detects 1-byte interior flips)
+    u8* buf = calloc(1, 256u << 10);
+    assert(buf != NULL);
+    u64 hi0 = 0, lo0 = tex_sum128(buf, 256u << 10, &hi0);
+    buf[123457] = 1;
+    u64 hi1 = 0, lo1 = tex_sum128(buf, 256u << 10, &hi1);
+    assert(lo0 != lo1 || hi0 != hi1);
+    free(buf);
 }
 
 static void check_subresources(void) {
@@ -134,6 +167,7 @@ static void check_subresources(void) {
 
 int main(void) {
     check_image_key();
+    check_bc3d_and_span_hash();
     check_subresources();
     check_layout();
     tex_init();

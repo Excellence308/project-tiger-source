@@ -832,6 +832,7 @@ void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value) {
     pthread_mutex_unlock(&g_input_lock);
 }
 
+#define D1_SUBMIT_DRAINED_DEFINED 1
 void d1_submit_drained(u64 gnm_ns, u64 first_ns, unsigned irqs) {
     u64 ns = now_ns();
     if (pthread_mutex_trylock(&g_input_lock)) return;

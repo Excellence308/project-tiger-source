@@ -30,7 +30,8 @@ static int test_cap, panel_open;
 int d1_rate_current(void) { return test_cap; }
 int d1_ui_open(void) { return panel_open; }
 int d1_render_cap(void) { return test_cap; }
-static u64 submitted, waited;
+static u64 submitted, waited, test_flush_tv;
+static int test_pending, test_flushes, test_label_writes;
 u64 d1_render_frame(FrameWork* work) { work->draws = 1; return submitted; }
 void d1_render_wait_done(u64 tv) {
     assert(tv && tv == submitted && !pthread_mutex_trylock(&vo.m));
@@ -39,6 +40,36 @@ void d1_render_wait_done(u64 tv) {
     waited = tv;
     pthread_mutex_unlock(&vo.m);
 }
+u64 d1_render_flush_async(void) { return test_flush_tv; }
+int d1_render_label_write(u64 addr, const void* src, u64 len) {
+    (void)addr; (void)src; (void)len;
+    test_label_writes++;
+    test_pending = 1;
+    return 1;
+}
+int d1_render_has_pending(void) { return test_pending; }
+void d1_render_flush_why(int why) { if (why == 2) { test_flushes++; test_pending = 0; } }
+void d1_capture_frame_boundary(u32 idx) { (void)idx; }
+int d1_capture_active(void) { return 0; }
+void d1_capture_begin_stream(const u32* cb, u64 n, int kind, int depth) { (void)cb; (void)n; (void)kind; (void)depth; }
+void d1_capture_packet(int kind, u32 op, const u32* b, u32 n) { (void)kind; (void)op; (void)b; (void)n; }
+void d1_draw_note_stream(u64 addr, u64 bytes) { (void)addr; (void)bytes; }
+void d1_render_batch_begin(void) {}
+void d1_render_batch_end(void) {}
+int d1_draw_has_waiters(void) { return 0; }
+void d1_render_batch_yield(void) {}
+void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* di) { (void)ctx; (void)sh; (void)uc; (void)di; }
+int d1_render_dma(u64 dst, u64 src, u64 n, int fill, u32 val) { (void)dst; (void)src; (void)n; (void)fill; (void)val; return 0; }
+void d1_render_dma_read(u64 a, void* out, u64 len) { (void)a; (void)out; (void)len; }
+int d1_render_dma_overlap(u64 a, u64 len) { (void)a; (void)len; return 0; }
+int d1_draw_ce_dump(u64 addr, const void* src, u64 len) { (void)addr; (void)src; (void)len; return 0; }
+int d1_render_ce_dump(u64 addr, const void* src, u64 len) { (void)addr; (void)src; (void)len; return 0; }
+int d1_render_cp_write(u64 addr, const void* src, u64 len) { (void)addr; (void)src; (void)len; return 0; }
+void d1_render_dispatch(const u32* sh, u32 x, u32 y, u32 z, int indirect) { (void)sh; (void)x; (void)y; (void)z; (void)indirect; }
+void d1_render_tex_census(const u32* sh) { (void)sh; }
+void d1_render_bump_code_epoch_range(u64 addr, u64 len) { (void)addr; (void)len; }
+int g_verbose, d1_draw_ndma, d1_render_enabled_flag = 1;
+void d1_log(const char* fmt, ...) { (void)fmt; }
 static u64 event_ns;
 void d1_eq_trigger(u64 id, s16 filter, u64 data, int display) {
     assert(id == 0x40 && filter == FILTER_GRAPHICS && data == id && !display);
@@ -113,7 +144,7 @@ static void test_gate(void) {
     // A later command buffer may be current when this one is delivered.
     g_iq_started = 1;
     tl_submit.gnm_ns = src.gnm_ns;
-    irq_after(5, 0x40);
+    irq_after(5, 0x40, tl_submit.gnm_ns);
     assert(g_iqt == 1 && g_iq[0].tv == 5 && g_iq[0].gnm_ns == src.gnm_ns && tl_submit.irqs == 1);
     tl_submit = (typeof(tl_submit)){0};
     irq_now(g_iq[0].id, g_iq[0].gnm_ns);
@@ -904,6 +935,168 @@ static void test_stats(void) {
     assert(w.n == 1 && input_percentiles(w.total, w.n).p95_ms == 2000);  // keep real stalls
 }
 
+static pthread_mutex_t dq_test_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t dq_test_cv = PTHREAD_COND_INITIALIZER;
+static int dq_test_block;
+static atomic_uint dq_test_ran;
+static void dq_test_run(u32 kind, void* body) {
+    (void)kind; (void)body;
+    pthread_mutex_lock(&dq_test_m);
+    while (dq_test_block) pthread_cond_wait(&dq_test_cv, &dq_test_m);
+    pthread_mutex_unlock(&dq_test_m);
+    atomic_fetch_add(&dq_test_ran, 1);
+}
+static void* dq_test_unblock(void* arg) {
+    DrawQ* q = arg;
+    while (atomic_load(&q->want) == ~0ull) sched_yield();
+    pthread_mutex_lock(&dq_test_m);
+    dq_test_block = 0;
+    pthread_cond_broadcast(&dq_test_cv);
+    pthread_mutex_unlock(&dq_test_m);
+    return NULL;
+}
+
+static void test_split_pipeline(void) {
+    // 1. Split queue sizing and DrawQ q->seen refresh (no false full waits).
+    assert(D1_SPLIT_QUEUE_BYTES == (16u << 20));
+    DrawQ q;
+    assert(!dq_start(&q, 64u << 10, dq_test_run));
+    atomic_store(&dq_test_ran, 0);
+    for (unsigned i = 0; i < 640; i++) {
+        memset(dq_put(&q, DQ_USER, 512), (int)(i & 0xff), 512);
+        if ((i & 31) == 31) dq_drain(&q);
+    }
+    dq_drain(&q);
+    assert(atomic_load(&dq_test_ran) == 640 && q.waits == 0);
+
+    // Block consumer so the ring genuinely fills; verify q.waits increments.
+    pthread_mutex_lock(&dq_test_m);
+    dq_test_block = 1;
+    pthread_mutex_unlock(&dq_test_m);
+    pthread_t unblocker;
+    assert(!pthread_create(&unblocker, NULL, dq_test_unblock, &q));
+    for (unsigned i = 0; i < 200; i++) memset(dq_put(&q, DQ_USER, 512), 1, 512);
+    dq_drain(&q);
+    assert(!pthread_join(unblocker, NULL));
+    assert(atomic_load(&dq_test_ran) == 840 && q.waits >= 1);
+    dq_stop(&q);
+
+    // 2. End-to-end d1_split across a real recorder thread:
+    //    DM_CORE metrics init, redundant DM_CTX elision, DM_WORK span propagation,
+    //    DM_FENCE gnm_ns -> IRQ + EOP, DM_FLIP -> d1_submit_drained + queue_flip CPU stats,
+    //    and D1_LATE_EXTRACT=2 gate_producer_matches().
+    assert(!dq_start(&g_dq, 256u << 10, recorder_run));
+    d1_split = &g_dq;
+    g_wsync = 1;
+    default_state();
+    memcpy(g_rctx, g_ctx, sizeof g_rctx);
+    dq_put(&g_dq, DM_CORE, 0);
+    dq_drain(&g_dq);
+
+    // Redundant SET_CONTEXT_REG writes must not emit DM_CTX; changed ones must update g_rctx.
+    g_ctx[0x10] = g_rctx[0x10] = 0x12345678u;
+    u32 ctx_same[3] = {0xC0000000u | (1u << 16) | (0x69u << 8), 0x10, 0x12345678u};
+    u64 put_before = g_dq.put;
+    process(ctx_same, 3, 0, 0x40);
+    assert(g_dq.put == put_before);
+    u32 ctx_diff[3] = {0xC0000000u | (1u << 16) | (0x69u << 8), 0x10, 0xCAFEBABEu};
+    process(ctx_diff, 3, 0, 0x40);
+    assert(g_dq.put > put_before);
+    dq_drain(&g_dq);
+    assert(g_ctx[0x10] == 0xCAFEBABEu && g_rctx[0x10] == 0xCAFEBABEu);
+
+    // Tagged SubmitAndFlip through d1_split: EOP IRQ + EOP label write + flip flush.
+    u32 label = 0;
+    u64 label_addr = (u64)(uintptr_t)&label;
+    atomic_store_explicit(&g_gate_addr, label_addr, memory_order_relaxed);
+    u64 gnm = now_ns();
+    g_producer = (typeof(g_producer)){.time.gnm_ns = gnm};
+    g_prior_gate = (WorldGate){.gnm_ns = gnm, .end = gnm - 1};
+    g_iq_started = 1;
+    g_iqh = g_iqt = 0;
+    test_flush_tv = 9;
+    test_pending = test_flushes = test_label_writes = 0;
+
+    // Packet 1: OP_EOP with int_sel=1, data_sel=0 (IRQ 0x40)
+    // Packet 2: OP_EOP with int_sel=0, data_sel=1, addr=label_addr, data=0x55 (counter label)
+    u32 dcb[12] = {
+        0xC0000000u | (4u << 16) | (OP_EOP << 8), 0, 0, (1u << 24), 0, 0,
+        0xC0000000u | (4u << 16) | (OP_EOP << 8), 0,
+        (u32)label_addr, (1u << 29) | (u32)((label_addr >> 32) & 0xffffu), 0x55u, 0,
+    };
+    Work gfx = {.kind = W_GFX, .dcb = dcb, .dn = 12, .first = 1, .flip.gnm_ns = gnm};
+    Work flip = {.kind = W_FLIP, .idx = 0, .arg = 77,
+                 .flip = {.input = {.motion_ns = gnm - 20, .view_ns = gnm - 10},
+                          .gnm_ns = gnm, .queued_ns = gnm}};
+    work_run(&gfx);
+    work_run(&flip);
+    assert(!tl_submit.gnm_ns); // reader cleared its submit span at W_FLIP
+    dq_drain(&g_dq);
+
+    // Recorder flushed the batch, queued the tagged IRQ, recorded EOP + drained with irqs=1.
+    assert(test_label_writes == 1 && test_flushes == 1);
+    assert(g_iqt - g_iqh == 1);
+    typeof(g_iq[0]) ev = g_iq[g_iqh++ % IRQQ];
+    assert(ev.tv == 9 && ev.id == 0x40 && ev.gnm_ns == gnm);
+    irq_now(ev.id, ev.gnm_ns);
+    assert(g_producer.addr == label_addr && g_producer.value == 0x55u);
+    assert(g_producer.irqs == 1);
+    assert(g_producer.time.first_ns >= gnm && g_producer.time.eop_ns >= g_producer.time.first_ns);
+    assert(g_producer.time.flushed_ns >= g_producer.time.eop_ns);
+    assert(g_producer.time.dispatch_ns >= g_producer.time.flushed_ns ||
+           g_producer.time.dispatch_ns > 0);
+    assert(g_producer.time.irq_ns >= g_producer.time.dispatch_ns);
+
+    // Verify D1_LATE_EXTRACT=2 matches the sleeping gate produced via d1_split.
+    g_late_extract = 2;
+    u64 matched_before = c_extract_matched;
+    u64 ready_ts = now_ns();
+    g_extract = (typeof(g_extract)){.rendering = 50, .x6 = gnm + 1, .work = 5};
+    tl_in_world_flip = 1;
+    tl_world_gate = (WorldGate){.packet = 50, .record = 201, .begin = ready_ts + 1000000, .end = ready_ts + 3000000};
+    tl_gate.record = 201;
+    tl_gate.label = label_addr;
+    tl_gate.target = 0x55u;
+    tl_gate.timing.sleep_ns = 1000000;
+    assert(gate_producer_matches());
+    input_mark(&g_submit_input, 201 + 0x30, GUEST_READY);
+    assert(c_extract_matched == matched_before + 1);
+    tl_gate = (typeof(tl_gate)){0};
+    tl_in_world_flip = 0;
+    tl_world_gate = (WorldGate){0};
+    g_extract = (typeof(g_extract)){0};
+    g_late_extract = 0;
+
+    // Recorder's queue_flip must report non-zero command thread CPU time and ordered timestamps.
+    pthread_mutex_lock(&vo.m);
+    VideoFlip vf = dequeue_flip();
+    pthread_mutex_unlock(&vo.m);
+    assert(vf.arg == 77 && vf.work.thread_cpu_ns > 0);
+    assert(vf.work.worker_ns >= gnm && vf.work.video_ns >= vf.work.worker_ns);
+
+    // Interleaved untagged submission invalidates the span on both reader and recorder.
+    u64 gnm2 = now_ns();
+    g_producer = (typeof(g_producer)){.time.gnm_ns = gnm2};
+    Work gfx2 = {.kind = W_GFX, .dcb = ctx_same, .dn = 3, .first = 1, .flip.gnm_ns = gnm2};
+    Work inter = {.kind = W_GFX, .dcb = dcb, .dn = 12, .first = 0, .flip.gnm_ns = 0};
+    Work flip2 = {.kind = W_FLIP, .idx = 1, .arg = 78, .flip.gnm_ns = gnm2};
+    work_run(&gfx2);
+    work_run(&inter);
+    work_run(&flip2);
+    dq_drain(&g_dq);
+    assert(g_iqt - g_iqh == 1);
+    ev = g_iq[g_iqh++ % IRQQ];
+    assert(ev.gnm_ns == 0 && !g_producer.time.flushed_ns && !g_producer.addr);
+    pthread_mutex_lock(&vo.m);
+    dequeue_flip();
+    pthread_mutex_unlock(&vo.m);
+
+    dq_stop(&g_dq);
+    d1_split = NULL;
+    g_wsync = 0;
+    test_flush_tv = 0;
+}
+
 static void test_late_extract_mode(void) {
     assert(late_extract_mode(NULL, 1) == 2);
     assert(late_extract_mode("", 1) == 2);
@@ -936,5 +1129,6 @@ int main(void) {
     test_stages();
     test_guest_stages();
     test_stats();
+    test_split_pipeline();
     puts("input_latency_test: PASS");
 }

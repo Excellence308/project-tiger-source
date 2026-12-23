@@ -12,6 +12,7 @@ int d1vk_pipe_fs_stats(VkPipeline p, u32* r, u32* b, u32* s, u32* l) { return 0;
 int d1vk_depth_bounds(void) { return 0; }
 int d1vk_cache_control(void) { return 1; }
 int d1vk_sep_ds_layout(void) { return 1; }
+int d1vk_extra2_ok(void) { return 0; }
 u32 d1vk_find_mem(u32 bits, VkMemoryPropertyFlags want) { return 0; }
 int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
     *buf = (VkBuffer)(uintptr_t)1;
@@ -162,6 +163,76 @@ static void boundaries(void) {
     end_rendering();
 }
 
+static void test_feedback_non_sticky(void) {
+    col[0] = &color;
+    D.rendering = 0;
+    D.pass_col_general_mask = 0;
+    D.pass_col_dirty_mask = 0;
+    D.pass_col_sampled_mask = 0;
+    D.pass_dep_dirty = 0;
+    D.pass_dep_sampled = 0;
+    u64 fb0 = D.pb_feedback, use0 = D.pb_use;
+    int b0 = begins;
+
+    ImgUse wcol[8], wdep;
+    // Draw 1: color feedback draw (samples + writes col[0]) -> enters IMG_COLOR_GENERAL
+    compute_pass_use(col, 1u, &depth, 0, 0, 0, 0, wcol, &wdep);
+    assert(wcol[0] == IMG_COLOR_GENERAL && wdep == IMG_DEPTH_ATT);
+    ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 1u, 1u, 0, 0, 0, 0);
+    D.pass_col_dirty_mask |= 1u;
+    D.pass_col_sampled_mask |= 1u;
+    assert(begins == b0 + 1 && D.pb_feedback == fb0);
+
+    // Draw 2: consecutive feedback draw on col[0] -> must break with RAW/WAR feedback barrier
+    compute_pass_use(col, 1u, &depth, 0, 0, 0, 0, wcol, &wdep);
+    assert(wcol[0] == IMG_COLOR_GENERAL);
+    ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 1u, 1u, 0, 0, 0, 0);
+    D.pass_col_dirty_mask |= 1u;
+    D.pass_col_sampled_mask |= 1u;
+    assert(begins == b0 + 2 && D.pb_feedback == fb0 + 1);
+
+    // Draw 3: non-sampling write to col[0] -> exits sticky IMG_COLOR_GENERAL cleanly back to IMG_COLOR_ATT
+    compute_pass_use(col, 0u, &depth, 0, 0, 0, 0, wcol, &wdep);
+    assert(wcol[0] == IMG_COLOR_ATT);
+    ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 0u, 1u, 0, 0, 0, 0);
+    D.pass_col_dirty_mask |= 1u;
+    assert(begins == b0 + 3 && D.pb_use == use0 + 1 && D.pb_feedback == fb0 + 1);
+
+    // Draws 4..6: further non-sampling writes stay in IMG_COLOR_ATT with zero pass breaks
+    for (int i = 0; i < 3; i++) {
+        compute_pass_use(col, 0u, &depth, 0, 0, 0, 0, wcol, &wdep);
+        assert(wcol[0] == IMG_COLOR_ATT);
+        ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 0u, 1u, 0, 0, 0, 0);
+        D.pass_col_dirty_mask |= 1u;
+    }
+    assert(begins == b0 + 3 && D.pb_feedback == fb0 + 1);
+    end_rendering();
+
+    // Depth feedback -> read-only depth draw (no break!) -> depth-writing draw (exits GENERAL once)
+    b0 = begins; fb0 = D.pb_feedback;
+    compute_pass_use(col, 0u, &depth, 1, 0, 1, 0, wcol, &wdep);
+    assert(wdep == IMG_DEPTH_GENERAL);
+    ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 0u, 1u, 1, 0, 1, 0);
+    D.pass_col_dirty_mask |= 1u;
+    D.pass_dep_dirty |= 1u;
+    D.pass_dep_sampled |= 1u;
+    assert(begins == b0 + 1);
+
+    // Non-sampling, non-writing depth draw stays in IMG_DEPTH_GENERAL with zero break
+    compute_pass_use(col, 0u, &depth, 0, 0, 0, 0, wcol, &wdep);
+    assert(wdep == IMG_DEPTH_GENERAL);
+    ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 0u, 1u, 0, 0, 0, 0);
+    assert(begins == b0 + 1 && D.pb_feedback == fb0);
+
+    // Non-sampling depth-writing draw leaves IMG_DEPTH_GENERAL cleanly back to IMG_DEPTH_ATT
+    compute_pass_use(col, 0u, &depth, 0, 0, 1, 0, wcol, &wdep);
+    assert(wdep == IMG_DEPTH_ATT);
+    ensure_pass_ex(col, slices, wcol, &depth, wdep, NULL, 0, 0, NULL, pipeline, 0u, 1u, 0, 0, 1, 0);
+    D.pass_dep_dirty |= 1u;
+    assert(begins == b0 + 2 && D.pb_feedback == fb0);
+    end_rendering();
+}
+
 int main(void) {
     vkCmdPipelineBarrier2 = barriers;
     vkCmdBeginRendering = begin;
@@ -213,5 +284,6 @@ int main(void) {
         end_rendering();
         assert(begins == before + 1 && ends == begins && clears == i + 1);
     }
-    puts("pass ordering, read scope, writeback and clear preservation OK");
+    test_feedback_non_sticky();
+    puts("pass ordering, read scope, writeback, feedback and clear preservation OK");
 }

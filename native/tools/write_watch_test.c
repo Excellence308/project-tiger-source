@@ -20,6 +20,7 @@ int d1vk_pipe_fs_stats(VkPipeline p, u32* r, u32* b, u32* s, u32* l) { return 0;
 int d1vk_depth_bounds(void) { return 0; }
 int d1vk_cache_control(void) { return 1; }
 int d1vk_sep_ds_layout(void) { return 1; }
+int d1vk_extra2_ok(void) { return 0; }
 u32 d1vk_find_mem(u32 bits, VkMemoryPropertyFlags want) { return 0; }
 VkPhysicalDevice d1vk_physical(void) { return VK_NULL_HANDLE; }
 VkQueue d1vk_queue(void) { return VK_NULL_HANDLE; }
@@ -447,8 +448,42 @@ static void test_compute_dispatch(void) {
     assert(D.cs_dispatches == 2);
 }
 
+static void test_write_watch_tex_seq_split(void) {
+#if defined(__linux__) && defined(__x86_64__)
+    assert(ww_active());
+    const size_t len = 16384;
+    u8* buf_vb = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    u8* buf_tex = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(buf_vb != MAP_FAILED && buf_tex != MAP_FAILED);
+    u64 a_vb = (u64)(uintptr_t)buf_vb, a_tex = (u64)(uintptr_t)buf_tex;
+
+    assert(ww_arm(a_vb, len) == 0);
+    assert(ww_arm_tex(a_tex, len) == 0);
+    u64 all_seq = ww_dirty_seq();
+    u64 tex_seq = ww_tex_dirty_seq();
+
+    // Fault on VB page must advance all_seq but MUST NOT advance tex_dirty_seq.
+    buf_vb[128] = 0x42;
+    assert(ww_dirty_seq() > all_seq);
+    assert(!ww_has_new_tex_faults(&tex_seq));
+
+    // Fault on texture page MUST advance tex_dirty_seq.
+    buf_tex[256] = 0x99;
+    assert(ww_has_new_tex_faults(&tex_seq));
+    assert(!ww_has_new_tex_faults(&tex_seq));
+
+    ww_unwatch(a_vb, len);
+    ww_unwatch_tex(a_tex, len);
+    assert(ww_pages_armed() == 0);
+    ww_forget_range(a_vb, a_vb + len);
+    ww_forget_range(a_tex, a_tex + len);
+    assert(munmap(buf_vb, len) == 0 && munmap(buf_tex, len) == 0);
+#endif
+}
+
 int main(void) {
     test_write_watch_512k();
+    test_write_watch_tex_seq_split();
     test_write_watch_concurrent_race();
     test_target_canonical_and_crop_mask();
     test_blend_stencil_feedback();

@@ -30,14 +30,15 @@ static u64 g_variants, g_stale, g_cache_full, g_distinct[3], g_shared;
 static struct { u64 h; ShaderEnt* e; } g_content[CONTENT];
 static u32 g_ncontent;
 static int g_ncache;
-static u64 g_ms_x1000;  // translation time, microseconds
+static _Atomic u64 g_ms_x1000;  // translation time, microseconds
 static u64 g_counts[3][3];
 static char g_gaps[1024];
 static u64 g_unflat_shaders, g_flat_shaders;
-static u64 g_crop_variants[2];
+static _Atomic u64 g_crop_variants[2];
 static u64 g_ps_kill, g_ps_earlyz;
 static u64 g_cfg_structured, g_cfg_switch, g_cfg_loops, g_mul_legacy_total;
-static u64 g_draws, g_drawable, g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
+static u64 g_draws, g_drawable;
+static _Atomic u64 g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_summary_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread int g_render_batch_depth;
@@ -75,12 +76,6 @@ __attribute__((weak)) void d1_split_drain(int why) { (void)why; }
 
 static _Thread_local int g_render_batch_drew;
 static void batch_lock(void) {
-    // When split drawing is active, the reader thread does not hold D.m across command buffers.
-    if (d1_split) {
-        g_render_batch_drew = 0;
-        pthread_mutex_lock(&g_lock);
-        return;
-    }
     // A ready presenter holds the gate until it has D.m. Honor it on *every*
     // batch entry, including after an IRQ pause or between command buffers.
     // Otherwise a recorder can win D.m back and block on DMA before the next draw.
@@ -93,7 +88,10 @@ static void batch_lock(void) {
     pthread_mutex_lock(&g_lock);
 }
 void d1_render_batch_begin(void) {
-    if (!enabled()) return;
+    // When split drawing is active, the reader thread must not hold D.m or g_lock
+    // across command buffers: dq_put / d1_split_drain / compute dispatches / CP writes
+    // must run with no locks held so they can never invert D.m -> g_lock or block the recorder.
+    if (!enabled() || d1_split) return;
     if (++g_render_batch_depth == 1) batch_lock();
 }
 void d1_render_batch_end(void) {
@@ -716,8 +714,11 @@ static void publish_shader(const ShaderCompile* cpl, ShaderEnt* e, GcnShaderOut*
         e->checked_epoch = epoch;
         e->compiled_draw = 0;
         e->canon = src->canon ? src->canon : src;
-        e->module = NULL;       // only the recording thread touches module on canon
+        e->module = NULL;       // only the recording thread touches module/crop on canon
         e->crop_module = NULL;
+        e->crop_spirv = NULL;
+        e->crop_spirv_words = 0;
+        e->crop_tried = 0;
         code_samples(addr, n, e->chk, 16);
         if (fn) code_samples(fetch, fn, e->fchk, 4);
         note_shader_pages(addr, n);
@@ -958,7 +959,7 @@ static ShaderEnt* translate_compile(ShaderEnt* e, u64 addr, u64 fetch, int stage
     int rc = c.in.code_dwords && !c.shared ? gcn_translate(&c.in, &out) : -1;
     publish_shader(&c, e, &out, rc, epoch);
     if (slot) finish_pair(&ps, pe, slot, &job, epoch);
-    if (!c.shared) g_ms_x1000 += shader_us() - start;
+    if (!c.shared) atomic_fetch_add_explicit(&g_ms_x1000, shader_us() - start, memory_order_relaxed);
     return e;
 }
 
@@ -1058,18 +1059,13 @@ static inline ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* sh
 // content-shared address reuses the same specialized SPIR-V and VkShaderModule.
 // Reads GCN code from `e->addr`/`e->fetch` (live for the active draw even if `e->canon`'s
 // original guest address was since unmapped or overwritten).
+// Called exclusively on the draw-recording thread under D.m; must not take g_lock so
+// split-mode reader drains cannot deadlock against the recorder.
 int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, const u32* ctx) {
     if (!e) return -1;
     ShaderEnt* c = e->canon ? e->canon : e;
-    render_lock();
-    if (c->base_has_crop_uv || c->crop_spirv) {
-        render_unlock();
-        return 0;
-    }
-    if (c->crop_tried) {
-        render_unlock();
-        return -1;
-    }
+    if (c->base_has_crop_uv || c->crop_spirv) return 0;
+    if (c->crop_tried) return -1;
     c->crop_tried = 1;
     const char* sn = e->stage == GCN_STAGE_PS ? "PS" : "VS";
     if (!e->dwords || !d1_mem_valid_fast(e->addr, e->dwords * 4ull) ||
@@ -1078,7 +1074,6 @@ int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, const u32* ctx) {
         static int warned_mem;
         if (warned_mem++ < 8)
             d1_log("[render] %s 0x%010lx: cannot lazily specialize crop_uv=1 (shader memory unavailable)", sn, e->addr);
-        render_unlock();
         return -1;
     }
     struct timespec t0, t1;
@@ -1106,14 +1101,15 @@ int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, const u32* ctx) {
     memset(&out, 0, sizeof out);
     int rc = gcn_translate(&in, &out);
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    g_ms_x1000 += (u64)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
+    atomic_fetch_add_explicit(&g_ms_x1000,
+                              (u64)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000),
+                              memory_order_relaxed);
     if (rc || out.unsupported || !out.spirv || !out.spirv_words) {
         static int warned_fail;
         if (warned_fail++ < 8)
             d1_log("[render] %s 0x%010lx: lazy crop_uv=1 translation failed: %s",
                    sn, e->addr, rc ? out.error : out.unsupported_list);
         gcn_translate_free(&out);
-        render_unlock();
         return -1;
     }
     if (out.nimages != c->nimages || out.nsamplers != c->nsamplers ||
@@ -1125,15 +1121,13 @@ int d1_render_ensure_crop_spirv(ShaderEnt* e, const u32* user, const u32* ctx) {
             d1_log("[render] %s 0x%010lx: lazy crop_uv=1 interface mismatch (img %d/%d smp %d/%d flat %d/%d)",
                    sn, e->addr, out.nimages, c->nimages, out.nsamplers, c->nsamplers, out.nflat, c->nflat);
         gcn_translate_free(&out);
-        render_unlock();
         return -1;
     }
     c->crop_spirv = out.spirv;
     c->crop_spirv_words = out.spirv_words;
     out.spirv = NULL;
-    g_crop_variants[e->stage == GCN_STAGE_PS]++;
+    atomic_fetch_add_explicit(&g_crop_variants[e->stage == GCN_STAGE_PS], 1, memory_order_relaxed);
     gcn_translate_free(&out);
-    render_unlock();
     return 0;
 }
 
@@ -1158,7 +1152,7 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
     dcache.valid[1] = 0;
     render_lock();
     g_draws++;
-    g_frame_draws++;
+    atomic_fetch_add_explicit(&g_frame_draws, 1, memory_order_relaxed);
     u64 epoch = current_code_epoch();
     u64 desc_pg = D1_GPU_VA_LIMIT;
     u64 vs = sh_addr(sh, 0x48), ps = sh_addr(sh, 0x08);
@@ -1190,7 +1184,10 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
         pe = translate(ps, 0, GCN_STAGE_PS, sh, ctx, plink, &dcache, epoch, &desc_pg);
         ok &= pe && pe->status == ST_OK;
     }
-    if (__builtin_expect(ok, 1)) { g_drawable++; g_frame_drawable++; }
+    if (__builtin_expect(ok, 1)) {
+        g_drawable++;
+        atomic_fetch_add_explicit(&g_frame_drawable, 1, memory_order_relaxed);
+    }
     // Display buffer tiling: the first draw into a display buffer tells us (checked while g_lock is already held)
     static int logged_display;
     if (__builtin_expect(!logged_display, 0)) {
@@ -1420,21 +1417,22 @@ u64 d1_render_frame(FrameWork* work) {
     if (!enabled()) return 0;
     d1_render_bump_code_epoch();
     u64 submitted = d1_draw_frame(work);
-    render_lock();
+    // Called on the recorder thread in split mode; keep completely lock-free wrt g_lock.
     static u64 last_us;
-    work->translate_us = g_ms_x1000 - last_us;
-    last_us = g_ms_x1000;
-    work->draws = g_frame_draws;
-    g_last_draws = g_frame_draws;
-    g_last_drawable = g_frame_drawable;
-    g_frame_draws = g_frame_drawable = 0;
+    u64 cur_us = atomic_load_explicit(&g_ms_x1000, memory_order_relaxed);
+    work->translate_us = cur_us - last_us;
+    last_us = cur_us;
+    u64 fd = atomic_exchange_explicit(&g_frame_draws, 0, memory_order_relaxed);
+    u64 fdr = atomic_exchange_explicit(&g_frame_drawable, 0, memory_order_relaxed);
+    work->draws = fd;
+    atomic_store_explicit(&g_last_draws, fd, memory_order_relaxed);
+    atomic_store_explicit(&g_last_drawable, fdr, memory_order_relaxed);
     static time_t last;
     time_t now = time(NULL);
     if (now - last >= 10) {
         last = now;
         atomic_store_explicit(&g_summary_due, 1, memory_order_release);
     }
-    render_unlock();
     return submitted;
 }
 
@@ -1518,7 +1516,9 @@ void d1_render_summary(int exiting) {
     d1_log("[render] shaders translated: VS %lu ok / %lu with gaps / %lu failed, PS %lu / %lu / %lu "
            "(%.1f ms total); last frame %lu draws, %lu with both shaders translated",
            g_counts[0][0], g_counts[0][1], g_counts[0][2], g_counts[1][0], g_counts[1][1], g_counts[1][2],
-           g_ms_x1000 / 1000.0, g_last_draws, g_last_drawable);
+           atomic_load_explicit(&g_ms_x1000, memory_order_relaxed) / 1000.0,
+           atomic_load_explicit(&g_last_draws, memory_order_relaxed),
+           atomic_load_explicit(&g_last_drawable, memory_order_relaxed));
     d1_log("[render] shader pairs: %lu submitted, %lu PS finished on worker, %lu resumed for descriptors, "
            "%lu sync retries (%.3f ms worker, %.3f ms join wait), %lu indirect PS validated, %lu format mismatches",
            g_async.pairs, g_async.full, g_async.resumed, g_async.retries,
@@ -1529,7 +1529,8 @@ void d1_render_summary(int exiting) {
         d1_log("[render] flattened descriptor loads: %lu shaders use them, %lu still read some tables from game memory", g_flat_shaders, g_unflat_shaders);
     d1_log("[render] crop_uv specialization: %s (%lu VS, %lu PS lazy crop variants compiled); PS Early-Z: %lu without OpKill, %lu with OpKill; CFG: %lu structured (%lu loops), %lu OpSwitch fallback, %lu mul_legacy emitted",
            !d1_draw_crop_uv() ? "off" : always_crop_uv() ? "always (D1_ALWAYS_CROP_UV=1)" : "lazy on-demand",
-           g_crop_variants[0], g_crop_variants[1], g_ps_earlyz, g_ps_kill,
+           atomic_load_explicit(&g_crop_variants[0], memory_order_relaxed),
+           atomic_load_explicit(&g_crop_variants[1], memory_order_relaxed), g_ps_earlyz, g_ps_kill,
            g_cfg_structured, g_cfg_loops, g_cfg_switch, g_mul_legacy_total);
     if (g_gaps[0]) d1_log("[render] instructions not yet translated:%s", g_gaps);
     if (g_dispatches)

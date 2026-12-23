@@ -191,12 +191,14 @@ build/gcn_tile_test build/texture_ranges_test build/write_watch_test build/draw_
 build/frame_pacing_test: EXTRA_SRC = src/draw.c
 build/display_pacer_test: src/d1rate.c src/detour.c
 build/interp_test: src/d1interp.c
-build/mouse_device_test: src/d1mouse.c src/d1tele.c
+build/mouse_device_test: EXTRA_SRC = src/d1glyphs.c
+build/mouse_device_test: src/d1mouse.c src/d1tele.c src/d1glyphs.c
 build/glyphs_test: src/d1glyphs.c
-build/input_latency_test: src/d1interp.c src/d1mouse.c src/hle_gpu.c
+build/input_latency_test: src/d1interp.c src/d1mouse.c src/d1glyphs.c src/hle_gpu.c
 build/event_queue_test: src/hle_kernel.c
 build/swapchain_test: src/vk.c
-build/gpu_sched_test build/gpu_commands_test build/input_latency_test: EXTRA_SRC = src/drawq.c
+build/gpu_sched_test build/gpu_commands_test: EXTRA_SRC = src/drawq.c
+build/input_latency_test: EXTRA_SRC = src/drawq.c src/d1glyphs.c
 build/video_gamma_test build/gpu_sched_test build/gpu_commands_test: src/hle_gpu.c src/drawq.c
 build/fsr_test: tools/fsr_test.c src/fsr.c src/spirv.c src/fsr.h src/spirv.h
 	@mkdir -p build
@@ -209,9 +211,9 @@ build/%_test: tools/%_test.c src/draw.c src/render.c $(wildcard src/*.h)
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -no-pie -o $@ $< $(EXTRA_SRC) -pthread -ldl -lm
 
-build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1.h src/settings.h src/ui.h
+build/controls_replay_test: tools/controls_replay_test.c src/input.c src/d1mouse.c src/settings.c src/d1glyphs.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -ldl -lm
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1glyphs.c -pthread -ldl -lm
 
 build/sdl_lookup_test: tools/sdl_lookup_test.c src/input.c src/d1.h src/settings.h src/ui.h
 	@mkdir -p build
@@ -241,7 +243,7 @@ CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test d
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
-CHECK_SKIP := longjmp_test fsr_test xlate_vktest settings_path_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -287,6 +289,8 @@ build/check/drawq_test: CHECK_LIBS := -pthread
 build/check/drawq_test$(CHECK_SUFFIX): src/drawq.c src/drawq.h src/d1.h
 build/check/settings_path_test: CHECK_SOURCES := src/settings.c
 build/check/settings_path_test: src/settings.c src/settings.h
+build/check/cvars_test: CHECK_SOURCES := src/settings.c
+build/check/cvars_test: src/settings.c src/settings.h
 build/check/fsr_test: CHECK_SOURCES := src/fsr.c src/spirv.c
 build/check/fsr_test: CHECK_LIBS := -lvulkan
 build/check/fsr_test: src/fsr.c src/spirv.c

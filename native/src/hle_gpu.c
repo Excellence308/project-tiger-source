@@ -42,6 +42,14 @@ __attribute__((weak)) int d1_draw_split(DrawQ* q) { (void)q; return 0; }
 __attribute__((weak)) void d1_draw_run(const u32* ctx, const void* msg) { (void)ctx; (void)msg; }
 __attribute__((weak)) void d1_draw_region(u32 r) { (void)r; }
 __attribute__((weak)) void d1_draw_note_sync(void) {}
+__attribute__((weak)) void d1_draw_dma_seq_begin(void) {}
+__attribute__((weak)) void d1_draw_dma_seq_end(void) {}
+__attribute__((weak)) void d1_draw_split_region_after_flush(void) {}
+#if defined(__linux__) && !defined(D1_SUBMIT_DRAINED_DEFINED)
+__attribute__((weak)) void d1_submit_drained(u64 gnm_ns, u64 first_ns, unsigned irqs) {
+    (void)gnm_ns; (void)first_ns; (void)irqs;
+}
+#endif
 
 // ==========================================================================================
 // D1_FRAME_TIMELINE=1: per-flip timeline summary every 5 s.
@@ -230,11 +238,11 @@ static void* irq_thread(void* a) {
     }
     return NULL;
 }
-static void irq_after(u64 tv, u64 id) {
+static void irq_after(u64 tv, u64 id, u64 submit_gnm_ns) {
     u64 gnm_ns = 0;
-    if (id == 0x40 && tl_submit.gnm_ns) {
-        tl_submit.irqs++;
-        if (tv > 1) gnm_ns = tl_submit.gnm_ns;
+    if (id == 0x40 && submit_gnm_ns) {
+        if (tl_submit.gnm_ns == submit_gnm_ns) tl_submit.irqs++;
+        if (tv > 1) gnm_ns = submit_gnm_ns;
     }
     pthread_mutex_lock(&g_iqm);
     if (!tv && g_iqh == g_iqt) { pthread_mutex_unlock(&g_iqm); irq_now(id, gnm_ns); return; }
@@ -257,7 +265,7 @@ static void irq_after(u64 tv, u64 id) {
     pthread_cond_signal(&g_iqc);
     pthread_mutex_unlock(&g_iqm);
 }
-static void irq(u64 id) { irq_after(0, id); }
+static void irq_tag(u64 id, u64 submit_gnm_ns) { irq_after(0, id, submit_gnm_ns); }
 
 static u32 g_frame_subs;
 static _Atomic u64 g_cp_ns;
@@ -277,7 +285,7 @@ static void write_mem(u64 addr, u64 value, int bytes) {
 // A label write plus an interrupt, both after the work recorded so far. The label goes into the
 // GPU batch (so it lands right after the draws), the batch is submitted without waiting, and the
 // interrupt follows once the GPU is done. D1_SYNC_IRQ=1: the GPU thread waits instead, as before.
-static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id) {
+static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id, u64 gnm_ns) {
     int taken = n && d1_mem_valid_fast(addr, n) && d1_render_label_write(addr, &v, n);
     u64 tv = d1_render_flush_async();
     // Never hold the batch lock across blocking GPU waits or IRQ queue backpressure.
@@ -285,7 +293,7 @@ static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id) {
     if (!tv) {  // the waiting way
         d1_render_flush_why(1);
         if (n && !taken) write_mem(addr, v, n);
-        irq(irq_id);
+        irq_tag(irq_id, gnm_ns);
         if (paused) d1_render_batch_resume();
         return;
     }
@@ -294,7 +302,7 @@ static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id) {
         write_mem(addr, v, n);
         tv = 0;
     }
-    irq_after(tv, irq_id);
+    irq_after(tv, irq_id, gnm_ns);
     if (paused) d1_render_batch_resume();
 }
 
@@ -302,7 +310,7 @@ static void signal_after_gpu(u64 addr, u64 v, int n, u64 irq_id) {
 // End-of-pipe / end-of-shader events. With an interrupt the CPU side reacts right away, so the
 // draws before it must have run: run the batch, then write. Without one, the label write is put in
 // the GPU queue behind those draws, as on hardware, and nothing has to wait.
-static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id) {
+static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id, u64 gnm_ns) {
     u64 v = 0; int n = 0;
     switch (data_sel) {
     case 1: v = (u32)data; n = 4; break;
@@ -313,17 +321,24 @@ static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_
     if (int_sel) {
         g_sync_pending = 1;
         d1_split_signal();
-        signal_after_gpu(addr, v, n, irq_id);
+        signal_after_gpu(addr, v, n, irq_id, gnm_ns);
         return;
     }
     if (n) { g_sync_pending = 1; d1_split_signal(); }
     if (n && !(d1_mem_valid_fast(addr, n) && d1_render_label_write(addr, &v, n))) write_mem(addr, v, n);
 }
 
-typedef struct { u64 addr, data, irq_id; u32 data_sel, int_sel; } Fence;
-static void fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id) {
-    if (!d1_split) { signal_fence(addr, data_sel, int_sel, data, irq_id); return; }
-    *(Fence*)dq_put(d1_split, DM_FENCE, sizeof(Fence)) = (Fence){addr, data, irq_id, data_sel, int_sel};
+typedef struct { u64 addr, data, irq_id, gnm_ns; u32 data_sel, int_sel, is_eop; } Fence;
+static void fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id, u32 is_eop) {
+    if (!d1_split) {
+#ifdef __linux__
+        if (is_eop && irq_id == 0x40 && data_sel == 1) d1_submit_eop(tl_submit.gnm_ns, addr, (u32)data);
+#endif
+        signal_fence(addr, data_sel, int_sel, data, irq_id, tl_submit.gnm_ns);
+        return;
+    }
+    *(Fence*)dq_put(d1_split, DM_FENCE, sizeof(Fence)) =
+        (Fence){addr, data, irq_id, tl_submit.gnm_ns, data_sel, int_sel, is_eop};
 }
 
 #define OP_NOP 0x10
@@ -421,17 +436,22 @@ static inline int overlaps_ps_inputs(u32 off, u32 count) {
     return off < 0x1B1 && off + count > 0x191;
 }
 static inline void set_ctx_regs(u32* restrict ctx, u32 off, const u32* restrict vals, u32 count) {
+    if (__builtin_expect(off >= 0x400 || !count, 0)) return;
+    u32 n = off + count <= 0x400 ? count : 0x400 - off;
+    int changed = 1;
     if (__builtin_expect(overlaps_ps_inputs(off, count), 0)) {
-        u32 n = off + count <= 0x400 ? count : 0x400 - off;
-        if (memcmp(ctx + off, vals, (size_t)n * 4u) != 0) {
+        changed = memcmp(ctx + off, vals, (size_t)n * 4u) != 0;
+        if (changed) {
             copy_dwords_fast(ctx + off, vals, n);
             d1_ps_link_gen++;
         }
+    } else if (__builtin_expect(d1_split != NULL, 0)) {
+        changed = memcmp(ctx + off, vals, (size_t)n * 4u) != 0;
+        if (changed) copy_dwords_fast(ctx + off, vals, n);
     } else {
-        set_regs_off(ctx, 0x400, off, vals, count);
+        copy_dwords_fast(ctx + off, vals, n);
     }
-    if (__builtin_expect(d1_split != NULL && off < 0x400, 0)) {
-        u32 n = off + count <= 0x400 ? count : 0x400 - off;
+    if (__builtin_expect(d1_split != NULL && changed, 0)) {
         u32* m = dq_put(d1_split, DM_CTX, 8 + n * 4);
         m[0] = off; m[1] = n;
         memcpy(m + 2, vals, (size_t)n * 4u);
@@ -516,20 +536,17 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
     switch (op) {
     case OP_EOP: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
-#ifdef __linux__
-        if (irq_id == 0x40 && (b[2] >> 29) == 1) d1_submit_eop(tl_submit.gnm_ns, addr, b[3]);
-#endif
-        fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id);
+        fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id, 1);
         break;
     }
     case OP_RELEASE_MEM: {
         u64 addr = b[2] | ((u64)b[3] << 32);
-        fence(addr, (b[1] >> 29) & 7, (b[1] >> 24) & 7, b[4] | ((u64)b[5] << 32), irq_id);
+        fence(addr, (b[1] >> 29) & 7, (b[1] >> 24) & 7, b[4] | ((u64)b[5] << 32), irq_id, 0);
         break;
     }
     case OP_EOS: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
-        if (((b[2] >> 29) & 7) == 2) fence(addr, 1, 0, b[3], irq_id); // SignalFence
+        if (((b[2] >> 29) & 7) == 2) fence(addr, 1, 0, b[3], irq_id, 0); // SignalFence
         break;
     }
     case OP_WRITE_DATA: {
@@ -732,8 +749,18 @@ static int stream_run_de_fast(Stream* restrict s, Sync* restrict y, Stream* rest
                 // register. Keep clipping and PS linkage on the general path.
                 if (count - 1u < 2 && off + count <= 0x400 && !overlaps_ps_inputs(off, count)) {
                     u32* file = op == 0x76 ? sh : ctx;
-                    file[off] = b[1];
-                    file[off + count - 1] = b[count];
+                    u32 v0 = b[1], v1 = b[count];
+                    int changed = op == 0x69 && d1_split &&
+                                  (file[off] != v0 || file[off + count - 1] != v1);
+                    file[off] = v0;
+                    file[off + count - 1] = v1;
+                    if (changed) {
+                        u32* m = dq_put(d1_split, DM_CTX, 8 + count * 4);
+                        m[0] = off;
+                        m[1] = count;
+                        m[2] = v0;
+                        m[1 + count] = v1;
+                    }
                 } else if (op == 0x76) {
                     set_regs_off(sh, 0x400, off, b + 1, count);
                 } else {
@@ -1149,6 +1176,7 @@ static _Thread_local int gpu_sched_fd = -1;
 static _Thread_local u64 last_gpu_delay;
 static _Thread_local int gpu_delay_valid;
 static _Thread_local int gpu_sched_split;
+static _Thread_local int gpu_metrics_init;
 static int gpu_runqueue(u64* delay) {
     char buf[80];
     ssize_t n = pread(gpu_sched_fd, buf, sizeof buf - 1, 0);
@@ -1348,7 +1376,7 @@ static void do_flip_marker(u32* cmd, u32 ndw) {
     u32 kind = p[1];
     u64 addr = (p[2] & ~3u) | ((u64)p[3] << 32);
     int lab = kind == 0x68750778u || kind == 0x68750781u, in = kind == 0x68750780u || kind == 0x68750781u;
-    if (in) { g_sync_pending = 1; signal_after_gpu(addr, p[4], lab ? 4 : 0, 0x40); }  // label (if any) and interrupt after the frame
+    if (in) { g_sync_pending = 1; signal_after_gpu(addr, p[4], lab ? 4 : 0, 0x40, 0); }  // label (if any) and interrupt after the frame
     else if (lab) { g_sync_pending = 1; write_mem(addr, p[4], 4); }
 }
 
@@ -1392,6 +1420,8 @@ static void flip_marker(const Work* w) {
     else if (w->marker) do_flip_marker(w->marker, w->mn);
 }
 
+typedef struct { u64 gnm_ns, first_ns; } SubmitSpan;
+
 #ifdef _WIN32
 void d1w_own_core(void);  // win32.c
 void d1w_prof_start(void);
@@ -1401,8 +1431,29 @@ static void recorder_setup(void) {
     d1w_prof_start();
     d1w_own_core();
 #endif
+#ifdef __linux__
+    // One schedstat descriptor per recording thread lifetime; refresh baselines
+    // on thread start and whenever split mode switches which thread records.
+    int first = !gpu_metrics_init;
+    if (first) {
+        gpu_metrics_init = 1;
+        gpu_sched_fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
+    }
+    last_gpu_cpu = gpu_thread_cpu();
+    gpu_delay_valid = gpu_sched_fd >= 0 ? gpu_runqueue(&last_gpu_delay) : 0;
+    const char* split = getenv("D1_GPU_SCHED_SPLIT");
+    gpu_sched_split = split && !strcmp(split, "1");
+    if (first && gpu_sched_split)
+        d1_log("[gpu] command scheduling split: %s", gpu_sched_fd < 0 ? "schedstat unavailable" :
+               gpu_delay_valid ? "sampling tagged submissions" : "waiting for valid schedstat counters");
+#endif
+#ifndef _WIN32
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#endif
+    tl_submit = (typeof(tl_submit)){0};
 }
 
+#define D1_SPLIT_QUEUE_BYTES (16u << 20)
 static DrawQ g_dq;
 static u32 g_rctx[0x400];
 static void recorder_run(u32 kind, void* body) {
@@ -1411,8 +1462,26 @@ static void recorder_run(u32 kind, void* body) {
     case DM_CTX: { const u32* m = body; memcpy(g_rctx + m[0], m + 2, (size_t)m[1] * 4u); break; }
     case DM_SYNC: d1_draw_note_sync(); break;
     case DM_CORE: recorder_setup(); break;
-    case DM_FENCE: { const Fence* f = body; signal_fence(f->addr, f->data_sel, f->int_sel, f->data, f->irq_id); break; }
-    case DM_DMA: dma_data_run(body); break;
+    case DM_WORK: {
+        const SubmitSpan* s = body;
+        if (s->gnm_ns) gpu_begin_submit(s->gnm_ns, s->first_ns);
+        else tl_submit = (typeof(tl_submit)){0};
+        break;
+    }
+    case DM_FENCE: {
+        const Fence* f = body;
+#ifdef __linux__
+        if (f->is_eop && f->irq_id == 0x40 && f->data_sel == 1)
+            d1_submit_eop(f->gnm_ns, f->addr, (u32)f->data);
+#endif
+        signal_fence(f->addr, f->data_sel, f->int_sel, f->data, f->irq_id, f->gnm_ns);
+        break;
+    }
+    case DM_DMA:
+        d1_draw_dma_seq_begin();
+        dma_data_run(body);
+        d1_draw_dma_seq_end();
+        break;
     case DM_FLUSH: d1_render_flush_why(*(int*)body); break;
     case DM_REGION: d1_draw_region(*(u32*)body); break;
     case DM_FLIP: {
@@ -1420,6 +1489,10 @@ static void recorder_run(u32 kind, void* body) {
         u64 start = w->kind == W_FLIP && w->flip.input.view_ns ? gpu_clock() : 0;
         flip_marker(w);
         if (d1_render_has_pending()) d1_render_flush_why(2);
+#ifdef __linux__
+        if (w->kind == W_FLIP && tl_submit.gnm_ns && tl_submit.gnm_ns == w->flip.gnm_ns)
+            d1_submit_drained(tl_submit.gnm_ns, tl_submit.first_ns, tl_submit.irqs);
+#endif
         d1_capture_frame_boundary(w->idx);
         d1_split_signal();
         queue_flip(w->idx, w->arg, w->flip, start);
@@ -1452,7 +1525,7 @@ static void split_mode(void) {
     if (g_split_ab && t0 && split_mono_ns() - t0 >= 20000000000ull) on = !d1_split;
     int want = on && !d1_capture_active();
     if (want == (d1_split != NULL)) return;
-    if (want && !g_dq.buf && dq_start(&g_dq, 4u << 20, recorder_run)) {
+    if (want && !g_dq.buf && dq_start(&g_dq, D1_SPLIT_QUEUE_BYTES, recorder_run)) {
         asked = 0;
         d1_log("[split] off: no memory or no thread for it");
         return;
@@ -1460,6 +1533,7 @@ static void split_mode(void) {
     if (!d1_draw_split(want ? &g_dq : NULL)) return;
     default_state();
     memcpy(g_rctx, g_ctx, sizeof g_rctx);
+    tl_submit = (typeof(tl_submit)){0};
     u64 t = split_mono_ns(), f = atomic_load(&g_flips);
     if (want) dq_put(&g_dq, DM_CORE, 0);
     else recorder_setup();
@@ -1472,13 +1546,24 @@ static void work_run(const Work* w) {
     if (!g_wsync) split_mode();
     // Interleaved submissions invalidate the span. Never start a new one
     // halfway through someone's command buffers.
-    if (tl_submit.gnm_ns && w->flip.gnm_ns != tl_submit.gnm_ns)
+    if (tl_submit.gnm_ns && w->flip.gnm_ns != tl_submit.gnm_ns) {
         tl_submit = (typeof(tl_submit)){0};
+        if (d1_split) *(SubmitSpan*)dq_put(d1_split, DM_WORK, sizeof(SubmitSpan)) = (SubmitSpan){0, 0};
+    }
     switch (w->kind) {
     case W_GFX: {
         struct timespec a, b;
         clock_gettime(CLOCK_MONOTONIC, &a);
-        if (w->first) gpu_begin_submit(w->flip.gnm_ns, (u64)a.tv_sec * 1000000000 + a.tv_nsec);
+        if (w->first) {
+            u64 first_ns = (u64)a.tv_sec * 1000000000ull + a.tv_nsec;
+            if (d1_split) {
+                tl_submit = (typeof(tl_submit)){.gnm_ns = w->flip.gnm_ns, .first_ns = first_ns};
+                *(SubmitSpan*)dq_put(d1_split, DM_WORK, sizeof(SubmitSpan)) =
+                    (SubmitSpan){w->flip.gnm_ns, first_ns};
+            } else {
+                gpu_begin_submit(w->flip.gnm_ns, first_ns);
+            }
+        }
         process_pair(w->dcb, w->dn, w->ccb, w->cn);
         clock_gettime(CLOCK_MONOTONIC, &b);
         atomic_fetch_add(&g_cp_ns, (u64)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)));
@@ -1488,12 +1573,10 @@ static void work_run(const Work* w) {
     case W_FLIP: {
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
-#ifdef __linux__
-        if (tl_submit.gnm_ns && tl_submit.gnm_ns == w->flip.gnm_ns)
-            d1_submit_drained(tl_submit.gnm_ns, tl_submit.first_ns, tl_submit.irqs);
-#endif
         if (d1_split) {
+            tl_submit = (typeof(tl_submit)){0};
             *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
+            d1_draw_split_region_after_flush();
             dq_put(d1_split, DM_RECORDED, 0);
             g_ftl_cur_n++;
             dq_send(d1_split);
@@ -1501,6 +1584,10 @@ static void work_run(const Work* w) {
             u64 start = w->flip.input.view_ns ? gpu_clock() : 0;
             if (w->marker) do_flip_marker(w->marker, w->mn);
             if (d1_render_has_pending()) d1_render_flush_why(2);
+#ifdef __linux__
+            if (tl_submit.gnm_ns && tl_submit.gnm_ns == w->flip.gnm_ns)
+                d1_submit_drained(tl_submit.gnm_ns, tl_submit.first_ns, tl_submit.irqs);
+#endif
             d1_capture_frame_boundary(w->idx);
             d1_split_signal();
             queue_flip(w->idx, w->arg, w->flip, start);
@@ -1515,6 +1602,7 @@ static void work_run(const Work* w) {
         if (w->dcb) process((u32*)w->dcb, w->dn, 0, 0x40);
         if (d1_split) {
             *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
+            d1_draw_split_region_after_flush();
             dq_put(d1_split, DM_RECORDED, 0);
             g_ftl_cur_n++;
             dq_send(d1_split);
@@ -1582,6 +1670,7 @@ static const Work* work_next(const Work* previous) {
         if (d1_split) {
             pthread_mutex_unlock(&g_wm);
             *(int*)dq_put(d1_split, DM_FLUSH, 4) = 2;
+            d1_draw_split_region_after_flush();
             dq_send(d1_split);
             pthread_mutex_lock(&g_wm);
             if (g_wh != g_wt) break;
@@ -1620,20 +1709,7 @@ static const Work* work_next(const Work* previous) {
 static void* gpu_thread(void* arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "d1 GPU");
-#ifdef __linux__
-    // One descriptor for the lifetime of the dedicated command thread.
-    gpu_sched_fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
-    last_gpu_cpu = gpu_thread_cpu();
-    if (gpu_sched_fd >= 0) gpu_delay_valid = gpu_runqueue(&last_gpu_delay);
-    const char* split = getenv("D1_GPU_SCHED_SPLIT");
-    gpu_sched_split = split && !strcmp(split, "1");
-    if (gpu_sched_split)
-        d1_log("[gpu] command scheduling split: %s", gpu_sched_fd < 0 ? "schedstat unavailable" :
-               gpu_delay_valid ? "sampling tagged submissions" : "waiting for valid schedstat counters");
-#endif
-#ifndef _WIN32
-    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
-#endif
+    recorder_setup();
     const Work* w = NULL;
     for (;;) {
         w = work_next(w);

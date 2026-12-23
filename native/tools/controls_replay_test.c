@@ -87,16 +87,34 @@ int main(void) {
     assert(grenade>=0); g_set.keys[grenade][0]=10; // remap to G
     assert(!strcmp(d1_key_name(g_set.keys[grenade][0]),"G"));
     keys[20]=1;assert(!sample().buttons);keys[20]=0;keys[10]=1;assert(sample().buttons==B_L1);keys[10]=0;
-    g_cursor_ms=now_ms(); event(0x401,1,0,0); assert(sample().buttons==B_CROSS);event(0x402,1,0,0);g_cursor_ms=0;
+    g_cursor_ms=now_ms(); event(0x401,1,0,0); assert(sample().buttons==B_CROSS);event(0x402,1,0,0);
+    // In cursor menus / countdowns, Ctrl (224, Crouch) and Space (44, Jump) must NOT cancel or click;
+    // Esc (41) cancels, and E (8, Interact) holds L2 (Show Damage Type / Compare).
+    keys[224]=1; assert(!(sample().buttons & B_CIRCLE)); keys[224]=0;
+    keys[44]=1; assert(!(sample().buttons & B_CROSS)); keys[44]=0;
+    keys[41]=1; assert(sample().buttons & B_CIRCLE);
+    // Holding Esc across a UI -> NONE transition (e.g. closing Solar System back to Orbit)
+    // must NOT leak into B_OPTIONS and bounce into Character screen until Esc is released!
+    g_cursor_ms=0; assert(!(sample().buttons & B_OPTIONS));
+    keys[41]=0; assert(!sample().buttons);
+    // Conversely, pressing Esc in gameplay (NONE) opens Menu (B_OPTIONS) and holding it as the
+    // menu opens (CURSOR) must NOT immediately emit B_CIRCLE and close the menu!
+    keys[41]=1; assert(sample().buttons & B_OPTIONS);
+    g_cursor_ms=now_ms(); assert(!(sample().buttons & B_CIRCLE));
+    keys[41]=0;
+    keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255); keys[8]=0;
+    g_cursor_ms=0;
 
     // The event loop drains queued SDL events before update_relative(). Losing focus must gate
     // input immediately, even if focus returns in that same drain and g_rel never changes.
+    u32 sw_before = g_kbm_tap_seq[D1_ACT_SWITCH];
     event(0x20F,0,0,0); event(0x401,1,0,0); event(0x400,0,12,-4); event(0x403,0,0,1);
     event(0x20E,0,0,0); s=sample();
-    assert(!s.buttons && !s.r2 && g_dx==24 && g_dy==-8 && !g_wheel_until);
-    // Discard a pending weapon-switch tap on blur as well.
-    event(0x403,0,0,1); assert(g_wheel_until);
-    event(0x20F,0,0,0);event(0x20E,0,0,0);assert(!g_wheel_until);
+    assert(!s.buttons && !s.r2 && g_dx==24 && g_dy==-8 && g_kbm_tap_seq[D1_ACT_SWITCH]==sw_before);
+    // Discard a pending weapon-switch tap on blur as well via tap_flush_seq.
+    u32 flush_before = g_kbm_tap_flush_seq;
+    event(0x403,0,0,1); assert(g_kbm_tap_seq[D1_ACT_SWITCH]==sw_before+1);
+    event(0x20F,0,0,0);event(0x20E,0,0,0);assert(g_kbm_tap_flush_seq==flush_before+1);
     // New events after regaining focus still work.
     event(0x401,1,0,0);event(0x400,0,4,2);s=sample();
     assert(s.r2==255 && g_dx==28 && g_dy==-6);
@@ -124,5 +142,20 @@ int main(void) {
     memset(g_set.keys[11],0,sizeof g_set.keys[11]); memset(g_set.keys[12],0,sizeof g_set.keys[12]);
     keys[25]=1; assert(sample().buttons==B_TRIANGLE);
     g_set.keys[grenade][0]=25; assert(!d1_spare_key(SPARE_TRIANGLE) && sample().buttons==B_L1); keys[25]=0;
+    // Secondary Jump bound to Wheel Down queues discrete Jump edges (never Switch Weapon),
+    // supports high-res fractional wheel accumulation, while unbound Wheel Up queues Switch Weapon.
+    d1_settings_default_keys();
+    g_cursor_ms = 0;
+    g_set.keys[D1_KEY_JUMP][1] = D1_BIND_MWD;
+    u32 j0 = g_kbm_tap_seq[D1_ACT_JUMP], sw0 = g_kbm_tap_seq[D1_ACT_SWITCH];
+    event(0x403, 0, 0, -1.0f);
+    event(0x403, 0, 0, -1.0f); // rapid 2-notch scroll -> 2 distinct jump taps
+    assert(g_kbm_tap_seq[D1_ACT_JUMP] == j0 + 2 && g_kbm_tap_seq[D1_ACT_SWITCH] == sw0);
+    event(0x403, 0, 0, -0.5f);
+    assert(g_kbm_tap_seq[D1_ACT_JUMP] == j0 + 2);
+    event(0x403, 0, 0, -0.5f); // fractional Wayland wheel sums to 1 notch
+    assert(g_kbm_tap_seq[D1_ACT_JUMP] == j0 + 3);
+    event(0x403, 0, 0, 1.0f);  // unbound Wheel Up -> Switch Weapon
+    assert(g_kbm_tap_seq[D1_ACT_SWITCH] == sw0 + 1 && g_kbm_tap_seq[D1_ACT_JUMP] == j0 + 3);
     puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons and same-batch focus replay");
 }

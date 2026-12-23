@@ -215,8 +215,13 @@ static void poll_pad(PadState* s) {
 static int g_focus = 1, g_rel = -1, g_modal_ptr_active;
 static u32 g_mb;                  // mouse buttons held: bit 0 left, 1 middle, 2 right, 3 X1, 4 X2
 static int g_lmb_consume;         // ignore held LMB after a modal click until physically released
-static u64 g_wheel_until;         // a wheel step taps triangle (play) or up/down (menus) until then
-static u32 g_wheel_btn;           // button pulsed by mouse wheel
+static int g_esc_mode;            // 0 = released, 1 = latched in gameplay (OPTIONS), 2 = latched in UI (CIRCLE)
+static u64 g_wheel_until;         // a menu wheel step pulses up/down until then
+static u32 g_wheel_btn;           // menu button pulsed by mouse wheel
+static float g_wheel_accum;       // fractional/high-res scroll accumulator (Wayland/libinput)
+static u64 g_wheel_accum_ms;
+static u32 g_kbm_tap_seq[D1_ACT_COUNT]; // monotonic discrete gameplay pulse counters (wheel notches)
+static u32 g_kbm_tap_flush_seq;         // incremented on focus loss to flush buffered wheel pulses
 static u64 g_modal_click_until;   // a modal button click pulses its PS4 button until then
 static u32 g_modal_click_btn;
 static float g_modal_last_nx = 0.5f, g_modal_last_ny = 0.5f;
@@ -369,7 +374,77 @@ static u64 ms_now(void) {
     return (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+__attribute__((weak)) int d1_prompts_interact_visible(void);
+__attribute__((weak)) int d1_prompts_orbit_visible(void);
+
+static int bind_down(u16 code, const bool* k, int n, u32 mb, int wheel_dir) {
+    if (!code) return 0;
+    if (code < 512) return code < n && k[code];
+    if (!g_set.mouse) return 0;
+    switch (code) {
+    case D1_BIND_LMB: return (mb & 1u) != 0;
+    case D1_BIND_RMB: return (mb & 4u) != 0;
+    case D1_BIND_MMB: return (mb & 2u) != 0;
+    case D1_BIND_MB4: return (mb & 8u) != 0;
+    case D1_BIND_MB5: return (mb & 16u) != 0;
+    case D1_BIND_MWU: return wheel_dir > 0;
+    case D1_BIND_MWD: return wheel_dir < 0;
+    default: return 0;
+    }
+}
+
+static int any_action_uses_bind(u16 code) {
+    for (int a = 0; a < D1_NACT; a++)
+        if (g_set.keys[a][0] == code || g_set.keys[a][1] == code) return 1;
+    return 0;
+}
+
+static int g_ghost_tab_down;
+static int g_ghost_tab_in_nav;
+static u64 g_ghost_tab_ms;
+static u64 g_ghost_stow_until;
+
+static void queue_wheel_bind(u16 wbind, u32 steps) {
+    int matched = 0;
+    for (int a = 0; a < D1_NACT; a++) {
+        if (g_set.keys[a][0] != wbind && g_set.keys[a][1] != wbind) continue;
+        matched = 1;
+        switch (a) {
+        case D1_KEY_JUMP:     g_kbm_tap_seq[D1_ACT_JUMP]     += steps; break;
+        case D1_KEY_SPRINT:   g_kbm_tap_seq[D1_ACT_SPRINT]   += steps; break;
+        case D1_KEY_CROUCH:   g_kbm_tap_seq[D1_ACT_CROUCH]   += steps; break;
+        case D1_KEY_RELOAD:   g_kbm_tap_seq[D1_ACT_RELOAD]   += steps; break;
+        case D1_KEY_INTERACT:
+            if ((d1_prompts_interact_visible && d1_prompts_interact_visible()) ||
+                (d1_prompts_orbit_visible && d1_prompts_orbit_visible()))
+                g_kbm_tap_seq[D1_ACT_RELOAD] += steps;
+            break;
+        case D1_KEY_MELEE:    g_kbm_tap_seq[D1_ACT_MELEE]    += steps; break;
+        case D1_KEY_GRENADE:  g_kbm_tap_seq[D1_ACT_GRENADE]  += steps; break;
+        case D1_KEY_SUPER:
+            g_kbm_tap_seq[D1_ACT_GRENADE] += steps;
+            g_kbm_tap_seq[D1_ACT_MELEE]   += steps;
+            break;
+        case D1_KEY_SWITCH:
+        case D1_KEY_HEAVY:    g_kbm_tap_seq[D1_ACT_SWITCH]   += steps; break;
+        case D1_KEY_FIRE:     g_kbm_tap_seq[D1_ACT_FIRE]     += steps; break;
+        case D1_KEY_AIM:      g_kbm_tap_seq[D1_ACT_AIM]      += steps; break;
+        case D1_KEY_R3:       g_kbm_tap_seq[D1_ACT_R3]       += steps; break;
+        case D1_KEY_EMOTE_UP: g_kbm_tap_seq[D1_ACT_UP]       += steps; break;
+        case D1_KEY_EMOTE_DN: g_kbm_tap_seq[D1_ACT_DOWN]     += steps; break;
+        case D1_KEY_EMOTE_LT: g_kbm_tap_seq[D1_ACT_LEFT]     += steps; break;
+        case D1_KEY_EMOTE_RT: g_kbm_tap_seq[D1_ACT_RIGHT]    += steps; break;
+        default: break;
+        }
+    }
+    if (!matched) g_kbm_tap_seq[D1_ACT_SWITCH] += steps;
+}
+
 static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
+    // Always preserve monotonic discrete tap counters even on early return (UI open / unfocused)
+    // so cur_kbm.tap_seq never resets to 0.
+    memcpy(gp->tap_seq, g_kbm_tap_seq, sizeof gp->tap_seq);
+    gp->tap_flush_seq = g_kbm_tap_flush_seq;
     int n = 0;
     const bool* k = pSDL_GetKeyboardState(&n);
     if (!k || n < 230) return;
@@ -390,59 +465,97 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     if (g_blocked) {
         int any = k[41] || k[58];
         for (int a = 0; a < D1_NACT && !any; a++)
-            for (int j = 0; j < 2; j++) any |= g_set.keys[a][j] && g_set.keys[a][j] < n && k[g_set.keys[a][j]];
+            for (int j = 0; j < 2; j++) any |= g_set.keys[a][j] && g_set.keys[a][j] < (u16)n && k[g_set.keys[a][j]];
         if (any) return;
         g_blocked = 0;
     }
 
     D1MouseUiMode ui_mode = d1_mouse_ui_mode();
+    if (!k[41]) g_esc_mode = 0;
+    else if (!g_esc_mode) g_esc_mode = (ui_mode == D1_UI_MODE_NONE) ? 1 : 2;
     int kbm_used = 0;
+    u64 now = ms_now();
+    u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
 
     if (ui_mode == D1_UI_MODE_NONE) {
         // Gameplay: Keyboard + Mouse populates D1KbmGameplayState directly (injected into Destiny 1's
         // c_input_abstraction canonical action slots, completely separate from PadState and immune to
         // in-game PS4 Controller Button Layout presets). Only menu/Ghost openers (OPTIONS/TOUCHPAD)
         // also pass to ui_pad so CUI can open overlays from gameplay.
+        int ghost_key_down = 0;
         for (int a = 0; a < D1_NACT; a++) {
             u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
-            if (!((k0 && k0 < n && k[k0]) || (k1 && k1 < n && k[k1]))) continue;
+            if (!bind_down(k0, k, n, mb, 0) && !bind_down(k1, k, n, mb, 0)) continue;
             kbm_used = 1;
             switch (a) {
-            case 0: gp->move_fb += 1.0f; break;
-            case 1: gp->move_fb -= 1.0f; break;
-            case 2: gp->move_lr += 1.0f; break;
-            case 3: gp->move_lr -= 1.0f; break;
-            case 4: gp->actions |= (1u << D1_ACT_JUMP); break;
-            case 5: gp->actions |= (1u << D1_ACT_SPRINT); break;
-            case 6: gp->actions |= (1u << D1_ACT_CROUCH); break;
-            case 7: gp->actions |= (1u << D1_ACT_RELOAD); break;
-            case 8: gp->actions |= (1u << D1_ACT_MELEE); break;
-            case 9: gp->actions |= (1u << D1_ACT_GRENADE); break;
-            case 10: gp->actions |= (1u << D1_ACT_GRENADE) | (1u << D1_ACT_MELEE); break;
-            case 11: case 12: gp->actions |= (1u << D1_ACT_SWITCH); break;
-            case 13: gp->actions |= (1u << D1_ACT_FIRE); break;
-            case 14: gp->actions |= (1u << D1_ACT_AIM); break;
-            case 15: gp->actions |= (1u << D1_ACT_R3); break;
-            case 16: gp->actions |= (1u << D1_ACT_OPTIONS); ui_pad->buttons |= B_OPTIONS; break;
-            case 17:
-                gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
-                ui_pad->buttons |= B_TOUCHPAD;
+            case D1_KEY_FWD:      gp->move_fb += 1.0f; break;
+            case D1_KEY_BACK:     gp->move_fb -= 1.0f; break;
+            case D1_KEY_LEFT:     gp->move_lr += 1.0f; break;
+            case D1_KEY_RIGHT:    gp->move_lr -= 1.0f; break;
+            case D1_KEY_JUMP:     gp->actions |= (1u << D1_ACT_JUMP); break;
+            case D1_KEY_SPRINT:   gp->actions |= (1u << D1_ACT_SPRINT); break;
+            case D1_KEY_CROUCH:   gp->actions |= (1u << D1_ACT_CROUCH); break;
+            case D1_KEY_RELOAD:   gp->actions |= (1u << D1_ACT_RELOAD); break;
+            case D1_KEY_INTERACT:
+                // Interact (E) only activates Square when a world/Ghost interact prompt is visible,
+                // so pressing E in open combat never reloads the weapon (only Reload R reloads).
+                if ((d1_prompts_interact_visible && d1_prompts_interact_visible()) ||
+                    (d1_prompts_orbit_visible && d1_prompts_orbit_visible()))
+                    gp->actions |= (1u << D1_ACT_RELOAD);
                 break;
-            case 18: gp->actions |= (1u << D1_ACT_UP); break;
-            case 19: gp->actions |= (1u << D1_ACT_DOWN); break;
-            case 20: gp->actions |= (1u << D1_ACT_LEFT); break;
-            case 21: gp->actions |= (1u << D1_ACT_RIGHT); break;
-            case 22: gp->look_ky -= 1.0f; break;
-            case 23: gp->look_ky += 1.0f; break;
-            case 24: gp->look_kx += 1.0f; break;
-            case 25: gp->look_kx -= 1.0f; break;
+            case D1_KEY_MELEE:    gp->actions |= (1u << D1_ACT_MELEE); break;
+            case D1_KEY_GRENADE:  gp->actions |= (1u << D1_ACT_GRENADE); break;
+            case D1_KEY_SUPER:    gp->actions |= (1u << D1_ACT_GRENADE) | (1u << D1_ACT_MELEE); break;
+            case D1_KEY_SWITCH:
+            case D1_KEY_HEAVY:    gp->actions |= (1u << D1_ACT_SWITCH); break;
+            case D1_KEY_FIRE:     gp->actions |= (1u << D1_ACT_FIRE); break;
+            case D1_KEY_AIM:      gp->actions |= (1u << D1_ACT_AIM); break;
+            case D1_KEY_R3:       gp->actions |= (1u << D1_ACT_R3); break;
+            case D1_KEY_MENU:     gp->actions |= (1u << D1_ACT_OPTIONS); ui_pad->buttons |= B_OPTIONS; break;
+            case D1_KEY_GHOST:    ghost_key_down = 1; break;
+            case D1_KEY_EMOTE_UP: gp->actions |= (1u << D1_ACT_UP); break;
+            case D1_KEY_EMOTE_DN: gp->actions |= (1u << D1_ACT_DOWN); break;
+            case D1_KEY_EMOTE_LT: gp->actions |= (1u << D1_ACT_LEFT); break;
+            case D1_KEY_EMOTE_RT: gp->actions |= (1u << D1_ACT_RIGHT); break;
+            case D1_KEY_LOOK_UP:  gp->look_ky -= 1.0f; break;
+            case D1_KEY_LOOK_DN:  gp->look_ky += 1.0f; break;
+            case D1_KEY_LOOK_LT:  gp->look_kx += 1.0f; break;
+            case D1_KEY_LOOK_RT:  gp->look_kx -= 1.0f; break;
             }
         }
+        // Ghost / Go to Orbit (Tab):
+        // - Outside Ghost Nav Mode: Tab toggles Ghost open immediately (TOUCHPAD).
+        // - Inside Ghost Nav Mode: holding Tab holds Go to Orbit (Triangle / D1_ACT_SWITCH);
+        //   releasing a quick tap (< 250 ms) pulses TOUCHPAD to stow Ghost cleanly.
+        if (ghost_key_down) {
+            if (!g_ghost_tab_down) {
+                g_ghost_tab_down = 1;
+                g_ghost_tab_ms = now;
+                g_ghost_tab_in_nav = (d1_prompts_orbit_visible && d1_prompts_orbit_visible()) ? 1 : 0;
+            }
+            if (g_ghost_tab_in_nav) {
+                gp->actions |= (1u << D1_ACT_SWITCH);
+            } else {
+                gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
+                ui_pad->buttons |= B_TOUCHPAD;
+            }
+        } else if (g_ghost_tab_down) {
+            g_ghost_tab_down = 0;
+            if (g_ghost_tab_in_nav && (now - g_ghost_tab_ms) < 250)
+                g_ghost_stow_until = now + 70;
+            g_ghost_tab_in_nav = 0;
+        }
+        if (now < g_ghost_stow_until) {
+            gp->actions |= (1u << D1_ACT_TOUCHPAD) | (1u << D1_ACT_TOUCH2);
+            ui_pad->buttons |= B_TOUCHPAD;
+            kbm_used = 1;
+        }
+
         if (gp->move_fb != 0.0f && gp->move_lr != 0.0f) {
             gp->move_fb *= 0.70710678f;
             gp->move_lr *= 0.70710678f;
         }
-        if (k[58] || k[41]) { // F1 / Esc in gameplay -> Character / Menu
+        if (k[58] || (k[41] && g_esc_mode == 1)) { // F1 / fresh Esc in gameplay -> Character / Menu
             gp->actions |= (1u << D1_ACT_OPTIONS);
             ui_pad->buttons |= B_OPTIONS;
             kbm_used = 1;
@@ -450,46 +563,47 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         u16 tri = d1_spare_key(SPARE_TRIANGLE);
         if (tri && tri < n && k[tri]) { gp->actions |= (1u << D1_ACT_SWITCH); kbm_used = 1; }
         if (g_set.mouse) {
-            u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
             if (mb & 31) kbm_used = 1;
-            if (mb & 1) gp->actions |= (1u << D1_ACT_FIRE);
-            if (mb & 4) gp->actions |= (1u << D1_ACT_AIM);
-            if (mb & 2) gp->actions |= (1u << D1_ACT_R3);
-            if (mb & 8) gp->actions |= (1u << D1_ACT_RELOAD);
-            if (mb & 16) gp->actions |= (1u << D1_ACT_CROUCH);
-            if (ms_now() < g_wheel_until && g_wheel_btn == B_TRIANGLE) {
-                gp->actions |= (1u << D1_ACT_SWITCH);
-                kbm_used = 1;
-            }
+            if ((mb & 8) && !any_action_uses_bind(D1_BIND_MB4)) gp->actions |= (1u << D1_ACT_RELOAD);
+            if ((mb & 16) && !any_action_uses_bind(D1_BIND_MB5)) gp->actions |= (1u << D1_ACT_CROUCH);
         }
         if (kbm_used) d1_input_note_device(D1_INPUT_DEV_KBM);
         return;
     }
 
+    g_ghost_tab_down = 0;
+    g_ghost_tab_in_nav = 0;
+    g_ghost_stow_until = 0;
+
     // Blocking UI (cursor menus, modal dialogs, splash screen): route clean Destiny 2 PC UI
-    // controls to CUI without leaking gameplay binds (Q/F/V/1/2/3) or controller layout presets.
+    // controls to CUI without leaking gameplay binds (Ctrl/Space/Q/F/V/1/2/3) or controller presets.
     for (int a = 0; a < D1_NACT; a++) {
         const D1Action* ac = &d1_actions[a];
-        if (ui_mode == D1_UI_MODE_MODAL) {
-            // Cursor-less modals ("ARE YOU SURE?", "Screen Bounds"): Enter confirms, Esc cancels,
-            // and clickable buttons work via mouse. Suppress Jump (Space) and Crouch (Ctrl) while
-            // allowing WASD/D-pad for screens like Screen Bounds.
-            if (ac->buttons & (B_CROSS | B_CIRCLE)) continue;
-        }
+        // On PC keyboard, Crouch (Ctrl / B_CIRCLE) NEVER cancels menus, prompts, or countdowns
+        // (only Esc does), and Jump (Space / B_CROSS) NEVER clicks/confirms (Enter / LMB do).
+        if (ac->buttons & (B_CROSS | B_CIRCLE)) continue;
         if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse) {
             // Destiny 2 PC menu rules:
             // - Melee (8), Grenade (9), Super (10) do NOT switch menu tabs (only A/D do).
             // - Weapon switches (11, 12: 1/2/3) do NOT open item inspect (RMB does).
-            if (a == 8 || a == 9 || a == 10 || a == 11 || a == 12) continue;
+            // - Fire (13), Aim (14), R3 (15) mouse buttons are handled explicitly below.
+            if (a == D1_KEY_MELEE || a == D1_KEY_GRENADE || a == D1_KEY_SUPER ||
+                a == D1_KEY_SWITCH || a == D1_KEY_HEAVY) continue;
         }
         u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
-        if (!((k0 && k0 < n && k[k0]) || (k1 && k1 < n && k[k1]))) continue;
+        int hit = (k0 && k0 < (u16)n && k[k0]) || (k1 && k1 < (u16)n && k[k1]);
+        if (!hit) continue;
         kbm_used = 1;
         if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse && (ac->axis == AX_LX || ac->axis == AX_LY)) {
             // Destiny 2 PC menu navigation: A/D switch menu tabs (L1/R1), S goes down to Equipment
             // (D-pad Down), W returns up to Character (D-pad Up), and WASD never moves the cursor.
             if (ac->axis == AX_LX) ui_pad->buttons |= (ac->dir < 0) ? B_L1 : B_R1;
             else ui_pad->buttons |= (ac->dir < 0) ? B_UP : B_DOWN;
+            continue;
+        }
+        if (ui_mode == D1_UI_MODE_CURSOR && a == D1_KEY_INTERACT) {
+            // Destiny 2 PC menu bind: Interact (E) holds L2 -> Show Damage Type / Compare.
+            ui_pad->buttons |= B_L2;
             continue;
         }
         if (ui_mode == D1_UI_MODE_MODAL && (ac->axis == AX_LX || ac->axis == AX_LY)) {
@@ -507,8 +621,11 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     if (ui_mode == D1_UI_MODE_MODAL || ui_mode == D1_UI_MODE_PROMPT) {
         if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter = confirm
     }
-    if (k[58]) { ui_pad->buttons |= B_OPTIONS; kbm_used = 1; }          // F1 = Character / Menu
-    if (k[41]) { ui_pad->buttons |= B_CIRCLE; kbm_used = 1; }           // Esc = Cancel / Back
+    if (ui_mode == D1_UI_MODE_PROMPT) {
+        if (k[44]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Space advances the title splash screen only
+    }
+    if (k[58]) { ui_pad->buttons |= B_OPTIONS; kbm_used = 1; }                   // F1 = Character / Menu
+    if (k[41] && g_esc_mode == 2) { ui_pad->buttons |= B_CIRCLE; kbm_used = 1; } // Esc = Cancel / Back
     u16 tri = d1_spare_key(SPARE_TRIANGLE);
     if (tri && tri < n && k[tri]) { ui_pad->buttons |= B_TRIANGLE; kbm_used = 1; }
     if (ui_mode != D1_UI_MODE_NONE) {
@@ -517,22 +634,20 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         if (r2 && r2 < n && k[r2]) { ui_pad->buttons |= B_R2; kbm_used = 1; }
     }
     if (g_set.mouse) {
-        u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
         if (mb & 31) kbm_used = 1;
         if (ui_mode == D1_UI_MODE_CURSOR) {
             // Destiny 2 PC cursor menus: LMB = select/confirm, RMB = inspect/details (never closes menu).
             if (mb & 1) ui_pad->buttons |= B_CROSS;
             if (mb & 4) ui_pad->buttons |= B_TRIANGLE;
             if (mb & 16) ui_pad->buttons |= B_CIRCLE; // Mouse 5 = back
-            if (ms_now() < g_wheel_until && (g_wheel_btn == B_UP || g_wheel_btn == B_DOWN)) {
+            if (now < g_wheel_until && (g_wheel_btn == B_UP || g_wheel_btn == B_DOWN)) {
                 ui_pad->buttons |= g_wheel_btn;
                 kbm_used = 1;
             }
         } else if (ui_mode == D1_UI_MODE_PROMPT) {
             if (mb & 1) ui_pad->buttons |= B_CROSS;
-            if (mb & 4) ui_pad->buttons |= B_CIRCLE;
         } else if (ui_mode == D1_UI_MODE_MODAL) {
-            if (ms_now() < g_modal_click_until && g_modal_click_btn) {
+            if (now < g_modal_click_until && g_modal_click_btn) {
                 ui_pad->buttons |= g_modal_click_btn;
                 kbm_used = 1;
             }
@@ -669,7 +784,11 @@ static void mouse_used(float dx, float dy) {
     if (now - since > 100) { since = now; x = y = 0; }
     x += dx;
     y += dy;
-    if (fabsf(x) + fabsf(y) > 8) { d1_prompts_input(0); x = y = 0; }
+    if (fabsf(x) + fabsf(y) > 8) {
+        d1_prompts_input(0);
+        d1_input_note_device(D1_INPUT_DEV_KBM);
+        x = y = 0;
+    }
 }
 static void handle_event(const u8* ev) {
     u32 type = *(const u32*)ev;
@@ -680,6 +799,8 @@ static void handle_event(const u8* ev) {
         int repeat = ev[37];
         if (repeat) break;
         d1_prompts_input(0);
+        if (!d1_ui_open() && sc != 67 && sc != 68 && sc != 69)
+            d1_input_note_device(D1_INPUT_DEV_KBM);
         if (sc == 67) {  // F10: the settings panel
             int was = d1_ui_open();
             d1_ui_toggle();
@@ -709,8 +830,11 @@ static void handle_event(const u8* ev) {
                 d1_input_note_device(D1_INPUT_DEV_KBM);
             }
         }
-        // d1_mouse_add stamps accepted relative motion here, on the event thread.
-        else if (g_focus && g_rel == 1) d1_mouse_add(f2, f3);
+        // d1_mouse_add stamps accepted relative motion here, on the event thread. While Gamepad
+        // is active (or on a modal without pointer), wait for mouse_used() (>8 px) so a desk bump
+        // never flips glyphs or pops the modal cursor.
+        else if (g_focus && g_rel == 1 && d1_mouse_ui_mode() != D1_UI_MODE_MODAL &&
+                 d1_input_active_device() != D1_INPUT_DEV_GAMEPAD) d1_mouse_add(f2, f3);
         if (g_focus) mouse_used(f2, f3);
         break;
     case 0x401: case 0x402: {  // mouse button
@@ -720,7 +844,8 @@ static void handle_event(const u8* ev) {
         if (d1_ui_open()) {
             float k = point_scale();
             d1_ui_mouse_move(f0 * k, f1 * k);
-            d1_ui_mouse_button(b == 1 ? 0 : b == 3 ? 1 : b == 2 ? 2 : -1, down);
+            int ub = b == 1 ? 0 : b == 3 ? 1 : b == 2 ? 2 : b == 4 ? 3 : b == 5 ? 4 : -1;
+            d1_ui_mouse_button(ub, down);
         } else if (g_modal_ptr_active && b == 1 && down) {
             float k = point_scale(), nx = 0.5f, ny = 0.5f;
             if (win_pixels_to_game_norm(f0 * k, f1 * k, &nx, &ny)) {
@@ -754,17 +879,31 @@ static void handle_event(const u8* ev) {
             if (m == D1_UI_MODE_CURSOR) {
                 g_wheel_btn = (f1 > 0.0f) ? B_UP : B_DOWN;
                 g_wheel_until = ms_now() + 90;
+                d1_prompts_input(0);
                 d1_input_note_device(D1_INPUT_DEV_KBM);
             } else if (m == D1_UI_MODE_NONE) {
-                g_wheel_btn = B_TRIANGLE;
-                g_wheel_until = ms_now() + 90;
-                d1_input_note_device(D1_INPUT_DEV_KBM);
+                u64 wnow = ms_now();
+                if ((f1 > 0.0f && g_wheel_accum < 0.0f) || (f1 < 0.0f && g_wheel_accum > 0.0f) ||
+                    (g_wheel_accum_ms && wnow - g_wheel_accum_ms > 250))
+                    g_wheel_accum = 0.0f;
+                g_wheel_accum += f1;
+                g_wheel_accum_ms = wnow;
+                u32 steps = 0;
+                int dir = 0;
+                while (g_wheel_accum >= 0.99f && steps < 4) { g_wheel_accum -= 1.0f; steps++; dir = 1; }
+                while (g_wheel_accum <= -0.99f && steps < 4) { g_wheel_accum += 1.0f; steps++; dir = -1; }
+                if (g_wheel_accum > 4.0f || g_wheel_accum < -4.0f) g_wheel_accum = 0.0f;
+                if (steps > 0) {
+                    queue_wheel_bind(dir > 0 ? D1_BIND_MWU : D1_BIND_MWD, steps);
+                    d1_prompts_input(0);
+                    d1_input_note_device(D1_INPUT_DEV_KBM);
+                }
             }
         }
         break;
     case 0x20E: g_focus = 1; break;
     case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
-        g_focus = 0; g_mb = 0; g_wheel_until = 0; break;
+        g_focus = 0; g_mb = 0; g_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; break;
     }
 }
 
@@ -774,7 +913,8 @@ static void update_relative(void) {
     if (!window) return;
     int ui_open = d1_ui_open();
     D1MouseUiMode mode = d1_mouse_ui_mode();
-    int modal_ptr = g_set.mouse && g_focus && !ui_open && (mode == D1_UI_MODE_MODAL);
+    int modal_ptr = g_set.mouse && g_focus && !ui_open && (mode == D1_UI_MODE_MODAL) &&
+                    (d1_input_active_device() != D1_INPUT_DEV_GAMEPAD);
     int want = g_set.mouse && g_focus && !ui_open && !modal_ptr;
 
     if (modal_ptr && !g_modal_ptr_active) {
@@ -1003,6 +1143,11 @@ shown:
         d1_ui_note_fullscreen(fullscreen);
         update_relative();
         u64 now = ms_now();
+        static u64 last_cvars_ms;
+        if (now - last_cvars_ms >= 500) {
+            last_cvars_ms = now;
+            d1_cvars_poll_reload();
+        }
         if (had_non_motion || now - last_pad_ms >= 2) {
             last_pad_ms = now;
             PadState s = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
