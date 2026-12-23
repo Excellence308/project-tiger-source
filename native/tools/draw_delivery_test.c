@@ -14,6 +14,8 @@ int d1vk_depth_bounds(void) { return 0; }
 int d1vk_sep_ds_layout(void) { return 0; }
 int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) { abort(); }
 u32 d1vk_find_mem(u32 bits, VkMemoryPropertyFlags want) { return 0; }
+VkPhysicalDevice d1vk_physical(void) { return VK_NULL_HANDLE; }
+int d1_mem_valid(u64 addr, u64 len) { return addr && len; }
 
 static u64 completed;
 static int buffers, mappings, allocations, fail_map;
@@ -324,23 +326,77 @@ int main(void) {
     assert(!stage_space(32, &off));
     assert(!allocations && !buffers && !mappings && !D.spill_capacity);
     fail_map = 0;
-    TexStage* page = stage_space(32, &off);
-    assert(page && page != &D.stage && !off);
-    stage_commit(page, off, 32);
-    assert(stage_space(32, &off) == page && off == 32);
+    TexStage* first_spill = stage_space(32, &off);
+    assert(first_spill && first_spill != &D.stage && !off);
+    stage_commit(first_spill, off, 32);
+    assert(stage_space(32, &off) == first_spill && off == 32);
     assert(D.ts_write == TEX_STAGE - 16 && D.ts_read == 0);
     completed = 2;
     assert(stage_space(32, &off) == &D.stage && off == 0);
     stage_commit(&D.stage, off, 32);
     assert(D.ts_write - D.ts_read == TEX_STAGE && mappings == 1);
+    stage_commit(first_spill, 32, first_spill->capacity - 32);
     while (D.spill_capacity < TEX_STAGE) {
-        page = stage_space(TEX_STAGE / NSLOT, &off);
+        TexStage* page = stage_space(TEX_STAGE / NSLOT, &off);
         assert(page && page != &D.stage);
         stage_commit(page, off, TEX_STAGE / NSLOT);
     }
+    assert(!stage_space(16384, &off));
     assert(!stage_space(TEX_STAGE_MAX_ONE, &off));
+    // Deferred texture fast-path: staging pressure defers once per batch without thrashing
+    // subsequent draws in the same batch, and retries as soon as the batch or ring advances.
+    static _Alignas(256) u8 guest_tex[64 * 64 * 4];
+    u64 taddr = (u64)(uintptr_t)guest_tex;
+    u32 tdesc[8] = {
+        (u32)(taddr >> 8),
+        (u32)((taddr >> 40) & 0xffu) | (10u << 20) | (0u << 26), // R8G8B8A8 UNORM (dfmt 10, nfmt 0)
+        (63u) | (63u << 14),                                     // 64x64
+        (4u) | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 20),   // RGBA swizzle, tile 8 (linear)
+        (63u << 13),                                             // pitch 64
+        0, 0, 0
+    };
+    D.tex_on = 1;
+    D.flushes = 10;
+    u64 def_before = D.tex_deferred;
+    assert(texture_upload_tex(tdesc, 9) == NULL);
+    assert(D.tex_deferred == def_before + 1);
+    // Same batch and same ts_read: suppressed without re-running layout/upload or incrementing deferred.
+    assert(texture_upload_tex(tdesc, 9) == NULL);
+    assert(D.tex_deferred == def_before + 1);
+    // Advancing the batch allows the retry.
+    D.flushes++;
+    assert(texture_upload_tex(tdesc, 9) == NULL);
+    assert(D.tex_deferred == def_before + 2);
+    // Advancing D.ts_read within the same batch also unlocks retry.
+    D.ts_read += 16;
+    assert(texture_upload_tex(tdesc, 9) == NULL);
+    assert(D.tex_deferred == def_before + 3);
+    D.tex_on = 0;
+
+    // Retiring spill pages moves them to the bounded reusable pool (zero Vulkan alloc/free churn).
+    int allocs_peak = allocations, bufs_peak = buffers, maps_peak = mappings;
+    D.now = 10000000000ull;
     stage_retire(&D.slot[D.cur]);
-    assert(!D.spill_capacity && !allocations && !buffers && !mappings);
+    assert(!D.spill_capacity && D.spill_pool_bytes == TEX_STAGE);
+    assert(allocations == allocs_peak && buffers == bufs_peak && mappings == maps_peak);
+    // Second burst reuses pooled pages with zero new allocations.
+    TexStage* page = stage_space(TEX_STAGE / NSLOT, &off);
+    assert(page && page != &D.stage && !off);
+    assert(allocations == allocs_peak && buffers == bufs_peak && mappings == maps_peak);
+    assert(D.spill_capacity + D.spill_pool_bytes == TEX_STAGE);
+    // Requesting a larger page evicts idle pooled pages to stay within TEX_STAGE.
+    TexStage* big = stage_space(TEX_STAGE / NSLOT * 2, &off);
+    assert(big && big != &D.stage && big->capacity == TEX_STAGE / NSLOT * 2);
+    assert(D.spill_capacity + D.spill_pool_bytes <= TEX_STAGE);
+    stage_retire(&D.slot[D.cur]);
+    assert(!D.spill_capacity && D.spill_pool_bytes > 0);
+    // Idle pages stay pooled before STAGE_SPILL_IDLE_NS and are freed once idle threshold passes.
+    stage_reap_spill(D.now + STAGE_SPILL_IDLE_NS - 1, STAGE_SPILL_IDLE_NS);
+    assert(D.spill_pool_bytes > 0 && allocations > 0);
+    stage_reap_spill(D.now + STAGE_SPILL_IDLE_NS, STAGE_SPILL_IDLE_NS);
+    assert(!D.spill_capacity && !D.spill_pool_bytes && !allocations && !buffers && !mappings);
+    D.now = 0;
+    D.flushes = 0;
     D.ts_write = D.ts_read = 0;
     D.slot[1] = (Slot){0};
     test_first_batch();

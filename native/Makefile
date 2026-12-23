@@ -136,8 +136,8 @@ build/np_id_test: src/hle_net.c
 build/net_contained_test: src/hle_net.c
 build/kernel_hle_test: src/hle_kernel.c
 build/gcn_tile_test: CPPFLAGS += -DGCN_TILE_REFERENCE
-build/gcn_tile_test build/texture_ranges_test build/write_watch_test: EXTRA_SRC = src/gcn_tile.c
-build/gcn_tile_test build/texture_ranges_test build/write_watch_test: src/gcn_tile.c
+build/gcn_tile_test build/texture_ranges_test build/write_watch_test build/draw_delivery_test: EXTRA_SRC = src/gcn_tile.c
+build/gcn_tile_test build/texture_ranges_test build/write_watch_test build/draw_delivery_test: src/gcn_tile.c
 build/frame_pacing_test: EXTRA_SRC = src/draw.c
 build/display_pacer_test: src/d1rate.c src/detour.c
 build/interp_test: src/d1interp.c

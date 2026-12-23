@@ -903,9 +903,22 @@ static void test_stats(void) {
     assert(w.n == 1 && input_percentiles(w.total, w.n).p95_ms == 2000);  // keep real stalls
 }
 
+static void test_late_extract_mode(void) {
+    assert(late_extract_mode(NULL, 1) == 2);
+    assert(late_extract_mode("", 1) == 2);
+    assert(late_extract_mode("0", 1) == 0);
+    assert(late_extract_mode("1", 1) == 1);
+    assert(late_extract_mode("2", 1) == 2);
+    assert(late_extract_mode("3", 1) == 0);
+    assert(late_extract_mode("off", 1) == 0);
+    assert(late_extract_mode(NULL, 0) == 0);
+    assert(late_extract_mode("2", 0) == 0);
+}
+
 int main(void) {
     g_input_timing = 1;
     g_guest_timing = 1;
+    test_late_extract_mode();
     test_motion();
     test_view();
     alarm(30);

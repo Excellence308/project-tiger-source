@@ -58,6 +58,8 @@ static struct {
     int present_wait_ok;
     u64 present_id;
     u64 slot_present_id[2];
+    u64 present_wait_backoff_until;
+    int present_wait_warned;
     // per-frame
     VkCommandPool pool;
     VkCommandBuffer cb[2];
@@ -181,6 +183,7 @@ static int make_swapchain(void) {
     vk.present_id = 0;
     vk.slot_present_id[0] = 0;
     vk.slot_present_id[1] = 0;
+    vk.present_wait_backoff_until = 0;
     return 0;
 fail:
     vkDestroySwapchainKHR(vk.dev, next, NULL);
@@ -1630,6 +1633,40 @@ int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
     if (!d1_vk_ready()) return -1;
     return present_frame(addr, w, h, pitch, work);
 }
+#ifdef VK_KHR_present_wait
+// Wait for the previous presentation using this frame slot to be displayed (bounds
+// compositor queue depth cleanly without sleeping while holding an acquired image).
+static void present_wait_slot(int f, int* resize) {
+    if (!vk.present_wait_ok || !vk.slot_present_id[f] || !vk.sc || *resize) return;
+    u64 pid = vk.slot_present_id[f];
+    vk.slot_present_id[f] = 0;
+    if (vk.present_wait_backoff_until) {
+        if (pns() < vk.present_wait_backoff_until) return;
+        vk.present_wait_backoff_until = 0;
+    }
+    VkResult wr = g_wait_for_present(vk.dev, vk.sc, pid, 100000000ull);
+    if (wr == VK_SUCCESS || wr == VK_SUBOPTIMAL_KHR) {
+        vk.present_wait_backoff_until = 0;
+    } else if (wr == VK_ERROR_OUT_OF_DATE_KHR || wr == VK_ERROR_SURFACE_LOST_KHR) {
+        vk.slot_present_id[0] = 0;
+        vk.slot_present_id[1] = 0;
+        vk.present_wait_backoff_until = 0;
+        *resize = 1;
+    } else if (wr == VK_TIMEOUT) {
+        vk.slot_present_id[0] = 0;
+        vk.slot_present_id[1] = 0;
+        vk.present_wait_backoff_until = pns() + 2000000000ull;
+        if (!vk.present_wait_warned++)
+            d1_log("[vk] vkWaitForPresentKHR timed out, backing off for 2 s");
+    } else {
+        vk.slot_present_id[0] = 0;
+        vk.slot_present_id[1] = 0;
+        vk.present_wait_ok = 0;
+        d1_log("[vk] vkWaitForPresentKHR failed (%d), disabling present wait", wr);
+    }
+}
+#endif
+
 static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
     u64 q0 = pns();
     // Waiting for the previous present and for a swapchain image happens before taking the
@@ -1655,15 +1692,10 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
             }
         }
     }
-    u64 q1 = pns();
 #ifdef VK_KHR_present_wait
-    // Wait for the previous presentation using this frame slot to be displayed (bounds
-    // compositor queue depth cleanly without sleeping while holding an acquired image).
-    if (vk.present_wait_ok && vk.slot_present_id[f] && vk.sc && !resize) {
-        g_wait_for_present(vk.dev, vk.sc, vk.slot_present_id[f], 100000000ull);
-        vk.slot_present_id[f] = 0;
-    }
+    present_wait_slot(f, &resize);
 #endif
+    u64 q1 = pns();
     static _Thread_local PresentPacer pace;
     u64 pace_start = pns(), ready = pace_start;
 #ifdef __linux__

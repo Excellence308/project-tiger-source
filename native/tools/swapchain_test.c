@@ -10,6 +10,17 @@ static VkResult results[2];
 static VkSwapchainKHR live;
 static int handles[8], semaphore;
 static u8 ov_mem[2][64 * 64 * 4];
+#ifdef VK_KHR_present_wait
+static int pw_calls;
+static u64 pw_last_id;
+static VkResult pw_result = VK_SUCCESS;
+static VkResult VKAPI_CALL fake_wait_present(VkDevice d, VkSwapchainKHR sc, u64 pid, u64 timeout) {
+    assert(sc == live && timeout == 100000000ull);
+    pw_calls++;
+    pw_last_id = pid;
+    return pw_result;
+}
+#endif
 
 D1Settings g_set;
 void d1_log(const char* fmt, ...) {}
@@ -136,5 +147,39 @@ int main(void) {
     ui_open_val = 0;
     assert(overlay_prepare(0, 64, 64, copies) == 1 && ui_draws == 7);
     assert(overlay_prepare(0, 64, 64, copies) == 1 && ui_draws == 7);
-    puts("Swapchain timeout, retirement, and overlay cache tests passed");
+#ifdef VK_KHR_present_wait
+    // Present-wait lifecycle: normal completion, swapchain out-of-date, timeout backoff, and fatal disable.
+    g_wait_for_present = fake_wait_present;
+    vk.present_wait_ok = 1;
+    vk.present_wait_backoff_until = 0;
+    vk.present_wait_warned = 0;
+    int pw_resize = 0;
+    vk.slot_present_id[0] = 10;
+    pw_result = VK_SUCCESS;
+    present_wait_slot(0, &pw_resize);
+    assert(pw_calls == 1 && pw_last_id == 10 && !vk.slot_present_id[0] && !pw_resize && !vk.present_wait_backoff_until);
+    vk.slot_present_id[0] = 11;
+    vk.slot_present_id[1] = 12;
+    pw_result = VK_ERROR_OUT_OF_DATE_KHR;
+    present_wait_slot(0, &pw_resize);
+    assert(pw_calls == 2 && pw_resize == 1 && !vk.slot_present_id[0] && !vk.slot_present_id[1]);
+    pw_resize = 0;
+    vk.slot_present_id[0] = 13;
+    vk.slot_present_id[1] = 14;
+    pw_result = VK_TIMEOUT;
+    present_wait_slot(0, &pw_resize);
+    assert(pw_calls == 3 && !pw_resize && !vk.slot_present_id[0] && !vk.slot_present_id[1] && vk.present_wait_backoff_until > 0);
+    // During backoff, subsequent slot waits skip vkWaitForPresentKHR cleanly.
+    vk.slot_present_id[1] = 15;
+    present_wait_slot(1, &pw_resize);
+    assert(pw_calls == 3 && !vk.slot_present_id[1]);
+    // Once backoff expires, waits resume; fatal errors disable present wait.
+    vk.present_wait_backoff_until = 1;
+    vk.slot_present_id[0] = 16;
+    vk.slot_present_id[1] = 17;
+    pw_result = VK_ERROR_DEVICE_LOST;
+    present_wait_slot(0, &pw_resize);
+    assert(pw_calls == 4 && !vk.present_wait_ok && !vk.slot_present_id[0] && !vk.slot_present_id[1]);
+#endif
+    puts("Swapchain timeout, retirement, present wait, and overlay cache tests passed");
 }

@@ -456,23 +456,17 @@ Not yet tested in the game, or between two PCs.
   prompts a recheck of the game's counter within the original sleep deadline.
   The guest still checks the counter before submission. Set `D1_SUBMIT_WAKE=0`
   to compare with the original sleeps.
-- On Linux, `D1_LATE_EXTRACT=1` experiments with sampling the camera and mouse
-  later during uncapped, immediate presentation. With native mouse look active,
-  two consecutive world frames that slept on the counter can defer the next
-  X2 view build. The scheduler reserves time for extraction and can wake early
-  when the previous flip clears its counter check. This is off by default and
-  inactive with a display cap. Compare `[extract]` waits alongside input latency,
-  throughput and frame pacing in the same scene.
-- `D1_LATE_EXTRACT=2` also accounts for the time between the previous graphics
-  submission and the game observing its completion counter. Two consecutive
-  sleeping waits must match the submission, counter address and target value.
-  The scheduler subtracts the slower measured frame preparation time from the
-  shorter interval. It can use up to two thirds of the remaining time to sample
-  the view later. Both waits together request at most half a simulation tick.
-  This experiment can reduce input age at the cost of throughput if the next
-  frame takes longer to build. Check `[extract]` for holds after the counter
-  became ready and how often they exhausted the reserve. The same restrictions
-  as mode 1 apply. Leave the variable unset to disable both experiments.
+- On Linux, adaptive late extraction (`D1_LATE_EXTRACT=2`) is enabled by default
+  during uncapped, immediate presentation. With native mouse look active in first
+  person, two consecutive world frames that slept on the submit counter (matching
+  submission, counter address and target value) can defer the next X2 view build
+  so the camera and mouse are sampled closer to submission. The scheduler subtracts
+  the slower measured frame preparation time from the shorter interval, uses up to
+  two thirds of the remaining slack, and caps both waits together at half a
+  simulation tick. It is inactive with a display cap, in menus, or when the F10
+  panel is open. Set `D1_LATE_EXTRACT=1` to use the simpler X6-based hold or
+  `D1_LATE_EXTRACT=0` to disable late extraction. Compare `[extract]` waits
+  alongside input latency, throughput and frame pacing in the same scene.
 - `[interp]` counts moving particle attachment positions blended across simulation ticks
   and the number of eligible samples, including stationary ones. Build 56578 uses the
   camera packet's fractional tick on the extracted copy. Multi-point and double-buffered

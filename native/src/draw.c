@@ -338,6 +338,7 @@ typedef struct TexStage {
     VkDeviceMemory mem;
     u8* map;
     u64 capacity, used;
+    u64 idle_ns;
     struct TexStage* next;
 } TexStage;
 
@@ -547,7 +548,8 @@ static struct {
     char skip_reason[256];
     // textures read from game memory (see "textures" below)
     TexStage stage;
-    u64 spill_capacity, spill_bytes;
+    TexStage* spill_free;
+    u64 spill_capacity, spill_pool_bytes, spill_bytes;
     u64 ts_write, ts_read;  // monotonic byte cursors into the TEX_STAGE circular ring
     int tex_on, bc_ok;
     VkFormat dfmt;  // depth targets: D32_SFLOAT_S8_UINT when the GPU has it
@@ -1388,6 +1390,29 @@ static int stage_create(TexStage* stage, u64 bytes) {
     return 1;
 }
 
+#define STAGE_SPILL_IDLE_NS 5000000000ull
+
+static void stage_destroy_page(TexStage* page) {
+    vkUnmapMemory(D.dev, page->mem);
+    vkDestroyBuffer(D.dev, page->buf, NULL);
+    vkFreeMemory(D.dev, page->mem, NULL);
+    free(page);
+}
+
+static void stage_reap_spill(u64 now, u64 max_idle_ns) {
+    TexStage** pp = &D.spill_free;
+    while (*pp) {
+        TexStage* page = *pp;
+        if (!max_idle_ns || now < page->idle_ns || now - page->idle_ns >= max_idle_ns) {
+            *pp = page->next;
+            D.spill_pool_bytes -= page->capacity;
+            stage_destroy_page(page);
+        } else {
+            pp = &page->next;
+        }
+    }
+}
+
 // Only a signalled fence or this queue's completed timeline can release bytes.
 static void stage_retire(Slot* sl) {
     if (sl->ts_end > D.ts_read) D.ts_read = sl->ts_end;
@@ -1396,10 +1421,11 @@ static void stage_retire(Slot* sl) {
         TexStage* page = sl->spill;
         sl->spill = page->next;
         D.spill_capacity -= page->capacity;
-        vkUnmapMemory(D.dev, page->mem);
-        vkDestroyBuffer(D.dev, page->buf, NULL);
-        vkFreeMemory(D.dev, page->mem, NULL);
-        free(page);
+        page->used = 0;
+        page->idle_ns = D.now;
+        page->next = D.spill_free;
+        D.spill_free = page;
+        D.spill_pool_bytes += page->capacity;
     }
 }
 
@@ -2122,6 +2148,7 @@ u64 d1_draw_frame(FrameWork* work) {
     // Without a timeline, retire the submitted slots here before publication.
     u64 submitted = D.tl ? D.tl_val : 0;
     if (D.ok && !D.tl) wait_idle_locked();
+    if (D.spill_free) stage_reap_spill(D.now, STAGE_SPILL_IDLE_NS);
     D.first_open = D.first_budget_ns && D.tl && !D.recording && d1_render_cap() > 0;
     work->pipeline_wait_ns = D.pipe_wait_ns - waits;
     work->spill_bytes = D.spill_bytes - spilled;
@@ -6678,6 +6705,7 @@ typedef struct Tex {
     ImgState state;
     u64 addr, size, sum, checked, used, bytes;
     u64 checked_frame, stream_until;  // adaptive per-frame re-check for CPU-streamed textures (e.g. CRI video YUV)
+    u64 defer_batch, defer_ts_read;   // batch/ring state when staging overflow deferred this texture
     u64 wr_tl;  // last non-DMA GPU writer (submission number without a timeline)
     int next, live;
     int dirty;  // known write: a sampled hash cannot prove that this image is current
@@ -7131,11 +7159,36 @@ static TexStage* stage_space(u64 need, u64* offset) {
     TexStage* page = sl->spill;
     while (page && page->capacity - page->used < need) page = page->next;
     if (!page) {
+        // Reuse an idle pooled spill page (best fit) before asking Vulkan for new memory.
+        TexStage **best_pp = NULL, **pp = &D.spill_free;
+        for (; *pp; pp = &(*pp)->next) {
+            if ((*pp)->capacity >= need && (!best_pp || (*pp)->capacity < (*best_pp)->capacity))
+                best_pp = pp;
+        }
+        if (best_pp) {
+            page = *best_pp;
+            *best_pp = page->next;
+            D.spill_pool_bytes -= page->capacity;
+            page->used = 0;
+            page->next = sl->spill;
+            sl->spill = page;
+            D.spill_capacity += page->capacity;
+        }
+    }
+    if (!page) {
         u64 room = TEX_STAGE - D.spill_capacity;
         if (room < need) return NULL;
         u64 bytes = need > TEX_STAGE / NSLOT ? need : TEX_STAGE / NSLOT;
+        if (bytes > room) bytes = room;
+        // Evict idle pooled pages if needed so total spill memory stays bounded by TEX_STAGE.
+        while (D.spill_free && D.spill_capacity + D.spill_pool_bytes + bytes > TEX_STAGE) {
+            TexStage* old = D.spill_free;
+            D.spill_free = old->next;
+            D.spill_pool_bytes -= old->capacity;
+            stage_destroy_page(old);
+        }
         page = malloc(sizeof *page);
-        if (!page || !stage_create(page, bytes > room ? room : bytes)) {
+        if (!page || !stage_create(page, bytes)) {
             free(page);
             return NULL;
         }
@@ -7308,6 +7361,8 @@ static Tex* texture_upload_tex(const u32 t[8], u32 type) {
     if (x) {
         if (!x->size) return NULL;  // known unusable
         x->used = D.now;
+        if (x->defer_batch && x->defer_batch == D.flushes + 1 && x->defer_ts_read == D.ts_read)
+            return x->img ? x : NULL;
         if (x->img && x->checked) {
             if (x->watched) {
                 if (!x->dirty && __builtin_expect(!ww_range_dirty(x->addr, x->size), 1))
@@ -7416,8 +7471,13 @@ static Tex* texture_upload_tex(const u32 t[8], u32 type) {
         if (armed_now) ww_unwatch(x->addr, x->size);
         x->checked = 0;
         x->dirty = 1;  // keep retryable even in the same frame and on hash collisions
+        if (ur == -2) {
+            x->defer_batch = D.flushes + 1;
+            x->defer_ts_read = D.ts_read;
+        }
         return had ? x : NULL;
     }
+    x->defer_batch = 0;
     if (armed_now) x->watched = 1;
     // Ending a render pass inside tex_upload can itself queue a writeback.
     x->dirty = !x->checked;

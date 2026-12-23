@@ -649,6 +649,14 @@ static struct {
 } g_extract;
 static pthread_cond_t g_extract_cv = PTHREAD_COND_INITIALIZER;
 
+static int late_extract_mode(const char* env, int supported) {
+    if (!supported) return 0;
+    if (!env || !*env) return 2;
+    if (!strcmp(env, "0")) return 0;
+    if (!strcmp(env, "1") || !strcmp(env, "2")) return *env - '0';
+    return 0;
+}
+
 static u64 extract_deadline(u64 packet, u64 now, u64 tick) {
     ExtractSample a = g_extract.last, b = g_extract.prev;
     if (!packet || g_extract.building || !g_extract.rendering || packet == g_extract.rendering ||
@@ -2158,13 +2166,10 @@ int d1_interp_boot(void) {
     const char* refresh = getenv("D1_MOUSE_REFRESH");
     g_mouse_refresh = refresh && !strcmp(refresh, "1") && g_late_latch_on && g_phase2_fp_ok;
     d1_log("[interp] mouse refresh at FP view switch: %s", g_mouse_refresh ? "experimental, capped only" : "off");
-    const char* late = getenv("D1_LATE_EXTRACT");
-    g_late_extract = 0;
-    if (late && (!strcmp(late, "1") || !strcmp(late, "2")) && g_guest_timing &&
-        g_gate_enabled && g_phase2_fp_ok && d1_flip_immediate())
-        g_late_extract = *late - '0';
+    g_late_extract = late_extract_mode(getenv("D1_LATE_EXTRACT"),
+        g_guest_timing && g_gate_enabled && g_phase2_fp_ok && d1_flip_immediate());
     d1_log("[interp] adaptive late extraction: %s", g_late_extract == 2 ?
-           "experimental, next counter, uncapped only" : g_late_extract ? "experimental, uncapped only" : "off");
+           "next counter, uncapped only" : g_late_extract ? "uncapped only" : "off");
 #endif
     d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/18, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
            installed, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
