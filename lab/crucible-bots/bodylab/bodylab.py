@@ -671,8 +671,23 @@ def main():
                                 ang_ = 2 * math.pi * i2_ / n_
                                 spots_[i2_] = [me_[0] + r_ * math.cos(ang_), me_[1] + r_ * math.sin(ang_), me_[2] + 0.3]
                             say(f'bots: no learned floor on this map yet: a ring {r_:.1f} m around you, not on you')
+                            # one of the five was put beside the ledge you stood on, and fell to his death
+                            if os.environ.get('CB_MAP_KEY') and not os.environ.get('CB_TEAM_MODE'):
+                                try:
+                                    import floorspot
+                                    for i2_, q_ in enumerate(floorspot.ring(me_, n_, os.environ['CB_MAP_KEY'], r_), 1):
+                                        spots_[i2_] = q_
+                                    say('bots: each on floor of the walking map: ' + ' '.join('[%.1f, %.1f, %.1f]' % tuple(q_) for q_ in spots_.values()))
+                                except (OSError, KeyError, ValueError, IndexError) as exc_:
+                                    say(f'bots: the ring is not checked for floor ({exc_})')
                     except Exception as exc_:  # noqa: BLE001
                         say(f'bots: could not spread the bots ({exc_}); placing near you')
+                if os.environ.get('CB_MAP_KEY') and not os.environ.get('CB_TEAM_MODE'):
+                    try:
+                        import floorspot
+                        floorspot.coming(os.environ['CB_MAP_KEY'], n_)
+                    except OSError as exc_:
+                        say(f'bots: bots-coming.json not written ({exc_})')
                 for i_ in range(1, n_ + 1):
                     st_ = phantom.players(game)
                     rec_ = next((r for r in st_['players'] if r['i'] == i_), None)

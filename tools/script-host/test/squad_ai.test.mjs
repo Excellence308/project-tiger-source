@@ -75,7 +75,7 @@ describe("script text", () => {
   });
   it("a task is set after the objective and before the place, labelled ours (name match)", () => {
     const t = read(OR, "enc_reactor_m6.es");
-    assert.match(t, /arm_squad\(sq_foyer_knight\)\n {4}sq_foyer_knight\.set_task\("0x[0-9A-F]{8}"\)  # ours \(name match\)\n {4}carry_mark\(sq_foyer_knight\)\n {4}sq_foyer_knight\.place\(\)/);
+    assert.match(t, /arm_squad\(sq_foyer_knight\)\n {4}sq_foyer_knight\.set_task\("0x[0-9A-F]{8}"\)  # ours \(name match\)\n {4}sq_foyer_knight\.place\(\)/);
   });
 });
 

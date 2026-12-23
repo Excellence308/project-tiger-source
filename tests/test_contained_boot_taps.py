@@ -44,39 +44,42 @@ class ContainedBootTaps(unittest.TestCase):
                f"'{SCRIPT}', [ref]$null, [ref]$e); $e.Count")
         self.assertEqual(r.stdout.strip(), '0', r.stdout + r.stderr)
 
-    def state(self, chunk, **before):
+    def states(self, chunks, **before):
         start = {'Title': False, 'Wizard': False, 'Character': False, 'Start': False}
         start.update(before)
-        pre = ';'.join(f'${k} = ${str(v).lower()}' for k, v in start.items())
-        chunk_file = Path(__file__).with_suffix('.chunk.tmp')
-        chunk_file.write_text(chunk, encoding='utf-8')
-        try:
-            cmd = (f"{self.func}\n{pre}\n$t = [IO.File]::ReadAllText('{chunk_file}')\n"
-                   "$r = Get-D1BootState $t @{ Title = $Title; Wizard = $Wizard; Character = $Character; Start = $Start }\n"
-                   "[pscustomobject]@{ Title = $r.Title; Wizard = $r.Wizard; Character = $r.Character; Start = $r.Start; "
-                   "LeftWizard = $r.LeftWizard } | ConvertTo-Json -Compress")
-            r = ps(cmd)
-        finally:
-            chunk_file.unlink(missing_ok=True)
+        initial = '; '.join(f'{key} = ${str(value).lower()}' for key, value in start.items())
+        # A fresh state per chunk; only the PowerShell startup is shared.
+        lines = [self.func, "$ErrorActionPreference = 'Stop'"]
+        for chunk in chunks:
+            literal = "'" + chunk.replace("'", "''") + "'"
+            lines.append(f"Get-D1BootState {literal} @{{ {initial} }} | ConvertTo-Json -Compress")
+        r = ps("\n".join(lines))
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
+        rows = [json.loads(row) for row in r.stdout.splitlines()]
+        self.assertEqual(len(rows), len(chunks))
+        return rows
+
+    def state(self, chunk, **before):
+        return self.states([chunk], **before)[0]
+
+    def transitions(self, *verbs):
+        cases = (('Title', 'bootflow:intro_screen_display'), ('Wizard', 'bootflow:profile_setup'),
+                 ('Character', 'character:signin'), ('Start', 'bootflow:start'))
+        rows = self.states([''.join(line(verb, name) for verb in verbs) for _, name in cases])
+        return [(key, name, row) for (key, name), row in zip(cases, rows)]
 
     def test_entering_only(self):
-        for key, name in (('Title', 'bootflow:intro_screen_display'), ('Wizard', 'bootflow:profile_setup'),
-                          ('Character', 'character:signin'), ('Start', 'bootflow:start')):
-            s = self.state(line('Entering', name))
+        for key, name, s in self.transitions('Entering'):
             self.assertTrue(s[key], name)
             self.assertEqual(sum(1 for k in ('Title', 'Wizard', 'Character', 'Start') if s[k]), 1, name)
 
     def test_entering_then_leaving_in_one_chunk(self):
-        for key, name in (('Title', 'bootflow:intro_screen_display'), ('Wizard', 'bootflow:profile_setup'),
-                          ('Character', 'character:signin'), ('Start', 'bootflow:start')):
-            self.assertFalse(self.state(line('Entering', name) + line('Leaving', name))[key], name)
+        for key, name, s in self.transitions('Entering', 'Leaving'):
+            self.assertFalse(s[key], name)
 
     def test_leaving_then_entering_in_one_chunk(self):
-        for key, name in (('Title', 'bootflow:intro_screen_display'), ('Wizard', 'bootflow:profile_setup'),
-                          ('Character', 'character:signin'), ('Start', 'bootflow:start')):
-            self.assertTrue(self.state(line('Leaving', name) + line('Entering', name))[key], name)
+        for key, name, s in self.transitions('Leaving', 'Entering'):
+            self.assertTrue(s[key], name)
 
     def test_leaving_clears_and_unrelated_text_keeps(self):
         s = self.state(line('Leaving', 'character:signin'), Character=True)

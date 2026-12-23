@@ -142,3 +142,10 @@ three strikes (`mars_portal_1`, `mars_portal_2`, `venus_portal_2`).
 In the lab, the sidecar knob `D1_SCRIPTS_DIR_FOR=cosmo_portal_2=<this folder>` (one world per run, set in the profile's `[sidecar]` section; the lab's extra-settings list is itself split on `;`, so pass one entry) and
 `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts for activity 79, the same way King's Fall and the Vault of
 Glass are loaded; no profile knob names it.
+
+## The Ghost's consoles (ours)
+
+The objectives of phase01 and phase04 that end at a place have a console each (rows `pf_strike_ghost01` in dome C,
+`pf_strike_ghost02` in the Hive dome) whose object carries the identifier of the objective's own object. The script offers it
+with the objective, and the scan finishes it. A stand-in (ours), so neither step is a
+dead end: once the place is reached, the scan is waited on for 45 s at most. Nothing finishes before the place or the scan.

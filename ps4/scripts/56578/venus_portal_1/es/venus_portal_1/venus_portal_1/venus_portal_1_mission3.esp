@@ -4,8 +4,8 @@
 # es\venus_portal_1\venus_portal_1\venus_portal_1_mission3.esp
 #
 # Phase 3, dig_site_phase: the dig site. One objective, go to the dig site; its squads fight on
-# the way, and the dig site's door (strike_door_device) is opened when they are dead or given up
-# on.
+# the way, and the dig site's door (strike_door_device) opens after its squad waits release (a
+# reported standing squad holds; a squad never reported can carry once other squad reports flow).
 
 venus_portal_1_goto_nav trigger_volume_dig_site
 encounter_handle enc_dig_site_strike1

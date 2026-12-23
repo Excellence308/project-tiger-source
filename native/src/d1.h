@@ -83,12 +83,21 @@ u8* d1_near_rw_alloc(u64 near, u32 n);
 void d1_detour_track_code(u64 addr, u32 n);
 int d1_detour_seal(void);
 int d1_detour_is_sealed(void);
+void d1_code_poke(u64 addr, const void* bytes, u32 n);
+int d1_render_height(void);      // loader.c: what the game renders at: 1080, or the raised height it started with
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
 enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX };
 int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
                      const u8* compare, u32 clen, const u8* normal, u32 nlen, u64 normal_va,
                      const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
 void d1_guards_install(void);       // d1guard.c
+void d1_prompts_install(void);      // d1prompts.c: keys and mouse buttons in the game's prompts
+void d1_prompts_input(int pad);     // which was used last: 0 keyboard or mouse, 1 the controller
+int d1_prompts_available(void);
+int d1_prompts_classify(const u8* rgba, int n);         // which pad button an n*n texture shows, or -1
+int d1_prompts_button(int button);                      // the picture to show for it now, or -1: the game's own
+void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
+void d1_prompts_report(void);      // logs the symbols drawn as text (with a frame capture)
 void d1_guards_poll(void);
 void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
 int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
@@ -223,6 +232,7 @@ typedef struct {
 } D1KbmGameplayState;
 void d1_kbm_get(D1KbmGameplayState* out);
 int d1_input_loop(volatile int* game_running);
+void d1_input_check(void);  // ends the program when SDL3 is missing (unless D1_NO_WINDOW)
 int d1_input_window_pixels(u32* w, u32* h);
 void d1_status_note_file(const char* path);
 const char* d1_status_line(void);
@@ -236,12 +246,18 @@ u32 d1w_tls_slot(void);           // the Win32 TLS slot holding each thread's PS
 void d1w_tcb_set(Tcb* tcb);
 Tcb* d1w_tcb_get(void);
 void d1w_install_crash_handler(void);
+int d1w_where(u64 addr, char* buf, size_t n);  // code in a Windows module: "name+0xoffset" (1), else 0
 int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, char* name);  // [cpu] line
 void d1w_timer_init(void);        // D1_TIMER_RES: 0.5 ms timer resolution, power-throttling opt-out
 void d1_crash_report(const char* what, u64 rip, u64 fault, u64 rsp, u64 rax, u64 rdi, u64 rsi, int code);  // loader.c
 #endif
 
 // D1_WAIT_STATS: d1_ws_now() is 0 when off; d1_ws_add(what, site, t0) books the time since t0 (hle_kernel.c)
+u64 d1_ftl_now(void);        // D1_FRAME_TIMELINE: 0 when off (hle_gpu.c)
+extern u64 d1_prof_xlat_ns, d1_prof_ce_ns;  // D1_FRAME_TIMELINE: sums for the [time] line (draw.c)
+u64 d1_prof_now(void);  // for those sums: 0 when off, else the CPU counter in ns (cheap enough per operation)
+void d1_ftl_gpu_time(u64 tv, u64 ns);  // a batch took ns on the GPU (draw.c)
+void d1_ftl_qsubmit(u64 tl);  // a batch went to the Vulkan queue (draw.c)
 u64 d1_ws_now(void);
 void d1_ws_add(const char* what, u64 ra, u64 t0);
 

@@ -13,11 +13,14 @@
 // where it spawned. The numbers are the same orders (the host's ATOM_* constants: 0 snap_to, 2 sleep, 3 move_to,
 // 7 set_channel, 8 face), so here they go by name.
 //
-// set_flag (5) and ability (9) have no 56578 layout in the host yet: each goes as a sleep of 0 s, so the script keeps
-// its atom count and the client's reported pc still counts the script's own atoms (session.mjs actorCommands).
+// set_flag (5) has no 56578 layout in the host yet: it goes as a sleep of 0 s, so the script keeps its atom count and the
+// client's reported pc still counts the script's own atoms (session.mjs actorCommands). So does an ability (9), unless
+// D1_AH_SCRIPTS_ABILITIES is 1: then it goes as {atom: "ability", name, argument, point, marker, slot}.
 //
 // Seen in game: Devil's Lair (56578, emulator bec4647): the Walker's skiff flew in on its
 // entry path, dropped the Walker and flew out on its exit path, the client's reports stepping through both scripts.
+
+const abilities = () => process.env.D1_AH_SCRIPTS_ABILITIES === "1";
 
 const named = (a) => {
   const end = a.end ?? { kind: 0 };
@@ -32,6 +35,16 @@ const named = (a) => {
       return { atom: "set_channel", channel: a.channel, values: a.values ?? [], end };
     case 8:
       return { atom: "face", target: a.point, marker: a.index ?? 0, end };
+    case 9:
+      if (!abilities()) return { atom: "sleep", seconds: 0, end: { kind: 0 } };
+      return {
+        atom: "ability",
+        name: a.name,
+        argument: a.argument,
+        ...(a.point ? { point: a.point, marker: a.index ?? 0 } : {}),
+        slot: a.slot ?? -1,
+        end,
+      };
     case 1:
       return a; // the host takes the scripted sequence by number
     default:

@@ -91,7 +91,7 @@ This is a research repository, not a ready-to-play installer. The `data/` direct
 | `tools/launcher/` | `Destiny.exe`: the one-click Windows launcher and its Settings window, over the scripts in `tools/ps4_setup/` |
 | `tests/` | Additional regression cases |
 | `ps4/` | Active Rust preservation services, tools, research docs and canonical harness |
-| `native/` | d1native: runs the game natively on PC without the emulator (Linux; Windows reaches Orbit). Work in progress, see `native/README.md` |
+| `native/` | d1native: runs the game natively on PC without the emulator (Linux and Windows). Work in progress, see `native/README.md` |
 | `docs/` | Current contributor checkpoint, full-game coverage matrix and publication provenance |
 | `notes/` | Imported PS3/PS4 research journals and historical evidence |
 | `data/` | Derived PS3 schemas, logs, update diffs and checksum manifest (no game files) |

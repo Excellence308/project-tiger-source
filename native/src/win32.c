@@ -282,6 +282,7 @@ long d1w_sysconf(int name) {
     GetSystemInfo(&si);
     return name == _SC_NPROCESSORS_ONLN ? (long)si.dwNumberOfProcessors : 100;
 }
+void d1w_error_box(const char* text) { MessageBoxA(NULL, text, "Destiny", MB_ICONERROR | MB_SETFOREGROUND); }
 
 // ------------------------------------------------------------------------------------------
 // dlopen: "libSDL3.so.0" -> SDL3.dll, "libvulkan.so.1" -> vulkan-1.dll, "libssl.so.3" -> libssl-3.dll or libssl-3-x64.dll
@@ -422,6 +423,7 @@ int d1w_cond_wake(d1w_cond_t* c, int all) {
 }
 // CPU time per thread of this process (the [cpu] line): tid, user+kernel in 100 ns units, thread name. Returns the count.
 #include <tlhelp32.h>
+#include <psapi.h>
 int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, char* name) {
     typedef HRESULT(WINAPI * GetDesc)(HANDLE, PWSTR*);
     static GetDesc gd;
@@ -456,10 +458,20 @@ int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, cha
 // when that is outside d1native.exe (driver, memcpy, ntdll), the first return address into the exe found
 // on its stack (a guess: it can be a stale one). exe addresses go straight to addr2line.
 // Nothing that can take a lock runs while the thread is stopped.
+// D1_PROF=2: also adds every sampled address of those 10 s to prof.txt in the user folder, for tools/prof_report.py
+// (names functions and lines in the normal build too, where link-time optimisation leaves no unwind tables).
 #define PROF_SLOTS 8192
 #define PROF_STACK 2048
 static struct { u64 fn, from; u32 n; } g_prof[PROF_SLOTS];
 static HANDLE g_prof_target;
+static int g_prof_raw;
+
+// the code before a return address is a call
+static int after_call(const u8* p) {
+    if (p[-5] == 0xe8) return 1;
+    for (int i = 2; i <= 7; i++) if (p[-i] == 0xff && (p[1 - i] >> 3 & 7) == 2) return 1;
+    return 0;
+}
 
 static void prof_name(u64 a, char* out, size_t n) {
     HMODULE m = NULL;
@@ -478,11 +490,50 @@ static void prof_name(u64 a, char* out, size_t n) {
     snprintf(out, n, "%s+0x%llx", s ? s + 1 : path, (unsigned long long)(a - (u64)(uintptr_t)m));
 }
 
+// The share of each module over all samples: the list below only has the commonest places.
+static void prof_modules(u32 total) {
+    struct { HMODULE m; u32 n; } mod[16] = {{0}};
+    char line[600];
+    int at = 0;
+    for (int i = 0; i < PROF_SLOTS; i++) {
+        HMODULE m = NULL;
+        if (!g_prof[i].n) continue;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)g_prof[i].fn, &m);
+        int k = 0;
+        while (k < 15 && mod[k].n && mod[k].m != m) k++;
+        mod[k].m = m;
+        mod[k].n += g_prof[i].n;
+    }
+    for (int k = 0; k < 16 && mod[k].n && at < 500; k++) {
+        char path[MAX_PATH] = "game code";  // the game's modules are loaded by us, not by Windows
+        if (mod[k].m) GetModuleFileNameA(mod[k].m, path, sizeof path);
+        const char* f = strrchr(path, '\\');
+        at += snprintf(line + at, sizeof line - at, " %.40s %.1f%%", f ? f + 1 : path, 100.0 * mod[k].n / total);
+    }
+    d1_log("[prof] by module:%s", line);
+}
+
+static void prof_write(u32 total) {
+    char path[600], a[96], b[96];
+    snprintf(path, sizeof path, "%s/prof.txt", g_userdir);
+    FILE* f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "# %u samples\n", total);
+    for (int i = 0; i < PROF_SLOTS; i++) {
+        if (!g_prof[i].n) continue;
+        prof_name(g_prof[i].fn, a, sizeof a);
+        prof_name(g_prof[i].from, b, sizeof b);
+        fprintf(f, "%u %s %s\n", g_prof[i].n, a, b);
+    }
+    fclose(f);
+}
+
 static DWORD WINAPI prof_thread(LPVOID arg) {
     static u64 stack[PROF_STACK];
     u8* exe = (u8*)GetModuleHandleA(NULL);
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew);
     u64 lo = (u64)(uintptr_t)exe, hi = lo + nt->OptionalHeader.SizeOfImage;
+    u64 text = lo + nt->OptionalHeader.BaseOfCode + 8, text_end = lo + nt->OptionalHeader.BaseOfCode + nt->OptionalHeader.SizeOfCode;
     u32 total = 0, lost = 0;
     ULONGLONG t0 = GetTickCount64();
     (void)arg;
@@ -491,8 +542,9 @@ static DWORD WINAPI prof_thread(LPVOID arg) {
         CONTEXT c;
         c.ContextFlags = CONTEXT_CONTROL;
         size_t have = 0;
-        if (SuspendThread(g_prof_target) == (DWORD)-1) continue;
-        BOOL ok = GetThreadContext(g_prof_target, &c);
+        HANDLE target = __atomic_load_n(&g_prof_target, __ATOMIC_ACQUIRE);
+        if (SuspendThread(target) == (DWORD)-1) continue;
+        BOOL ok = GetThreadContext(target, &c);
         if (ok) {
             MEMORY_BASIC_INFORMATION mi;
             if (VirtualQuery((void*)(uintptr_t)c.Rsp, &mi, sizeof mi)) {
@@ -501,15 +553,15 @@ static DWORD WINAPI prof_thread(LPVOID arg) {
                 memcpy(stack, (const void*)(uintptr_t)c.Rsp, have * 8);
             }
         }
-        ResumeThread(g_prof_target);
+        ResumeThread(target);
         if (!ok) continue;
         DWORD64 base = 0;
         PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
-        u64 fn = f ? base + f->BeginAddress : c.Rip, from = 0;
+        u64 fn = f && !g_prof_raw ? base + f->BeginAddress : c.Rip, from = 0;
         if (c.Rip < lo || c.Rip >= hi)
             for (size_t i = 0; i < have; i++)
-                if (stack[i] >= lo + 0x1000 && stack[i] < hi && RtlLookupFunctionEntry(stack[i], &base, NULL)) { from = stack[i]; break; }
-        if (from) {  // group by the calling function, not the call site
+                if (stack[i] >= text && stack[i] < text_end && after_call((const u8*)(uintptr_t)stack[i])) { from = stack[i]; break; }
+        if (from && !g_prof_raw) {  // group by the calling function, not the call site
             f = RtlLookupFunctionEntry(from, &base, NULL);
             if (f) from = base + f->BeginAddress;
         }
@@ -522,7 +574,9 @@ static DWORD WINAPI prof_thread(LPVOID arg) {
         }
         if (k == PROF_SLOTS) lost++;
         if (GetTickCount64() - t0 < 10000) continue;
-        d1_log("[prof] GPU thread: %u samples in %.1f s (%u not counted)", total, (GetTickCount64() - t0) / 1000.0, lost);
+        d1_log("[prof] recording thread: %u samples in %.1f s (%u not counted)", total, (GetTickCount64() - t0) / 1000.0, lost);
+        prof_modules(total);
+        if (g_prof_raw) prof_write(total);
         for (int r = 0; r < 25; r++) {
             int best = -1;
             for (int i = 0; i < PROF_SLOTS; i++)
@@ -541,15 +595,27 @@ static DWORD WINAPI prof_thread(LPVOID arg) {
     return 0;  // not reached
 }
 
-// Call on the thread to be sampled.
+// A handle of this thread's own that other threads can use.
+static HANDLE this_thread(void) {
+    static __thread HANDLE me;
+    if (!me) DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &me, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    return me;
+}
+
+// Call on the thread to be sampled from now on.
 void d1w_prof_start(void) {
+    static int running;
     const char* e = getenv("D1_PROF");
-    if (!e || *e != '1') return;
-    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_prof_target,
-                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0)) return;
+    if (!e || (*e != '1' && *e != '2')) return;
+    g_prof_raw = *e == '2';
+    HANDLE me = this_thread();
+    if (!me) return;
+    __atomic_store_n(&g_prof_target, me, __ATOMIC_RELEASE);
+    if (running) return;
+    running = 1;
     HANDLE t = CreateThread(NULL, 0, prof_thread, NULL, 0, NULL);
     if (t) CloseHandle(t);
-    d1_log("[prof] D1_PROF=1: sampling the GPU thread");
+    d1_log("[prof] D1_PROF=%c: sampling the thread that records the draws", *e);
 }
 
 // D1_TIMER_RES (default on, 0 = off): without it every timed wait (cond/sema/eventflag/equeue) rounds up to the
@@ -579,6 +645,49 @@ void d1w_timer_init(void) {
     ULONG mn = 0, mx = 0, now = 0;
     if (query) query(&mn, &mx, &now);
     d1_log("[timer] resolution now %.3f ms (finest %.3f, coarsest %.3f); power-throttling opt-out %s", now / 10000.0, mx / 10000.0, mn / 10000.0, pok ? "ok" : "failed");
+}
+// A core of its own for the thread that records the draws: it is the busiest by far, and shares its core's other half with
+// whatever Windows puts there. The rest of the process keeps to the other cores. CPU sets are a preference, not a hard mask.
+// Called on that thread; the one that had the core before gives it up. D1_GPU_CORE=0: off.
+typedef struct { DWORD Size, Type, Id; WORD Group; BYTE LogicalProcessorIndex, CoreIndex, LastLevelCacheIndex, NumaNodeIndex, EfficiencyClass, AllFlags; DWORD Sched; ULONG64 Tag; } CpuSet;
+typedef BOOL(WINAPI* GetSets)(void*, ULONG, PULONG, HANDLE, ULONG);
+typedef BOOL(WINAPI* SetSets)(HANDLE, const ULONG*, ULONG);
+void d1w_own_core(void) {
+    const char* e = getenv("D1_GPU_CORE");
+    if (e && !strcmp(e, "0")) return;
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    GetSets get = (GetSets)(void*)GetProcAddress(k, "GetSystemCpuSetInformation");
+    SetSets set_thread = (SetSets)(void*)GetProcAddress(k, "SetThreadSelectedCpuSets");
+    SetSets set_process = (SetSets)(void*)GetProcAddress(k, "SetProcessDefaultCpuSets");
+    static ULONG64 buf[2048];
+    ULONG len = 0;
+    if (!get || !set_thread || !set_process || !get(buf, sizeof buf, &len, GetCurrentProcess(), 0)) return;
+    // One of the fastest cores that share the first core's cache, but not the first (Windows' own interrupts land there). Only
+    // with 8 of those: with fewer the game's own threads need them all. Measured on such a processor only.
+    int best = -1, eff = -1, cores = 0, last = -1, llc = ((CpuSet*)buf)->LastLevelCacheIndex;
+    for (ULONG o = 0; o + sizeof(CpuSet) <= len; o += ((CpuSet*)((u8*)buf + o))->Size) {
+        CpuSet* c = (CpuSet*)((u8*)buf + o);
+        if (c->Group) return;  // more than 64 processors: left to Windows
+        if (c->LastLevelCacheIndex != llc || c->CoreIndex == last || c->EfficiencyClass < eff) continue;
+        if (c->EfficiencyClass > eff) { eff = c->EfficiencyClass; cores = 0; }
+        best = last = c->CoreIndex;
+        cores++;
+    }
+    if (cores < 8) return;
+    ULONG own_id[8], rest_id[256];
+    ULONG own_n = 0, rest_n = 0;
+    for (ULONG o = 0; o + sizeof(CpuSet) <= len; o += ((CpuSet*)((u8*)buf + o))->Size) {
+        CpuSet* c = (CpuSet*)((u8*)buf + o);
+        if (c->CoreIndex == best && own_n < 8) own_id[own_n++] = c->Id;
+        else if (rest_n < 256) rest_id[rest_n++] = c->Id;
+    }
+    static HANDLE holder;
+    if (holder) set_thread(holder, NULL, 0);
+    if (!set_thread(GetCurrentThread(), own_id, own_n)) return;
+    int first = !holder;
+    holder = this_thread();
+    if (set_process(GetCurrentProcess(), rest_id, rest_n)) { if (first) d1_log("[core] the drawing thread has a core to itself (D1_GPU_CORE=0: shared)"); }
+    else set_thread(GetCurrentThread(), NULL, 0);
 }
 // a high-resolution waitable timer per thread (1 ms granularity of Sleep is too coarse for 16 ms frames)
 static __thread HANDLE sleep_timer;
@@ -688,6 +797,29 @@ static void wild_jump_report(const CONTEXT* c) {
     }
 }
 
+// Names code in d1native or a DLL. Without the loader's lock, which the thread that crashed may hold.
+int d1w_where(u64 addr, char* buf, size_t n) {
+    MEMORY_BASIC_INFORMATION mi;
+    char path[MAX_PATH];
+    if (!VirtualQuery((void*)(uintptr_t)addr, &mi, sizeof mi) || mi.State != MEM_COMMIT || mi.Type != MEM_IMAGE || !(mi.Protect & 0xf0)) return 0;
+    DWORD len = K32GetMappedFileNameA(GetCurrentProcess(), mi.AllocationBase, path, sizeof path - 1);
+    path[len] = 0;
+    const char* f = strrchr(path, '\\');
+    snprintf(buf, n, "%s+0x%llx", f ? f + 1 : "module", (unsigned long long)(addr - (u64)(uintptr_t)mi.AllocationBase));
+    return 1;
+}
+// What the memory at a fault is, and what ends just before it: an access that ran off a block shows here.
+static void fault_memory(u64 a, u64 kind) {
+    static const char* const how[] = {"read", "write"};
+    MEMORY_BASIC_INFORMATION mi, lo;
+    if (!a || !VirtualQuery((void*)(uintptr_t)a, &mi, sizeof mi)) return;
+    int below = VirtualQuery((void*)(uintptr_t)((a & ~0xfffull) - 1), &lo, sizeof lo) != 0;
+    d1_log("    %s of 0x%llx: %s, protection 0x%lx; the memory below it: %s, protection 0x%lx, 0x%llx bytes from 0x%llx", kind < 2 ? how[kind] : "execution",
+           (unsigned long long)a, mi.State == MEM_FREE ? "nothing there" : mi.State == MEM_RESERVE ? "reserved, not committed" : "committed", mi.Protect,
+           !below || lo.State == MEM_FREE ? "nothing" : lo.State == MEM_RESERVE ? "reserved" : "committed", below ? lo.Protect : 0,
+           below ? (unsigned long long)((a & ~0xfffull) - (u64)(uintptr_t)lo.AllocationBase) : 0, below ? (unsigned long long)(uintptr_t)lo.AllocationBase : 0);
+}
+
 // crash handler: the Windows counterpart of the sigaction handler in loader.c
 static LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
     EXCEPTION_RECORD* er = ep->ExceptionRecord;
@@ -713,6 +845,13 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
     u64 fault = (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
                         er->NumberParameters >= 2 ? (u64)er->ExceptionInformation[1] : 0;
     if (c->Rip < 0x10000) wild_jump_report(c);
+    static atomic_int once;
+    if (!atomic_exchange(&once, 1)) {
+        d1_log("");
+        if (er->NumberParameters >= 2) fault_memory(fault, er->ExceptionInformation[0]);
+        d1_log("    rbx=0x%llx rcx=0x%llx rdx=0x%llx rbp=0x%llx r8=0x%llx r9=0x%llx r10=0x%llx r11=0x%llx r12=0x%llx r13=0x%llx r14=0x%llx r15=0x%llx",
+               c->Rbx, c->Rcx, c->Rdx, c->Rbp, c->R8, c->R9, c->R10, c->R11, c->R12, c->R13, c->R14, c->R15);
+    }
     d1_crash_report(what, c->Rip, fault, c->Rsp, c->Rax, c->Rdi, c->Rsi, code);
     return EXCEPTION_CONTINUE_SEARCH;  // not reached: d1_crash_report exits
 }

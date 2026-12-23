@@ -37,7 +37,7 @@ Labels: **row** = a row of the 56578 content export (a name, a type, an index); 
 
 **The end is ours.** The last phase carries an objective (the close interaction); the capture never shows what ends the mission, so the script ends it after the interaction by `set_activity_complete()` and the lifetime's `end_game(30)`.
 
-**What the capture does not show is open:** what completes the downtown interact objective (no interactable row is in the phase; a 10 s wait of ours), the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
+**What the capture does not show is open:** the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
 
 Every flow below is read from row names and is labelled ours or inferred.
 
@@ -62,7 +62,7 @@ Order is `capture`. The objectives of a phase are listed in the order the captur
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
 | 1 | `phase_m03_downtown_goto` | `plains` (144) | downtown goto | none | ready, the goto bound to the phase's location row (`downtown`) |
-| 2 | `phase_m03_downtown` | `downtown` (48) | trigger, interact | none | the trigger (volume), then a 10 s wait (open value) |
+| 2 | `phase_m03_downtown` | `downtown` (48) | trigger, interact | none | the trigger (volume), then the console used (180 s at most, ours) |
 | 3 | `phase_m03_atrium_goto` | `atrium` (0) | atrium goto | `enc_atrium_m03` | the goto bound to the phase's location row (`atrium`) and the office squads |
 | 4 | `phase_m03_atrium` | `atrium` (0) | trigger | `enc_atrium_m03` | the atrium's squads, the trigger (volume) |
 | 5 | `phase_m03_penthouse_goto` | `penthouse` (136) | penthouse goto | none | the goto bound to the phase's location row (`penthouse`) |
@@ -82,7 +82,7 @@ The test also checks that every declared member (103 of them) is a row of its bu
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
 - Squad tasks, their triggers and the gaps between steps of the Buried City's office, atrium and penthouse come from the reference notes of the 2014 build (v41375), not from the 56578 build's (whose scripts for these steps are not available to us); values and order only, the code and words are ours. The tasks are checked against the 56578 content export (each is a task of its objective row). Not seen in game yet.
-- 10 s: how long the downtown interact objective waits before it is done (`phase_m03_downtown`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.
+- 180 s: how long the script waits for the use of the downtown console `pf_placement_m03_button` (bundle `4b13d95c`) before it goes on. Ours, so an unreported use never stops the mission.
 - The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).
 
 ## Not observable (open)

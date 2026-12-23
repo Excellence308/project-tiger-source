@@ -3,17 +3,65 @@
 #
 # es\venus_raid_1\venus_raid_1_pillar.esu
 #
-# One of the Glass Throne's pillars (rows past_pillar.* and future_pillar.*):
-# the altar, the volume and the monitor over it, and the objective its
-# defenders take. Our name for the class.
+# One of the Glass Throne's two pillars (rows past_pillar.* and future_pillar.*):
+# the plate, with a timer of its own, the volume and monitor over it, and the
+# objective whose one place is the plate. Somebody who stands on the plate for a
+# while turns it, and the gates to its time open (the room's doing,
+# enc_raid_throne); it stays turned when he steps off. A Vex that stands there
+# long enough turns it back. Our name for the class; the seconds are open values.
 
+object o_altar
+objective_timer _altar_timer bind(o_altar)
 trigger_volume _volume
 player_monitor pm_volume bind(_volume)
 objective _ai_objective
-object o_altar
+int hold_seconds = 10      # how long a Guardian stands on it
+int seize_seconds = 7      # how long a Vex does
+bool turned = false
+int seized = 0
 
-def raise():
+def make():
     o_altar.create()
+    _altar_timer.reset(hold_seconds)
+    o_altar.set_device_position(0)
+
+def arm():
+    turned = false
+    seized = 0
+    o_altar.set_device_position(0.1)
+    sc_hold.restart()
+
+def disarm():
+    sc_hold.kill()
+    turned = false
+    _altar_timer.stop()
+    o_altar.set_device_position(0)
 
 def held():
     return pm_volume.test_any_inside()
+
+script sc_hold():
+    while not turned:
+        # Full, and waiting.
+        _altar_timer.activate(hold_seconds)
+        _altar_timer.set_rate_multiplier(0)
+        sleep_until(held(), 0.5)
+        _altar_timer.set_rate_multiplier(1)
+        sleep_until_timeout(not held(), hold_seconds)
+        turned = held()
+
+# A squad that comes for the plate.
+def march(sq):
+    sq.set_objective(_ai_objective)
+    sq.set_task(0)
+
+# One second with a Vex on the plate, or with none; true once it is turned back.
+def seize(standing):
+    if not turned or not standing:
+        seized = 0
+        return false
+    seized = seized + 1
+    if seized < seize_seconds:
+        return false
+    arm()
+    return true

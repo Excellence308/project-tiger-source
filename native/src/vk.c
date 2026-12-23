@@ -127,6 +127,12 @@ static int has_ext(VkExtensionProperties* e, u32 n, const char* name) {
 
 // ------------------------------------------------------------------------------------------
 // swapchain
+// D1_SHOT_EVERY=N: every N seconds the window's picture is saved, to look at a run nobody watched.
+static int shot_every(void) {
+    static int n = -1;
+    if (n < 0) { const char* e = getenv("D1_SHOT_EVERY"); n = e && atoi(e) > 0 ? atoi(e) : 0; }
+    return n;
+}
 static int make_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
     CK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps));
@@ -148,7 +154,8 @@ static int make_swapchain(void) {
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = vk.surface, .minImageCount = n,
         .imageFormat = vk.sc_format, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = ext,
-        .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+            (shot_every() ? caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = vk.present_mode, .clipped = 1,
         .oldSwapchain = old};
@@ -428,7 +435,7 @@ static u64 (*g_regions)[4];
 // Extra page-table mappings not owned by guest direct memory:
 //   [0] shadow copies & flattened loads (SHADOW_VA)
 //   [1] DEVICE_LOCAL static VB/IB VRAM cache slab (VRAM_CACHE_VA)
-static struct { u64 va, len, dev; int bad; } extra[2];
+static struct { u64 va, len, dev; _Atomic int bad; } extra[2];
 
 static void upload_table_spans(VkCommandBuffer cb, const VkBufferCopy* reg, u32 nreg) {
     VkMemoryBarrier pre = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT};
@@ -798,6 +805,17 @@ void d1vk_sync_memory(void) { sync_memory_cb(VK_NULL_HANDLE); }
 void d1vk_sync_memory_cb(VkCommandBuffer cb) { sync_memory_cb(cb); }
 
 // ------------------------------------------------------------------------------------------
+// Is this one of FUNCS that takes a device, queue or command buffer? Only those may come from
+// vkGetDeviceProcAddr: the driver answers NULL for the others, but a layer (frame generation, an
+// overlay) can hand out its own hook, which then gets the loader's handle instead of the one it knows
+// and says, for one, that the GPU can't present to the window.
+static int device_level(const char* name) {
+    static const char* const inst[] = {"vkGetPhysicalDevice", "vkEnumerate", "vkCreateInstance", "vkCreateDevice"};
+    for (unsigned i = 0; i < sizeof inst / sizeof *inst; i++)
+        if (!strncmp(name, inst[i], strlen(inst[i]))) return 0;
+    return 1;
+}
+
 static int dev_init(void) {
     void* lib = dlopen("libvulkan.so.1", RTLD_NOW);
     if (!lib) lib = dlopen("libvulkan.so", RTLD_NOW);
@@ -1035,6 +1053,9 @@ static int dev_init(void) {
     for (unsigned i = 0; i < VK_UUID_SIZE; i++)
         snprintf(cache_uuid + 2 * i, 3, "%02x", (unsigned)p2.properties.pipelineCacheUUID[i]);
     PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)gipa(vk.inst, "vkGetDeviceProcAddr");
+#define X(n) { PFN_vkVoidFunction f = gdpa && device_level(#n) ? gdpa(vk.dev, #n) : NULL; if (f) n = (PFN_##n)f; }
+    FUNCS(X)
+#undef X
 #ifdef VK_KHR_present_wait
     if (g_present_wait && gdpa) {
         g_wait_for_present = (PFN_vkWaitForPresentKHR)gdpa(vk.dev, "vkWaitForPresentKHR");
@@ -1135,8 +1156,8 @@ static int dev_init(void) {
 static int win_init(void) {
     if (d1_window_vk_surface(vk.inst, &vk.surface)) { d1_log("[vk] could not create a window surface"); return -1; }
     VkBool32 pres = 0;
-    vkGetPhysicalDeviceSurfaceSupportKHR(vk.pd, vk.qfam, vk.surface, &pres);
-    if (!pres) { d1_log("[vk] %s cannot present to this window from its drawing queue", vk.name); return -1; }
+    VkResult sr = vkGetPhysicalDeviceSurfaceSupportKHR(vk.pd, vk.qfam, vk.surface, &pres);
+    if (sr || !pres) { d1_log("[vk] %s cannot present to this window from its drawing queue (%d)", vk.name, sr); return -1; }
     // Select only complete sRGB nonlinear format/color-space pairs.
     VkSurfaceFormatKHR fm[256];
     u32 nfm = 256;
@@ -1672,6 +1693,64 @@ static void present_wait_slot(int f, int* resize) {
 }
 #endif
 
+static struct { VkBuffer buf; VkDeviceMemory mem; u8* map; VkDeviceSize size; u32 w, h; u64 next; int n, frame; } shot = {.frame = -1};
+static void shot_record(VkCommandBuffer cb, int f, VkImage sc, VkPipelineStageFlags2 src_stage) {
+    VkSurfaceCapabilitiesKHR caps;
+    if (!shot_every() || shot.frame >= 0 || pns() < shot.next) return;
+    int start = !shot.next;
+    shot.next = pns() + (u64)shot_every() * 1000000000ull;
+    if (start) return;  // the window is still empty
+    if ((vk.sc_format != VK_FORMAT_B8G8R8A8_UNORM && vk.sc_format != VK_FORMAT_R8G8B8A8_UNORM) ||
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps) || !(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return;
+    VkDeviceSize size = (VkDeviceSize)vk.sc_extent.width * vk.sc_extent.height * 4;
+    if (size > shot.size) {
+        if (shot.buf) { vkDestroyBuffer(vk.dev, shot.buf, NULL); vkFreeMemory(vk.dev, shot.mem, NULL); }
+        shot.buf = VK_NULL_HANDLE; shot.mem = VK_NULL_HANDLE; shot.size = 0;
+        VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE};
+        if (vkCreateBuffer(vk.dev, &ci, NULL, &shot.buf)) return;
+        VkMemoryRequirements mr;
+        vkGetBufferMemoryRequirements(vk.dev, shot.buf, &mr);
+        VkMemoryPropertyFlags hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        u32 mt = find_mem(mr.memoryTypeBits, hv | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);  // uncached memory is very slow to read
+        if (mt == ~0u) mt = find_mem(mr.memoryTypeBits, hv);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, mt};
+        if (vkAllocateMemory(vk.dev, &ai, NULL, &shot.mem) || vkBindBufferMemory(vk.dev, shot.buf, shot.mem, 0) ||
+            vkMapMemory(vk.dev, shot.mem, 0, VK_WHOLE_SIZE, 0, (void**)&shot.map)) return;
+        shot.size = size;
+    }
+    shot.w = vk.sc_extent.width; shot.h = vk.sc_extent.height; shot.frame = f;
+    VkImageMemoryBarrier2 to_src = img_bar2(sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                            src_stage, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    img_barriers2(cb, &to_src, 1);
+    VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {shot.w, shot.h, 1}};
+    vkCmdCopyImageToBuffer(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot.buf, 1, &c);
+    VkMemoryBarrier hb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, NULL, 0, NULL);
+    VkImageMemoryBarrier2 to_dst = img_bar2(sc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                                            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    img_barriers2(cb, &to_dst, 1);
+}
+static void shot_save(int f) {  // the GPU is through with frame slot f
+    if (shot.frame != f) return;
+    shot.frame = -1;
+    char path[600];
+    snprintf(path, sizeof path, "%s/shot-%03d.ppm", g_userdir ? g_userdir : ".", ++shot.n);
+    FILE* o = fopen(path, "wb");
+    if (!o) return;
+    fprintf(o, "P6 %u %u 255\n", shot.w, shot.h);
+    int r = vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM ? 2 : 0;
+    u8* line = malloc((size_t)shot.w * 3);
+    for (u32 y = 0; line && y < shot.h; y++) {
+        const u8* p = shot.map + (size_t)y * shot.w * 4;
+        for (u32 x = 0; x < shot.w; x++) { line[x * 3] = p[x * 4 + (u32)r]; line[x * 3 + 1] = p[x * 4 + 1]; line[x * 3 + 2] = p[x * 4 + 2 - (u32)r]; }
+        fwrite(line, 3, shot.w, o);
+    }
+    free(line);
+    fclose(o);
+}
+
 static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* work) {
     u64 q0 = pns();
     // Waiting for the previous present and for a swapchain image happens before taking the
@@ -1679,6 +1758,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
     // (Only this thread uses the swapchain, the present fences and the acquire semaphores.)
     int f = vk.frame++ & 1;
     if (vkWaitForFences(vk.dev, 1, &vk.fence[f], 1, UINT64_MAX) != VK_SUCCESS) return -1;
+    shot_save(f);
     if (vk.pending_display[f]) retire_display(f);
     int sample = vk.display_queries && work && !(vk.frame % vk.profile_stride);
     int sampled_path = 0;
@@ -1855,6 +1935,7 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const FrameWork* wor
         overlay_record(cb, f, sc, sc_wr_stage, ov_copy, ov_nc);
         sc_wr_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
     }
+    shot_record(cb, f, sc, sc_wr_stage);
     // Transition to PRESENT_SRC_KHR with dstStageMask = NONE so present never drains subsequent
     // graphics/compute work queued on vk.q for the next frame.
     VkImageMemoryBarrier2 pres_b = img_bar2(sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,

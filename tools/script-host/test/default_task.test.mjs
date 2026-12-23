@@ -69,6 +69,10 @@ describe("rule name", () => {
     assert.deepEqual(pickNameTask(tasks.slice(0, 2), "sq_knights_a1", hash), { index: 1, label: "knights" });
     assert.equal(pickNameTask(tasks, "sq_nothing", hash), undefined);
   });
+  it("tries the plural only when no exact name is there", () => {
+    assert.deepEqual(pickNameTask([task("hall_troopers")], "sq_hall_trooper_c", hash), { index: 0, label: "hall_troopers" });
+    assert.deepEqual(pickNameTask([task("hall_trooper_as"), task("hall_troopers"), task("hall_trooper")], "sq_hall_trooper_a", hash), { index: 2, label: "hall_trooper" });
+  });
   it("gives the squad that task and logs it", () => {
     const { dt, logs } = make([task("a", 4, [opt(1)]), task("grunts", 7, [opt(2)])]);
     const out = dt.apply(squadChange({ bodies: 3, objective: OBJ }));

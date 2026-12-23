@@ -523,86 +523,78 @@ impl Snapshot {
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        if bytes.len() < 12 || &bytes[..8] != MAGIC {
-            bail!("{}: not a d1-replay snapshot (bad magic)", path.display());
-        }
-        let mlen = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-        if 12 + mlen > bytes.len() {
-            bail!("{}: truncated manifest", path.display());
-        }
-        let manifest: Manifest = serde_json::from_slice(&bytes[12..12 + mlen])
-            .with_context(|| format!("parsing the manifest of {}", path.display()))?;
-        let mut data = BTreeMap::new();
-        for r in &manifest.regions {
-            let lo = r.file_off as usize;
-            let hi = lo + r.len as usize;
-            if hi > bytes.len() {
-                bail!(
-                    "{}: region {:#x} len {:#x} claims file bytes {lo}..{hi} but the file is {} bytes",
-                    path.display(),
-                    r.addr,
-                    r.len,
-                    bytes.len()
-                );
-            }
-            data.insert(r.addr, bytes[lo..hi].to_vec());
-        }
+        let mut file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let file_len = file.metadata()?.len();
+        let (manifest, payload_start): (Manifest, _) = Self::read_manifest(&mut file, file_len)
+            .with_context(|| format!("reading manifest of {}", path.display()))?;
+        let data = Self::read_regions(&mut file, &manifest.regions, payload_start, file_len)
+            .with_context(|| format!("reading regions of {}", path.display()))?;
         Ok(Self { manifest, data })
     }
 
-    /// Read **only** the header and the manifest - never the payloads.
-    ///
-    /// ⭐ Why this exists: `runs/snapshots/` is 4.3 GiB across 18 files, and the question
-    /// *"does every existing snapshot still parse?"* is a question about the **manifest**. Loading
-    /// 4.3 GiB of region payloads to answer it would make the backward-compatibility control too
-    /// slow to run, and a control nobody runs is not a control.
-    ///
-    /// ⚠ It does NOT validate the region table against the file length - [`Snapshot::load`] does
-    /// that. This answers the JSON-schema question and says so.
-    pub fn load_manifest(path: impl AsRef<Path>) -> Result<Manifest> {
-        use std::io::{Read, Seek, SeekFrom};
-        let path = path.as_ref();
-        let mut f = std::fs::File::open(path)
-            .with_context(|| format!("opening {}", path.display()))?;
+    // Use the size of this same open file, not an arbitrary cap on legitimate snapshots.
+    fn read_manifest<T: serde::de::DeserializeOwned>(reader: &mut impl std::io::Read, file_len: u64) -> Result<(T, u64)> {
+        use std::io::Read;
         let mut head = [0u8; 12];
-        f.read_exact(&mut head)
-            .with_context(|| format!("{}: too short to be a snapshot", path.display()))?;
-        if &head[..8] != MAGIC {
-            bail!("{}: not a d1-replay snapshot (bad magic)", path.display());
-        }
-        let mlen = u32::from_le_bytes(head[8..12].try_into().unwrap()) as usize;
-        let mut buf = vec![0u8; mlen];
-        f.seek(SeekFrom::Start(12))?;
-        f.read_exact(&mut buf)
-            .with_context(|| format!("{}: truncated manifest", path.display()))?;
-        serde_json::from_slice(&buf)
-            .with_context(|| format!("parsing the manifest of {}", path.display()))
+        reader.read_exact(&mut head).context("truncated snapshot header")?;
+        anyhow::ensure!(&head[..8] == MAGIC, "not a d1-replay snapshot (bad magic)");
+        let len = u64::from(u32::from_le_bytes(head[8..12].try_into()?));
+        let end = 12 + len;
+        anyhow::ensure!(end <= file_len, "truncated manifest");
+        let mut limited = reader.take(len);
+        let manifest = serde_json::from_reader(std::io::BufReader::new(&mut limited))?;
+        anyhow::ensure!(limited.limit() == 0, "truncated manifest");
+        Ok((manifest, end))
     }
 
-    /// The manifest's raw JSON, for questions about which keys are literally PRESENT.
-    ///
-    /// ⚠ `serde` cannot answer that: a defaulted field is indistinguishable from an explicit one
-    /// once it is deserialised, so a control that wants to prove *"this file predates the field"*
-    /// has to look at the bytes.
-    pub fn load_manifest_json(path: impl AsRef<Path>) -> Result<serde_json::Value> {
-        use std::io::{Read, Seek, SeekFrom};
-        let path = path.as_ref();
-        let mut f = std::fs::File::open(path)
-            .with_context(|| format!("opening {}", path.display()))?;
-        let mut head = [0u8; 12];
-        f.read_exact(&mut head)
-            .with_context(|| format!("{}: too short to be a snapshot", path.display()))?;
-        if &head[..8] != MAGIC {
-            bail!("{}: not a d1-replay snapshot (bad magic)", path.display());
+    fn read_regions(reader: &mut (impl std::io::Read + std::io::Seek), regions: &[Region], start: u64, end: u64)
+        -> Result<BTreeMap<u64, Vec<u8>>> {
+        use std::io::SeekFrom;
+        let mut ranges = Vec::new();
+        let mut data = BTreeMap::new();
+        for r in regions {
+            let hi = r.file_off.checked_add(r.len).context("region file range overflow")?;
+            r.addr.checked_add(r.len).context("region address range overflow")?;
+            anyhow::ensure!(start <= r.file_off && hi <= end, "region outside snapshot payload");
+            let len = usize::try_from(r.len).context("region length does not fit in memory")?;
+            anyhow::ensure!(data.insert(r.addr, Vec::new()).is_none(), "duplicate region address");
+            ranges.push((r.file_off, hi, r.addr, len));
         }
-        let mlen = u32::from_le_bytes(head[8..12].try_into().unwrap()) as usize;
-        let mut buf = vec![0u8; mlen];
-        f.seek(SeekFrom::Start(12))?;
-        f.read_exact(&mut buf)
-            .with_context(|| format!("{}: truncated manifest", path.display()))?;
-        serde_json::from_slice(&buf)
-            .with_context(|| format!("parsing the manifest of {} as raw JSON", path.display()))
+        // Each nonempty region owns its bytes in the file emitted by save(). Reject reuse
+        // before allocating any payload, even if the manifest orders regions differently.
+        ranges.sort_unstable();
+        let mut prev = start;
+        for &(lo, hi, _, len) in &ranges {
+            if len != 0 {
+                anyhow::ensure!(lo >= prev, "overlapping region payloads");
+                prev = hi;
+            }
+        }
+        for (lo, _, addr, len) in ranges {
+            let buf = data.get_mut(&addr).context("missing region")?;
+            buf.try_reserve_exact(len).context("allocating region payload")?;
+            buf.resize(len, 0);
+            reader.seek(SeekFrom::Start(lo))?;
+            reader.read_exact(buf)?;
+        }
+        Ok(data)
+    }
+
+    /// Read only the header and manifest, without checking or loading any payloads.
+    pub fn load_manifest(path: impl AsRef<Path>) -> Result<Manifest> {
+        Self::manifest_file(path.as_ref())
+    }
+
+    /// Raw manifest JSON, preserving the difference between omitted and defaulted fields.
+    pub fn load_manifest_json(path: impl AsRef<Path>) -> Result<serde_json::Value> {
+        Self::manifest_file(path.as_ref())
+    }
+
+    fn manifest_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+        let mut file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let len = file.metadata()?.len();
+        Self::read_manifest(&mut file, len).map(|(value, _)| value)
+            .with_context(|| format!("reading manifest of {}", path.display()))
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> Result<u64> {
@@ -1279,6 +1271,33 @@ pub fn iso8601(unix: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_table_cannot_claim_payload_twice_or_wrap() {
+        use std::io::Cursor;
+        let r = |addr, file_off, len| Region { addr, file_off, len, perms: String::new(), origin: String::new() };
+        let read = |rs: &[Region]| Snapshot::read_regions(&mut Cursor::new(b"XXabcd"), rs, 2, 6);
+        let valid = read(&[r(20, 4, 2), r(10, 2, 2)]).unwrap();
+        assert_eq!(valid[&10].as_slice(), b"ab");
+        assert_eq!(valid[&20].as_slice(), b"cd");
+        for rs in [
+            vec![r(10, 2, 3), r(20, 4, 2)], vec![r(10, 2, 2), r(10, 4, 2)],
+            vec![r(10, u64::MAX, 2)], vec![r(u64::MAX, 2, 2)],
+            vec![r(10, 1, 1)], vec![r(10, 6, 1)],
+        ] {
+            assert!(read(&rs).is_err());
+        }
+    }
+
+    #[test]
+    fn short_file_refuses_declared_manifest_before_reading_it() {
+        use std::io::Cursor;
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        let err = Snapshot::read_manifest::<serde_json::Value>(&mut Cursor::new(bytes), 12).unwrap_err();
+        assert!(err.to_string().contains("truncated manifest"));
+    }
+
 
     /// ⭐ The axis: **a range already read in the stop is never re-read after the resume.**
     ///

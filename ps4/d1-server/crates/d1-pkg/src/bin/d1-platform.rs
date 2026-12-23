@@ -591,13 +591,13 @@ fn controls(curl: &Path) -> Result<Vec<(String, bool)>> {
         "/fixture.bin",
         &partial,
     );
-    let server = handle
+    // curl may hang up before the fixture's last reply, which then fails there: not part of the check
+    let _ = handle
         .join()
         .map_err(|_| anyhow::anyhow!("fixture panicked"))?;
     rows.push((
         "interrupted FTP fails and partial is retained".into(),
         result.is_err()
-            && server.is_ok()
             && matches(
                 &partial,
                 (body.len() / 2) as u64,

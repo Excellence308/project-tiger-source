@@ -2,15 +2,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Phase 1, phase00_mesa_garage: the Mesa garage. Once the party is ready the
-# activity goes live. The objective is the party's way through the gatehouse
-# cave (the encounter enc_gatehouse_portal2, slice set 72 in the capture); the
-# phase has no volume of its own, so it ends when the cave is clear. That the cave
-# belongs to this phase and not to the next is our reading: the capture shows only
-# dialogue triggers between the slice change to the cave and the next phase's arrival
-# volume. The objective's object (its encounter-binding row _object) is not used.
+# activity goes live. The objective is the console of the mesa garage: the placement
+# pf_obj_mesa_garage_placement, whose object carries the identifier of the objective's
+# own object. Using it opens the Mesa gatehouse door and starts the gatehouse cave
+# (enc_gatehouse_portal2, slice set 72 in the capture); the phase has no volume of its
+# own, so it ends when the cave is clear. What the console starts is our reading of the
+# names (the export links no squad and no door to it), as is that the cave belongs to
+# this phase: the capture shows only dialogue triggers between the slice change to the
+# cave and the next phase's arrival volume. STAND-IN (ours): a console
+# not used starts the same by itself, 45 s after the party is at the garage, or 180 s after
+# the objective is announced if the garage's monitor never reports it. That 180 s also runs out while a working monitor has
+# not seen anyone yet, so the cave can start before a slow party arrives.
+# The gatehouse door (o_mesa_gatehouse_door): the data does not say whether it is the cave's
+# entrance or its exit. It stands closed, as before this console was written, until the
+# console's use or the limit.
+# The door and the first cave squads belong to slice set 72 (rows): the host holds them until the client lists them,
+# so no script row stands between the garage and the cave. Whether the game itself lets the party through is not seen.
 
 mars_portal_2_objective_nav pf_obj_mesa_garage
 encounter_handle enc_gatehouse_portal2
+encounter_handle bundle_77e0c26a
 
 script init(): pass
 
@@ -20,7 +31,14 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     pf_obj_mesa_garage.announce()
+    enc_gatehouse_portal2.close_door()
+    bundle_77e0c26a.arm_console()
+    # waited on here and not in the mesa's script: a bundle's threads stop when the party leaves its slice
+    sleep_until_timeout(bundle_77e0c26a.console_used() or bundle_77e0c26a.party_at_garage(), 180)  # stand-in, ours: the garage's monitor may never report
+    if bundle_77e0c26a.party_at_garage():
+        sleep_until_timeout(bundle_77e0c26a.console_used(), 45)  # stand-in, ours
+    bundle_77e0c26a.disarm_console()
+    enc_gatehouse_portal2.open_door()
     enc_gatehouse_portal2.begin_cave()
     sleep_until(enc_gatehouse_portal2.cave_cleared())
-    enc_gatehouse_portal2.open_door()
     pf_obj_mesa_garage.finish()

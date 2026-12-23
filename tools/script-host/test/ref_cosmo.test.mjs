@@ -32,11 +32,11 @@ describe("The Dark Within", () => {
     inOrder(lane("lane_first_arrival"), ["sleep_until(pt_spawn_hive_intro01.is_triggered())", 'sq_hive_basement_thrall01.set_task("0xC0A49850")']);
     inOrder(lane("lane_second_arrival"), ["sleep_until(pt_spawn_hive_intro02.is_triggered())", 'sq_hive_basement_troopers01.set_task("0x2B7C8518")']);
     inOrder(lane("lane_force_arrival"), ["sleep_until(pt_spawn_hive_intro02_force.is_triggered())", 'sq_hive_basement_troopers02.set_task("0x8F0587DE")', "sleep(3.4)", 'sq_hive_basement_troopers01.set_task("0x2B7C8512")']);
-    assert.doesNotMatch(e, /sleep_until_timeout\((?!boss\.is_alive)|\bor pt_spawn/);
+    assert.doesNotMatch(e, /sleep_until_timeout\((?!boss\.is_alive|squads_dead)|\bor pt_spawn/);
   });
-  it("tasks the wizard before it is placed and the rush after it falls", () => {
+  it("tasks the first upper wave and the wizard before each is placed", () => {
     const u = e.slice(e.indexOf("script run_upper():"));
-    inOrder(u, ["sleep_until(pt_thrall_unfreeze.is_triggered())", 'sq_hive_upper_wizard01.set_task("0x8F0587D6")', "place_squads([sq_hive_upper_wizard01], [])", "sleep(0.4)", 'sq_hive_upper_front02.set_task("0xA422EB12")', "sleep(0.8)", 'set_task("0x8F0587D9")', 'sq_hive_upper_rush01.set_task("0x185D6C4D")', "squads_dead([sq_hive_upper_wizard01]", 'sq_hive_upper_rush02.set_task("0x8F0587DA")', "place_squads([sq_hive_upper_rush02"]);
+    inOrder(u, ["sleep_until(pt_thrall_unfreeze.is_triggered())", 'sq_hive_upper_front02.set_task("0xA422EB12")', "place_squads([sq_hive_upper_front01", 'sq_hive_upper_wizard01.set_task("0x8F0587D6")', 'sq_hive_upper_rush02.set_task("0x8F0587DA")', "place_squads([sq_hive_upper_wizard01, sq_hive_upper_rush02, sq_hive_upper_back02]", 'set_task("0x8F0587D9")', 'sq_hive_upper_rush01.set_task("0x185D6C4D")']);
   });
 });
 

@@ -74,8 +74,10 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def begin_cave():
+def close_door():
     o_mesa_gatehouse_door.create()
+
+def begin_cave():
     sc_cave.wake()
 
 script sc_cave():

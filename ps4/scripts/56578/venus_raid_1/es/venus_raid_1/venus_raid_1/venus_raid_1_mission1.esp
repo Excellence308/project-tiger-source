@@ -4,29 +4,50 @@
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission1.esp
 #
 # Phase 1, landing_phase01: opening the Vault, in the Waking Ruins (slice set
-# 224, the public instance). Once the party is ready the activity goes live.
-# The community (Destinypedia, unverified) has three sync plates held for
-# about five minutes raise the Spire, and the Vault portal then opens; the
-# phase's monitor pm_phase00_gate_open over tv_phase00_gate_open is the party
-# going through it (our reading of the name). The capture has this phase last
-# from the party's arrival to about 266 s and puts no checkpoint on it. The
-# encounter is the bundle enc_warp_ruins_amb1; pm_warp_ruins has no volume in
-# the rows and is not used.
+# 224, the public instance). The ruins are furnished before the party stands in
+# them; once it is ready the activity goes live and the plates are its own
+# (enc_warp_ruins_amb1). When the Spire stands everybody's ammunition is filled, a
+# little later the Vault's door opens and the corridor behind it is furnished. The
+# phase ends when the party has gone in: its one volume, tv_phase00_gate_open, is
+# the ground before the door, so that is when somebody was there and then nobody for
+# a while, or when somebody stands at the corridor's far end already (the root sees
+# that). No checkpoint on it. pm_warp_ruins has no volume in the rows and is not
+# used.
 
 venus_raid_1_objective raid_phase00_objective
 trigger_volume tv_phase00_gate_open
 player_monitor pm_phase00_gate_open bind(tv_phase00_gate_open)
+hop_on ho_ammo
 encounter_handle enc_warp_ruins_amb1
+encounter_handle enc_raid_music
+encounter_handle enc_raid_entrance
+bool party_is_in = false
+int away_seconds = 15      # open value: this long nobody before the open door
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    enc_warp_ruins_amb1.furnish()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
-    raid_phase00_objective.announce()
+    enc_raid_music.arrive()
     enc_warp_ruins_amb1.begin()
+    raid_phase00_objective.announce()
+    sleep_until(enc_warp_ruins_amb1.spire_stands)
+    sleep(1)
+    enc_raid_music.spire()
+    ho_ammo.set_all_players()
+    sleep(4)
+    ho_ammo.clear_filter()
     sleep_until(enc_warp_ruins_amb1.cleared())
-    sleep_until(pm_phase00_gate_open.test_any_inside())
+    enc_raid_entrance.furnish()
+    sleep_until(party_is_in or pm_phase00_gate_open.test_any_inside())
+    away = 0
+    while away < away_seconds and not party_is_in:
+        sleep(1)
+        away = away + 1
+        if pm_phase00_gate_open.test_any_inside():
+            away = 0
     raid_phase00_objective.finish()

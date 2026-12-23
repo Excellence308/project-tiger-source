@@ -3,21 +3,23 @@
 #
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission6.esp
 #
-# Phase 6, pit_phase01: the walk from the Templar's platform to the Gorgons,
-# in raid_pit (slice set 136, reached at 1837.4 s in the capture). No
-# darkness here (the capture's hard-wipe window clears at 1770.3 s). The phase
-# ends when the party is on the cavern's floor: the capture reports the
-# cavern's pt_cavern_floor at 1925.3 s. pm_raid_pit has no volume in the rows
-# and is not used.
+# Phase 6, pit_phase01: the walk from the Templar's Well down to the Labyrinth's
+# door, in raid_pit. The Well's far door opens (enc_raid_bridge). No hard wipe and
+# no word to the party. The Gorgons fly their
+# paths behind the door already. The phase ends when the whole party stands before
+# it (the root watches the landing).
 
-venus_raid_1_objective raid_phase04_objective
+encounter_handle enc_raid_bridge
 encounter_handle enc_raid_cavern
+encounter_handle enc_raid_music
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    raid_phase04_objective.announce()
-    sleep_until(enc_raid_cavern.on_floor())
-    raid_phase04_objective.finish()
+    c_lifetime_script_utilities.get_lifetime_sensor().clear_respawn_point()
+    enc_raid_music.descent()
+    enc_raid_bridge.open_door()
+    enc_raid_cavern.furnish()
+    sleep_until(enc_raid_cavern.party_is_down)

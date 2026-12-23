@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import d1paths  # noqa: E402
 
 GRID_TABLE = 0x80A5E227
+REQUIREMENT_TABLE = 0x80A5E242  # what a node step costs; the responder reads it from the same cache
 NO_SET = 0x811C9DC5
 ABILITY_LIST, PERK_LIST = 0x808018E8, 0x80804628
 NODE_SIZE = 0x40
@@ -68,8 +69,17 @@ def u64(b, o):
     return struct.unpack_from('<Q', b, o)[0]
 
 
+def cache_requirements():
+    """Keep the requirement table beside the grids. Best effort: a read-only cache must still give grids."""
+    try:
+        entry(REQUIREMENT_TABLE)
+    except (SystemExit, OSError) as e:
+        print(f'perk costs not cached: {e}', file=sys.stderr)
+
+
 def definition_tag(grid):
     table = entry(GRID_TABLE)
+    cache_requirements()
     rows = 8 + 0x18 + u64(table, 0x10)
     count = u64(table, 8)
     if not 0 <= grid < count:

@@ -92,39 +92,46 @@ class SettingsTrust(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), '')
             self.assertIn('not trusted', r.stderr)
 
-    def owner_mode_ok(self, owner, mode, ruid):
-        r = sh('-c', f'D1H_FUNCS_ONLY=1 . ./d1h-common.sh; d1h_owner_mode_ok "{owner}" "{mode}" "{ruid}"')
-        return r.returncode == 0
+    def decision_results(self, function, cases):
+        # One bash startup; each decision still runs in its own subshell.
+        # NUL framing keeps stdout, stderr and exit status separate per case.
+        script = ['D1H_FUNCS_ONLY=1 . ./d1h-common.sh || exit 1']
+        for args, *_ in cases:
+            call = shlex.join([function, *map(str, args)])
+            script.append(r"""( """ + call + r""" ); printf '\0%d\0' "$?"; printf '\0' >&2""")
+        result = sh('-c', '\n'.join(script))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out, err = result.stdout.split('\0'), result.stderr.split('\0')
+        self.assertEqual(len(out), 2 * len(cases) + 1)
+        self.assertEqual(len(err), len(cases) + 1)
+        return [(int(out[2*i+1]), out[2*i].strip(), err[i]) for i in range(len(cases))]
 
     def test_the_owner_and_mode_decision_with_made_up_values(self):
-        ok = self.owner_mode_ok
-        self.assertTrue(ok(0, 644, 1000), 'root owns it')
-        self.assertTrue(ok(1000, 600, 1000), 'the real user owns it')
-        self.assertTrue(ok(1000, 755, 1000))
-        self.assertFalse(ok(1001, 600, 1000), 'another user owns it')
-        self.assertFalse(ok(1000, 664, 1000), 'group writable')
-        self.assertFalse(ok(1000, 646, 1000), 'world writable')
-        self.assertFalse(ok(1000, 666, 1000))
-        self.assertFalse(ok(0, 666, 1000), 'root owned but world writable')
-        self.assertFalse(ok(0, 620, 1000), 'root owned but group writable')
-        self.assertFalse(ok('', 600, 1000), 'no owner')
-        self.assertFalse(ok(1000, 'rw', 1000), 'no mode')
+        cases = [
+            ((0, 644, 1000), True), ((1000, 600, 1000), True), ((1000, 755, 1000), True),
+            ((1001, 600, 1000), False), ((1000, 664, 1000), False), ((1000, 646, 1000), False),
+            ((1000, 666, 1000), False), ((0, 666, 1000), False), ((0, 620, 1000), False),
+            (('', 600, 1000), False), ((1000, 'rw', 1000), False),
+        ]
+        for (args, expected), (code, _, _) in zip(cases, self.decision_results('d1h_owner_mode_ok', cases)):
+            with self.subTest(args=args):
+                self.assertEqual(code, 0 if expected else 1)
 
     def test_the_supervisor_decision_with_made_up_values(self):
-        def pick(setting, euid, user, unit):
-            r = sh('-c', f'D1H_FUNCS_ONLY=1 . ./d1h-common.sh; d1h_supervisor_pick "{setting}" "{euid}" "{user}" "{unit}"')
-            return r.returncode, r.stdout.strip(), r.stderr
-        self.assertEqual(pick('auto', 1000, '', 1)[:2], (0, 'systemd'))
-        self.assertEqual(pick('auto', 1000, '', 0)[:2], (0, 'process'))
-        self.assertEqual(pick('auto', 0, '', 0)[:2], (0, 'process'), 'root without a service user')
-        self.assertEqual(pick('auto', 1000, 'svc', 0)[:2], (0, 'process'), 'not root: a laptop')
-        code, out, err = pick('auto', 0, 'svc', 0)
-        self.assertEqual((code, out), (2, ''), 'root with a service user and no unit is refused')
-        self.assertIn('d1set@', err)
-        self.assertEqual(pick('auto', 0, 'svc', 1)[:2], (0, 'systemd'))
-        self.assertEqual(pick('process', 0, 'svc', 0)[:2], (0, 'process'), 'process on purpose')
-        self.assertEqual(pick('systemd', 1000, '', 0)[:2], (0, 'systemd'))
-        self.assertEqual(pick('bogus', 1000, '', 1)[0], 2)
+        cases = [
+            (('auto', 1000, '', 1), 0, 'systemd', ''), (('auto', 1000, '', 0), 0, 'process', ''),
+            (('auto', 0, '', 0), 0, 'process', ''), (('auto', 1000, 'svc', 0), 0, 'process', ''),
+            (('auto', 0, 'svc', 0), 2, '', 'd1set@'), (('auto', 0, 'svc', 1), 0, 'systemd', ''),
+            (('process', 0, 'svc', 0), 0, 'process', ''), (('systemd', 1000, '', 0), 0, 'systemd', ''),
+            (('bogus', 1000, '', 1), 2, '', 'D1H_SUPERVISOR'),
+        ]
+        for (args, code, out, err), got in zip(cases, self.decision_results('d1h_supervisor_pick', cases)):
+            with self.subTest(args=args):
+                self.assertEqual(got[:2], (code, out))
+                if err:
+                    self.assertIn(err, got[2])
+                else:
+                    self.assertEqual(got[2], '')
 
     def test_the_trust_rule_rejects_a_symlinked_settings_file(self):
         with tempfile.TemporaryDirectory() as t:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Synthetic graphics and video queues. No guest image or device needed.
+// Synthetic graphics and video queues, and the check of mapped memory. No guest image or device needed.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <semaphore.h>
@@ -17,6 +17,11 @@ static int reader_wait(pthread_cond_t* c, pthread_mutex_t* m) {
 #undef pthread_cond_wait
 
 void d1_log(const char* fmt, ...) {}
+Module g_modules[MAX_MODULES];
+int g_num_modules;
+Module* d1_module_by_addr(u64 a) { return NULL; }
+void d1_draw_note_cpu_write(u64 addr, u64 len) { (void)addr; (void)len; }
+void d1_draw_note_unmap(u64 addr, u64 len) { (void)addr; (void)len; }
 
 static void test_poll(GEqueue* q) {
     u32 us = 0;
@@ -24,14 +29,14 @@ static void test_poll(GEqueue* q) {
     KEvent ev;
     g_ws_on = 1;
     assert(sceKernelWaitEqueue(q, &ev, 1, &n, &us) == KERR(BSD_ETIMEDOUT));
-    assert(!n && !us && !g_ws[0].n); // no timed wait for a poll
+    assert(!n && !us && !g_ws[0].n);  // no timed wait for a poll
     d1_eq_trigger(1, FILTER_GRAPHICS, 15, 0);
     assert(sceKernelWaitEqueue(q, &ev, 0, &n, NULL) == KERR(BSD_EINVAL));
     assert(!n && !sceKernelWaitEqueue(q, &ev, 1, &n, &us));
     assert(n == 1 && ev.data == 15 && !g_ws[0].n);
     us = 1000;
     assert(sceKernelWaitEqueue(q, &ev, 1, &n, &us) == KERR(BSD_ETIMEDOUT));
-    assert(!n && !us && g_ws[0].n); // a positive timeout still waits
+    assert(!n && !us && g_ws[0].n);  // a positive timeout still waits
     g_ws_on = 0;
 }
 
@@ -66,7 +71,25 @@ static void destroy_queue(GEqueue* q) {
     free(q);
 }
 
+// A range the game mapped in several pieces side by side is valid as a whole; one with a hole in it is not.
+static void test_mem_valid(void) {
+    const u64 m = 1u << 20, a = 0x10ull << 30;
+    maps_add(a + m, m, 0, 3, 1, "second");  // in no order, as in the game
+    maps_add(a, m, 0, 3, 1, "first");
+    maps_add(a + 2 * m, m, 0, 0, 2, "reserved only");
+    maps_add(a + 4 * m, m, 0, 3, 1, "after a hole");
+    for (int again = 0; again < 2; again++) {  // the second time from the thread's cache
+        assert(d1_mem_valid(a, m) && d1_mem_valid(a + m, m) && d1_mem_valid(a + 4 * m, m));
+        assert(d1_mem_valid(a + m - 16, 32) && d1_mem_valid(a, 2 * m));
+        assert(!d1_mem_valid(a + 2 * m - 16, 32) && !d1_mem_valid(a, 3 * m) && !d1_mem_valid(a, 5 * m));
+        assert(!d1_mem_valid(a - 16, 32) && !d1_mem_valid(a + 5 * m - 16, 32) && !d1_mem_valid(0, 4));
+    }
+    maps_remove(a + m, a + 2 * m);
+    assert(d1_mem_valid(a, m) && !d1_mem_valid(a + m - 16, 32));
+}
+
 int main(void) {
+    test_mem_valid();
     GEqueue *graphics, *video;
     assert(!sceKernelCreateEqueue(&graphics, "graphics"));
     assert(!sceKernelCreateEqueue(&video, "video"));

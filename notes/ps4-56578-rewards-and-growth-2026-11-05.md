@@ -128,7 +128,7 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `grid.prerequisites` | Prerequisites first; exclusive nodes exclude | Manifest fields | community |
 | `grid.auto_unlock` | `autoUnlocks` nodes activate when available | Manifest field | community |
 | `grid.random_roll` | Random nodes pick a step uniformly | Needs evidence | placeholder |
-| `grid.node_cost` | A weapon or armour node costs 500 Glimmer and 10 Weapon Parts (armour: Armor Materials); subclass nodes are free | One live 801 (#328) contradicted "free"; its third material is unnamed. The node steps' requirement lists are in the client's content (step `+0x98`), not exported ([investment ops](ps4-56578-investment-ops-2026-11-06.md)) | placeholder |
+| `grid.node_cost` | A node costs the requirement set its step names (four sets: the element's byte +0x86 picks); subclass nodes are free | Client content: talent grid steps and the requirement table 0x80A5E242, equal to the manifest on every step | verified |
 | `grid.xp_share` | Each equipped grid item gains the full XP | Community says they all gain XP; the split needs evidence | placeholder |
 | `kill.xp` | An enemy kill pays 20 XP (`D1_KILL_XP`) | Six live captures (51539): the commonest amount; the enemy's rank is not read, so a flat stand-in; needs evidence | placeholder |
 | `item.element_fields` | `0x80801732`: SOID `+0`, level `+0x18`, content index `+0x24`, XP `+0x38`, progression `+0x44`, grid `+0x58`, stats `+0x98` | Client ([items-and-gear §2](../ps4/design/items-and-gear.md)) | verified |
@@ -143,9 +143,9 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `quests.advance` | A step completes with its objectives; the next in the questline follows | Manifest (questline order) | community |
 
 Count:
-- 22 verified;
+- 23 verified;
 - 14 community;
-- 18 placeholder.
+- 17 placeholder.
 
 ## Evidence needed, by rule
 

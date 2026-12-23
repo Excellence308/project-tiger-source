@@ -259,6 +259,10 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+# The party is in the ruins.
+def entered():
+    return pt_ledge.is_triggered()
+
 def begin_ledge():
     sc_ledge.wake()
 

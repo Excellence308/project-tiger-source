@@ -38,6 +38,6 @@ script main():
     kill_bowl_generic_objective.announce()
     bundle_6e792092.begin_gateway()
     bundle_6e792092.begin_bowl()
-    sleep_until(bundle_6e792092.bowl_cleared())
+    sleep_until(bundle_6e792092.bowl_cleared() or bundle_6e792092.exit_reached())  # a party that left the bowl is not held up by what it left alive
     kill_bowl_generic_objective.finish()
     sleep_until(bundle_6e792092.exit_reached())

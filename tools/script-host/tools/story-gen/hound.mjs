@@ -165,7 +165,8 @@ set_activity_complete()`,
         return sections(e, {
           exterior: [{ p: [/^hound_bunker_ext_/] }],
           interior: [{ pw: [/^hound_bunker_int_/] }],
-          top: [{ pw: [/^hound_bunker_top_/, "hound_bunker_int2_leftfront_squad"] }],
+          // the second interior squad stands off the way up: a player can leave it behind (a hosted session, 22 December 2026)
+          top: [{ p: ["hound_bunker_int2_leftfront_squad"] }, { pw: [/^hound_bunker_top_/] }],
         });
       },
     },

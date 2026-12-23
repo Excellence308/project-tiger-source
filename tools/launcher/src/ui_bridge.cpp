@@ -4,6 +4,8 @@
 // Implementation of the typed JSON bridge codec (see d1l/ui_bridge.h).
 #include "d1l/ui_bridge.h"
 
+#include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <set>
@@ -145,6 +147,7 @@ std::string encodeInitMessage(const InitSnapshot& init) {
     payload["version"] = Json::string(sanitizeBridgeText(init.version));
     payload["releaseLabel"] = Json::string(sanitizeBridgeText(init.releaseLabel));
     payload["testerMode"] = Json::boolean(init.testerMode);
+    payload["serversPage"] = Json::boolean(init.testerMode);  // as the ImGui Servers tab
     payload["serversMode"] = Json::string(serversKnobValue(init.serversMode));
 
     Json msg = Json::object();
@@ -347,6 +350,101 @@ std::string encodeDisplayMessage(const LauncherSettings& s, bool saved, std::str
 }
 
 namespace {
+// A sensitivity as the page sends and shows it: "" or a plain decimal number in range. Stricter than validSensitivity, which also takes what
+// strtod does (leading blanks and line ends, hexadecimal): this text goes into the settings file.
+bool plainSensitivity(const std::string& v) {
+    if (v.size() > 12 || v.find_first_not_of("0123456789.") != std::string::npos || std::count(v.begin(), v.end(), '.') > 1) return false;
+    return validSensitivity(v);
+}
+}  // namespace
+
+std::string encodeControlsMessage(const LauncherSettings& s, bool saved, std::string_view error) {
+    Json payload = Json::object();
+    payload["pcLayout"] = Json::boolean(s.pcLayout);
+    payload["kbmPrompts"] = Json::boolean(s.kbmPrompts && s.pcLayout);
+    payload["invertY"] = Json::boolean(s.invertY);
+    payload["lookSens"] = Json::string(plainSensitivity(s.lookSens) ? s.lookSens : std::string());
+    payload["adsSens"] = Json::string(plainSensitivity(s.adsSens) ? s.adsSens : std::string());
+    payload["saved"] = Json::boolean(saved);
+    payload["error"] = Json::string(sanitizeBridgeText(error));
+    Json msg = Json::object();
+    msg["type"] = Json::string("state/controls");
+    msg["payload"] = std::move(payload);
+    return msg.dump(0);
+}
+
+std::string encodeGameMessage(const LauncherSettings& s, bool hasNative, bool saved, std::string_view error) {
+    Json payload = Json::object();
+    payload["discord"] = Json::boolean(s.discord);
+    payload["native"] = Json::boolean(s.native);
+    payload["towerNpcs"] = Json::boolean(s.towerNpcs);
+    payload["startItems"] = Json::boolean(s.startItems);
+    if (!hasNative) {
+        Json list;
+        std::string ignored;
+        Json::parse(R"(["native"])", list, ignored);  // Json has no array factory
+        payload["unsupported"] = std::move(list);
+    }
+    payload["saved"] = Json::boolean(saved);
+    payload["error"] = Json::string(sanitizeBridgeText(error));
+    Json msg = Json::object();
+    msg["type"] = Json::string("state/game");
+    msg["payload"] = std::move(payload);
+    return msg.dump(0);
+}
+
+std::string encodeServersMessage(const ServersSnapshot& s) {
+    Json payload = Json::object();
+    payload["servers"] = Json::string(s.servers == Servers::Local ? "local" : "hosted");
+    payload["thisPcWhy"] = Json::string(sanitizeBridgeText(s.thisPcWhy));
+    payload["keySaved"] = Json::boolean(s.keySaved);
+    payload["guardian"] = Json::string(accountNameOk(s.guardian) ? s.guardian : std::string());
+    payload["renameWhy"] = Json::string(sanitizeBridgeText(s.renameWhy));
+    payload["notice"] = Json::string(sanitizeBridgeText(s.notice));
+    payload["error"] = Json::string(sanitizeBridgeText(s.error));
+    Json msg = Json::object();
+    msg["type"] = Json::string("state/servers");
+    msg["payload"] = std::move(payload);
+    return msg.dump(0);
+}
+
+namespace {
+// The settings/save-game payload, as displayFromJson does it.
+std::string gameFromJson(const Json* p, LauncherSettings& out) {
+    const auto flag = [&](const char* key, bool& to) {
+        const Json* v = p->find(key);
+        if (!v || v->type() != Json::Type::Bool) return false;
+        to = v->asBool();
+        return true;
+    };
+    if (!p || !p->isObject() || !flag("discord", out.discord) || !flag("native", out.native) || !flag("towerNpcs", out.towerNpcs) || !flag("startItems", out.startItems)) {
+        return "settings/save-game requires every Game setting";
+    }
+    return {};
+}
+
+// The settings/save-controls payload, as displayFromJson does it.
+std::string controlsFromJson(const Json* p, LauncherSettings& out) {
+    const auto flag = [&](const char* key, bool& to) {
+        const Json* v = p->find(key);
+        if (!v || v->type() != Json::Type::Bool) return false;
+        to = v->asBool();
+        return true;
+    };
+    const auto text = [&](const char* key, std::string& to) {
+        const Json* v = p->find(key);
+        if (!v || !v->isString()) return false;
+        to = v->asString();
+        return true;
+    };
+    if (!p || !p->isObject() || !flag("pcLayout", out.pcLayout) || !flag("kbmPrompts", out.kbmPrompts) || !flag("invertY", out.invertY) ||
+        !text("lookSens", out.lookSens) || !text("adsSens", out.adsSens)) {
+        return "settings/save-controls requires every Controls setting";
+    }
+    if (!plainSensitivity(out.lookSens) || !plainSensitivity(out.adsSens)) return "a sensitivity must be a number above 0 and up to 100, or empty";
+    return {};
+}
+
 // The settings/save-display payload: every field, of its type and in range ("" and `out` filled), else what is wrong.
 std::string displayFromJson(const Json* p, LauncherSettings& out) {
     if (!p || !p->isObject()) return "settings/save-display requires a payload";
@@ -483,7 +581,14 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         act.type = ActionType::Play;
         act.target = mode->asString();
         const Json* session = payload->find("session");
-        if ((act.target == "test" || act.target == "test-this-pc") && session && session->isString()) {
+        const bool test = act.target == "test" || act.target == "test-this-pc";
+        const Json* activity = payload->find("activity");
+        if (test && ((session && !session->isString()) || (activity && !session))) {
+            act.type = ActionType::Invalid;
+            act.error = "an explicit Test selector needs a valid session";
+            return act;
+        }
+        if (test && session) {
             const std::string& s = session->asString();
             // "test-together" (the Test servers' shared set) is the hosted Test server's own button: never This PC, no activity
             if (s != "orbit" && s != "mission1" && s != "tower" && !(s == "test-together" && act.target == "test")) {
@@ -492,10 +597,12 @@ BridgeAction parseClientAction(std::string_view jsonText) {
                 return act;
             }
             act.session = s;
-            const Json* activity = payload->find("activity");
-            if (activity && activity->type() == Json::Type::Number) {
-                const long long n = activity->asInt(0);
-                if (n < 0 || n > 65535 || s != "mission1") {
+            if (activity) {
+                const auto& text = activity->asString();  // JSON numbers retain their original spelling
+                unsigned n = 0;
+                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), n);
+                if (activity->type() != Json::Type::Number || parsed.ec != std::errc() ||
+                    parsed.ptr != text.data() + text.size() || n > 65535 || s != "mission1") {
                     act.type = ActionType::Invalid;
                     act.error = "activity must be 0-65535 and goes with mission1";
                     return act;
@@ -539,6 +646,71 @@ BridgeAction parseClientAction(std::string_view jsonText) {
     if (kind == "settings/save-display") {
         act.error = displayFromJson(doc.find("payload"), act.display);
         if (act.error.empty()) act.type = ActionType::SaveDisplay;
+        return act;
+    }
+    if (kind == "settings/get-controls") {
+        act.type = ActionType::GetControls;
+        return act;
+    }
+    if (kind == "settings/save-controls") {
+        act.error = controlsFromJson(doc.find("payload"), act.controls);
+        if (act.error.empty()) act.type = ActionType::SaveControls;
+        return act;
+    }
+    if (kind == "settings/get-game") {
+        act.type = ActionType::GetGame;
+        return act;
+    }
+    if (kind == "settings/save-game") {
+        act.error = gameFromJson(doc.find("payload"), act.game);
+        if (act.error.empty()) act.type = ActionType::SaveGame;
+        return act;
+    }
+    if (kind == "settings/get-servers") {
+        act.type = ActionType::GetServers;
+        return act;
+    }
+    if (kind == "settings/set-servers") {
+        const Json* payload = doc.find("payload");
+        const Json* to = payload ? payload->find("servers") : nullptr;
+        if (!to || !to->isString() || (to->asString() != "hosted" && to->asString() != "local")) {
+            act.error = "settings/set-servers requires payload.servers of hosted or local";
+            return act;
+        }
+        act.type = ActionType::SetServers;
+        act.servers = to->asString() == "local" ? Servers::Local : Servers::Hosted;
+        return act;
+    }
+    if (kind == "settings/save-key") {  // what is wrong with a key is said by the caller (keyProblemText)
+        const Json* payload = doc.find("payload");
+        const Json* to = payload ? payload->find("key") : nullptr;
+        if (!to || !to->isString()) {
+            act.error = "settings/save-key requires payload.key";
+            return act;
+        }
+        act.type = ActionType::SaveKey;
+        act.key = to->asString();
+        return act;
+    }
+    if (kind == "settings/start-over") {
+        const Json* payload = doc.find("payload");
+        const Json* sure = payload ? payload->find("confirmed") : nullptr;
+        if (!sure || !sure->asBool()) {
+            act.error = "settings/start-over requires payload.confirmed";
+            return act;
+        }
+        act.type = ActionType::StartOver;
+        return act;
+    }
+    if (kind == "settings/rename-guardian") {
+        const Json* payload = doc.find("payload");
+        const Json* to = payload ? payload->find("name") : nullptr;
+        if (!to || !to->isString() || !accountNameOk(to->asString())) {
+            act.error = "settings/rename-guardian requires a valid payload.name";
+            return act;
+        }
+        act.type = ActionType::RenameGuardian;
+        act.name = to->asString();
         return act;
     }
     if (kind == "tools/teleport" || kind == "tools/open-items") {

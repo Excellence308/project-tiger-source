@@ -48,6 +48,22 @@ int main() {
     std::string err;
     bool recovered = false;
 
+    {  // "Start over on This PC"
+        const fs::path store = dir / "player-store";
+        fs::path aside;
+        EXPECT(setFolderAside(store, "20261222-210501", aside) == SetAside::Nothing && aside.empty());
+        fs::create_directories(store / "guardians");
+        put(store / "account-1.json", "{}");
+        EXPECT(setFolderAside(store, "20261222-210501", aside) == SetAside::Done && aside == dir / "player-store.20261222-210501");
+        EXPECT(!fs::exists(store) && fs::exists(aside / "account-1.json") && fs::exists(aside / "guardians"));  // all of it, nothing deleted
+        fs::create_directories(store);
+        EXPECT(setFolderAside(store, "20261222-210502", aside) == SetAside::Nothing && fs::exists(store));  // empty: no Guardian yet
+        put(store / "account-1.json", "new");
+        EXPECT(setFolderAside(store, "20261222-210501", aside) == SetAside::Failed && fs::exists(store / "account-1.json"));  // the first one is not touched
+        fs::remove_all(store);
+        fs::remove_all(dir / "player-store.20261222-210501");
+    }
+
     // config.json: no change needed leaves the file and writes nothing.
     put(cfg, original);
     {

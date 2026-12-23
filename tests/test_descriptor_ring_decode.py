@@ -32,6 +32,39 @@ class RingDecodeTests(unittest.TestCase):
         self.assertIn('cutoff=11',result['records'][6]['decoded'])
         self.assertIn('completed=44',result['records'][7]['decoded'])
 
+    def test_handles_and_counters_keep_their_original_slots(self):
+        records = MODULE.decode(fixture())['records']
+        self.assertEqual(records[0]['fields'], [11, 22, 33, 44, 55, 66])
+        expected = {
+            1: 'tag eid=11 cmd=0000000000000016 fence=0000000000000021',
+            6: 'dispose object=000000000000000b scope=22 current=33 completed=44',
+            7: 'collect cutoff=11 first=22 last=33',
+            8: 'reset pool=000000000000000b index=22 current=33 completed=44',
+        }
+        for kind, decoded in expected.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(records[kind - 1]['decoded'], decoded)
+
+    def test_submit_result_signed_boundary(self):
+        for raw, result in [(2**63 - 1, 2**63 - 1), (2**63, -(2**63))]:
+            with self.subTest(raw=raw):
+                sample = fixture().replace('e=fffffffffffffffc', f'e={raw:016x}')
+                submit = MODULE.decode(sample)['records'][1]
+                self.assertEqual(submit['fields'][4], raw)
+                self.assertEqual(submit['decoded'].split()[-1], f'result={result}')
+
+    def test_only_complete_callbacks_after_the_dump_have_a_lead_up(self):
+        dump, callback = fixture().rstrip().rsplit('\n', 1)
+        text = '\n'.join([callback.replace('0x1', '0x3'), dump,
+                          'Synthetic: vkResetDescriptorPool() only',
+                          'Synthetic: VkCommandBuffer only'])
+        absent = MODULE.decode(text)
+        self.assertIsNone(absent['first_validation_callback'])
+        self.assertEqual(absent['later_uncaptured_callback_count'], 0)
+        present = MODULE.decode(text + '\n' + callback)
+        self.assertEqual(present['first_validation_callback'], callback)
+        self.assertEqual(present['later_uncaptured_callback_count'], 0)
+
     def test_overwritten_suffix_keeps_actual_host_times(self):
         result = MODULE.decode(fixture(100))
         self.assertEqual(result['overwritten'],100)

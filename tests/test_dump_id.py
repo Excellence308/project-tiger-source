@@ -80,8 +80,8 @@ class DumpId(unittest.TestCase):
             (d / 'packages' / 'b.pkg').write_bytes(b'y' * 5)
         return parent
 
-    def registry(self, elf):
-        p = self.tmp / 'builds.json'
+    def registry(self, elf, filename='builds.json'):
+        p = self.tmp / filename
         p.write_text(json.dumps({'default': 'b', 'builds': {'b': {
             'build_label': LABEL.decode(), 'eboot_sha256': sha(elf), 'eboot_bytes': len(elf),
             'launch_sha256': sha(make_self(elf)), 'launch_bytes': len(make_self(elf))}}}))
@@ -95,6 +95,39 @@ class DumpId(unittest.TestCase):
         r = self.run_tool(self.dump(eboot, nest, **kw), self.registry(reg_elf), '-Json')
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout), r
+
+    def batch_reports(self, cases):
+        # Pay the pwsh startup cost once. Each case still invokes the real script with its
+        # own dump and matching registry; a fresh runspace isolates script/global state.
+        specs = []
+        for i, (eboot, reg_elf, kw) in enumerate(cases):
+            specs.append({'dump': str(self.dump(eboot, **kw)),
+                          'reg': str(self.registry(reg_elf, f'builds-{i}.json'))})
+        runner = """
+        $ErrorActionPreference = 'Stop'
+        $inputDoc = [Console]::In.ReadToEnd() | ConvertFrom-Json
+        foreach ($row in $inputDoc.cases) {
+            $ps = [PowerShell]::Create()
+            try {
+                $null = $ps.AddScript({
+                    param($tool, $dump, $reg)
+                    $LASTEXITCODE = $null
+                    $json = & $tool -Dump $dump -Registry $reg -Json
+                    if ($LASTEXITCODE -ne 0) { throw "dump-id exit: $LASTEXITCODE" }
+                    ConvertTo-Json -InputObject ($json -join [Environment]::NewLine) -Compress
+                }).AddArgument($inputDoc.tool).AddArgument($row.dump).AddArgument($row.reg)
+                $result = @($ps.Invoke())
+                if ($ps.HadErrors -or $result.Count -ne 1) { throw "dump-id failed: $($ps.Streams.Error)" }
+                $result[0]
+            } finally { $ps.Dispose() }
+        }
+        """
+        run = subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-Command', runner],
+                             input=json.dumps({'tool': str(TOOL), 'cases': specs}), capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        reports = [json.loads(json.loads(line)) for line in run.stdout.splitlines()]
+        self.assertEqual(len(reports), len(specs))
+        return reports
 
     def test_same_build(self):
         elf = elf_with(LABEL)
@@ -260,9 +293,9 @@ class DumpId(unittest.TestCase):
             'data offset near 2^32': one(0x0204, 8, 0xFFFFFFF0), 'length near 2^32': one(0x0204, 0xFFFFFFFF, 0),
             'key offset past end': one(0x0204, 4, 0, key_off=0xFFFF), 'tables near 2^32': one(0x0204, 4, 0, kt=0xFFFFFFF0, dt=0xFFFFFFF0),
         }
-        for name, sfo in cases.items():
+        reports = self.batch_reports((make_self(elf), elf, {'sfo': sfo}) for sfo in cases.values())
+        for name, j in zip(cases, reports):
             with self.subTest(name):
-                j, _ = self.report(make_self(elf), elf, sfo=sfo)
                 self.assertEqual(j['comparison']['result'], 'same')
                 if j['param_sfo'] is None:
                     self.assertIn('param.sfo unreadable', j['param_sfo_note'])
@@ -279,11 +312,14 @@ class DumpId(unittest.TestCase):
         self.assertIn(p['content_id_label'], ('(unusual)', None))
 
     def test_elf_headers_never_throw(self):
+        cases = {}
         for name, off in (('top bit', 1 << 63), ('max', (1 << 64) - 1), ('past end', 1 << 40)):
+            e = bytearray(elf_with(LABEL))
+            e[0x20:0x28] = off.to_bytes(8, 'little')
+            cases[name] = bytes(e)
+        reports = self.batch_reports((e, e, {}) for e in cases.values())
+        for name, j in zip(cases, reports):
             with self.subTest(name):
-                e = bytearray(elf_with(LABEL))
-                e[0x20:0x28] = off.to_bytes(8, 'little')
-                j, _ = self.report(bytes(e), bytes(e))
                 self.assertEqual(j['elf']['note'], 'ELF program headers unreadable')
                 self.assertEqual(j['elf']['pt_load'], [])
                 self.assertEqual(j['comparison']['result'], 'same')

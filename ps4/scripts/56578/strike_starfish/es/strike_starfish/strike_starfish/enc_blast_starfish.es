@@ -8,9 +8,10 @@
 # squad, the tank (squad sq_tank, member __tank) with its dropship and the turret dropship. Every
 # squad also exists as an _althive variant (with three ogres, sq_ogre01 to 03): which a run gets
 # is not in the rows, and the variants are not written. Authored from the row names; the order is
-# ours. Not written: the eighty Hive objects, the bone traps, the tendril clouds, the turret
-# prefabs (interact turret and seraph turret), the cheese-test monitor and volumes, the ammo
-# drops, the AI objectives and the squad groups (the rows list no children).
+# ours, and so is which squad takes which task of the bundle's AI objectives (lair_orders.mjs).
+# Not written: the eighty Hive objects, the bone traps, the tendril clouds, the turret prefabs
+# (interact turret and seraph turret), the cheese-test monitor and volumes, the ammo drops and the
+# squad groups (the rows list no children).
 
 @activity_bundle("enc_blast_starfish")
 bool blast_done = false
@@ -26,12 +27,14 @@ squad sq_fallen_mid04
 squad sq_fallen_mid05
 squad sq_fallen_rear01
 squad sq_fallen_door01
+objective obj_ground
 squad sq_fallen_shanks01
 squad sq_fallen_shanks02
 squad sq_fallen_anticheese01
 squad sq_dropship_turret
 squad sq_dropship_tank
 squad sq_tank
+objective obj_tank
 strike_starfish_squadwait cw_0
 strike_starfish_squadwait cw_1
 strike_starfish_squadwait cw_2
@@ -208,9 +211,70 @@ def begin_blast():
     sc_blast.wake()
 
 script sc_blast():
-    fight([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01], [])
-    fight([sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_dropship_turret], [])
-    place_squads([sq_dropship_tank, sq_tank], [])
+    sq_fallen_left01.set_objective(obj_ground)
+    sq_fallen_left01.set_task("left01")
+    carry_mark(sq_fallen_left01)
+    sq_fallen_left01.place()
+    sq_fallen_left02.set_objective(obj_ground)
+    sq_fallen_left02.set_task("left02")
+    carry_mark(sq_fallen_left02)
+    sq_fallen_left02.place()
+    sq_fallen_right01.set_objective(obj_ground)
+    sq_fallen_right01.set_task("right01")
+    carry_mark(sq_fallen_right01)
+    sq_fallen_right01.place()
+    sq_fallen_right02.set_objective(obj_ground)
+    sq_fallen_right02.set_task("right02")
+    carry_mark(sq_fallen_right02)
+    sq_fallen_right02.place()
+    sq_fallen_mid01.set_objective(obj_ground)
+    sq_fallen_mid01.set_task("0x87A968D3")
+    carry_mark(sq_fallen_mid01)
+    sq_fallen_mid01.place()
+    sq_fallen_mid02.set_objective(obj_ground)
+    sq_fallen_mid02.set_task("0xD140B329")
+    carry_mark(sq_fallen_mid02)
+    sq_fallen_mid02.place()
+    sq_fallen_mid03.set_objective(obj_ground)
+    sq_fallen_mid03.set_task("0x87A968D0")
+    carry_mark(sq_fallen_mid03)
+    sq_fallen_mid03.place()
+    sq_fallen_mid04.set_objective(obj_ground)
+    sq_fallen_mid04.set_task("0x344DBB10")
+    carry_mark(sq_fallen_mid04)
+    sq_fallen_mid04.place()
+    sq_fallen_mid05.set_objective(obj_ground)
+    sq_fallen_mid05.set_task("mid03")
+    carry_mark(sq_fallen_mid05)
+    sq_fallen_mid05.place()
+    sq_fallen_rear01.set_objective(obj_ground)
+    sq_fallen_rear01.set_task("0x87A968D5")
+    carry_mark(sq_fallen_rear01)
+    sq_fallen_rear01.place()
+    sq_fallen_door01.set_objective(obj_ground)
+    sq_fallen_door01.set_task("0xA422EB12")
+    carry_mark(sq_fallen_door01)
+    sq_fallen_door01.place()
+    sleep_until(squads_dead([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01], []))
+    place_squads([sq_dropship_turret], [])
+    sq_fallen_shanks01.set_objective(obj_ground)
+    sq_fallen_shanks01.set_task("shanks01")
+    carry_mark(sq_fallen_shanks01)
+    sq_fallen_shanks01.place()
+    sq_fallen_shanks02.set_objective(obj_ground)
+    sq_fallen_shanks02.set_task("shanks02")
+    carry_mark(sq_fallen_shanks02)
+    sq_fallen_shanks02.place()
+    sq_fallen_anticheese01.set_objective(obj_ground)
+    sq_fallen_anticheese01.set_task("right02")
+    carry_mark(sq_fallen_anticheese01)
+    sq_fallen_anticheese01.place()
+    sleep_until(squads_dead([sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_dropship_turret], []))
+    place_squads([sq_dropship_tank], [])
+    sq_tank.set_objective(obj_tank)
+    sq_tank.set_task("tank")
+    carry_mark(sq_tank)
+    sq_tank.place()
     wait_fall(sq_tank__tank)
     sleep_until(squads_dead([sq_dropship_tank, sq_tank], []))
     blast_done = true

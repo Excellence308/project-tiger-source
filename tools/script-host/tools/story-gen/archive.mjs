@@ -9,13 +9,12 @@ const VA = "enc_vault_m05";
 const START = "0x8E80D8BE"; // the region hash of slice set 24, a public slice whose name was not found
 
 // Each interaction's placement and the objective listener the export pairs it with (ours: read from the row names, pf_ia_<x> with
-// pf_po_<x>). The open door's object has an identifier of its own, the same as its listener's; the other four have none.
+// pf_po_<x>). The open door is not in the list: its object has an identifier of its own in every export.
 const PAIRS = {
-  phase_archive_objective01: [["pf_ia_open_door", "pf_po_open_door"]],
   phase_goto_vault: [["pf_ia_vault_core", "pf_po_vault_core"]],
   phase_vault_objective02: [["pf_ia_vault_repair1", "pf_po_vault_repair1"], ["pf_ia_vault_repair2", "pf_po_vault_repair2"], ["pf_ia_vault_terminal", "pf_po_vault_terminal"]],
 };
-const bound = (phase) => PAIRS[phase].map(([p, l]) => listenerBind(W, W, phase, p, l)).filter(Boolean).map((b) => b.line);
+const bound = (phase) => PAIRS[phase].map(([p, l]) => listenerBind(W, W, phase, p, l)).map((b) => b.line);
 
 export const spec = {
   world: W,
@@ -48,7 +47,6 @@ pf_po_enter_bubble.finish()`,
       objectives: ["pf_po_kill_fallen", "pf_po_open_door"],
       instances: [[`${W}_interact`, "pf_ia_open_door"]],
       decls: [["object", "o_vault_door"]],
-      userImport: bound("phase_archive_objective01"),
       encs: [AR],
       body: `pf_po_kill_fallen.announce()
 ${AR}.begin_fight()

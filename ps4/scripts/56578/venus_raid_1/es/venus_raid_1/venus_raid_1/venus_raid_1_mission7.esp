@@ -3,34 +3,38 @@
 #
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission7.esp
 #
-# Phase 7, pit_phase00: the Gorgons' Labyrinth. The community (Destinypedia,
-# unverified) has nine Gorgons to slip past and an exit hole; the rows have
-# twelve patrols and two cavern monitors (pm_cavern01_encounter and
-# pm_cavern02_encounter over the volumes of the same name), which are read as
-# the two halves of the maze. pit_door stands when the second half is
-# reached (our reading of the name). Hard wipe is armed here (the capture's
-# window opens at 1923.9 s and the party wiped twice inside it).
+# Phase 7, pit_phase00: the Gorgons' Labyrinth (enc_raid_cavern). The door opens as
+# the phase starts, and the hard wipe is armed: when everybody is dead the
+# Labyrinth is set up again, without the door. It ends when somebody has found the
+# way out and stands at the chasm's edge (the first trigger of enc_raid_blocks).
+# No word to the party here either: the way is theirs to find.
 
 @hard_wipe()
-venus_raid_1_objective raid_phase05_objective
 object pit_door
-trigger_volume tv_cavern01_encounter
-player_monitor pm_cavern01_encounter bind(tv_cavern01_encounter)
 trigger_volume tv_cavern02_encounter
 player_monitor pm_cavern02_encounter bind(tv_cavern02_encounter)
 encounter_handle enc_raid_cavern
+encounter_handle enc_raid_blocks
+encounter_handle enc_raid_music
 
 script init(): pass
 
 script complete(): pass
 
-script main():
-    raid_phase05_objective.announce()
-    enc_raid_cavern.begin()
-    sleep_until(pm_cavern01_encounter.test_any_inside())
-    enc_raid_cavern.first_half()
-    sleep_until(pm_cavern02_encounter.test_any_inside())
-    enc_raid_cavern.second_half()
+def shut():
     pit_door.create()
-    sleep_until(enc_raid_cavern.cleared())
-    raid_phase05_objective.finish()
+
+def somebody_there():
+    return pm_cavern02_encounter.test_any_inside()
+
+def everybody_there():
+    return pm_cavern02_encounter.test_all_inside()
+
+script main():
+    # who died comes back before the Labyrinth (ours: the live host named no place here)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(136, "cavern_phase01")
+    enc_raid_music.descent()
+    enc_raid_cavern.furnish()
+    enc_raid_blocks.arm()
+    pit_door.delete_object()
+    sleep_until(enc_raid_blocks.at_the_edge())

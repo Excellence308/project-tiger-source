@@ -94,7 +94,7 @@ const STRIKES = [
       [`${C4}_end`, "dome_c"],
     ],
     objectives: [`${C4}00_array.obj_m4_o1a`, `${C4}00_array.obj_m4_o1b`, `${C4}01_dome_c.obj_m4_o2`, `${C4}02_dome_c.obj_m4_o3a`, `${C4}_end.obj_m4_finish`],
-    encounters: { enc_dome_a_m4: 0x41d61611, enc_dome_c_m4: 0x85639457 },
+    encounters: { enc_dome_a_m4: 0x41d61611, enc_dome_c_m4: 0x85639457, bundle_f9e600a7: 0xf9e600a7 },
     regions: { delta_n: 48, dome_a: 64, dome_c: 72 },
     minMembers: 8,
   },
@@ -338,9 +338,9 @@ for (const strike of STRIKES) {
       assert.ok(completeAt <= LIMIT_SECONDS, `activity_complete within ${LIMIT_SECONDS} script seconds (at ${completeAt})`);
       assert.ok(messages.some((m) => m.type === "ended"), "the lifetime ends the game");
       if (strike.lastPhaseCap) {
-        // the script's own cap ends the last step (a lab assist would have released it sooner, at ASSIST_SECONDS)
+        // the last step is a timed wait: the assist releases it at ASSIST_SECONDS, before the script's own cap
         const took = completeAt - lastPhaseAt;
-        assert.ok(took >= strike.lastPhaseCap && took < strike.lastPhaseCap + 5, `the last phase ended on its cap (${took} s)`);
+        assert.ok(took >= ASSIST_SECONDS && took < strike.lastPhaseCap, `the assist ended the last phase before its cap (${took} s)`);
       }
       console.log(`# ${world}: phases began at (script s) ${phaseAt.join(", ")}; activity_complete at ${Math.round(completeAt)} s, ${session.assistList().length} assists`);
 

@@ -202,18 +202,23 @@ def wait_fall(boss):
 def begin_approach():
     sc_approach.wake()
 
-# The first waves, the suicide volume's, then the hydra volume's and the last ones.
+# The party is at the dig site: a tester's session (23 December 2026) reported this volume first, and not the suicide one.
+def entered():
+    return pt_dig_site_music.is_triggered()
+
+# The first waves, the suicide volume's, then the hydra volume's and the last ones. No group waits for another's deaths.
 script sc_approach():
     # Armed when the scene starts, not after the fights before it: a trigger the party passed during an
     # earlier fight stays fired, so a group that waits on it is placed. Ours, inferred from tester runs
     # (a phase that never ended behind a fight); the trigger rows say nothing about the order.
     pt_dig_site_suicide.reset()
     pt_dig_site_hydra.reset()
-    fight([sq_strike01, sq_strike02, sq_strike03, sq_strike04], [])
-    sleep_until(pt_dig_site_suicide.is_triggered())
-    fight([sq_strike05a, sq_strike05b, sq_strike05c, sq_strike06, sq_strike07], [])
+    place_squads([sq_strike01, sq_strike02, sq_strike03, sq_strike04], [])
+    sleep_until(pt_dig_site_suicide.is_triggered() or pt_dig_site_hydra.is_triggered())
+    place_squads([sq_strike05a, sq_strike05b, sq_strike05c, sq_strike06, sq_strike07], [])
     sleep_until(pt_dig_site_hydra.is_triggered())
-    fight([sq_strike08, sq_strike09, sq_strike10], [])
+    place_squads([sq_strike08, sq_strike09, sq_strike10], [])
+    sleep_until(squads_dead([sq_strike01, sq_strike02, sq_strike03, sq_strike04, sq_strike05a, sq_strike05b, sq_strike05c, sq_strike06, sq_strike07, sq_strike08, sq_strike09, sq_strike10], []))
     approach_done = true
 
 def approach_cleared():

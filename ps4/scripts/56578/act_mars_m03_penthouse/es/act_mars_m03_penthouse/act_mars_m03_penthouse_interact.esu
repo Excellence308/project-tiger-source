@@ -5,13 +5,13 @@
 #
 # An interaction as the bundle keeps it (rows <name>._object and <name>._object_filter): an object
 # with an interactable bound to it, usable by the players holding an activity flag the class
-# raises when it arms, and used once a player has used it. Used by the penthouse's close
-# interaction. What using it does in the world (a door, a panel, a console) is not written. Our
-# name for the class. The script clears the flag (disarm) once it has seen the use, as the
-# objectives in the reference notes clear theirs, so the Ghost's scan ends. A placement whose
-# object has no import identifier is bound by bind_listener to the identifier of its objective's
-# listener (ours: the pairing is read from the row names), so its flag and its interaction carry
-# that identifier and not a name of ours.
+# raises when it arms, and used once a player has used it. Used by the downtown console and the
+# penthouse's close interaction. What using it does in the world (a door, a panel, a console) is
+# not written. Our name for the class. The script clears the flag (disarm) once it has seen the
+# use, as the objectives in the reference notes clear theirs, so the Ghost's scan ends. A
+# placement whose object has no import identifier is bound by bind_listener to the identifier of
+# its objective's listener (ours: the pairing is read from the row names), so its flag and its
+# interaction carry that identifier and not a name of ours.
 
 object _object
 object_filter _object_filter

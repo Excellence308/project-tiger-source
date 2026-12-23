@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""d1-postgame-watch RUN LOGS FIXTURES AH_PID: the hosted (Linux) post-game watcher for mission1.
+"""d1-postgame-watch RUN LOGS FIXTURES AH_PID: the post-game watcher for the hosted sets and This PC's Orbit (all systems).
 
 The same cues and moments as d1-agr-postgame-watch.ps1 (the Windows twin; keep them in step). It reads this
 set's own activity-host.log and, at each cue, brings the client's profile to the state postgame5.sh pushed:
@@ -30,9 +30,9 @@ only that connection takes. The connection comes from the `conn{s=N}` of the act
 from the host's `connection N is account 0x...` line, and the character from the responder's own `MP: connection
 #.. account 0x.., ..: character 0x..` line in LOGS/responder.log. A character not found is not guessed: that
 instance's store states are skipped (the lists still publish). With D1_MP off nothing changes.
-Sends no input and reads no game memory. Ends when the activity host (AH_PID) stops."""
+Sends no input and reads no game memory. Ends when the activity host (AH_PID; on Windows, any d1-activity-host) stops."""
 from collections import deque
-import os, re, shutil, sys, tempfile, time
+import os, re, shutil, subprocess, sys, tempfile, time
 
 ARCADIA_HASH = 2390487995  # the Arcadia's item hash, as the brief's `give` line names it
 ACTIVITY = 164             # A Guardian Rises (index)
@@ -90,6 +90,17 @@ def store_settings(run, logs, environ=None):
     return known, store, control
 
 
+def process_alive(pid):
+    if os.name == 'nt':  # no /proc, and os.kill(pid, 0) would signal the process: by name, as the .ps1 twin does
+        return b'd1-activity-host.exe' in subprocess.run(['tasklist', '/FI', 'IMAGENAME eq d1-activity-host.exe', '/NH'],
+                                                         stdin=subprocess.DEVNULL, capture_output=True).stdout
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
 class Watcher:
     def __init__(self, run, logs, fx, ah_pid, store=None, control=None, sleep=time.sleep, clock=time.monotonic,
                  alive=None, start_wait=900, taken_wait=120, poll=2, settle=3, mp=None):
@@ -101,7 +112,7 @@ class Watcher:
         self.next_store = 0
         self.accounts = {}  # connection -> account, from the activity host's `connection N is account` lines
         self.sleep, self.clock = sleep, clock
-        self.alive = alive or (lambda: os.path.exists(f'/proc/{ah_pid}'))
+        self.alive = alive or (lambda: process_alive(ah_pid))
         self.taken_wait, self.poll, self.settle = taken_wait, poll, settle
         self.host_log = os.path.join(logs, 'activity-host.log')
         self.out = os.path.join(logs, 'postgame-watch.log')
@@ -209,7 +220,7 @@ class Watcher:
     @staticmethod
     def publish_control(control, text):
         """Both readers rename the file to take it. Publish a complete batch only if the slot is free."""
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=os.path.dirname(control)) as tmp:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', newline='\n', dir=os.path.dirname(control)) as tmp:
             tmp.write(text)
             tmp.flush()
             try:
@@ -303,6 +314,12 @@ class Watcher:
         return True
 
     def run_loop(self):
+        # This PC on Windows starts the watcher before the boot has made the run's log folder; the settings file is
+        # written there before the host's log, so wait for the log before reading either.
+        while not os.path.exists(self.host_log):
+            if self.clock() > self.start_timeout:
+                return 2
+            self.sleep(self.poll)
         if self.check_files() is None:
             return 3
         mp = self.mp()

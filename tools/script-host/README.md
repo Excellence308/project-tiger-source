@@ -37,7 +37,8 @@ stand-in, not the original game's choice.** A script's own `set_task` always win
 placement as `default-task: <squad> -> task <i> "<name or hash>" (<rule>)`:
 
 1. **name**: the squad's name (last dotted part, `[i]` dropped, a leading `sq_` removed; failing that trailing digits, then a trailing
-   `_<letter>`, stripped one step at a time: `_a1` -> `_a` -> none, `01` -> none) is, by BullShcript's FNV-1, a task name of its objective.
+   `_<letter>`, stripped one step at a time: `_a1` -> `_a` -> none, `01` -> none) is, by BullShcript's FNV-1, a task name of its objective;
+   failing all of those, the same names in the plural (`sq_arena_a_trooper_c` -> `arena_a_troopers`).
 2. **nearest**: the task whose option firing areas are nearest the squad's spawn centroid, skipping a task whose options all have a limit
    and whose summed `max_live` is below the squad's bodies. The content export carries no positions for squads, cells or firing areas
    (squad rows hold cells and member archetype hashes, firing areas are named rows), so the sidecar gives no geometry and this rule never
@@ -51,6 +52,13 @@ placement as `default-task: <squad> -> task <i> "<name or hash>" (<rule>)`:
 A squad placed with no objective is left alone (a script or generator gap), unless `D1_SCRIPTS_DEFAULT_OBJECTIVE` is on (next section). `tools/task-report.mjs` (`D1_BUNDLES_DIR=<exports> node
 tools/task-report.mjs [--only a,b] [--lines]`) runs every world folder under ps4/scripts/56578 offline and prints, per world, the squads
 placed, those whose task came from the script, from each rule, none, and those with no objective. Offline: nothing here says a squad moves.
+
+## Known orders (`D1_SCRIPTS_KNOWN_ORDERS=1`; off when unset)
+
+`ps4/fixtures/56578/scripts/known-orders.tsv` holds, from 56578 reference notes (one source), the objective and task a squad is placed with,
+as row indices; `-1` is "placed with none". It is the first rule after the script's own `set_objective` / `set_task`, needs no other knob,
+and a squad placed with none gets no order from any later rule. A script that names another objective than the table's falls to the rules
+of the other sections. Only placement orders are listed, not later changes. Offline: nothing here says a squad moves.
 
 ## Nearest-area orders (`D1_SCRIPTS_NEAREST_ORDERS=1` or a table path; off when unset)
 
@@ -77,6 +85,7 @@ hit wins, each logged once per squad per placement as `default-objective: <squad
 0. **task-name** (OURS): an objective in the bundle has a task named FNV-1 of the squad's stem (leading `sq_` removed, a trailing
    `_squadNN` stripped, then trailing digits / a trailing `_<letter>` one step at a time), and only one objective has. The objective **and
    that task** are given (not the first task). It beats the token rule where they disagree (an exact task name matched the original 14 of 14).
+   When no objective has the name itself, its plural is tried the same way (it names a task for 143 more squads, in 18 worlds of the export).
 1. **prefab-prefix** (OURS): the squad row's dotted prefix (`sp_x.sq_y` -> `sp_x`) equals the dotted prefix of exactly one objective.
 2. **sole-objective** (OURS): the bundle has exactly one top-level objective (no `.` in its name, not `pf_*`).
 3. **own-token** (OURS, among two or more top-level objectives): tokens of the objective's name that not every top-level objective shares

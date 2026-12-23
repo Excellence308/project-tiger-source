@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
-import { INTERACT_CLASS, listenerBind } from "./common.mjs";
+import { INTERACT_CLASS, consoleEncounter, consoleWait, listenerBind } from "./common.mjs";
 import { PRELUDE, beats, lane } from "./beats.mjs";
 
 export const W = "act_mars_m05_warbase";
 const RUB = "enc_rubicon_amb1";
 const GATE = "enc_gatehouse_m05";
 const WAR = "enc_warbase_m05";
+const MESA = "bundle_77e0c26a"; // the mesa's bundle (shared by the mars worlds; no name found for it)
 
 // The squads of the Rubicon bundle, in the order one run of the live capture shows them activate on the entry to slice 160.
 const SECOND_FLOOR = ["sq_second_floor_rear", "sq_second_floor_cover"];
@@ -26,7 +27,7 @@ export const spec = {
   phaseBundle: W,
   start: ["plains", "phase_1_rubicon_goto"],
   pad: 28,
-  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the gatehouse door button and the two warbase buttons.", { listener: true })]],
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the mesa console, the gatehouse door button and the two warbase buttons.", { listener: true })]],
   encountersComment: `The encounters are the mission's own bundles, each in the file named for its bundle (the FNV-1 of the file name is the bundle's group id; the names were recovered by hashing candidates against the export's group ids, see the README). Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README).`,
   rootComment: `The Garden's Spire (world ${W}; activity 200 and the activities that name the same world). The root starts nothing of its own: it declares the nine phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the last phase (phase_warbase_complete) is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: plains is slice set 144, rubicon 160, mesa 112, gatehouse 72 and warbase 224). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 144 and move 144, 8, 160, 112, 72, 224 (slice 8 is passed through). A phase's region here is the slice its first objective is served in in that run. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -63,10 +64,11 @@ pf_objective_goto.finish()`,
       name: "phase_4_mesa",
       region: "mesa",
       short: "the mesa button",
-      comment: `the mesa. One objective, the button (no trigger, and no placement row of its own in the phase): one run of the live capture shows it served in slice 112. What completes it is not observed: the 10 s wait is an open value, a placeholder of ours.`,
+      comment: `the mesa. One objective, the button (no trigger, and no placement row of its own in the phase): one run of the live capture shows it served in slice 112. Its console is pf_placement_button in the mesa's bundle ${MESA}: the objective is done once a player has used it, or after 180 s (ours).`,
       objectives: ["pf_objective_button"],
+      encs: [MESA],
       body: `pf_objective_button.announce()
-sleep(10)  # open value: ours, nothing observed says what the button needs
+${consoleWait(MESA)}
 pf_objective_button.finish()`,
     },
     {
@@ -88,7 +90,7 @@ pf_objective_goto.finish()`,
       comment: `the gatehouse, slice 72. Three objectives in the order one run of the live capture shows them: the wall (a volume with its own trigger), the ambush and the door button (its placement, pf_placement_button_door, is an object with its filter in this phase). The three waves and the mini-boss of ${GATE} (served in that run on the entry to 72, in that order) are placed as the ambush starts, each once the one before is dead (ours), and the ambush is done once they are dead; the button's placement is placed as it starts and the objective is done once a player has used it (ours). What using it does in the world is not written.`,
       objectives: ["pf_trigger_wall", "pf_gen_obj_ambush", "pf_objective_button_door"],
       instances: [[`${W}_interact`, "pf_placement_button_door"]],
-      userImport: [listenerBind(W, W, "phase_6_gatehouse", "pf_placement_button_door", "pf_objective_button_door")].filter(Boolean).map((b) => b.line),
+      userImport: [listenerBind(W, W, "phase_6_gatehouse", "pf_placement_button_door", "pf_objective_button_door")].map((b) => b.line),
       encs: [GATE],
       body: `${GATE}.place_doors()
 pf_trigger_wall.announce()
@@ -140,7 +142,7 @@ pf_gen_obj_clear.finish()`,
       comment: `the warbase's top. Three objectives in the order one run of the live capture shows them: button b (placement pf_placement_button_b), kill the boss and button c (placement pf_placement_button_c); the placements are objects with their filters in this phase. Each button's placement is placed as its objective starts and the objective is done once a player has used it (ours). The boss steps of ${WAR} (served in that run, in that order: the two pre-boss squads, the boss intro, the boss, its reinforcement, the second dropship, the first boss wave, the first dropship and the second boss wave) are placed as the kill starts, behind pt_preboss and pt_boss (read from the names, ours); the kill is done once the boss is dead (ours). The invulnerability hop-on (ho_ultra_invuln) is not written: no verb of its type is known.`,
       objectives: ["pf_objective_button_b", "pf_kill_boss", "pf_objective_button_c"],
       instances: [[`${W}_interact`, "pf_placement_button_b"], [`${W}_interact`, "pf_placement_button_c"]],
-      userImport: [["pf_placement_button_b", "pf_objective_button_b"], ["pf_placement_button_c", "pf_objective_button_c"]].map(([p, l]) => listenerBind(W, W, "phase_8_warbase", p, l)).filter(Boolean).map((b) => b.line),
+      userImport: [["pf_placement_button_b", "pf_objective_button_b"], ["pf_placement_button_c", "pf_objective_button_c"]].map(([p, l]) => listenerBind(W, W, "phase_8_warbase", p, l)).map((b) => b.line),
       encs: [WAR],
       body: `pf_objective_button_b.announce()
 pf_placement_button_b.arm()
@@ -168,6 +170,7 @@ pf_objective_button_c.finish()`,
     },
   ],
   encounters: [
+    consoleEncounter(W, MESA, 0x77e0c26a, "pf_placement_button", `The mesa: the bundle 0x77e0c26a (slice set 112). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 180 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
     {
       bundle: RUB,
       header: `The Rubicon: the bundle ${RUB} (slice set 160). Written: the squads one run of the live capture shows activate on the entry to 160, in that order (the second floor's rear and cover squads, then the three countdown squads), and the three triggers (pt_bubble, pt_countdown, pt_psions, each behind a volume; the countdown trigger starts the countdown squads, read from the name, ours; the other two are declared and not waited on). The other squads of the bundle never changed in that run and are not placed; the dynamics, sequences, firing areas, drop assault paths and squad groups are not written.`,

@@ -6,9 +6,10 @@
 # Phase 2, phase01: dome C, the ground floor. The arrival volumes (pt_md_10_40, pt_cue3_start) are
 # the party arriving; the Fallen squads of the ground floor come on the second of them (four
 # rounds, ours). The objective is announced when the party is upstairs (pt_objective_start01) and
-# the phase ends at the central console (pt_dome_c_central01). What the objective asks (a scan by
-# the Ghost at the console) is our reading of its rows: an object import and a nav point. The
-# Ghost prefab and the nav point are not written.
+# the objective ends with the Ghost's scan of the console pf_strike_ghost01, offered with the
+# objective; a console not used counts as used 45 s after the party is at the central console
+# (pt_dome_c_central01; ours). That the objective is this console's is read from the identifier
+# they share. The Ghost prefab and the nav point are not written.
 
 strike_dolphin_dlc03_objective_nav obj_r1_s2_strike2_phase01_m1
 encounter_handle enc_dolphin_dome_c_dlc03
@@ -35,6 +36,9 @@ script main():
     pt_objective_start01.reset()
     sleep_until(pt_objective_start01.is_triggered())
     obj_r1_s2_strike2_phase01_m1.announce()
+    enc_dolphin_dome_c_dlc03.arm_console()
     pt_dome_c_central01.reset()
-    sleep_until(pt_dome_c_central01.is_triggered())
+    sleep_until(enc_dolphin_dome_c_dlc03.console_used() or pt_dome_c_central01.is_triggered())
+    sleep_until_timeout(enc_dolphin_dome_c_dlc03.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
+    enc_dolphin_dome_c_dlc03.disarm_console()
     obj_r1_s2_strike2_phase01_m1.finish()

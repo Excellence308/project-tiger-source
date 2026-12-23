@@ -68,8 +68,7 @@ const LEFT2 = nn("sq_wave_left_sustain", "01", "02");
 const RIGHT = nn("sq_wave_right", "01", "02", "03");
 const RIGHT2 = nn("sq_wave_right_sustain", "01", "02");
 const REAR = nn("sq_wave_rear", "01", "02", "03", "04");
-const anyDown = (l) => l.map((s) => `${s}.alive_count() == 0`).join(" or ");
-const anyUp = (l) => l.map((s) => `${s}.alive_count() > 0`).join(" or ");
+const anyGone = (l) => l.map((s) => `squad_gone(${s})`).join(" or ");
 
 const spec = {
   world: W,
@@ -103,7 +102,7 @@ pf_i_door.finish()`,
       name: "phase01",
       region: "0x447E4EB5",
       short: "the hall: hold while the Ghost works",
-      comment: `the scan. Three waves (left, right, rear), a gate lock opening behind each; when the last is down the scan completes and the exit opens. A lock also opens after 180 s (ours), so a squad that is never seen dead cannot keep the party in.`,
+      comment: `the scan. Three waves (left, right, rear), a gate lock opening behind each; when the last is down the scan completes and the exit opens. A reported defender holds its lock. Unreported companions can carry only after squad reports flow; a clock alone does not finish the scan.`,
       bare: ["po_kill_reinforcements"],
       decls: ["1", "2", "3"].flatMap((n) => [["nav_point", `ap_waveannounce_${n}`], ["sequence", `moon_portal2_wave_announce${n}`]]),
       encs: [UPPER],
@@ -130,17 +129,17 @@ po_kill_reinforcements.clear()`,
       name: "phase02",
       region: "0x447E4EB5",
       short: "down through the lower hall",
-      comment: `past the door to the lower citadel; the ogre roars twice on the way, at the hall encounter's two volumes.`,
+      comment: `past the door to the lower citadel; the ogre roars twice on the way, at the hall encounter's two volumes. The client did not report the entrance's own volume in either of the two played runs of 22 and 23 December 2026, and both stood still here; the second roar's volume, reported in both, stands just before it.`,
       objectives: ["pf_tv_lowercitadel_entrance"],
       seqs: ["moon_portal2_ogreroar01", "moon_portal2_ogreroar02"],
       encs: [UPPER],
       body: `${UPPER}.arm_roars()
 pf_tv_lowercitadel_entrance.announce()
-sleep_until(${UPPER}.first_roar() or pf_tv_lowercitadel_entrance.reached())
+sleep_until(${UPPER}.first_roar() or ${UPPER}.second_roar() or pf_tv_lowercitadel_entrance.reached())
 moon_portal2_ogreroar01.start()
 sleep_until(${UPPER}.second_roar() or pf_tv_lowercitadel_entrance.reached())
 moon_portal2_ogreroar02.start()
-sleep_until(pf_tv_lowercitadel_entrance.reached())
+sleep_until_timeout(pf_tv_lowercitadel_entrance.reached(), 15)  # open value: ours, the few steps from the second roar to the entrance
 pf_tv_lowercitadel_entrance.finish()`,
     },
     {
@@ -194,14 +193,13 @@ set_activity_complete()`,
         const put = tasked(e, UPPER, UPPER_TASKS);
         e.obj("o_gate_lock01", "o_gate_lock02", "o_gate_lock03", "o_door_dummy", "o_scan_sphere_1", "o_strike2_norender_scan");
         e.trig("pt_room_b_spawn:tv_room_b_spawn", "pt_ogreroar01", "pt_ogreroar02");
-        // a wave: its first squads, the sustain squads once one of them is down, then the lock when all are (or after 180 s)
+        // a wave: its first squads, the sustain squads once one of them is down, then the lock when the group wait releases
         const wave = (n, first, sustain) => `    ${put(...first)}
-    sleep_until_timeout(${anyUp(first)}, 10)  # open value: ours
-    sleep_until_timeout(${anyDown(first)}, 60)  # open value: ours
+    sleep_until(${anyGone(first)})
     sleep(6)
     ${put(...sustain)}
     sleep(2)
-    sleep_until_timeout(${e.D(...first, ...sustain)}, 180)  # open value: ours
+    sleep_until(${e.D(...first, ...sustain)})
     open_lock(o_gate_lock0${n})
     waves = ${n}`;
         return `int waves = 0
@@ -248,12 +246,11 @@ ${wave(1, LEFT, LEFT2)}
 ${wave(2, RIGHT, RIGHT2)}
     sleep(9)
     ${put(...REAR)}
-    sleep_until_timeout(sq_wave_rear01.alive_count() > 0, 10)  # open value: ours
-    sleep_until_timeout(sq_wave_rear01.alive_count() == 0, 120)  # open value: ours
+    sleep_until(squad_gone(sq_wave_rear01))
     sleep(1)
     ${put("sq_wave_boss")}
     sleep(2)
-    sleep_until_timeout(${e.D(...REAR, "sq_wave_boss")}, 180)  # open value: ours
+    sleep_until(${e.D(...REAR, "sq_wave_boss")})
     o_scan_sphere_1.set_device_position(1)
     ${DOOR}._object.set_device_position(1)
     sleep(1)

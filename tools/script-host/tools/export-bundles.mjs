@@ -221,8 +221,12 @@ export function readScenarios(g, set, only = []) {
   return worlds;
 }
 
+const rowTable = (b) => b.rows.map((r) => `${r.typeId}:${r.name}`).join();
+
 // The bundles a world loads, one tag per bundle hash (BullShcript keys by hash): the first tag in
-// slice-set order wins; a later tag of the same bundle with a different row table is counted.
+// slice-set order wins; a later tag of the same bundle with a different row table is counted. A
+// later tag with the same table fills in the rows the first has no definition for: King of the
+// Mountain's start loads its bundles without their squads, the next slice set loads them whole.
 export function worldBundles(reader, world) {
   const byHash = new Map();
   let conflicts = 0;
@@ -233,8 +237,9 @@ export function worldBundles(reader, world) {
       const have = byHash.get(b.bundle);
       if (!have) {
         byHash.set(b.bundle, b);
-      } else if (have.tag !== b.tag && have.rows.map((r) => `${r.typeId}:${r.name}`).join() !== b.rows.map((r) => `${r.typeId}:${r.name}`).join()) {
-        conflicts += 1;
+      } else if (have.tag !== b.tag) {
+        if (rowTable(have) !== rowTable(b)) conflicts += 1;
+        else byHash.set(b.bundle, { ...have, rows: have.rows.map((r, i) => ({ ...b.rows[i], ...r })) });
       }
     }
   }

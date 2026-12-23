@@ -76,6 +76,19 @@ u32 d1_net_self(void) {
 // the address the game is told it has: D1_NET_SELF in a together session, else the lab address
 static const char* guest_ip(void) { return d1_net_self() ? g_self_text : guest_ip_env(); }
 static u32 self_host(void) { return g_peer_host | (g_self & 0xFFFF); }
+// Where a socket the game binds to "any" lives on this PC; 0 = really any. Together: this game's player address. Contained on Windows
+// (D1_NET_REDIRECT, the relay's loopback address): .1 beside the relay, as the emulator does. Really any would listen on the home
+// network, and Windows would ask about the firewall.
+static u32 any_host(void) {
+    if (d1_net_self()) return self_host();
+#ifdef _WIN32
+    const char* rd = getenv("D1_NET_REDIRECT");
+    struct in_addr a;
+    if (rd && inet_pton(AF_INET, rd, &a) == 1 && ntohl(a.s_addr) >> 24 == 127)
+        return (ntohl(a.s_addr) & ~0xFFu) | ((ntohl(a.s_addr) & 0xFF) == 1 ? 3 : 1);
+#endif
+    return 0;
+}
 // sockets bound to "any" (shown back as 0.0.0.0)
 static unsigned char bound_any[4096];
 
@@ -302,12 +315,13 @@ HLE(libSceNet)
 s32 sceNetBind(s32 s, const u8* addr, u32 len) {
     struct sockaddr_in h;
     to_host_addr(addr, &h);
-    if (d1_net_self()) { // the game's own address, any, or the lab address: its player address on this PC
+    u32 any = any_host();
+    if (any) { // any; together also the game's own address or the lab address, which are its player address on this PC
         u32 ip = ntohl(h.sin_addr.s_addr), lab = 0;
         inet_pton(AF_INET, guest_ip_env(), &lab);
-        if (ip == 0 || ip == self_host() || h.sin_addr.s_addr == lab) {
+        if (ip == 0 || (d1_net_self() && (ip == any || h.sin_addr.s_addr == lab))) {
             if (s >= 0 && s < (int)sizeof bound_any) bound_any[s] = ip == 0;
-            h.sin_addr.s_addr = htonl(self_host());
+            h.sin_addr.s_addr = htonl(any);
         }
     }
     if (bind(s, (struct sockaddr*)&h, sizeof h)) {
@@ -930,7 +944,9 @@ typedef struct {
     int status;
     int has_len;
     u64 resp_len, resp_read;
-    int resp_chunked, chunk_left, eof;
+    int resp_chunked, eof;
+    u64 chunk_left;
+    s32 read_error; // sticky; deliver bytes already copied before reporting failure
     u8* buf;
     size_t buf_len, buf_pos;
     u32 connect_timeout_us;
@@ -1286,28 +1302,47 @@ static ssize_t io_read(HttpObj* o, void* p, size_t n) {
             return e == 6 /*ZERO_RETURN*/ ? 0 : (e == 5 && r == 0 ? 0 : -1);
         }
     }
-    return recv(o->fd, p, n, 0);
+    ssize_t r;
+    do { r = recv(o->fd, p, n, 0); } while (r < 0 && errno == EINTR);
+    return r;
 }
 // buffered reads for the response
 static int fill(HttpObj* o) {
     if (o->buf_pos < o->buf_len) return 1;
     if (!o->buf) o->buf = malloc(65536);
+    if (!o->buf) { o->read_error = HTTP_ERR_NETWORK; return 0; }
     ssize_t r = io_read(o, o->buf, 65536);
+    if (r < 0) o->read_error = HTTP_ERR_NETWORK;
     if (r <= 0) return 0;
     o->buf_len = (size_t)r;
     o->buf_pos = 0;
     return 1;
 }
-static int read_line(HttpObj* o, char* line, size_t cap) {
+// A return of cap means the rest of the line was consumed but did not fit.
+static int read_http_line(HttpObj* o, char* line, size_t cap, int chunk_size_line) {
     size_t n = 0;
+    int truncated = 0, saw_cr = 0;
     while (1) {
         if (!fill(o)) return -1;
         char c = (char)o->buf[o->buf_pos++];
         if (c == '\n') break;
-        if (c != '\r' && n + 1 < cap) line[n++] = c;
+        if (chunk_size_line) {
+            // A CR is a terminator only immediately before LF; NUL and
+            // other controls cannot be hidden by C-string parsing.
+            unsigned char byte = (unsigned char)c;
+            if (saw_cr || (byte < 0x20 && c != '\r' && c != '\t') || byte == 0x7f) return -1;
+            saw_cr = c == '\r';
+        }
+        if (c != '\r') {
+            if (n + 1 < cap) line[n++] = c;
+            else truncated = 1;
+        }
     }
     line[n] = 0;
-    return (int)n;
+    return truncated ? (int)cap : (int)n;
+}
+static int read_line(HttpObj* o, char* line, size_t cap) {
+    return read_http_line(o, line, cap, 0);
 }
 
 static int http_same_target(const HttpObj* a, const HttpObj* b) {
@@ -1438,7 +1473,7 @@ s32 sceHttpSendRequest(s32 id, const void* body, u64 size) {
     s32 ret = 0;
     for (int attempt = 0; attempt < 2; attempt++) {
         o->status = 0; o->has_len = 0; o->resp_len = o->resp_read = 0; o->resp_chunked = 0;
-        o->chunk_left = 0; o->eof = 0; o->buf_len = o->buf_pos = 0; o->server_keepalive = 0;
+        o->chunk_left = 0; o->eof = 0; o->read_error = 0; o->buf_len = o->buf_pos = 0; o->server_keepalive = 0;
         for (int i = 0; i < o->nrhdr; i++) { free(o->rhdr[i].name); free(o->rhdr[i].value); }
         o->nrhdr = 0;
 
@@ -1486,7 +1521,8 @@ s32 sceHttpSendRequest(s32 id, const void* body, u64 size) {
         int http10 = !strncmp(line, "HTTP/1.0", 8);
         int conn_close = http10;
         o->status = atoi(strchr(line, ' ') ? strchr(line, ' ') + 1 : "0");
-        while (read_line(o, line, sizeof line) > 0) {
+        int line_size;
+        while ((line_size = read_line(o, line, sizeof line)) > 0) {
             char* c = strchr(line, ':');
             if (!c) continue;
             *c = 0;
@@ -1500,7 +1536,16 @@ s32 sceHttpSendRequest(s32 id, const void* body, u64 size) {
                 else if (strcasestr(v, "keep-alive")) conn_close = 0;
             }
         }
-        if (!strcmp(o->method, "HEAD") || o->status == 204 || o->status == 304) { o->has_len = 1; o->resp_len = 0; }
+        if (line_size < 0) {
+            o->status = 0;
+            http_close(o);
+            if (reused && attempt == 0) { reused = 0; continue; }
+            ret = o->read_error ? o->read_error : HTTP_ERR_BAD_RESPONSE;
+            break;
+        }
+        if (!strcmp(o->method, "HEAD") || o->status == 204 || o->status == 304) {
+            o->has_len = 1; o->resp_len = 0; o->resp_chunked = 0; // metadata may describe a body not sent
+        }
         o->server_keepalive = (o->keepalive && !conn_close && (o->has_len || o->resp_chunked));
         if (o->has_len && o->resp_len == 0 && !o->resp_chunked) {
             o->eof = 1;
@@ -1539,26 +1584,56 @@ s32 sceHttpGetResponseContentLength(s32 id, s32* result, u64* len) {
     http_release(o);
     return 0;
 }
+// Chunk sizes are unsigned hexadecimal digits, optionally followed by an
+// extension. strtoull alone accepts signs and treats a non-number as zero.
+static int chunk_size(const char* line, u64* out) {
+    size_t digits = strspn(line, "0123456789abcdefABCDEF");
+    if (!digits) return 0;
+    const char* tail = line + digits;
+    while (*tail == ' ' || *tail == '\t') tail++;
+    if (*tail && *tail != ';') return 0;
+    errno = 0;
+    char* end;
+    unsigned long long value = strtoull(line, &end, 16);
+    if (errno == ERANGE || end != line + digits) return 0;
+    *out = (u64)value;
+    return 1;
+}
+
 HLE(libSceHttp)
 s32 sceHttpReadData(s32 id, u8* data, u64 size) {
     HttpObj* o = http_acquire(id);
     if (!o) return HTTP_ERR_INVALID_ID;
     pthread_mutex_lock(&o->lock);
     if (!o->status) { pthread_mutex_unlock(&o->lock); http_release(o); return HTTP_ERR_BEFORE_SEND; }
-    if (o->eof || !size) { pthread_mutex_unlock(&o->lock); http_release(o); return 0; }
+    if (!size) { pthread_mutex_unlock(&o->lock); http_release(o); return 0; }
+    if (o->read_error) { s32 err = o->read_error; pthread_mutex_unlock(&o->lock); http_release(o); return err; }
+    if (o->eof) { pthread_mutex_unlock(&o->lock); http_release(o); return 0; }
     u64 got = 0;
     int io_err = 0;
     while (got < size) {
         if (o->resp_chunked) {
             if (o->chunk_left == 0) {
                 char line[128];
-                if (o->resp_read && read_line(o, line, sizeof line) < 0) { o->eof = 1; io_err = 1; break; }
-                if (read_line(o, line, sizeof line) < 0) { o->eof = 1; io_err = 1; break; }
-                o->chunk_left = (int)strtol(line, NULL, 16);
+                int n;
+                if ((o->resp_read && read_line(o, line, sizeof line) != 0) ||
+                    (n = read_http_line(o, line, sizeof line, 1)) <= 0 ||
+                    (n < (int)sizeof line && strlen(line) != (size_t)n) ||
+                    (n == (int)sizeof line && !strchr(line, ';'))) {
+                    if (!o->read_error) o->read_error = HTTP_ERR_BAD_RESPONSE;
+                    io_err = 1;
+                    break;
+                }
+                if (!chunk_size(line, &o->chunk_left)) {
+                    o->read_error = HTTP_ERR_BAD_RESPONSE;
+                    io_err = 1;
+                    break;
+                }
                 o->resp_read = 1;
                 if (o->chunk_left == 0) {
-                    // Consume trailing header lines up to the terminating empty line.
-                    while (read_line(o, line, sizeof line) > 0) {}
+                    // The body ends after any trailers and their terminating empty line.
+                    do { n = read_line(o, line, sizeof line); } while (n > 0);
+                    if (n < 0 && !o->read_error) { o->read_error = HTTP_ERR_BAD_RESPONSE; io_err = 1; }
                     o->eof = 1;
                     break;
                 }
@@ -1567,27 +1642,33 @@ s32 sceHttpReadData(s32 id, u8* data, u64 size) {
             o->eof = 1;
             break;
         }
-        if (!fill(o)) { o->eof = 1; io_err = 1; break; }
+        if (!fill(o)) {
+            if (!o->read_error && (o->resp_chunked || (o->has_len && o->resp_read < o->resp_len)))
+                o->read_error = HTTP_ERR_BAD_RESPONSE;
+            o->eof = 1;
+            io_err = 1;
+            break;
+        }
         u64 avail = o->buf_len - o->buf_pos;
         u64 want = size - got;
-        if (o->resp_chunked && want > (u64)o->chunk_left) want = (u64)o->chunk_left;
+        if (o->resp_chunked && want > o->chunk_left) want = o->chunk_left;
         if (!o->resp_chunked && o->has_len && want > o->resp_len - o->resp_read) want = o->resp_len - o->resp_read;
         if (want > avail) want = avail;
         memcpy(data + got, o->buf + o->buf_pos, want);
         o->buf_pos += want;
         got += want;
-        if (o->resp_chunked) o->chunk_left -= (int)want;
+        if (o->resp_chunked) o->chunk_left -= want;
         else {
             o->resp_read += want;
             if (o->has_len && o->resp_read >= o->resp_len) { o->eof = 1; break; }
         }
-        if (got && o->buf_pos >= o->buf_len && !o->resp_chunked) break; // return what we have
-    }
-    if (io_err) http_close(o);
+    }  // until `size` or the end: the game takes a short read for the whole answer, however the network cut it up
+    if (io_err || o->read_error) http_close(o);
     else if (o->eof) http_return_conn(o);
+    s32 res = got ? (s32)got : o->read_error;
     pthread_mutex_unlock(&o->lock);
     http_release(o);
-    return (s32)got;
+    return res;
 }
 
 // URI helpers
@@ -1718,7 +1799,7 @@ static int name_common(int s, u8* a, u32* l, int peer) {
     struct sockaddr_in h;
     socklen_t hl = sizeof h;
     if ((peer ? getpeername : getsockname)(s, (struct sockaddr*)&h, &hl)) return px_fail(errno);
-    if (!peer && d1_net_self() && s >= 0 && s < (int)sizeof bound_any && bound_any[s] && ntohl(h.sin_addr.s_addr) == self_host())
+    if (!peer && s >= 0 && s < (int)sizeof bound_any && bound_any[s] && ntohl(h.sin_addr.s_addr) == any_host())
         h.sin_addr.s_addr = 0; // bound to any: shown as it was asked for
     to_guest_addr(&h, a, l);
     return 0;
@@ -2154,7 +2235,7 @@ static void drain_pushes(void) {
     }
 }
 
-// d1-mp platform_session::np_id encodes <handle>@a1.us.np.playstation.net.
+// d1-mp platform_session::np_id encodes <handle>@<region>.np.playstation.net.
 // A service ID cannot fit in the 16-byte plain handle field. Keep short names
 // literal even when they are also valid base64.
 static int b64v(int c) {
@@ -2193,13 +2274,16 @@ static int np_decode_handle(const char* s, char out[128]) {
 
 HLE(libSceNpWebApi)
 s32 sceNpWebApiUtilityParseNpId(const char* s, u8* npid) {
-    if (!s || !npid || !*s) return (s32)0x80552902;
+    if (!s || !npid) return (s32)0x80552902;
     char decoded[128];
     int n = (int)strnlen(s, 17);
     if (n > 16) {
         n = np_decode_handle(s, decoded);
-        if (n < 0) return (s32)0x80552902;
         s = decoded;
+    }
+    if (n <= 0) {
+        memset(npid, 0, 36);  // a caller that ignores the error must not read an older id
+        return (s32)0x80552902;
     }
     memmove(npid, s, n);
     memset(npid + n, 0, 36 - n);

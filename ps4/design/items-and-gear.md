@@ -112,7 +112,7 @@ a naming aid only, never client-behaviour evidence).
 | **`+0x58`** | `0x80801846`[2] | u16 | ⭐⭐ **talent grid index** -> `vtbl[0x4E0]` (`0x25B960`). `0xFFFF` is the only "none": `FUN_00283A30` returns 0 only for `-1`, so a `0` silently selects grid #0 and leaks its stats | `FUN_00286EA0` (same `param_1` then passed at `+0x24`); `0x283A30`, `0x260200`, `0x28D210`, `0x26F710` | `[C]` |
 | **`+0x5A`** | `0x808043C6` | 36 B = 36 x u8 | ⭐ talent-grid **node state** array for the `+0x58` grid | `FUN_002826C0` / `FUN_002828D0` node iterators; `FUN_00286EA0` walks a bitmask beside `abStack_5c[36]`; 56578 `0x2827a0`: a multi-step node's active step is byte - 1; an option node's byte must be 1 | `[C]` |
 | `+0x7E` | `0x8080405E` | 8 B = 8 x u8 | node **step selection**, consumed as `byte/255.0` interpolants; each rolled content node (0x40 bytes) names its byte through `+0x28` (`talent-grid-nodes.tsv`), an option node showing `byte % options` | `FUN_00286440`, `FUN_002869B0` | `[C]` |
-| `+0x86` | `0x80801846`[5] | u8 | - (we wrote `1`) | none found | `[U]` |
+| `+0x86` | `0x80801846`[5] | u8 | which of a talent step's four requirement sets the item pays (our items carry `1`, the zero template `0`) | 56578 `0x285b14` (spend) and `0x28546f` (check): `movzx esi, word [list + byte*2 + 0x10]`, no bounds check | `[C]` |
 | **`+0x88`** | `0x80805A08` | 16 B = 8 x u16 | ⭐ per-instance **stat indices**, keys paired with `+0x98` | `FUN_0028B6E0` writes `+0x88` and `+0x98` together from an 8-byte `{u16,u32}` source | `[C]` |
 | **`+0x98`** | `0x80804EA5` | 32 B = 8 x u32 | ⭐⭐ **per-item stat values**, indexed by position in the definition's stat list at `definition+0x68`; clamped to `definition+0x20`. A bounty or quest step keeps its objective values in the same 8 slots, in the order of its objectives (seen in game on 56578, 22 Dec 2026) | `0x28CC70` / `0x28CC60` / `0x28CFD0` read/write `+0x98 + i*4` on the element proven by `*(u16*)(uVar9+0x24)` in the same block | `[C]` |
 
@@ -1073,7 +1073,7 @@ historicaldocs/design/item-render-path.md §7.
 |---|---|
 | **Do the measured indices RENDER?** | the geared runs - `design/geared-visuals-run-1.md` (frontier; the emblem is the falsifier, the only field with a measured slot) |
 | The in-world emblem | an emblem family-4/3 element, SOID in `+0x2B80[12]` and in a 340-slot with index 1512 (§4.4); loadout lane (`d1-forge` / `loadouts/*.json`) |
-| Element fields `+0x08`, `+0x10`, `+0x40`, `+0x48`, `+0x86` - no found consumer | `d1-live watch` on a live element, or `d1-eboot field-xref` once a holder class is named; current negatives are uncontrolled greps blind to array indexing |
+| Element fields `+0x08`, `+0x10`, `+0x40`, `+0x48` - no found consumer | `d1-live watch` on a live element, or `d1-eboot field-xref` once a holder class is named; current negatives are uncontrolled greps blind to array indexing |
 | What `FUN_0026F110` is (infuse? dismantle? comparison?) | `diagnostic-catalogue.py --addr 0x26f110` for the subsystem, then `xref` its callers |
 | Whether `+0x58`'s table (accessor slot 156) is the talent grid | dump entry 0's shape from `ps4_investment_globals_012f_3.pkg` and compare with `DestinyTalentGridDefinition` row counts |
 | The literal source of "3 Attack" | fix `+0x24` and re-read; if the value becomes real the question dissolves |

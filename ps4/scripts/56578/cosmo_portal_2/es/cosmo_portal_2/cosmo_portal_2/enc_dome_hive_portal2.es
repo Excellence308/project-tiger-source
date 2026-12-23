@@ -16,6 +16,7 @@
 # children), the AI objectives, the firing areas.
 
 @activity_bundle("enc_dome_hive_portal2")
+cosmo_portal_2_interact pf_strike_ghost02
 bool boss_done = false
 bool hillside_done = false
 trigger_volume tv_spawn_boss_init
@@ -99,6 +100,15 @@ squad sq_bossbattle_boss03
 squad sq_bossbattle_boss04
 squad sq_bossbattle_boss05
 squad sq_bossbattle_boss06
+
+def arm_console():
+    pf_strike_ghost02.arm()
+
+def console_used():
+    return pf_strike_ghost02.used()
+
+def disarm_console():
+    pf_strike_ghost02.disarm()
 
 def place_group(squads):
     for sq in squads:

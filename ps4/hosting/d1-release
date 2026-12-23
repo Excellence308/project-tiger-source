@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # d1-release: publish the servers built in D1H_SRC as <D1H_RELEASES>/<rev> and point D1H_CURRENT at it.
 # Running sets keep the release they started with (their binaries stay on disk); new sets get the new one.
-# Keeps the 3 newest releases.
+# Rebuilds the Tower tables (d1-tower-areas). Keeps the 3 newest releases.
 #
 #   D1H_SRC              the source checkout (default: the checkout these scripts are in)
 #   D1H_TARGET_DIR       where cargo put the binaries (default: <D1H_SRC>/ps4/d1-server/target/release)
@@ -19,7 +19,12 @@ GIT=(git -c "safe.directory=$SRC" -C "$SRC")
 rev=${D1H_RELEASE_REV:-$("${GIT[@]}" rev-parse --short=7 HEAD)}
 dst=$D1H_RELEASES/$rev
 if [[ -e $dst && ${D1H_RELEASE_FORCE:-0} == 1 ]]; then dst=$D1H_RELEASES/$rev-$(date +%s); rev=${dst##*/}; fi
-flip() { ln -sfn "$dst" "$D1H_CURRENT.new" && mv -T "$D1H_CURRENT.new" "$D1H_CURRENT"; }
+# The Tower tables are made from the release's fixtures, so they follow it.
+flip() {
+  ln -sfn "$dst" "$D1H_CURRENT.new"
+  mv -T "$D1H_CURRENT.new" "$D1H_CURRENT"
+  D1H_SRC=$SRC "$D1H_HERE/d1-tower-areas" || echo "d1-release: the Tower tables were not rebuilt: run d1-tower-areas" >&2
+}
 [[ -e $dst && ${D1H_RELEASE_STAGE:-} == 1 ]] && { echo "release $rev already staged"; exit 0; }
 [[ -e $dst ]] && { echo "release $rev already published"; flip; exit 0; }
 mkdir -p "$D1H_RELEASES"

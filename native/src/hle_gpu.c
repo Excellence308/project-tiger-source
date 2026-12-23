@@ -32,6 +32,151 @@ static u64 gpu_clock(void) {
     return t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 
+// Weak defaults so standalone hle_gpu.c tests link without draw.c; draw.c provides strong symbols.
+__attribute__((weak)) DrawQ* d1_split;
+__attribute__((weak)) u64 d1_split_drains[DRAIN_N];
+__attribute__((weak)) void d1_split_drain(int why) { (void)why; }
+__attribute__((weak)) void d1_split_signal(void) {}
+__attribute__((weak)) int d1_split_dma(u64 dst, u64 src, u64 n) { (void)dst; (void)src; (void)n; return 0; }
+__attribute__((weak)) int d1_draw_split(DrawQ* q) { (void)q; return 0; }
+__attribute__((weak)) void d1_draw_run(const u32* ctx, const void* msg) { (void)ctx; (void)msg; }
+__attribute__((weak)) void d1_draw_region(u32 r) { (void)r; }
+__attribute__((weak)) void d1_draw_note_sync(void) {}
+
+// ==========================================================================================
+// D1_FRAME_TIMELINE=1: per-flip timeline summary every 5 s.
+#define FTL_N 2048
+typedef struct { u64 sub, rs, re, busy, idle, qs, qs0, tv, tv0, gd, gpu, ps, pe, split, draws; } FtlFrame;
+static FtlFrame g_ftl[FTL_N];
+static u64 g_ftl_cur_n;
+static u64 g_ftl_sub_n, g_ftl_rec_n, g_ftl_pres_n, g_ftl_read_n, g_ftl_subst_n, g_ftl_last_sum;
+static int g_ftl_on = -1;
+static int g_split_ab;
+static pthread_mutex_t g_ftl_m = PTHREAD_MUTEX_INITIALIZER;
+u64 d1_ftl_now(void) {
+    if (g_ftl_on < 0) { const char* e = getenv("D1_FRAME_TIMELINE"); g_ftl_on = e && *e == '1'; }
+    if (!g_ftl_on) return 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+    return (u64)t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+#define FTL(n) g_ftl[(n) % FTL_N]
+static void ftl_busy(u64 t0) {
+    if (!t0) return;
+    u64 t1 = d1_ftl_now();
+    pthread_mutex_lock(&g_ftl_m);
+    FtlFrame* f = &FTL(g_ftl_cur_n);
+    if (!f->rs) f->rs = t0;
+    f->busy += t1 - t0;
+    f->split |= d1_split ? 2 : 1;
+    if (!d1_split) g_ftl_subst_n = g_ftl_rec_n;
+    pthread_mutex_unlock(&g_ftl_m);
+}
+static void ftl_idle(u64 t0) {
+    if (!t0) return;
+    u64 t1 = d1_ftl_now();
+    pthread_mutex_lock(&g_ftl_m);
+    FTL(g_ftl_cur_n).idle += t1 - t0;
+    pthread_mutex_unlock(&g_ftl_m);
+}
+static void ftl_recorded(u64 draws) {
+    u64 t = d1_ftl_now();
+    if (!t) return;
+    pthread_mutex_lock(&g_ftl_m);
+    FTL(g_ftl_rec_n).re = t;
+    FTL(g_ftl_rec_n).draws = draws;
+    g_ftl_rec_n++;
+    if (draws) g_ftl_subst_n = g_ftl_rec_n;
+    pthread_mutex_unlock(&g_ftl_m);
+}
+void d1_ftl_qsubmit(u64 tl) {
+    u64 t = d1_ftl_now();
+    if (!t) return;
+    pthread_mutex_lock(&g_ftl_m);
+    FtlFrame* f = &FTL(g_ftl_subst_n);
+    f->qs = t;
+    f->tv = tl;
+    if (!f->tv0) { f->tv0 = tl; f->qs0 = t; }
+    pthread_mutex_unlock(&g_ftl_m);
+}
+void d1_ftl_gpu_time(u64 tv, u64 ns) {
+    if (!g_ftl_on) return;
+    pthread_mutex_lock(&g_ftl_m);
+    for (u64 n = g_ftl_rec_n > 64 ? g_ftl_rec_n - 64 : 0; n <= g_ftl_rec_n; n++)
+        if (FTL(n).tv0 && tv >= FTL(n).tv0 && tv <= FTL(n).tv) { FTL(n).gpu += ns; break; }
+    pthread_mutex_unlock(&g_ftl_m);
+}
+static int u64cmp(const void* a, const void* b) { u64 x = *(const u64*)a, y = *(const u64*)b; return x < y ? -1 : x > y; }
+static void ftl_summary(u64 from, u64 to) {
+    enum { M = 11 };
+    static const char* nm[M] = {"interval", "game-flips", "gpu-thread-busy", "gpu-thread-idle", "flip-to-recorded", "submit-to-gpu-done",
+                                "flip-to-present", "present-call", "gpu-exec", "first-submit-to-done", "draw-thread-busy"};
+    static u64 v[M][FTL_N];
+    int c[M] = {0};
+    u64 split = 0;
+    for (u64 k = from; k < to; k++) {
+        FtlFrame *a = &FTL(k), *b = &FTL(k - 1);
+        if (!a->pe || !b->pe || !a->sub || !b->sub || !a->re) continue;
+        split |= a->split;
+        v[0][c[0]++] = a->pe - b->pe;
+        v[1][c[1]++] = a->sub - b->sub;
+        v[2][c[2]++] = a->busy;
+        v[3][c[3]++] = a->idle;
+        v[4][c[4]++] = a->re > a->sub ? a->re - a->sub : 0;
+        if (a->qs && a->gd > a->qs) v[5][c[5]++] = a->gd - a->qs;
+        v[6][c[6]++] = a->ps > a->sub ? a->ps - a->sub : 0;
+        v[7][c[7]++] = a->pe - a->ps;
+        if (a->gpu) v[8][c[8]++] = a->gpu;
+        if (a->qs0 && a->gd > a->qs0) v[9][c[9]++] = a->gd - a->qs0;
+        if (a->draws) v[10][c[10]++] = a->draws;
+    }
+    if (c[0] < 20) return;
+    char o[600]; int oo = 0;
+    double med[M] = {0};
+    for (int i = 0; i < M; i++) {
+        if (!c[i]) continue;
+        qsort(v[i], c[i], sizeof(u64), u64cmp);
+        med[i] = v[i][c[i] / 2] / 1e6;
+        oo += snprintf(o + oo, sizeof o - oo, " %s %.2f/%.2f", nm[i], med[i], v[i][c[i] * 95 / 100] / 1e6);
+    }
+    const char* why = med[10] >= 0.7 * med[0] && med[10] >= med[2] ? "the split's second thread (busy >= 70% of the interval)"
+                      : med[2] >= 0.7 * med[0] ? "GPU thread recording draws (busy >= 70% of the interval)"
+                      : med[3] >= 0.3 * med[0] ? "the game (GPU thread idle >= 30% of the interval, waiting for submits)"
+                      : med[5] >= 0.7 * med[0] ? "GPU execution" : med[7] >= 0.5 * med[0] ? "the present call" : "none clear";
+    d1_log("[timeline] %d frames%s, ms median/p95:%s", c[0], split == 2 ? ", split on" : split == 3 ? ", split changed" : g_split_ab ? ", split off" : "", o);
+    d1_log("[timeline] limiting stage: %s", why);
+}
+static void ftl_guest_flip(void) {
+    u64 t = d1_ftl_now();
+    if (!t) return;
+    pthread_mutex_lock(&g_ftl_m);
+    FTL(g_ftl_sub_n++).sub = t;
+    pthread_mutex_unlock(&g_ftl_m);
+}
+static void ftl_present(u64 ps, u64 k) {
+    if (!ps) return;
+    u64 pe = d1_ftl_now();
+    pthread_mutex_lock(&g_ftl_m);
+    if (k + 1 > g_ftl_pres_n) g_ftl_pres_n = k + 1;
+    FtlFrame* f = &FTL(k);
+    f->ps = ps; f->pe = pe;
+    memset(&FTL(k + FTL_N / 2), 0, sizeof(FtlFrame));
+    if (pe - g_ftl_last_sum > 5000000000ull) {
+        if (g_ftl_last_sum) ftl_summary(g_ftl_pres_n - g_ftl_read_n > FTL_N / 2 ? g_ftl_pres_n - FTL_N / 2 : g_ftl_read_n + 1, g_ftl_pres_n);
+        g_ftl_last_sum = pe;
+        g_ftl_read_n = g_ftl_pres_n - 1;
+    }
+    pthread_mutex_unlock(&g_ftl_m);
+}
+static void ftl_gpu_done(u64 tv) {
+    u64 t = d1_ftl_now();
+    if (!t || !tv) return;
+    pthread_mutex_lock(&g_ftl_m);
+    for (u64 n = g_ftl_rec_n > 16 ? g_ftl_rec_n - 16 : 0; n <= g_ftl_rec_n; n++)
+        if (FTL(n).tv && FTL(n).tv <= tv && !FTL(n).gd) FTL(n).gd = t;
+    pthread_mutex_unlock(&g_ftl_m);
+}
+
 // Only graphics command buffers belonging to SubmitAndFlip carry a tag.
 // It follows the existing IRQ queue without changing waits or delivery.
 static __thread struct {
@@ -76,7 +221,7 @@ static void* irq_thread(void* a) {
         while (g_iqh == g_iqt) pthread_cond_wait(&g_iqc, &g_iqm);
         typeof(g_iq[0]) event = g_iq[g_iqh % IRQQ];
         pthread_mutex_unlock(&g_iqm);
-        if (event.tv) d1_render_wait_done(event.tv);
+        if (event.tv) { d1_render_wait_done(event.tv); ftl_gpu_done(event.tv); }
         irq_now(event.id, event.gnm_ns);
         pthread_mutex_lock(&g_iqm);
         g_iqh++;
@@ -167,11 +312,18 @@ static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_
     }
     if (int_sel) {
         g_sync_pending = 1;
+        d1_split_signal();
         signal_after_gpu(addr, v, n, irq_id);
         return;
     }
-    if (n) g_sync_pending = 1;
+    if (n) { g_sync_pending = 1; d1_split_signal(); }
     if (n && !(d1_mem_valid_fast(addr, n) && d1_render_label_write(addr, &v, n))) write_mem(addr, v, n);
+}
+
+typedef struct { u64 addr, data, irq_id; u32 data_sel, int_sel; } Fence;
+static void fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id) {
+    if (!d1_split) { signal_fence(addr, data_sel, int_sel, data, irq_id); return; }
+    *(Fence*)dq_put(d1_split, DM_FENCE, sizeof(Fence)) = (Fence){addr, data, irq_id, data_sel, int_sel};
 }
 
 #define OP_NOP 0x10
@@ -278,6 +430,32 @@ static inline void set_ctx_regs(u32* restrict ctx, u32 off, const u32* restrict 
     } else {
         set_regs_off(ctx, 0x400, off, vals, count);
     }
+    if (__builtin_expect(d1_split != NULL && off < 0x400, 0)) {
+        u32 n = off + count <= 0x400 ? count : 0x400 - off;
+        u32* m = dq_put(d1_split, DM_CTX, 8 + n * 4);
+        m[0] = off; m[1] = n;
+        memcpy(m + 2, vals, (size_t)n * 4u);
+    }
+}
+
+static void dma_data_run(const u32* b) {
+    u32 dst_sel = (b[0] >> 20) & 3, src_sel = (b[0] >> 29) & 3;
+    u64 src = b[1] | ((u64)b[2] << 32), dst = b[3] | ((u64)b[4] << 32);
+    u32 nbytes = b[5] & 0x1fffff;
+    if ((dst_sel == 0 || dst_sel == 3) && nbytes && d1_mem_valid_fast(dst, nbytes)) {
+        if (src_sel == 2 && d1_render_dma(dst, 0, nbytes, 1, b[1])) return;
+        if ((src_sel == 0 || src_sel == 3) && d1_mem_valid_fast(src, nbytes) && d1_render_dma(dst, src, nbytes, 0, 0)) return;
+    }
+    if (dst_sel == 0 || dst_sel == 3) d1_render_flush_why(3);
+    if (dst_sel == 0 || dst_sel == 3) {
+        if (src_sel == 2 && d1_mem_valid_fast(dst, nbytes)) {
+            for (u32 k = 0; k + 4 <= nbytes; k += 4) *(u32*)(dst + k) = b[1];
+            d1_render_bump_code_epoch_range(dst, nbytes);
+        } else if ((src_sel == 0 || src_sel == 3) && d1_mem_valid_fast(dst, nbytes) && d1_mem_valid_fast(src, nbytes)) {
+            memmove((void*)dst, (void*)src, nbytes);
+            d1_render_bump_code_epoch_range(dst, nbytes);
+        }
+    }
 }
 static inline void dump_const_ram(const u32* b, u64* last_dump_pg) {
     u32 off = b[0] & 0xffff, n = b[1] & 0x7fff;
@@ -328,53 +506,54 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
     // device without encountering another draw. Hand off at a packet boundary
     // while no operation has live references into the renderer's batch.
     if (__builtin_expect(d1_draw_has_waiters(), 0)) d1_render_batch_yield();
+    switch (op) {  // SURFACE_SYNC, EVENT_WRITE(_EOP, _EOS), RELEASE_MEM, ACQUIRE_MEM, WAIT_REG_MEM, PFP_SYNC_ME
+    case 0x43: case 0x46: case OP_EOP: case OP_EOS: case 0x49: case 0x58: case 0x3C: case 0x42:
+        if (d1_split) dq_put(d1_split, DM_SYNC, 0);
+        else d1_draw_note_sync();
+        break;
+    default: break;
+    }
     switch (op) {
     case OP_EOP: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
 #ifdef __linux__
         if (irq_id == 0x40 && (b[2] >> 29) == 1) d1_submit_eop(tl_submit.gnm_ns, addr, b[3]);
 #endif
-        signal_fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id);
+        fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id);
         break;
     }
     case OP_RELEASE_MEM: {
         u64 addr = b[2] | ((u64)b[3] << 32);
-        signal_fence(addr, (b[1] >> 29) & 7, (b[1] >> 24) & 7, b[4] | ((u64)b[5] << 32), irq_id);
+        fence(addr, (b[1] >> 29) & 7, (b[1] >> 24) & 7, b[4] | ((u64)b[5] << 32), irq_id);
         break;
     }
     case OP_EOS: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
-        if (((b[2] >> 29) & 7) == 2) signal_fence(addr, 1, 0, b[3], irq_id); // SignalFence
+        if (((b[2] >> 29) & 7) == 2) fence(addr, 1, 0, b[3], irq_id); // SignalFence
         break;
     }
     case OP_WRITE_DATA: {
         u32 dst_sel = (b[0] >> 8) & 0xf;
         u64 addr = b[1] | ((u64)b[2] << 32);
         u32 n = count >= 2 ? count - 2 : 0;
-        if ((dst_sel == 5 || dst_sel == 2) && d1_mem_valid_fast(addr, n * 4ull) && !d1_render_cp_write(addr, b + 3, n * 4ull)) {
-            memcpy((void*)addr, b + 3, n * 4ull);
-            d1_render_bump_code_epoch_range(addr, n * 4ull);
+        if (dst_sel == 5 || dst_sel == 2) {
+            if (d1_split) d1_split_drain(DRAIN_WRITE);
+            if (d1_mem_valid_fast(addr, n * 4ull) && !d1_render_cp_write(addr, b + 3, n * 4ull)) {
+                memcpy((void*)addr, b + 3, n * 4ull);
+                d1_render_bump_code_epoch_range(addr, n * 4ull);
+            }
         }
         break;
     }
     case OP_DMA_DATA: {
         u32 dst_sel = (b[0] >> 20) & 3, src_sel = (b[0] >> 29) & 3;
+        if (dst_sel != 0 && dst_sel != 3) break;
         u64 src = b[1] | ((u64)b[2] << 32), dst = b[3] | ((u64)b[4] << 32);
         u32 nbytes = b[5] & 0x1fffff;
-        if ((dst_sel == 0 || dst_sel == 3) && nbytes && d1_mem_valid_fast(dst, nbytes)) {
-            // into the batch as a GPU copy, in order with the draws (no stop)
-            if (src_sel == 2 && d1_render_dma(dst, 0, nbytes, 1, b[1])) break;
-            if ((src_sel == 0 || src_sel == 3) && d1_mem_valid_fast(src, nbytes) && d1_render_dma(dst, src, nbytes, 0, 0)) break;
-        }
-        if (dst_sel == 0 || dst_sel == 3) d1_render_flush_why(3);  // copies may read what draws wrote
-        if (dst_sel == 0 || dst_sel == 3) {
-            if (src_sel == 2 && d1_mem_valid_fast(dst, nbytes)) { // fill with a constant dword
-                for (u32 k = 0; k + 4 <= nbytes; k += 4) *(u32*)(dst + k) = b[1];
-                d1_render_bump_code_epoch_range(dst, nbytes);
-            } else if ((src_sel == 0 || src_sel == 3) && d1_mem_valid_fast(dst, nbytes) && d1_mem_valid_fast(src, nbytes)) {
-                memmove((void*)dst, (void*)src, nbytes);
-                d1_render_bump_code_epoch_range(dst, nbytes);
-            }
+        if (d1_split && d1_split_dma(dst, src_sel == 2 ? 0 : src, nbytes)) {
+            memcpy(dq_put(d1_split, DM_DMA, 24), b, 24);
+        } else {
+            dma_data_run(b);
         }
         break;
     }
@@ -416,6 +595,13 @@ static void stream_init(Stream* s, const u32* cb, u64 n, int kind, u64 irq_id, i
     if (ok) {
         d1_draw_note_stream((u64)cb, n * 4);
         if (__builtin_expect(cap, 0)) d1_capture_begin_stream(cb, n, kind, 0);
+    } else if (cb && n) {
+        static int told;
+        if (told < 5) {
+            told++;
+            d1_log("[gpu] a command buffer of %lu words at 0x%lx is not all in mapped memory: its draws are left out",
+                   (unsigned long)n, (unsigned long)(uintptr_t)cb);
+        }
     }
 }
 
@@ -927,7 +1113,9 @@ static void* vblank_thread(void* a) {
             static int vk_test = -1;
             if (vk_test < 0) vk_test = getenv("D1_VK_TEST") != NULL;
             if (shown && vk_test) test_pattern(shown, w, h, pitch);
+            u64 ps = d1_ftl_now();
             d1_vk_present(shown, w, h, pitch, &flip.work);
+            ftl_present(ps, atomic_load(&g_flips));
         }
         finish_flip(flip.submitted);
         atomic_fetch_add(&g_flips, 1);
@@ -1199,7 +1387,89 @@ static void gpu_begin_submit(u64 gnm_ns, u64 first_ns) {
 #endif
 }
 
+static void flip_marker(const Work* w) {
+    if (w->kind == W_RFLIP) { if (w->dcb) do_flip_marker((u32*)w->dcb, 0x40); }
+    else if (w->marker) do_flip_marker(w->marker, w->mn);
+}
+
+#ifdef _WIN32
+void d1w_own_core(void);  // win32.c
+void d1w_prof_start(void);
+#endif
+static void recorder_setup(void) {
+#ifdef _WIN32
+    d1w_prof_start();
+    d1w_own_core();
+#endif
+}
+
+static DrawQ g_dq;
+static u32 g_rctx[0x400];
+static void recorder_run(u32 kind, void* body) {
+    switch (kind) {
+    case DM_DRAW: d1_draw_run(g_rctx, body); break;
+    case DM_CTX: { const u32* m = body; memcpy(g_rctx + m[0], m + 2, (size_t)m[1] * 4u); break; }
+    case DM_SYNC: d1_draw_note_sync(); break;
+    case DM_CORE: recorder_setup(); break;
+    case DM_FENCE: { const Fence* f = body; signal_fence(f->addr, f->data_sel, f->int_sel, f->data, f->irq_id); break; }
+    case DM_DMA: dma_data_run(body); break;
+    case DM_FLUSH: d1_render_flush_why(*(int*)body); break;
+    case DM_REGION: d1_draw_region(*(u32*)body); break;
+    case DM_FLIP: {
+        const Work* w = body;
+        u64 start = w->kind == W_FLIP && w->flip.input.view_ns ? gpu_clock() : 0;
+        flip_marker(w);
+        if (d1_render_has_pending()) d1_render_flush_why(2);
+        d1_capture_frame_boundary(w->idx);
+        d1_split_signal();
+        queue_flip(w->idx, w->arg, w->flip, start);
+        break;
+    }
+    case DM_RECORDED: {
+        static u64 t0, idle0;
+        u64 t = d1_ftl_now(), idle = g_dq.idle_ns;
+        ftl_recorded(t0 && t - t0 > idle - idle0 ? t - t0 - (idle - idle0) : 1);
+        t0 = t; idle0 = idle;
+        break;
+    }
+    }
+}
+
+static u64 split_mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+static void split_mode(void) {
+    static int asked = -1, on = 1;
+    static u64 t0, f0;
+    if (asked < 0) {
+        const char *e = getenv("D1_DRAW_SPLIT"), *ab = getenv("D1_DRAW_SPLIT_AB");
+        g_split_ab = ab && *ab == '1';
+        asked = g_split_ab || !e || strcmp(e, "0");
+    }
+    if (!asked) return;
+    if (g_split_ab && t0 && split_mono_ns() - t0 >= 20000000000ull) on = !d1_split;
+    int want = on && !d1_capture_active();
+    if (want == (d1_split != NULL)) return;
+    if (want && !g_dq.buf && dq_start(&g_dq, 4u << 20, recorder_run)) {
+        asked = 0;
+        d1_log("[split] off: no memory or no thread for it");
+        return;
+    }
+    if (!d1_draw_split(want ? &g_dq : NULL)) return;
+    default_state();
+    memcpy(g_rctx, g_ctx, sizeof g_rctx);
+    u64 t = split_mono_ns(), f = atomic_load(&g_flips);
+    if (want) dq_put(&g_dq, DM_CORE, 0);
+    else recorder_setup();
+    if (t0) d1_log("[split] %s now; the last %.1f s with it %s: %.1f fps", want ? "on" : "off", (t - t0) / 1e9, want ? "off" : "on", (f - f0) * 1e9 / (t - t0));
+    else d1_log("[split] on: one thread reads the command streams, a second one records the draws");
+    t0 = t; f0 = f;
+}
+
 static void work_run(const Work* w) {
+    if (!g_wsync) split_mode();
     // Interleaved submissions invalidate the span. Never start a new one
     // halfway through someone's command buffers.
     if (tl_submit.gnm_ns && w->flip.gnm_ns != tl_submit.gnm_ns)
@@ -1216,27 +1486,47 @@ static void work_run(const Work* w) {
         break;
     }
     case W_FLIP: {
-        u64 start = w->flip.input.view_ns ? gpu_clock() : 0;
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
-        if (w->marker) do_flip_marker(w->marker, w->mn);
-        // Ensure all draws for this frame are submitted before presenting the display buffer.
-        if (d1_render_has_pending()) d1_render_flush_why(2);
 #ifdef __linux__
         if (tl_submit.gnm_ns && tl_submit.gnm_ns == w->flip.gnm_ns)
             d1_submit_drained(tl_submit.gnm_ns, tl_submit.first_ns, tl_submit.irqs);
 #endif
-        d1_capture_frame_boundary(w->idx);
-        queue_flip(w->idx, w->arg, w->flip, start);
+        if (d1_split) {
+            *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
+            dq_put(d1_split, DM_RECORDED, 0);
+            g_ftl_cur_n++;
+            dq_send(d1_split);
+        } else {
+            u64 start = w->flip.input.view_ns ? gpu_clock() : 0;
+            if (w->marker) do_flip_marker(w->marker, w->mn);
+            if (d1_render_has_pending()) d1_render_flush_why(2);
+            d1_capture_frame_boundary(w->idx);
+            d1_split_signal();
+            queue_flip(w->idx, w->arg, w->flip, start);
+            ftl_recorded(0);
+            g_ftl_cur_n++;
+        }
         break;
     }
     case W_RFLIP:
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
-        if (w->dcb) { process((u32*)w->dcb, w->dn, 0, 0x40); do_flip_marker((u32*)w->dcb, 0x40); }
-        if (d1_render_has_pending()) d1_render_flush_why(2);
-        d1_capture_frame_boundary(w->idx);
-        queue_flip(w->idx, w->arg, w->flip, 0);
+        if (w->dcb) process((u32*)w->dcb, w->dn, 0, 0x40);
+        if (d1_split) {
+            *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
+            dq_put(d1_split, DM_RECORDED, 0);
+            g_ftl_cur_n++;
+            dq_send(d1_split);
+        } else {
+            if (w->dcb) do_flip_marker((u32*)w->dcb, 0x40);
+            if (d1_render_has_pending()) d1_render_flush_why(2);
+            d1_capture_frame_boundary(w->idx);
+            d1_split_signal();
+            queue_flip(w->idx, w->arg, w->flip, 0);
+            ftl_recorded(0);
+            g_ftl_cur_n++;
+        }
         break;
     case W_RING: ring_run(w->q, w->next); break;
     }
@@ -1244,12 +1534,20 @@ static void work_run(const Work* w) {
 
 static struct timespec g_cp_t0;
 void d1_gpu_frame_stats(void) {
+    if (g_dq.buf) {
+        static u64 was[DRAIN_N], waits;
+        u64 d[DRAIN_N];
+        for (int i = 0; i < DRAIN_N; i++) { d[i] = d1_split_drains[i] - was[i]; was[i] += d[i]; }
+        d1_log("[split] %s; the reader waited for the recorder: %lu for memory writes, %lu image copies, %lu DMA copies, %lu room, %lu these statistics, %lu turned on or off; %lu times the queue was full",
+               d1_split ? "on" : "off", d[DRAIN_WRITE], d[DRAIN_COPY], d[DRAIN_DMA], d[DRAIN_ROOM], d[DRAIN_STATS], d[DRAIN_SWITCH], g_dq.waits - waits);
+        waits = g_dq.waits;
+    }
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     static u64 last_cp;
     u64 cp = atomic_load_explicit(&g_cp_ns, memory_order_relaxed);
     if (g_cp_t0.tv_sec) {
         double span = (now.tv_sec - g_cp_t0.tv_sec) + (now.tv_nsec - g_cp_t0.tv_nsec) / 1e9;
-        if (span > 0) d1_log("[gpu] running the game's command buffers: %.0f%% of the time (draw recording included)", (cp - last_cp) / 1e9 / span * 100);
+        if (span > 0) d1_log("[gpu] running the game's command buffers: %.0f%% of the time (draw recording %s)", (cp - last_cp) / 1e9 / span * 100, d1_split ? "not included" : "included");
     }
     last_cp = cp;
     g_cp_t0 = now;
@@ -1281,7 +1579,16 @@ static const Work* work_next(const Work* previous) {
         if (g_wspace_waiters) pthread_cond_signal(&g_wspace);
     }
     while (g_wh == g_wt) {
-        if (d1_render_has_pending()) {
+        if (d1_split) {
+            pthread_mutex_unlock(&g_wm);
+            *(int*)dq_put(d1_split, DM_FLUSH, 4) = 2;
+            dq_send(d1_split);
+            pthread_mutex_lock(&g_wm);
+            if (g_wh != g_wt) break;
+            u64 ti = d1_ftl_now();
+            pthread_cond_wait(&g_wc, &g_wm);
+            ftl_idle(ti);
+        } else if (d1_render_has_pending()) {
             // Flush immediately on explicit flip/EOP/label boundaries or when no producer
             // is actively queuing additional CBs; only coalesce briefly during an active
             // multi-CB submission burst so we never sleep blindly for 1.5 ms.
@@ -1330,7 +1637,9 @@ static void* gpu_thread(void* arg) {
     const Work* w = NULL;
     for (;;) {
         w = work_next(w);
+        u64 tw = d1_ftl_now();
         work_run(w);
+        ftl_busy(tw);
     }
     return NULL;
 }
@@ -1410,6 +1719,7 @@ s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32*
                                       u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
     s32 status = video_submit_status();
     if (status) return status;
+    ftl_guest_flip();
     Work w = {W_FLIP};
     w.flip = d1_input_take_flip((u64)dcb);
     atomic_fetch_add_explicit(&g_submitting, 1, memory_order_release);

@@ -3,31 +3,45 @@
 #
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission10.esp
 #
-# Phase 10, throne_phase02: Atheon (INFERRED, weak: the boss bundle is
-# certain, which phase row holds it is not). The last relic (the prefab
-# final_relic) stands with the phase. The throne room's own bundle (time gates,
-# pillars, oracles) and Atheon's run together. When he falls the raid is
-# complete and the lifetime ends the game (the capture's activity-complete is
-# at 2751 s). tv_phase06_end has no monitor in the rows and is not used. Hard
-# wipe is armed here (the capture's window opens at 2561 s).
+# Phase 10, throne_phase02: Atheon (enc_raid_throne_boss, in the room of
+# enc_raid_throne). The door shuts behind the party, the glass turns and he takes
+# shape; after a wipe the door stays open for who comes back outside of it (ours).
+# The hard wipe is armed until he is dead; then the raid is complete and the
+# lifetime ends the game. Not written: final_relic (a relic nothing brings out) and
+# tv_phase06_end, which has no monitor.
 
 @hard_wipe()
 venus_raid_1_objective raid_phase06_objective
-venus_raid_1_relic final_relic
+hop_on ho_ammo
+encounter_handle enc_raid_blocks
+encounter_handle enc_raid_bridge
 encounter_handle enc_raid_throne
 encounter_handle enc_raid_throne_boss
+encounter_handle enc_raid_music
+int stay_seconds = 300     # open value: how long the party may stay when it is over
 
 script init(): pass
 
 script complete():
-    # 30 follows the #506 scripts' usage, unverified
-    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(stay_seconds)
+    sleep(9)
+    enc_raid_music.atheon_done()
 
 script main():
-    raid_phase06_objective.announce()
-    final_relic.raise()
-    enc_raid_throne.begin()
+    # who died comes back between the two gates (ours: the live host named no place here)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(144, "0x3D67A168")
+    enc_raid_blocks.begin()
+    enc_raid_throne.furnish()
+    enc_raid_bridge.tries_atheon = enc_raid_bridge.tries_atheon + 1
+    enc_raid_throne.unveil(enc_raid_bridge.tries_atheon > 1)
+    enc_raid_music.atheon()
     enc_raid_throne_boss.begin()
+    raid_phase06_objective.announce()
     sleep_until(enc_raid_throne_boss.cleared())
     raid_phase06_objective.finish()
+    ho_ammo.set_all_players()
+    sleep(4)
+    ho_ammo.clear_filter()
+    sleep(2)
+    enc_raid_music.atheon_dead()
     set_activity_complete()

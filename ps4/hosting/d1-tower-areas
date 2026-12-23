@@ -17,12 +17,9 @@ fx=$D1H_CURRENT/repo/ps4/fixtures/56578
 tool=$SRC/tools/ps4_setup/d1-tower-npcs.py
 [[ -f $tool ]] || { echo "d1-tower-areas: missing $tool" >&2; exit 1; }
 list=sensor-clients-city_tower_all-areas.txt
-old=sensor-clients-city_tower_default1-squads.txt
 mkdir -p "$out"
-python3 -I "$tool" --out "$out/$list" --world-table "$out/world-table-tower-all-areas.txt" --fixtures "$fx"
-n=$(grep -c -F "$old" "$fx/mission/world-table-cine-live.txt" || true)
-[[ $n == 2 ]] || { echo "d1-tower-areas: expected the Tower's list named twice in world-table-cine-live.txt, found $n" >&2; exit 1; }
-sed "s/$old/$list/g" "$fx/mission/world-table-cine-live.txt" > "$out/world-table-cine-live-tower-all-areas.txt"
+python3 -I "$tool" --out "$out/$list" --world-table "$out/world-table-tower-all-areas.txt" \
+  --orbit-table "$out/world-table-cine-live-tower-all-areas.txt" --fixtures "$fx"
 for f in "$fx"/mission/*; do
   b=$(basename "$f")
   [[ -e $out/$b && ! -L $out/$b ]] && continue

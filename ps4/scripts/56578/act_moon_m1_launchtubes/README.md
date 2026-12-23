@@ -40,7 +40,7 @@ an arrangement we chose; **inferred** = a reading of ours with the way to confir
 
 **The squads are the ones one run of the live capture serves.** The accelerator bundle (`0x2495f541`) is active in slice 8; the launch tubes bundle (`0x43f9e8c0`) wakes on entering 25, its gate squads around `pf_gen_obj_kill_all` and its court squads later. Which objective the rest belong to is ours. The sequence and audio bundles are not written.
 
-**One community source:** the accelerator's and the launch tubes' squad tasks, the two dropships' paths, abilities and hop counts, the delays between the steps and the phases' waits (the 56578 script) follow the reference notes (credited in CREDITS.md; see THIRD_PARTY.md) as values, order and timings in our own words; the structure, the helper scripts and the wording are ours, and the ships of the four Moon worlds fly through one shared helper (`moon_ship.mjs`). Those timings come from one retail capture. Where the reference has a wait on a volume or on a squad it is uncapped here too; the one exception is the wait for the west dropship to be seen, which keeps a 120 s safety net of ours. The patrol, court and gate-thrall squads are only tasked, never placed, because the reference places none of them; the helipad, tube and end squads are placed in the order of the live capture (ours: the reference does not script them). Every other flow below is read from row names and is labelled ours or inferred.
+**One community source:** the accelerator's and the launch tubes' squad tasks, the two dropships' paths, abilities and hop counts, the delays between the steps and the phases' waits (the 56578 script) follow the reference notes (credited in CREDITS.md; see THIRD_PARTY.md) as values, order and timings in our own words; the structure, the helper scripts and the wording are ours, and the ships of the four Moon worlds fly through one shared helper (`moon_ship.mjs`). Those timings come from one retail capture. Where the reference has a wait on a volume or on a squad it is uncapped here too; the one exception is the wait for the west dropship to be seen, which keeps a 120 s safety net of ours. The patrol, court and gate-thrall squads are placed as they get their task or objective (ours: the reference only sets those; gameplay videos of the original show the patrols outside and the Acolytes in the hall); the helipad, tube and end squads are placed in the order of the live capture (ours: the reference does not script them). Every other flow below is read from row names and is labelled ours or inferred.
 
 ## Bundle names
 
@@ -62,7 +62,7 @@ Order is `capture` except the two cinematic phases, which are inferred (above). 
 |---|---|---|---|---|---|
 | 1 | `phase_intro_cin` | `accelerator` (9, the start) | none (inferred) | none | ready, then the introduction cinematic until it is done |
 | 2 | `phase_1_accelerator` | `accelerator` | explore, button_a, defend | `bundle_2495f541` | the interior squads; the button used; the drop, north, east and pike squads, each done once dead or used (ours) |
-| 3 | `phase_moonbase` | `accelerator` | moonbase terminal | none | a 10 s wait (open value: ours) |
+| 3 | `phase_moonbase` | `accelerator` | moonbase terminal | none | the terminal used (600 s at most, ours) |
 | 4 | `phase_goto_launchtubes` | `moonbase` (48) | goto | none | the goto at its trigger bound to the `launchtubes` location |
 | 5 | `phase_3_launchtubes` | `launchtubes` | find_guardian, button_false | `bundle_43f9e8c0` | the helipad squads, `pt_guardian_down` (inferred), then the button used |
 | 6 | `phase_door_launchtubes` | `launchtubes` | kill_all | `bundle_43f9e8c0` | the gate objects and squads, done once the squads are dead (ours) |
@@ -81,14 +81,15 @@ The test also checks that every declared member (102 of them) is a row of its bu
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- 75 s, then 1 s and 2 s: the reference waits up to 75 s for the moonbase terminal's use (`phase_moonbase`); the use is not wired here, so the whole 75 s is waited (ours), then the reference's 1 s and 2 s.
+- 600 s, then 1 s and 2 s: how long the script waits for the moonbase terminal's use (`phase_moonbase`; ours: the way there takes about six minutes in gameplay videos of the original, the reference caps it at 75 s), then the reference's 1 s and 2 s.
+- 180 s: how long `button_false` and `button_ghost` are waited on before the script goes on (ours). Their objects carry no identifier, so each is bound to its objective object's (our pairing, by the row names).
 - 3 s: the wait before the activity completes (`phase_launchtubes_complete`). Open value, ours.
 - Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).
 
 ## Not observable (open)
 
 Dialogue, music and cinematics (playback and state), trigger conditions and firing, counters, failure and retry, checkpoints and rewards are in neither the rows nor the capture.
-Open: the two cinematic phases' places; what completes the terminal objective and each button; what `pt_guardian_down`, `pt_wizard` and the trigger groups gate; the wizard spawn; the sequences.
+Open: the two cinematic phases' places; what completes each button; what `pt_guardian_down`, `pt_wizard` and the trigger groups gate; the wizard spawn; the sequences.
 Everything the scripts do about them is ours and labelled so above.
 
 ## Not written

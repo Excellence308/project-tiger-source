@@ -95,7 +95,7 @@ def reset_vandal_waits():
     placed_sq_amb_fallen_vandal_3 = false
 
 def ultra_seen():
-    return ultra_placed and sq_amb_fallen_ultra.alive_count() > 0
+    return ultra_placed and sq_amb_fallen_ultra.was_reported_alive()
 
 def ultra_dead():
     return sq_amb_fallen_ultra_cleared

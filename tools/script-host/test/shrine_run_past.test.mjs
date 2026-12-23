@@ -4,7 +4,7 @@
 // Shrine of Oryx (act_moon_m6_reactor, activity 182): a party that runs past enemies. A tester's session (16 December 2026) passed the volumes in
 // another order than our script waited for them, left two enemies alive behind it, and "find the shrine" never ended. Here the client reports the
 // volumes in that session's order, reports each placed squad alive, and kills only the hall's captain (the baron, inferred). In the reactor the party
-// passes the entry, storage, foyer and chamber before it fights; there every squad dies 10 s after it was placed. The mission must reach its end. Offline and synthetic: nothing here says the mission works in game. Needs BullShcript and the private content export.
+// passes the entry, storage and foyer and leaves every enemy there alive; from the chamber on, every squad dies 10 s after it was placed. The mission must reach its end. Offline and synthetic: nothing here says the mission works in game. Needs BullShcript and the private content export.
 
 import assert from "node:assert/strict";
 import { dirname, join, resolve } from "node:path";
@@ -45,7 +45,7 @@ const ROUTE = [
 const BUTTON = 4070320160; // sp_placement_button._object, its importIdent in the content rows
 
 describe("Shrine of Oryx, a party that runs past enemies (replay, assist off)", { skip }, () => {
-  it("ends with only the baron killed before the reactor, and every group on the way was placed", async () => {
+  for (const [how, way] of [["", ROUTE], [", also when the chamber's volume is never reported", ROUTE.filter((r) => r[2] !== "pt_chamber")]]) it(`ends with only the baron killed before the reactor, and every group on the way was placed${how}`, async () => {
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(bundlesPathFor(W, process.env));
     const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, W)), bundles);
@@ -75,14 +75,14 @@ describe("Shrine of Oryx, a party that runs past enemies (replay, assist off)", 
           if (placed.has(key)) continue;
           placed.add(key);
           fresh.push([c.item.bundle >>> 0, names.get(key), c.state.bodies]);
-          if (c.item.bundle >>> 0 === 0x879f48fa) dying.push([session.runtime.now + 10, names.get(key)]);
+          if (c.item.bundle >>> 0 === 0x879f48fa && !/^sq_(entry|ledge|storage|foyer)_/.test(names.get(key))) dying.push([session.runtime.now + 10, names.get(key)]);
         }
       }
       for (const [b, n, count] of fresh) report(b, n, count);
     };
     take(session.handle({ type: "start" }));
     take(session.handle({ key: "0", type: "player_spawned" }));
-    const route = [...ROUTE];
+    const route = [...way];
     for (let tick = 1; tick <= 600 * session.tickHz && !phases.includes("phase_reactor_final"); tick++) {
       take(session.handle({ now: tick, type: "tick" }));
       while (dying.length && session.runtime.now >= dying[0][0]) report(0x879f48fa, dying.shift()[1], 0);

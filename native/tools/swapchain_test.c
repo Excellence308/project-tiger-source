@@ -36,6 +36,10 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
     out[0] = (UiRect){0, 0, 1, 1, 0};
     return 1;
 }
+int d1_mouse_modal_hover_rect(float* x0, float* y0, float* x1, float* y1, float* fade_out, u64* key_out) {
+    (void)x0; (void)y0; (void)x1; (void)y1; (void)fade_out; (void)key_out;
+    return 0;
+}
 
 static VkResult caps(VkPhysicalDevice pd, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* c) {
     *c = (VkSurfaceCapabilitiesKHR){.currentExtent = {UINT32_MAX, UINT32_MAX}, .minImageCount = 2,
@@ -89,6 +93,10 @@ static void check(VkResult first, VkResult second, int attempts, int rebuilt) {
     assert(idx == (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR ? 1 : UINT32_MAX));
 }
 int main(void) {
+    // which functions may be asked of vkGetDeviceProcAddr (a layer can answer for the others wrongly)
+    assert(!device_level("vkGetPhysicalDeviceSurfaceSupportKHR") && !device_level("vkGetPhysicalDeviceFormatProperties"));
+    assert(!device_level("vkEnumeratePhysicalDevices") && !device_level("vkCreateInstance") && !device_level("vkCreateDevice"));
+    assert(device_level("vkGetDeviceQueue") && device_level("vkCreateSwapchainKHR") && device_level("vkQueuePresentKHR") && device_level("vkCmdDraw"));
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR = caps;
     vkCreateSwapchainKHR = create;
     vkGetSwapchainImagesKHR = images;
@@ -126,7 +134,7 @@ int main(void) {
     // Overlay cache: 20 Hz stats redraw, immediate redraw while F10 panel is open.
     g_ov[0].map = ov_mem[0]; g_ov[0].size = sizeof ov_mem[0];
     g_ov[1].map = ov_mem[1]; g_ov[1].size = sizeof ov_mem[1];
-    VkBufferImageCopy copies[4];
+    VkBufferImageCopy copies[8];
     g_set.stats = 0; ui_open_val = 0; ui_notice_val = 0;
     assert(overlay_prepare(0, 64, 64, copies) == 0 && ui_draws == 0);
     g_set.stats = 2;

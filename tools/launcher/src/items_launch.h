@@ -35,6 +35,9 @@ void open();
 // again when it is already up). Called once, after the launcher's window is ready, when d1l::startItemsWithLauncher says so.
 bool autoStart();  // false: the bundled Python did not run
 
+// Whether an item manager is up: this launcher's, or one that answers on its port.
+bool isUp();
+
 // Ends the item manager started by open(), by its process id. Called at exit automatically; safe to call twice.
 void stop();
 

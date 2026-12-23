@@ -7,7 +7,7 @@
 # enc_courtyard_portal1. The courtyard Cabal, the fourth gate (Cabal, psions, four
 # boss squads and three flayers, each with minions), a drop ship, four
 # reinforcement squads, the psion AI the party destroys with its phase-in
-# devices, and the door the party hacks (pf_io_door4). Authored from the row names
+# devices, and a door console the party uses (pf_io_door4). Authored from the row names
 # (the flayers carry an arc, a thermal and a void member, and three minion squads
 # each); which squads come with which objective, and the order, are ours. Not
 # written: the drop ship's flight (its pilot and paths), the anti-camp squad and
@@ -15,7 +15,7 @@
 # no children) and the kill volumes.
 
 @activity_bundle("enc_courtyard_portal1")
-mars_portal_1_door pf_io_door4
+mars_portal_1_interact pf_io_door4
 mars_portal_1_target pf_destroy_psionai
 bool preboss_done = false
 bool courtyard_done = false
@@ -85,8 +85,11 @@ def arm_door4():
 def door4_used():
     return pf_io_door4.used()
 
+def disarm_door4():
+    pf_io_door4.disarm()
+
 def open_door4():
-    pf_io_door4.open()
+    pf_io_door4._object.delete_object()
 
 def begin_courtyard():
     sc_courtyard.wake()
@@ -116,7 +119,9 @@ script sc_boss():
     fight([sq_gate04_boss03, sq_gate04_boss04])
     fight([sq_gate04_flayer1, sq_gate04_flayer1_minions, sq_gate04_flayer1_minions_1, sq_gate04_flayer1_minions_2])
     fight([sq_gate04_flayer2, sq_gate04_flayer2_minions, sq_gate04_flayer2_minions_1, sq_gate04_flayer2_minions_2])
-    fight([sq_gate04_flayer3, sq_gate04_flayer3_minions, sq_gate04_flayer3_minions_1, sq_gate04_flayer3_minions_2])
+    place_group([sq_gate04_flayer3, sq_gate04_flayer3_minions, sq_gate04_flayer3_minions_1, sq_gate04_flayer3_minions_2])
+    sleep_until(group_dead([sq_gate04_flayer3_minions, sq_gate04_flayer3_minions_1, sq_gate04_flayer3_minions_2]))
+    sleep_until(group_dead([sq_gate04_flayer3]))  # the last boss: its death ends the strike, no cap
     pf_destroy_psionai.raise()
     boss_done = true
 

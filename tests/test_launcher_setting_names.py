@@ -95,5 +95,14 @@ class SameNamesAsWindows(unittest.TestCase):
             self.assertIn(new, WINDOWS, new)
 
 
+class NetworkName(unittest.TestCase):
+    def test_the_network_setting_has_the_name_each_platforms_script_reads(self):
+        line = next(l for l in LAUNCHER.splitlines() if l.startswith("NET_KEY = "))
+        for mac, script in ((False, SH), (True, (ROOT / "macos" / "d1-mac.sh").read_text(encoding="utf-8"))):
+            key = eval(line.split("=", 1)[1].split("#")[0], {"MAC": mac})
+            self.assertIn('local want="${%s:-auto}"' % key, script)
+        self.assertIn("self.f[NET_KEY] = QComboBox()", LAUNCHER)  # the settings window saves under that name
+
+
 if __name__ == "__main__":
     unittest.main()

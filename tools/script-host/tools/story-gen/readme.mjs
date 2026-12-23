@@ -346,7 +346,7 @@ const BURIED = {
 
 **The end is ours.** The last phase carries an objective (the close interaction); the capture never shows what ends the mission, so the script ends it after the interaction by \`set_activity_complete()\` and the lifetime's \`end_game(30)\`.
 
-**What the capture does not show is open:** what completes the downtown interact objective (no interactable row is in the phase; a 10 s wait of ours), the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
+**What the capture does not show is open:** the phase of the atrium_trigger and penthouse_goto objectives (read from names), the squad order, trigger conditions, counters, failure and retry, checkpoints and rewards.
 
 Every flow below is read from row names and is labelled ours or inferred.`,
   names: "the phase bundle, the audio bundle and the two encounters matched; 4 of the world's 62 bundles have a name in all (the ambient, loot and materials bundles of the slice sets and the public bundles were not matched by the names tried)",
@@ -360,7 +360,7 @@ Every flow below is read from row names and is labelled ours or inferred.`,
   orderLabel: "`capture`",
   phases: [
     ["1", "`phase_m03_downtown_goto`", "`plains` (144)", "downtown goto", "none", "ready, the goto bound to the phase's location row (`downtown`)"],
-    ["2", "`phase_m03_downtown`", "`downtown` (48)", "trigger, interact", "none", "the trigger (volume), then a 10 s wait (open value)"],
+    ["2", "`phase_m03_downtown`", "`downtown` (48)", "trigger, interact", "none", "the trigger (volume), then the console used (180 s at most, ours)"],
     ["3", "`phase_m03_atrium_goto`", "`atrium` (0)", "atrium goto", "`enc_atrium_m03`", "the goto bound to the phase's location row (`atrium`) and the office squads"],
     ["4", "`phase_m03_atrium`", "`atrium` (0)", "trigger", "`enc_atrium_m03`", "the atrium's squads, the trigger (volume)"],
     ["5", "`phase_m03_penthouse_goto`", "`penthouse` (136)", "penthouse goto", "none", "the goto bound to the phase's location row (`penthouse`)"],
@@ -371,7 +371,7 @@ Every flow below is read from row names and is labelled ours or inferred.`,
   regionNote: "Regions: a phase's `@phase` region is the slice its name carries, `plains` for the first phase (the start, slice 144). The goto phases are active in the slice before their destination in the capture; the script does not model that.",
   replay: "`phase_m03_downtown_goto` begins at 0 s, `phase_m03_downtown` 23, `phase_m03_atrium_goto` 58, `phase_m03_atrium` 80, `phase_m03_penthouse_goto` 103, `phase_m03_penthouse` 127, `phase_m03_penthouse_darkness` 150, `phase_m03_penthouse_close` 280, `activity_complete` at about 305 s with 31 assists",
   members: 103,
-  openValues: "- Squad tasks, their triggers and the gaps between steps of the Buried City's office, atrium and penthouse come from the reference notes of the 2014 build (v41375), not from the 56578 build's (whose scripts for these steps are not available to us); values and order only, the code and words are ours. The tasks are checked against the 56578 content export (each is a task of its objective row). Not seen in game yet.\n- 10 s: how long the downtown interact objective waits before it is done (`phase_m03_downtown`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).\n",
+  openValues: "- Squad tasks, their triggers and the gaps between steps of the Buried City's office, atrium and penthouse come from the reference notes of the 2014 build (v41375), not from the 56578 build's (whose scripts for these steps are not available to us); values and order only, the code and words are ours. The tasks are checked against the 56578 content export (each is a task of its objective row). Not seen in game yet.\n- 180 s: how long the script waits for the use of the downtown console `pf_placement_m03_button` (bundle `4b13d95c`) before it goes on. Ours, so an unreported use never stops the mission.\n- The order of the squads inside the encounters and the volume each comes at are ours (the rows list neither).\n",
   unobserved: "the close phase, beyond its interaction, does",
   notWritten: [
     "The mission's dialogue and music sequences (the audio bundle's `seq_d_*`, `seq_m_*` rows) and the phase objectives' own incoming and completion lines beyond waiting on them.",

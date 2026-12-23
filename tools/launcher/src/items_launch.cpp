@@ -252,6 +252,8 @@ void open() {
     start(false);
 }
 
+bool isUp() { return alive() || answering(); }
+
 bool autoStart() { return start(true); }
 
 }  // namespace d1items

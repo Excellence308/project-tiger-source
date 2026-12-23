@@ -104,8 +104,10 @@ a key revokes it at the next poll; `{"keys":[]}` revokes everybody.
 
 ### Server sets (the launch hook)
 
-The handshake names a tester session (`orbit`, `mission1`, `tower`); anything else is refused with
-`unknown session`. A running set is reused only for the same session. If the tester switches session,
+The handshake recognizes five session names: `orbit`, `mission1`, `tower`, `together` (the shared set) and
+`test-together` (the separate shared test set). A public-tier key can request only `orbit` or `together`,
+with no selected activity. An unrecognized session name is refused with
+`unknown session`. For an individual, non-shared session, a running set is reused only for the same session. If the tester switches session,
 the set is stopped (`--stop-cmd`) and started again with the new `D1R_SESSION` in the same slot.
 
 Switching waits for the tester's old sessions to end:

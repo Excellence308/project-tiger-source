@@ -6,14 +6,16 @@
 # Phase 1, phase00: from the launch tubes to the upper citadel. Once the party is ready the
 # activity goes live. Three objectives in the order their names give: go to the upper citadel's
 # entrance, go to the objective's entrance (the gate guards are woken by their volume on the way)
-# and use the door (done at the door's trigger, pt_objective_door). The dialogue triggers
-# (pt_dialog120_played, pt_play_m02_10t), the Hive door panel and the respiration points are not
-# used. The launch tubes' squads (the gate guards, the court, the tubes) are in a bundle with no
-# name found and are not written.
+# and use the door (done when its console, pf_i_door_placement, is used; a console not used counts
+# as used 45 s after the door's trigger, pt_objective_door; ours). The dialogue triggers
+# (pt_dialog120_played, pt_play_m02_10t) and the respiration points are not used. The launch
+# tubes' squads (the gate guards, the court, the tubes) are in a bundle with no name found and are
+# not written.
 
 strike_turtle_dlc03_goto_nav pf_tv_uppercitadel_entrance
 strike_turtle_dlc03_goto_nav pf_tv_objective_entrance
 strike_turtle_dlc03_objective_nav pf_i_door
+encounter_handle enc_turtle_uppercitadel_dlc03
 trigger_volume tv_spawn_gate_guards
 player_trigger pt_spawn_gate_guards bind(tv_spawn_gate_guards)
 trigger_volume tv_objective_door
@@ -35,6 +37,9 @@ script main():
     sleep_until(pf_tv_objective_entrance.reached())
     pf_tv_objective_entrance.finish()
     pf_i_door.announce()
+    enc_turtle_uppercitadel_dlc03.arm_console()
     pt_objective_door.reset()
-    sleep_until(pt_objective_door.is_triggered())
+    sleep_until(enc_turtle_uppercitadel_dlc03.console_used() or pt_objective_door.is_triggered())
+    sleep_until_timeout(enc_turtle_uppercitadel_dlc03.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
+    enc_turtle_uppercitadel_dlc03.disarm_console()
     pf_i_door.finish()

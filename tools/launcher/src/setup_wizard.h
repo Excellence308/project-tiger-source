@@ -72,6 +72,9 @@ std::wstring pwshPath();
 d1l::NextStep takeFirstRunStep();
 // Reads launcher.env D1_SERVERS and the key file again (at start, after Settings closed, after a key was saved).
 void reloadServers();
+// Checks and keeps a pasted tester key (Setup's key box and the web UI's Servers page). False with `why` (plain words, never the key) when it is
+// not a key or could not be kept.
+bool keepKey(const std::string& text, std::string& why);
 // What the last reloadServers found: this release plays on the hosted servers, and a tester key is saved.
 bool hostedServers();
 bool keySaved();

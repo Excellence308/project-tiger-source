@@ -69,7 +69,18 @@ static inline int enabled(void) {
 //   cq_lock -> g_present_gate -> D.m -> render.c:g_lock -> vk.lock -> mem_lock
 // d1_render_summary() (on d1:status/exit) acquires g_summary_lock -> g_lock and NEVER D.m.
 static pthread_mutex_t g_present_gate = PTHREAD_MUTEX_INITIALIZER;
+// Weak defaults so standalone render.c tests link without draw.c; draw.c provides strong symbols.
+__attribute__((weak)) DrawQ* d1_split;
+__attribute__((weak)) void d1_split_drain(int why) { (void)why; }
+
+static _Thread_local int g_render_batch_drew;
 static void batch_lock(void) {
+    // When split drawing is active, the reader thread does not hold D.m across command buffers.
+    if (d1_split) {
+        g_render_batch_drew = 0;
+        pthread_mutex_lock(&g_lock);
+        return;
+    }
     // A ready presenter holds the gate until it has D.m. Honor it on *every*
     // batch entry, including after an IRQ pause or between command buffers.
     // Otherwise a recorder can win D.m back and block on DMA before the next draw.
@@ -78,6 +89,7 @@ static void batch_lock(void) {
         pthread_mutex_unlock(&g_present_gate);
     }
     d1_draw_batch_begin();
+    g_render_batch_drew = 1;
     pthread_mutex_lock(&g_lock);
 }
 void d1_render_batch_begin(void) {
@@ -88,14 +100,20 @@ void d1_render_batch_end(void) {
     if (!g_render_batch_depth) return;
     if (--g_render_batch_depth == 0) {
         pthread_mutex_unlock(&g_lock);
-        d1_draw_batch_end();
+        if (g_render_batch_drew) {
+            g_render_batch_drew = 0;
+            d1_draw_batch_end();
+        }
     }
 }
 int d1_render_batch_pause(void) {
     if (g_render_batch_depth != 1) return 0;
     g_render_batch_depth = 0;
     pthread_mutex_unlock(&g_lock);
-    d1_draw_batch_end();
+    if (g_render_batch_drew) {
+        g_render_batch_drew = 0;
+        d1_draw_batch_end();
+    }
     return 1;
 }
 void d1_render_batch_resume(void) {
@@ -698,6 +716,8 @@ static void publish_shader(const ShaderCompile* cpl, ShaderEnt* e, GcnShaderOut*
         e->checked_epoch = epoch;
         e->compiled_draw = 0;
         e->canon = src->canon ? src->canon : src;
+        e->module = NULL;       // only the recording thread touches module on canon
+        e->crop_module = NULL;
         code_samples(addr, n, e->chk, 16);
         if (fn) code_samples(fetch, fn, e->fchk, 4);
         note_shader_pages(addr, n);
@@ -1330,6 +1350,7 @@ int d1_draw_dispatch_compute(const D1ComputeDispatch* disp) {
 
 void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect) {
     if (!enabled()) return;
+    if (d1_split) d1_split_drain(DRAIN_WRITE);
     u64 pgm = ((u64)sh[0x20C] | (u64)(sh[0x20D] & 0xff) << 32) << 8;
     u32 nx = sh[0x207] & 0xffffu, ny = sh[0x208] & 0xffffu, nz = sh[0x209] & 0xffffu;
     u32 rsrc1 = sh[0x212], rsrc2 = sh[0x213];

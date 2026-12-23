@@ -7,13 +7,15 @@
 # with the Hive and Fallen trash that comes at the two trash volumes (pt_hivetrash01,
 # pt_hivetrash02) and the Hive of the basement (ours: the rows hold the basement's Hive, base and
 # ogre squads and no phase for them); the second sends the party on to the Hive dome
-# (pt_strike2_phase04). The dialogue prefab (pf_md_020_30) is not used; the dialogue volume
-# pt_dialog_30 releases the first objective. Whether this phase plays in dome C or already in the
-# Hive dome is not in the rows.
+# (pt_strike2_phase04), where it ends with the Ghost's scan of pf_strike_ghost02 (45 s at most
+# after the place is reached, ours). The dialogue prefab (pf_md_020_30) is not used; the dialogue
+# volume pt_dialog_30 releases the first objective. Whether this phase plays in dome C or already
+# in the Hive dome is not in the rows.
 
 strike_dolphin_dlc03_objective_nav obj_r1_s2_strike2_phase04_m1
 strike_dolphin_dlc03_objective_nav obj_r1_s2_strike2_phase04_m2
 encounter_handle enc_dolphin_dome_c_dlc03
+encounter_handle enc_dolphin_dome_hive_dlc03
 trigger_volume tv_dialog_30
 player_trigger pt_dialog_30 bind(tv_dialog_30)
 trigger_volume tv_strike2_phase04
@@ -31,6 +33,9 @@ script main():
     sleep_until(enc_dolphin_dome_c_dlc03.end_cleared())
     obj_r1_s2_strike2_phase04_m1.finish()
     obj_r1_s2_strike2_phase04_m2.announce()
+    enc_dolphin_dome_hive_dlc03.arm_console()
     pt_strike2_phase04.reset()
-    sleep_until(pt_strike2_phase04.is_triggered())
+    sleep_until(enc_dolphin_dome_hive_dlc03.console_used() or pt_strike2_phase04.is_triggered())
+    sleep_until_timeout(enc_dolphin_dome_hive_dlc03.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
+    enc_dolphin_dome_hive_dlc03.disarm_console()
     obj_r1_s2_strike2_phase04_m2.finish()

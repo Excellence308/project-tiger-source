@@ -29,7 +29,7 @@ squad engineering_wave1_inf3_squad
 squad engineering_wave2_inf1_squad
 squad engineering_wave3_inf1_squad
 squad engineering_wave3_inf2_squad
-mission_pitbull_placement pitbull_atrium_open_door_placement
+mission_pitbull_interact pitbull_atrium_open_door_placement
 mission_pitbull_placement pitbull_atrium_get_data_placement
 mission_pitbull_squadwait cw_0
 mission_pitbull_squadwait cw_1
@@ -168,8 +168,16 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+def arm_console():
+    pitbull_atrium_open_door_placement.arm()
+
+def console_used():
+    return pitbull_atrium_open_door_placement.used()
+
+def disarm_console():
+    pitbull_atrium_open_door_placement.disarm()
+
 def begin_door():
-    pitbull_atrium_open_door_placement.place()
     sc_door.wake()
 
 script sc_door():

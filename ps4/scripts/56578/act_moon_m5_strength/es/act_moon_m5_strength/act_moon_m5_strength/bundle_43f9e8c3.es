@@ -9,8 +9,8 @@
 # the other court, hold-point, gate and end squads, the triggers and the monitor, the squad groups
 # (the rows list no children) and the ogre roar sequence: one run of the live capture does not
 # show them change and what places them is not in the rows. The gate objects (o_gate_exit,
-# o_gate_intro, o_gate_blocker) are opened by the generic stand-in when the first phase that lists
-# the bundle starts its objective.
+# o_gate_intro, o_gate_blocker) are opened by the generic stand-in in the first phase that lists
+# the bundle, the cinematic.
 
 @activity_bundle(0x43f9e8c3)
 squad sq_court_low_b

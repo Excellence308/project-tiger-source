@@ -40,8 +40,10 @@ it("advances only the actor command named by a current, successful report", {
   send();
   assert.equal(progress()?.cookieRunning, 8);
   assert.equal(progress()?.pcReached, 1);
-  send({ pc: 2 });
+  assert.equal(progress()?.heartbeat, undefined, "a host that sends no heartbeat leaves it unset");
+  send({ pc: 2, heartbeat: 4 });
   assert.equal(progress()?.pcReached, 2);
+  assert.equal(progress()?.heartbeat, 4);
   write({ placed: true, incarnation: 2, commandScript: { cookie: 8, atoms: [{}, {}] } });
   send({ pc: 1 });
   assert.equal(progress()?.pcReached, 2, "a repeated write and delayed report cannot rewind progress");

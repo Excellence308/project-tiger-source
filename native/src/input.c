@@ -3,6 +3,7 @@
 // The window stays black until there is a renderer; it exists to receive keyboard/mouse input.
 // A gamepad works without the window having focus.
 #define _GNU_SOURCE
+#include <math.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@
 #include <sys/time.h>
 
 #include "d1.h"
+#include "pad_select.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -70,9 +72,7 @@ static void (*pSDL_CloseGamepad)(void*);
 static void (*pSDL_free)(void*);
 static const char* (*pSDL_GetError)(void);
 static const char* (*pSDL_GetGamepadName)(void*);
-static u32 (*pSDL_GetRelativeMouseState)(float*, float*);
 static bool (*pSDL_SetWindowRelativeMouseMode)(void*, bool);
-static bool (*pSDL_SetWindowTitle)(void*, const char*);
 static void* (*pSDL_CreateRenderer)(void*, const char*);
 static bool (*pSDL_SetRenderDrawColor)(void*, u8, u8, u8, u8);
 static bool (*pSDL_RenderClear)(void*);
@@ -130,7 +130,7 @@ static int load_sdl(void) {
     SYM(SDL_Init) SYM(SDL_CreateWindow) SYM(SDL_PollEvent) SYM(SDL_GetKeyboardState) SYM(SDL_GetGamepads)
     SYM(SDL_OpenGamepad) SYM(SDL_GetGamepadButton) SYM(SDL_GetGamepadAxis) SYM(SDL_GamepadConnected)
     SYM(SDL_CloseGamepad) SYM(SDL_free) SYM(SDL_GetError) SYM(SDL_GetGamepadName)
-    SYM(SDL_GetRelativeMouseState) SYM(SDL_SetWindowRelativeMouseMode) SYM(SDL_SetWindowTitle)
+    SYM(SDL_SetWindowRelativeMouseMode)
     SYM(SDL_CreateRenderer) SYM(SDL_SetRenderDrawColor) SYM(SDL_RenderClear) SYM(SDL_RenderPresent)
     SYM(SDL_SetRenderScale) SYM(SDL_GetCurrentVideoDriver) SYM(SDL_ShowWindow) SYM(SDL_RaiseWindow)
     SYM(SDL_GetRendererName) SYM(SDL_SetHint) SYM(SDL_RenderFillRect)
@@ -175,7 +175,8 @@ static void poll_pad(PadState* s) {
         int n = 0;
         u32* ids = pSDL_GetGamepads(&n);
         if (ids && n > 0) {
-            pad = pSDL_OpenGamepad(ids[0]);
+            const char* fallback = getenv("D1_PAD_TRY_ALL");
+            pad = d1_open_pad(ids, n, fallback, pSDL_OpenGamepad);
             if (pad) d1_log("[input] gamepad: %s", pSDL_GetGamepadName(pad));
         }
         if (ids) pSDL_free(ids);
@@ -199,7 +200,10 @@ static void poll_pad(PadState* s) {
     u8 l2 = trig8(raw_l2), r2 = trig8(raw_r2);
     if (l2 > s->l2) s->l2 = l2;
     if (r2 > s->r2) s->r2 = r2;
-    if (pad_active) d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
+    if (pad_active) {
+        d1_input_note_device(D1_INPUT_DEV_GAMEPAD);
+        d1_prompts_input(1);
+    }
 }
 
 // Keyboard and mouse (settings.c has the layout; d1mouse.c feeds the mouse to the game's own look
@@ -443,6 +447,8 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
             ui_pad->buttons |= B_OPTIONS;
             kbm_used = 1;
         }
+        u16 tri = d1_spare_key(SPARE_TRIANGLE);
+        if (tri && tri < n && k[tri]) { gp->actions |= (1u << D1_ACT_SWITCH); kbm_used = 1; }
         if (g_set.mouse) {
             u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
             if (mb & 31) kbm_used = 1;
@@ -503,6 +509,13 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     }
     if (k[58]) { ui_pad->buttons |= B_OPTIONS; kbm_used = 1; }          // F1 = Character / Menu
     if (k[41]) { ui_pad->buttons |= B_CIRCLE; kbm_used = 1; }           // Esc = Cancel / Back
+    u16 tri = d1_spare_key(SPARE_TRIANGLE);
+    if (tri && tri < n && k[tri]) { ui_pad->buttons |= B_TRIANGLE; kbm_used = 1; }
+    if (ui_mode != D1_UI_MODE_NONE) {
+        u16 l2 = d1_spare_key(SPARE_L2), r2 = d1_spare_key(SPARE_R2);
+        if (l2 && l2 < n && k[l2]) { ui_pad->buttons |= B_L2; kbm_used = 1; }
+        if (r2 && r2 < n && k[r2]) { ui_pad->buttons |= B_R2; kbm_used = 1; }
+    }
     if (g_set.mouse) {
         u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
         if (mb & 31) kbm_used = 1;
@@ -591,6 +604,7 @@ static int local_url_port(const char* e) {
 
 #ifdef _WIN32
 void* d1w_open_url(const char* url);
+void d1w_error_box(const char* text);
 #define system_open d1w_open_url
 #endif
 static void open_in_browser(const char* url) {
@@ -646,6 +660,17 @@ static void items_open(void) {
     open_in_browser(url);
 }
 
+// The prompts go back to the keyboard and mouse once the mouse has moved a little within a tenth of a
+// second: a fast mouse sends only a count or two at a time, and a knock on the desk doesn't count.
+static void mouse_used(float dx, float dy) {
+    static float x, y;
+    static u64 since;
+    u64 now = ms_now();
+    if (now - since > 100) { since = now; x = y = 0; }
+    x += dx;
+    y += dy;
+    if (fabsf(x) + fabsf(y) > 8) { d1_prompts_input(0); x = y = 0; }
+}
 static void handle_event(const u8* ev) {
     u32 type = *(const u32*)ev;
     float f0, f1, f2, f3;
@@ -654,6 +679,7 @@ static void handle_event(const u8* ev) {
         u32 sc = *(const u32*)(ev + 24);
         int repeat = ev[37];
         if (repeat) break;
+        d1_prompts_input(0);
         if (sc == 67) {  // F10: the settings panel
             int was = d1_ui_open();
             d1_ui_toggle();
@@ -684,10 +710,12 @@ static void handle_event(const u8* ev) {
             }
         }
         // d1_mouse_add stamps accepted relative motion here, on the event thread.
-        else if (g_rel == 1) d1_mouse_add(f2, f3);
+        else if (g_focus && g_rel == 1) d1_mouse_add(f2, f3);
+        if (g_focus) mouse_used(f2, f3);
         break;
     case 0x401: case 0x402: {  // mouse button
         int b = ev[24], down = ev[25];
+        if (down) d1_prompts_input(0);
         memcpy(&f0, ev + 28, 4); memcpy(&f1, ev + 32, 4);
         if (d1_ui_open()) {
             float k = point_scale();
@@ -710,7 +738,7 @@ static void handle_event(const u8* ev) {
         }
         if (b >= 1 && b <= 5) {
             u32 bit = 1u << (b - 1);
-            if (down && !d1_ui_open()) { g_mb |= bit; d1_input_note_device(D1_INPUT_DEV_KBM); }
+            if (down && g_focus && !d1_ui_open()) { g_mb |= bit; d1_input_note_device(D1_INPUT_DEV_KBM); }
             else if (!down) {
                 g_mb &= ~bit;
                 if (b == 1) g_lmb_consume = 0;
@@ -721,7 +749,7 @@ static void handle_event(const u8* ev) {
     case 0x403:  // wheel
         memcpy(&f1, ev + 28, 4);
         if (d1_ui_open()) d1_ui_wheel(f1);
-        else if (f1 != 0 && g_set.mouse) {
+        else if (g_focus && f1 != 0 && g_set.mouse) {
             D1MouseUiMode m = d1_mouse_ui_mode();
             if (m == D1_UI_MODE_CURSOR) {
                 g_wheel_btn = (f1 > 0.0f) ? B_UP : B_DOWN;
@@ -735,7 +763,8 @@ static void handle_event(const u8* ev) {
         }
         break;
     case 0x20E: g_focus = 1; break;
-    case 0x20F: g_focus = 0; g_mb = 0; break;
+    case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
+        g_focus = 0; g_mb = 0; g_wheel_until = 0; break;
     }
 }
 
@@ -844,6 +873,20 @@ static void suggest_x11(const char* driver) {
         d1_log("[input] To try XWayland, restart with SDL_VIDEO_DRIVER=x11");
 }
 
+// Before the game starts: without SDL3 it would run on with no window and no input, and a launcher would wait for that window forever.
+void d1_input_check(void) {
+    if (getenv("D1_NO_WINDOW") || load_sdl()) return;
+#ifdef _WIN32
+    d1_log("[input] SDL3.dll is missing, too old or could not be loaded: no window, so the game does not start");
+    d1w_error_box("Destiny cannot open its window: SDL3.dll is missing, too old or could not be loaded.\n\n"
+                  "Put the 64-bit SDL3.dll in the same folder as the game's program and start it again.");
+#else
+    d1_log("[input] SDL3 is missing or too old (install SDL3, e.g. sudo dnf install SDL3): no window, so the game does not start "
+           "(D1_NO_WINDOW=1 runs without one)");
+#endif
+    d1_exit_summary(1);
+}
+
 // Runs on the main thread until the game exits or the window is closed.
 // Returns 0 if no window could be made (the caller then just waits for the game).
 int d1_input_loop(volatile int* game_running) {
@@ -925,7 +968,7 @@ shown:
            "WASD move, mouse look, Space jump, Shift sprint, Ctrl crouch, R reload / E interact, C melee, Q grenade, "
            "F super, 1/2/wheel switch weapon, 3 heavy, Tab Ghost, I or Esc character screen, F11 fullscreen, F12 capture");
     u8 ev[128];
-    u64 last_pad_ms = 0, last_title_ms = 0, last_info_ms = 0;
+    u64 last_pad_ms = 0, last_info_ms = 0;
     while (*game_running) {
         int had_non_motion = 0;
         if (pSDL_WaitEventTimeout) {
@@ -995,10 +1038,6 @@ shown:
                 if (++frames == 1 || frames == 120)
                     d1_log("[input] info screen frame %d presented", frames);
             }
-        }
-        if (now - last_title_ms >= 1000) {
-            last_title_ms = now;
-            pSDL_SetWindowTitle(window, d1_status_line());
         }
         if (!pSDL_WaitEventTimeout) usleep(1000);
     }

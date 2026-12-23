@@ -6,7 +6,8 @@
 # The release is a normal one (not draft, not pre-release, and not marked "Latest" on GitHub: the site publishes it after its checks, and the launcher follows the site). Its body first says "rolling-pending"; once the Linux and macOS
 # zip workflows have been started it is edited to start with "rolling", the line ops looks for. Releases made with the
 # workflow token do not start other workflows, so linux-release and macos-release are started here by workflow_dispatch.
-# Build-time downloads (the pinned PowerShell and Python zips, whose SHA-256 New-TesterRelease checks; chocolatey packages;
+# Build-time downloads (the pinned PowerShell, Python and SDL3 zips, whose SHA-256 New-TesterRelease checks; the pinned MinGW zip, checked here;
+# the Vulkan headers at a pinned commit; chocolatey packages;
 # the emulator release asset) are fetch-only: nothing is uploaded anywhere but GitHub.
 # A release is only published for a commit whose CI workflow concluded success (job ci-gate; it waits a bounded time for a CI run
 # that is still going and fails closed when CI failed, was cancelled or never ran). A manual run with dry_run=false may set
@@ -253,11 +254,37 @@ jobs:
         run: |
           Invoke-WebRequest https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip -OutFile ci-pwsh.zip
           Invoke-WebRequest https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip -OutFile ci-python.zip
+      - name: Build d1native (the launcher's "Run without the emulator" files) with a pinned MinGW and Vulkan headers
+        shell: pwsh
+        run: |
+          # winlibs GCC 15.2.0 (UCRT, POSIX threads, SEH), the compiler the native build is developed with. The zip's SHA-256 is checked
+          # before it is unpacked. The Vulkan headers are the KhronosGroup/Vulkan-Headers commit of tag vulkan-sdk-1.4.341.0 (a commit
+          # in the URL is a content address). Bumping either means changing the pin here.
+          $mingwUrl = 'https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip'
+          $mingwSha = 'cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815'
+          $vkCommit = 'b5c8f996196ba4aa6d8f97e52b5d3b6e70f7e4e2'
+          Invoke-WebRequest $mingwUrl -OutFile ci-mingw.zip
+          $got = (Get-FileHash ci-mingw.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $mingwSha) { throw "MinGW zip SHA-256 $got is not the pinned $mingwSha" }
+          New-Item -ItemType Directory -Force -Path ci-mingw | Out-Null
+          tar -xf ci-mingw.zip -C ci-mingw
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Invoke-WebRequest "https://github.com/KhronosGroup/Vulkan-Headers/archive/$vkCommit.zip" -OutFile ci-vulkan.zip
+          Expand-Archive ci-vulkan.zip -DestinationPath ci-vulkan
+          $vkInclude = Join-Path $PWD "ci-vulkan/Vulkan-Headers-$vkCommit/include"
+          if (-not (Test-Path (Join-Path $vkInclude 'vulkan/vulkan.h'))) { throw "no vulkan/vulkan.h under $vkInclude" }
+          pwsh native/build-win.ps1 -Mingw (Join-Path $PWD 'ci-mingw/mingw64/bin') -VulkanInclude $vkInclude
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item native/d1native.exe ci-d1native.exe
+      - name: Fetch the pinned SDL3 (New-TesterRelease checks its hash)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/libsdl-org/SDL/releases/download/release-3.4.8/SDL3-3.4.8-win32-x64.zip -OutFile ci-sdl3.zip
       - name: Assemble the tester zip
         shell: pwsh
         run: |
           pwsh tools/release/New-TesterRelease.ps1 -Version $env:VERSION -LauncherExe ci-Destiny.exe -EmulatorDir ci-emulator `
-            -ServerDir ci-servers -PwshZip ci-pwsh.zip -PythonZip ci-python.zip -ForkCommit $env:EMULATOR_COMMIT -Out dist
+            -ServerDir ci-servers -PwshZip ci-pwsh.zip -PythonZip ci-python.zip -NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip -ForkCommit $env:EMULATOR_COMMIT -Out dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the result
         shell: pwsh
@@ -270,7 +297,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
           try { $names = $z.Entries.FullName } finally { $z.Dispose() }
-          foreach ($n in 'RELEASE.txt','Destiny.exe','bin/shadPS4/shadPS4.exe','bin/servers/d1-responder.exe') { if ($names -notcontains $n) { throw "zip has no $n" } }
+          foreach ($n in 'RELEASE.txt','Destiny.exe','bin/shadPS4/shadPS4.exe','bin/servers/d1-responder.exe','bin/native/shadPS4.exe','bin/native/SDL3.dll','bin/native/libssl-3.dll','bin/native/libcrypto-3.dll') { if ($names -notcontains $n) { throw "zip has no $n" } }
       - uses: actions/upload-artifact@v4
         with:
           name: rolling-tester-zip

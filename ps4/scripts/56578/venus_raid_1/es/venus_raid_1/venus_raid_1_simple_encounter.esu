@@ -3,28 +3,28 @@
 #
 # es\venus_raid_1\venus_raid_1_simple_encounter.esu
 #
-# One of the opening's six small encounters (rows simple_encounter_N.*): a
-# squad, its objective, and the volume and monitor that say the party is near.
-# The firing areas and the squad group are not written. Our name for the class.
+# One of the opening's six small encounters (rows simple_encounter_N.*): a squad and
+# the ground it holds. It stands there before the party comes. From the party's
+# arrival until the Spire starts to grow it carries one temperament more
+# (temper_despawn). The volume and the monitor that say who is near are read by
+# nobody. Our name for the class.
 
 static_array<squad, 1> _squad
 objective _objective
 trigger_volume _trigger_volume
 player_monitor _player_monitor bind(_trigger_volume)
 
-def arm():
+def place():
+    _objective.reset()
     for sq in _squad:
         sq.set_objective(_objective)
-
-def reached():
-    return _player_monitor.test_any_inside()
-
-def start():
-    for sq in _squad:
+        sq.set_task(0)
         sq.place()
 
-def dead():
+def hush():
     for sq in _squad:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        sq.activate_temperament("temper_despawn")
+
+def rouse():
+    for sq in _squad:
+        sq.deactivate_temperament("temper_despawn")

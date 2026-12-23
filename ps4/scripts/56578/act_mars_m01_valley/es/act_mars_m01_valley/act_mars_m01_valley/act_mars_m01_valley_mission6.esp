@@ -5,14 +5,15 @@
 #
 # Phase 6, phase_valley: the valley and the end of the mission. One objective, the monitor (no
 # trigger of its own): one run of the live capture shows it served in slices 24 and then 208,
-# after which the activity completes. The phase's own trigger (pt_overlook_near, volume
-# tv_overlook_near) is the party near the overlook (ours, read from the names); the objective ends
-# 75 s after it begins and the activity completes 15 s after that (the 56578 reference notes'
-# values; the trigger is not waited on). Our wait is the reference's, not the party's use of the
-# monitor. The lifetime then ends the game after the results (30 follows the #506 scripts' usage,
-# unverified).
+# after which the activity completes. The objective's console is scp_placement_monitor in the
+# valley's bundle bundle_866b68df: it is done once a player has used it, or after 180 s (ours; in
+# place of the reference's 75 s), and the activity completes 15 s later. The phase's own trigger
+# (pt_overlook_near, volume tv_overlook_near) is the party near the overlook (ours, read from the
+# names; not waited on). The lifetime then ends the game after the results (30 follows the #506
+# scripts' usage, unverified).
 
 act_mars_m01_valley_objective_nav sp_objective_monitor
+encounter_handle bundle_866b68df
 trigger_volume tv_overlook_near
 player_trigger pt_overlook_near bind(tv_overlook_near)
 
@@ -23,7 +24,9 @@ script complete():
 
 script main():
     sp_objective_monitor.announce()
-    sleep(75)  # the 56578 reference notes' value: the monitor objective ends 75 s after it begins
+    bundle_866b68df.arm_console()
+    sleep_until_timeout(bundle_866b68df.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    bundle_866b68df.disarm_console()
     sp_objective_monitor.finish()
     sleep(15)  # the reference's 4 s, 1 s and 10 s waits after it
     set_activity_complete()

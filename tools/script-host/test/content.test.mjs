@@ -57,6 +57,21 @@ describe("the exporter's helpers", () => {
     assert.deepEqual(b.options, []);
   });
 
+  it("a later tag of the same bundle fills in the rows the first has no definition for", () => {
+    const row = (extra) => ({ name: "sq_a", typeId: 1, typeIndex: 0, ...extra });
+    const tags = {
+      1: { bundle: 9, tag: 1, rows: [row(), { name: "b", typeId: 5, typeIndex: 1, sequenceHasBlueprint: true }] },
+      2: { bundle: 9, tag: 2, rows: [row({ cells: [2], memberNames: [7] }), { name: "b", typeId: 5, typeIndex: 1, sequenceHasBlueprint: false }] },
+    };
+    const { bundles, conflicts } = worldBundles({ bundle: (t) => tags[t] }, { slices: [{ tags: [1] }, { tags: [2] }] });
+    assert.equal(conflicts, 0);
+    assert.equal(bundles.length, 1);
+    assert.equal(bundles[0].tag, 1);
+    assert.deepEqual(bundles[0].rows[0], row({ cells: [2], memberNames: [7] }));
+    assert.equal(bundles[0].rows[1].sequenceHasBlueprint, true, "what the first tag says stays");
+    assert.equal(tags[1].rows[0].cells, undefined, "the reader's own copy is not changed");
+  });
+
   it("keeps one tag per bundle hash, first in slice-set order, and counts conflicts", () => {
     const tags = {
       1: { bundle: 0xa, rows: [{ name: "x", typeId: 4 }], tag: 1 },

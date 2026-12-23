@@ -54,7 +54,7 @@ trough_trigger_volume_objective.finish()`,
       encs: [BRIDGE],
       body: `${BRIDGE}.begin_intro()
 vault_trigger_volume_objective.announce()
-sleep_until(vault_trigger_volume_objective.reached())
+sleep_until(vault_trigger_volume_objective.reached() or trough_trigger_volume_objective.reached())
 vault_trigger_volume_objective.finish()
 trough_trigger_volume_objective.announce()
 sleep_until(trough_trigger_volume_objective.reached() or ${BRIDGE}.is_intro_cleared())

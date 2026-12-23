@@ -320,6 +320,9 @@ pub mod element {
     /// 8 step bytes, read as `byte % steps` by a random node (`0x285050`).
     pub const STEPS: usize = 0x7E;
     pub const STEP_COUNT: usize = 8;
+    /// Which of a talent step's four requirement sets the item pays. The client reads it off the same element, both to
+    /// show the cost (`0x28546f`) and to spend it (`0x285b14`), without a bounds check; we refuse 4 and up.
+    pub const VARIANT: usize = 0x86;
     /// A bounty's or quest step's 8 `i32` objective values, in the order of its definition's objectives
     /// (gear keeps its stat values here). Seen in game on 56578, 22 Dec 2026: 7 of 30 fills the bounty's
     /// bar by a quarter, 30 completes it (#1228).

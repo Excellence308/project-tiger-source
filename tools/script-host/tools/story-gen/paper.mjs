@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { HELPERS } from "../strike-gen/lib.mjs";
 import { READY } from "../strike-gen/build.mjs";
-import { CUTSCENE_CLASS, NO_CAPTURE, buildBatch11, plainObjective, sections, squadSetClass } from "./batch14_common.mjs";
+import { CUTSCENE_CLASS, NO_CAPTURE, buildBatch11, sections, squadSetClass } from "./batch14_common.mjs";
 
 export const W = "quest_paper";
 // The mission's two encounter bundles: the lobby's (slice set 96) and the subway's (176); no name was found for either: each is a file named
@@ -11,7 +11,6 @@ const LOBBY = "bundle_65f8d907";
 const SUBWAY = "bundle_d1806916";
 
 const sq = (...names) => names.map((n) => ["squad", n]);
-const OBJECTIVE = plainObjective(W);
 // The subway's warp gate keeps its squad in the row pf_enc_2_warp_gate._squad. Our name for the class.
 const GATE = squadSetClass(W, "gate", ["_squad"], "A warp gate as the bundle keeps it (row <name>._squad, with a member row of its own). The script places the squad and does not wait on it; the gate's own member is not written.", "def place_all():\n    _squad.place()");
 const BOSS = ["_sq_boss", "_sq_boss_left_fodder", "_sq_boss_center_fodder", "_sq_boss_right_fodder", "_sq_boss_exploit_minotaur"];

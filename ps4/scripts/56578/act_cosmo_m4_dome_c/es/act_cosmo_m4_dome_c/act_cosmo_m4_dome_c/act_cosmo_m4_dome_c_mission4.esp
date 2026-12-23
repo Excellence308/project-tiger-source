@@ -13,6 +13,7 @@
 
 act_cosmo_m4_dome_c_goto_nav obj_m4_finish
 encounter_handle enc_dome_c_m4
+encounter_handle bundle_f9e600a7
 player_monitor pm_trigger_volume
 
 script init(): pass
@@ -20,10 +21,23 @@ script init(): pass
 script complete():
     c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
+# back in the control room: once the party has been out of it and is in again, two seconds, the Ghost, then Rasputin
+# twelve seconds on (the 56578 reference notes' steps and timing; nothing here holds the mission)
+script sc_return():
+    sleep_until(not pm_trigger_volume.test_any_inside())
+    sleep_until(pm_trigger_volume.test_any_inside())
+    sleep(2)
+    bundle_f9e600a7.return_line()
+    sleep(12)
+    bundle_f9e600a7.broadcast()
+
 script main():
+    bundle_f9e600a7.way_back_line()
+    sc_return.wake()
     obj_m4_finish.announce()
     enc_dome_c_m4.arm_finish()
     sleep_until(obj_m4_finish.reached())
+    bundle_f9e600a7.outro_lines()
     enc_dome_c_m4.disarm_finish()
     obj_m4_finish.finish()
     set_activity_complete()

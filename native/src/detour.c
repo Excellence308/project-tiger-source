@@ -85,6 +85,16 @@ int d1_detour_is_sealed(void) {
     return atomic_load_explicit(&g_detour_sealed, memory_order_acquire);
 }
 
+// Writes code bytes in the game's executable (W^X safe: RW -> write -> flush icache -> RX).
+void d1_code_poke(u64 addr, const void* bytes, u32 n) {
+    if (!addr || !bytes || !n) return;
+    u64 a = addr & ~0xfffull, e = (addr + n + 0xfff) & ~0xfffull;
+    mprotect((void*)a, e - a, PROT_READ | PROT_WRITE);
+    memcpy((void*)addr, bytes, n);
+    __builtin___clear_cache((char*)addr, (char*)addr + n);
+    mprotect((void*)a, e - a, PROT_READ | PROT_EXEC);
+}
+
 // Seals the trampoline page and every tracked patched code page to PROT_READ | PROT_EXEC (W^X).
 // Called once after boot-time patching completes and before guest threads start.
 int d1_detour_seal(void) {

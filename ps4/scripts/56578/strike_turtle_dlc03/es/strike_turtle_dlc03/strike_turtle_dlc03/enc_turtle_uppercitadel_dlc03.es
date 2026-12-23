@@ -50,6 +50,7 @@ squad sq_wave_boss_ogre_1
 object o_gate_lock01
 object o_gate_lock02
 object o_gate_lock03
+strike_turtle_dlc03_interact pf_i_door_placement
 strike_turtle_dlc03_squadwait cw_0
 strike_turtle_dlc03_squadwait cw_1
 strike_turtle_dlc03_squadwait cw_2
@@ -267,6 +268,15 @@ def open_doors():
     o_gate_lock02.set_device_position(1)
     o_gate_lock03.create()
     o_gate_lock03.set_device_position(1)
+
+def arm_console():
+    pf_i_door_placement.arm()
+
+def console_used():
+    return pf_i_door_placement.used()
+
+def disarm_console():
+    pf_i_door_placement.disarm()
 
 def begin_hall():
     sc_hall.wake()

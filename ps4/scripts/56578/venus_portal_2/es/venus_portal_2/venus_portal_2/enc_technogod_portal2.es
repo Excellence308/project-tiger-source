@@ -103,16 +103,21 @@ def at_coffin():
 def begin_boss():
     sc_boss.wake()
 
-# The servitors, shanks and vandals come first, the captains with them, then the Archon.
+# The Archon appears at the coffin release and fights beside his support waves, as in gameplay videos of the original.
+# His death ends the fight, whatever is left of the waves; no new wave comes after it.
 script sc_boss():
+    place_group([sq_boss])
+    sc_boss_waves.wake()
+    wait_fall(sq_boss__ultra_captain)
+    sc_boss_waves.kill()
+    soul_coffin_prefab.drop()
+    boss_done = true
+
+script sc_boss_waves():
     fight([sq_boss_servitor, sq_boss_shanks_top01, sq_boss_shanks_top02])
     fight([sq_boss_tier2_servitor, sq_boss_shanks_btm01, sq_boss_shanks_btm02])
     fight([sq_boss_invis_vandals_top, sq_boss_invis_vandals_btm01, sq_boss_invis_vandals_btm02])
     fight([sq_boss_tier2_captains01, sq_boss_tier2_captains02])
-    place_group([sq_boss])
-    wait_fall(sq_boss__ultra_captain)
-    soul_coffin_prefab.drop()
-    boss_done = true
 
 def boss_dead():
     return boss_done

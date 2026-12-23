@@ -45,6 +45,7 @@ static_array<object, 6> o_darkness_snare_protection_bridge
 moon_raid_1_abyss_sigil finale_sigil
 trigger_volume tv_bridge
 player_monitor pm_bridge bind(tv_bridge)
+player_monitor pm_check_for_cheese_message
 trigger_volume tv_finale_finished
 player_trigger pt_finale_finished bind(tv_finale_finished)
 player_trigger pt_grid_level_1
@@ -136,6 +137,10 @@ script sc_abyss():
     pt_finale_finished.reset()
     sleep_until(pt_finale_finished.is_triggered())
     abyss_done = true
+
+# The party is in the Abyss: a tester's session (22 December 2026) entered this monitor 6 s after arriving.
+def entered():
+    return pm_check_for_cheese_message.was_entered()
 
 def cleared():
     return abyss_done

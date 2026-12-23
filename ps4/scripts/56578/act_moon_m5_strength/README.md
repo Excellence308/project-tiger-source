@@ -66,7 +66,7 @@ Order is `capture` except the cinematic phase, which is inferred (above). The ob
 | 1 | `phase_2_hellmouth` | `hellmouth` (16, the start) | multiple interaction | `bundle_f385d0ca` | ready, a pause, the objective; done when the Ghost's last Hellmouth line has ended (capped), then a pause (open values) |
 | 2 | `phase_goto_launchtubes` | `hellmouth` (16) | goto the launch tubes | none | the goto |
 | 3 | `phase_3_launchtubes` | `launchtubes` (24) | cinematic trigger | `bundle_f385d0ca` | a pause, the trigger; the launch tubes lines stop |
-| 4 | `phase_cinematic` | `launchtubes` (25) | none (inferred) | none | a pause, the cinematic, until it is done |
+| 4 | `phase_cinematic` | `launchtubes` (25) | none (inferred) | `bundle_43f9e8c3` | its gates open, a pause, the cinematic, until it is done |
 | 5 | `phase_goto_strength` | `launchtubes` (24) | goto Strength | `bundle_43f9e8c3`, `bundle_f385d0ca` | ready after the cinematic, the Ghost's line, the eleven squads, then the goto |
 | 6 | `phase_strength_start` | `strength` (88) | ritual trigger | `enc_strength_m5` | hard wipe; the two entry squads, then the trigger |
 | 7 | `phase_4_strength` | `strength` (88) | kill, jammer | `bundle_d53aaa20`, `enc_strength_m5` | hard wipe; the wizards, the kill objective (three kills of the wizards' identifier), then the waves and the jammer until the last wave is dead |

@@ -1335,7 +1335,8 @@ static void on_cursor(u64* r, float* x) {
     }
 
     if (g_set.mouse && prev && now - prev < 100 && (dx != 0.0f || dy != 0.0f)) {
-        float nx = xy[0] + dx * g_set.cursor_sens, ny = xy[1] + dy * g_set.cursor_sens;
+        float k = g_set.cursor_sens * (float)d1_render_height() / 1080.0f;  // the menu's space is the render size: the same travel crosses it at any
+        float nx = xy[0] + dx * k, ny = xy[1] + dy * k;
         if (isfinite(nx) && isfinite(ny)) { xy[0] = nx; xy[1] = ny; }
     }
     if (isfinite(xy[0]) && isfinite(xy[1])) {

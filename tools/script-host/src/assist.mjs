@@ -3,7 +3,7 @@
 //
 // LAB ONLY, SYNTHETIC. D1_AH_SCRIPTS_ASSIST=SECONDS lets a mission's scripts run from
 // phase 0 to completion with no player: a script thread that has waited longer than
-// SECONDS in a `sleep_until` whose condition reads something only a player can change
+// SECONDS in a `sleep_until` (or a `sleep_until_timeout` with a longer timeout) whose condition reads something only a player can change
 // has that condition treated as met, and the sidecar says so in a log line starting
 // "⚠ ASSIST (lab, synthetic):". A run that used it is a test of the scripts and the
 // host's plumbing, never a played mission. Off unless the knob is set; with it unset
@@ -158,21 +158,17 @@ export function classifyRead(self, method) {
   }
 }
 
-// sleep_until_timeout is never assisted: its own timeout is the branch the script takes.
-// Gates it makes are tagged here (the timeout is a closure variable, so the gate cannot say).
-const timeoutGates = new WeakSet();
-let timeoutCalls = 0;
-const timeoutPatched = new WeakSet();
-function patchTimeoutCalls(LuaHostObject) {
-  if (timeoutPatched.has(LuaHostObject)) return;
-  timeoutPatched.add(LuaHostObject);
+// all_players_are_ready() is not a BoundInstance verb, so it is wrapped on the host object.
+const readyPatched = new WeakSet();
+function patchReadyCall(LuaHostObject) {
+  if (readyPatched.has(LuaHostObject)) return;
+  readyPatched.add(LuaHostObject);
   const method = LuaHostObject.prototype.method;
   LuaHostObject.prototype.method = function patchedMethod(name) {
     const fn = method.call(this, name);
     if (!fn.assistTagged) {
       fn.assistTagged = true;
       const callback = fn.callback;
-      const timeout = name === "sleep_until_timeout";
       const ready = name === "all_players_are_ready";
       fn.callback = (...args) => {
         const watching = current;
@@ -184,13 +180,7 @@ function patchTimeoutCalls(LuaHostObject) {
           }
           if (watching.probe) watching.probe.read = true;
         }
-        if (!timeout) return callback(...args);
-        timeoutCalls += 1;
-        try {
-          return callback(...args);
-        } finally {
-          timeoutCalls -= 1;
-        }
+        return callback(...args);
       };
     }
     return fn;
@@ -303,13 +293,8 @@ export class Assist {
     this.monitorMarks = new Map(); // monitor row key -> the count the assist reported
     this.probe = undefined;
     patchBoundInstance(session.bs.BoundInstance);
-    patchTimeoutCalls(session.bs.LuaHostObject);
+    patchReadyCall(session.bs.LuaHostObject);
     const runtime = session.runtime;
-    const suspend = runtime.scheduler.suspend;
-    runtime.scheduler.suspend = (gate) => {
-      if (timeoutCalls > 0 && gate) timeoutGates.add(gate);
-      return suspend.call(runtime.scheduler, gate);
-    };
     const call = runtime.vm.call;
     runtime.vm.call = (...args) => {
       if (this.probe && !this.probe.evaluated) {
@@ -325,8 +310,8 @@ export class Assist {
     const now = this.session.runtime.now;
     for (const thread of this.session.runtime.scheduler.threads) {
       const gate = thread.gate;
-      // a plain time gate has a deadline: never assisted
-      if (!gate || gate.deadline !== undefined || !("phantomOnly" in gate) || timeoutGates.has(gate) || this.gates.has(gate)) {
+      // a plain time gate (sleep) has a deadline: never assisted. A sleep_until_timeout is assisted as a sleep_until is.
+      if (!gate || gate.deadline !== undefined || !("phantomOnly" in gate) || this.gates.has(gate)) {
         continue;
       }
       this.gates.set(gate, { since: now });

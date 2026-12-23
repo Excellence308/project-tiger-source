@@ -3,30 +3,37 @@
 #
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission5.esp
 #
-# Phase 5, bridge_phase03: the Templar. The Aegis relic (the prefab
-# venus_raid_relic_1) stands when the phase begins and the Templar is
-# summoned with it (community (Destinypedia), unverified). The phase ends at
-# pt_phase03_end. Hard wipe is armed here (the capture re-arms it at 1537 s).
-# The relic container (tv_relic_container, om_relic_container, of_relic) and
-# the expulsion action point (ps_boss_expulsion) are not written: the rows do
-# not say what they do.
+# Phase 5, bridge_phase03: the Templar (enc_raid_bridge_boss). The relic stands
+# in the middle; nothing happens until somebody takes it up. of_relic names it
+# for the container that keeps it in the arena, which is not written.
 
 @hard_wipe()
 venus_raid_1_objective raid_phase03_objective
 venus_raid_1_relic venus_raid_relic_1
-trigger_volume tv_phase03_end
-player_trigger pt_phase03_end bind(tv_phase03_end)
+object_filter of_relic
+hop_on ho_ammo
 encounter_handle enc_raid_bridge_boss
+encounter_handle enc_raid_music
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    # who died comes back at the middle Conflux (ours: the live host named no place here)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(128, "0x6BD11A08")
     raid_phase03_objective.announce()
+    of_relic.clear()
+    of_relic.add(venus_raid_relic_1.o_relic)
     venus_raid_relic_1.raise()
+    sleep_until(venus_raid_relic_1.held(), 0.5)
     enc_raid_bridge_boss.begin()
     sleep_until(enc_raid_bridge_boss.cleared())
-    pt_phase03_end.reset()
-    sleep_until(pt_phase03_end.is_triggered())
+    enc_raid_music.templar_dead()
     raid_phase03_objective.finish()
+    venus_raid_relic_1.drop()
+    sleep(3)
+    ho_ammo.set_all_players()
+    sleep(4)
+    ho_ammo.clear_filter()
+    enc_raid_music.templar_done()

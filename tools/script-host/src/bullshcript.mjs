@@ -80,6 +80,8 @@ export async function loadBullshcript(env = process.env) {
     BoundInstance: bound.BoundInstance,
     LuaHostObject: hostEnv.LuaHostObject,
     api,
+    // The bound object behind a script value (a row handed to a verb).
+    boundObjectOf: bound.boundObjectOf,
     dir,
     nativeRegistry: bound.nativeRegistry,
     shape,

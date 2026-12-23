@@ -10,6 +10,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "d1l/session.h"
@@ -108,6 +109,11 @@ void wipe(std::string& secret) {
     secret.clear();
 }
 
+namespace {
+std::atomic<unsigned> keyChangeCount{0};
+}
+unsigned keyChanges() { return keyChangeCount.load(); }
+
 bool saveKey(const std::string& key, std::string& error) {
     if (!d1l::parseTesterKey(key).ok || d1l::parseTesterKey(key).key != key) {
         error = "That is not a tester key.";
@@ -118,6 +124,9 @@ bool saveKey(const std::string& key, std::string& error) {
         error = "Destiny cannot tell where to keep your key on this PC.";
         return false;
     }
+    std::string before = loadKey();
+    const bool another = before != key;
+    wipe(before);
     d1lw::makeDirs(keyFolder());
     SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
     PSECURITY_DESCRIPTOR sd = ownerOnlyDescriptor();
@@ -141,6 +150,10 @@ bool saveKey(const std::string& key, std::string& error) {
         DeleteFileW(tmp.c_str());
         error = "Destiny could not keep your key on this PC.";
         return false;
+    }
+    if (another) {
+        ++keyChangeCount;
+        forgetAccount();
     }
     return true;
 }
@@ -331,11 +344,21 @@ std::wstring accountFilePath() {
     return dir.empty() ? std::wstring() : dir + L"\\account.json";
 }
 
+std::wstring accountBeforePath() {
+    const std::wstring dir = keyFolder();
+    return dir.empty() ? std::wstring() : dir + L"\\account-before.json";
+}
+
 bool loadAccountCache(d1l::Account& out) {
     out = {};
     const std::wstring file = accountFilePath();
     if (file.empty()) return false;
     return d1l::parseAccountCache(d1lw::readFile(file), out);
+}
+
+void forgetAccount() {
+    d1l::Account a;
+    if (loadAccountCache(a)) MoveFileExW(accountFilePath().c_str(), accountBeforePath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 void saveAccountCache(const d1l::Account& a) {
@@ -365,9 +388,10 @@ std::vector<std::string> secretsForRedaction() {
         if (!rememberedUrlRef().empty()) out.push_back(rememberedUrlRef());
         if (!rememberedNameRef().empty()) out.push_back(rememberedNameRef());
     }
-    {   // the Guardian name of the saved account (also when this run never asked): a report must not carry it
+    {   // the Guardian name of the saved account (also when this run never asked) and of the key before it: a report must not carry them
         d1l::Account saved;
         if (loadAccountCache(saved)) out.push_back(saved.name);
+        if (d1l::parseAccountCache(d1lw::readFile(accountBeforePath()), saved)) out.push_back(saved.name);
     }
     std::string key = loadKey();
     if (!key.empty()) out.push_back(key);

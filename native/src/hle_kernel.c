@@ -1589,6 +1589,7 @@ static int map_common(void** addr, u64 len, int prot, int fixed, u64 align, int 
     void* r = MAP_FAILED;
     u64 want = (u64)*addr;
     if (fixed) {
+        __atomic_add_fetch(&g_maps_gen, 1, __ATOMIC_RELEASE);  // before the pages there go: d1_mem_valid must not say yes from its cache
         r = mmap((void*)want, len, hp, flags | MAP_FIXED, fd, (off_t)(fd >= 0 ? off : 0));
     } else {
         if (want) {
@@ -1671,8 +1672,13 @@ int d1_mem_valid(u64 addr, u64 len) {
     if (m) return end <= m->base + m->size;
     int ok = 0;
     pthread_mutex_lock(&mem_lock);
-    for (int i = 0; i < nmaps; i++)
-        if (addr >= maps[i].start && end <= maps[i].end && maps[i].type != 2) { ok = 1; break; }
+    u64 at = addr;
+    for (int i = 0; i < nmaps; i++) {
+        if (at < maps[i].start || at >= maps[i].end || maps[i].type == 2) continue;
+        if (end <= maps[i].end) { ok = 1; break; }
+        at = maps[i].end;  // goes on in the map right behind it: command memory spans adjacent maps
+        i = -1;
+    }
     pthread_mutex_unlock(&mem_lock);
     return ok;
 }
@@ -1837,7 +1843,7 @@ HLE(libkernel)
 s32 sceKernelMunmap(void* addr, u64 len) {
     len = (len + 0x3fff) & ~0x3fffull;
     pthread_mutex_lock(&mem_lock);
-    maps_remove((u64)addr, (u64)addr + len);
+    maps_remove((u64)addr, (u64)addr + len);  // first: d1_mem_valid must not say yes to memory that is gone
     gpu_pages_set_locked((u64)addr, len, ~0ull, 0);
     munmap(addr, len);
     pthread_mutex_unlock(&mem_lock);

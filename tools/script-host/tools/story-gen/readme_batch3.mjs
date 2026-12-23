@@ -122,12 +122,12 @@ const DARK_WITHIN = {
   phases: [
     ["1", "`cosmo_m1_phase00_dome_a`", "`delta_s` (56, the start)", "o1a (goto), o1b (the basement), o1c (goto)", "road bundles, `enc_dome_a_m1`", "ready, the road squads; o1a at its trigger; the basement squads and placement for o1b; o1c at its trigger"],
     ["2", "`cosmo_m1_phase01_dome_a`", "`dome_a` (64)", "o2", "`enc_dome_a_m1`", "the upper and rush squads are placed; done 0.8 s after the Hive wizard appears and dies (the original mission script's flow and value)"],
-    ["3", "`cosmo_m1_phase_end`", "`dome_a` (64)", "none (inferred)", "none", "a player is in the trigger volume on the upper floor's far side (`pt_upper_rush02_spawn`), 1.7 s (from the original mission script), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
+    ["3", "`cosmo_m1_phase_end`", "`dome_a` (64)", "none (inferred)", "none", "a player is in the trigger volume on the upper floor's far side (`pt_upper_rush02_spawn`), or 5 s (ours), then 1.7 s (from the original mission script), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (56), the later two in `dome_a` (64), the slice their names carry; slice 48 is passed through and has no phase of its own.",
   replay: "`cosmo_m1_phase00_dome_a` begins at 0 s, `cosmo_m1_phase01_dome_a` 68, `cosmo_m1_phase_end` 155, `activity_complete` at about 158 s with 10 assists",
   members: 46,
-  openValues: "- 0.8 s (after the wizard's death, `cosmo_m1_phase01_dome_a`) and 1.7 s (after that trigger, `cosmo_m1_phase_end`): from the original mission script, not open values.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
+  openValues: "- 0.8 s (after the wizard's death, `cosmo_m1_phase01_dome_a`) and 1.7 s (after that trigger, `cosmo_m1_phase_end`): from the original mission script, not open values.\n- The upper floor's order (the three front squads and the back squad as the party arrives, the wizard with the last rush once the front squads have fallen) and the 12 s between the Ghost's use and the next objective follow gameplay videos of the original. The 90 s after which the wizard comes anyway is ours.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
   openList: "Open: the activity table's private start (8, never seen); what completes `obj_m1_o1b` (the placement's use is ours); whether the original's ending stops (three lines and music cues) are needed here (not written); the `phase_end` row's place (inferred last); the sequences.",
   notWritten: [
     "The mission's dialogue and music sequences (the sequence bundle `0x8bd80dbe`) and the objectives' own incoming and completion lines beyond waiting on them.",
@@ -184,7 +184,7 @@ const WARMIND = {
 
 const LAST_ARRAY = {
   world: "act_cosmo_m4_dome_c",
-  sources: "**One community source:** the gate and the auto door opening (device position 1; ours: both at the mission's start, the reference does it at startup), the satellite objects (a01 set to 1 when the terminal appears, the reference first holds it at 0; a02 at 0, then 1 three seconds later) and the console's device position 0.28 follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words; the console's flicker is not written. Every other flow below is read from row names and is labelled ours or inferred.",
+  sources: "**One community source:** the gate and the auto door opening (device position 1; ours: both at the mission's start, the reference does it at startup), the satellite objects (both at 0 from the mission's start, then 1 three seconds apart once the terminal appears) and the console's device position 0.28 follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words; the console's flicker is not written. The ships (paths, abilities, order, gaps) and the Ghost's lines and music (which plays when, and the gaps) follow 56578 reference notes too, as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.",
   title: "The Last Array",
   activity: 172,
   spec: "last_array.mjs",
@@ -194,30 +194,33 @@ const LAST_ARRAY = {
 
 **The slice sequence is \`capture\`:** one run of the live capture shows 48, 64, 72 (\`delta_n\`, \`dome_a\`, \`dome_c\`). The objective order in that run is \`capture\`: \`obj_m4_o1a\` (48), \`obj_m4_o1b\`, \`obj_m4_o2\` (announced again at 72), \`obj_m4_o3a\`, \`obj_m4_finish\`, then the activity completes. Phase membership (row-name prefixes) gives, in that order, \`phase00_array\`, \`phase01_dome_c\`, \`phase02_dome_c\` and \`phase_end\`. **\`obj_m4_o3b\` is never seen and is not scripted as reached (open).** The trigger \`obj_m4_o1a._player_trigger\` and the monitor \`pm_array\` are served; the finish trigger and the monitors \`pm_assault_start\` and \`pm_trigger_volume\` on entering 72; the loot row of \`obj_m4_o1b\` is also served.
 
-**The squads are the ones one run of the live capture serves, in the order it serves them.** The upper level \`enc_dome_a_m4\` (on entering 64): the Hive and Fallen upper squads. The control level \`enc_dome_c_m4\` (once 72 is entered): the corridor squads, the landing, flank and raised squads, the control entrance, the control ambush, then the placement and the satellite objects with \`obj_m4_o3a\`, and the Hive assault in three groups. Squads are pointed at the bundle's AI objective and given the task the 56578 reference notes give them, at its triggers and gaps (order and values only); the console does not wait for the corridors to be clear. Which mission objective each belongs to is ours. The sequence bundle \`0xf9e600a7\` is not written.`,
+**The squads are the ones one run of the live capture serves, in the order it serves them.** The upper level \`enc_dome_a_m4\` (on entering 64): the Hive and Fallen upper squads. The control level \`enc_dome_c_m4\` (once 72 is entered): the corridor squads, the landing, flank and raised squads, the control entrance, the control ambush, then the placement and the terminal with \`obj_m4_o3a\`, and the Hive assault in three groups. A skiff and three Hive ships fly as scenery on the notes' timing: the drop from a ship is not sent yet (the activity host has no encoding for it), so nothing is lowered and every squad is placed and appears at its own spawn points. Squads are pointed at the bundle's AI objective and given the task the 56578 reference notes give them, at its triggers and gaps (order and values only); the console does not wait for the corridors to be clear. Which mission objective each belongs to is ours. The sequence bundle \`0xf9e600a7\` (the Ghost's lines and the music) is written.`,
   names: "The phase bundle is the world's own name; both encounters matched a name (`enc_dome_a_m4`, `enc_dome_c_m4`, found by hashing `enc_<region>_<mission>` candidates against the export's group ids).",
   bundles: [
     ["`act_cosmo_m4_dome_c`", "`0xead551eb`", "the four phase rows (type 60), their objectives, triggers and volumes (51 rows)"],
     ["`enc_dome_a_m4`", "`0x41d61611`", "the dome's upper level: Hive and Fallen squads, a door, two monitors (42 rows)"],
     ["`enc_dome_c_m4`", "`0x85639457`", "the control level: Fallen corridors, control, the Hive assault, two placements (210 rows)"],
+    ["`bundle_f9e600a7`", "`0xf9e600a7`", "the Ghost's lines and the music (35 rows, 22 of them sequences; no name found)"],
   ],
   regionCheck: "The regions `array` 0, `delta_n` 48, `dome_a` 64 and `dome_c` 72 each equal the region hash of that slice set, which is the check that a match is not a hash coincidence (`array` is never seen in the capture).",
   orderLabel: "`capture`",
   phases: [
     ["1", "`cosmo_m4_phase00_array`", "`delta_n` (48, the start)", "o1a (goto), o1b", "`enc_dome_a_m4`", "ready, o1a at its trigger bound to the `array` location; the upper squads for o1b, done once dead (ours)"],
     ["2", "`cosmo_m4_phase01_dome_c`", "`dome_c` (72)", "o2", "`enc_dome_c_m4`", "the corridor, landing, control squads, then the o2 placement used (ours)"],
-    ["3", "`cosmo_m4_phase02_dome_c`", "`dome_c` (72)", "o3a (o3b not scripted)", "`enc_dome_c_m4`", "the satellite objects and the three assault groups, done once the third is dead (ours)"],
+    ["3", "`cosmo_m4_phase02_dome_c`", "`dome_c` (72)", "o3a (o3b not scripted)", "`enc_dome_c_m4`", "the terminal, the satellite objects and the three assault groups, done once the third is dead (ours)"],
     ["4", "`cosmo_m4_phase_end`", "`dome_c` (72)", "finish (goto)", "`enc_dome_c_m4`", "the finish placement, the finish at its trigger, a 3 s wait (open value: ours), `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (48), the later three in `dome_c` (72), the slice their names carry; slice 64 is passed through with the first phase's second objective and has no phase of its own.",
-  replay: "`cosmo_m4_phase00_array` begins at 0 s, `cosmo_m4_phase01_dome_c` 46, `cosmo_m4_phase02_dome_c` 154, `cosmo_m4_phase_end` 220, `activity_complete` at about 246 s with 11 assists",
-  members: 66,
+  replay: "`cosmo_m4_phase00_array` begins at 0 s, `cosmo_m4_phase01_dome_c` 85, `cosmo_m4_phase02_dome_c` 114, `cosmo_m4_phase_end` 147, `activity_complete` at about 170 s with 17 assists",
+  members: 128,
   openValues: "- 3 s: the wait before the activity completes (`cosmo_m4_phase_end`). Open value, ours.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
-  openList: "Open: `obj_m4_o3b` (never seen, not scripted as reached); what completes `obj_m4_o1b`, `obj_m4_o2` and `obj_m4_o3a` beyond our readings; the loot of `obj_m4_o1b`; the sequences.",
+  openList: "Open: `obj_m4_o3b` (never seen, not scripted as reached); what completes `obj_m4_o1b`, `obj_m4_o2` and `obj_m4_o3a` beyond our readings; the loot of `obj_m4_o1b`.",
   notWritten: [
-    "The mission's dialogue and music sequences (the sequence bundle `0xf9e600a7`) and the objectives' own incoming and completion lines beyond waiting on them.",
+    "`seq_d_o1_s045`, `s047` (the lines of the first and second code picked up), `seq_d_o2_s03`, the music mask as a player first reaches the control room, the point triggers and volumes of the sequence bundle, and the objectives' own incoming and completion lines beyond waiting on them.",
+    "The codes of `obj_m4_o1b`: the reference counts three picked up from the Fallen at the Array, which the mission's rows do not place (the patrol area's own enemies, a separate feature); the script does not count them.",
+    "The console's and terminal's flicker, and the checkpoint re-run after a team wipe in phases 2 and 3.",
     "`obj_m4_o3b`, the loot and squad rows of `obj_m4_o1b`, the volumes `tv_obj_m4_o1b` and `tv_assault_start`, the action point `ap_mission05b`, and the objectives' phase-side objects and nav points.",
-    "The monitors of the upper level; the other thrall elements, troopers, heavies, second landing and `sq_ds_*` squads, the sniper squad, the spawn monitors, the wave announce sequence and action points of the control level.",
+    "The monitors of the upper level; the other thrall elements, the third first-thrall squad, the other troopers and heavies, the `sq_t2_*` squads, `corridor01c2`, the sniper squad, the spawn and pressure monitors and the action points of the control level.",
     "The other slice bundles (patrols, chests, events, ambient squads of the world).",
     "Checkpoints and rewards: not in the rows.",
   ],
@@ -226,7 +229,7 @@ const LAST_ARRAY = {
 const DARK_BEYOND = {
   world: "act_moon_m1_launchtubes",
   origin: "It is not Bungie's script: the repo holds no script for this world; the restored sets were read for the values, order and timings named in the paragraph on the community source below, and nothing of their structure, wording or code is copied.",
-  sources: "**One community source:** the accelerator's and the launch tubes' squad tasks, the two dropships' paths, abilities and hop counts, the delays between the steps and the phases' waits (the 56578 script) follow the reference notes (credited in CREDITS.md; see THIRD_PARTY.md) as values, order and timings in our own words; the structure, the helper scripts and the wording are ours, and the ships of the four Moon worlds fly through one shared helper (`moon_ship.mjs`). Those timings come from one retail capture. Where the reference has a wait on a volume or on a squad it is uncapped here too; the one exception is the wait for the west dropship to be seen, which keeps a 120 s safety net of ours. The patrol, court and gate-thrall squads are only tasked, never placed, because the reference places none of them; the helipad, tube and end squads are placed in the order of the live capture (ours: the reference does not script them). Every other flow below is read from row names and is labelled ours or inferred.",
+  sources: "**One community source:** the accelerator's and the launch tubes' squad tasks, the two dropships' paths, abilities and hop counts, the delays between the steps and the phases' waits (the 56578 script) follow the reference notes (credited in CREDITS.md; see THIRD_PARTY.md) as values, order and timings in our own words; the structure, the helper scripts and the wording are ours, and the ships of the four Moon worlds fly through one shared helper (`moon_ship.mjs`). Those timings come from one retail capture. Where the reference has a wait on a volume or on a squad it is uncapped here too; the one exception is the wait for the west dropship to be seen, which keeps a 120 s safety net of ours. The patrol, court and gate-thrall squads are placed as they get their task or objective (ours: the reference only sets those; gameplay videos of the original show the patrols outside and the Acolytes in the hall); the helipad, tube and end squads are placed in the order of the live capture (ours: the reference does not script them). Every other flow below is read from row names and is labelled ours or inferred.",
   title: "The Dark Beyond",
   activity: 174,
   spec: "dark_beyond.mjs",
@@ -250,7 +253,7 @@ const DARK_BEYOND = {
   phases: [
     ["1", "`phase_intro_cin`", "`accelerator` (9, the start)", "none (inferred)", "none", "ready, then the introduction cinematic until it is done"],
     ["2", "`phase_1_accelerator`", "`accelerator`", "explore, button_a, defend", "`bundle_2495f541`", "the interior squads; the button used; the drop, north, east and pike squads, each done once dead or used (ours)"],
-    ["3", "`phase_moonbase`", "`accelerator`", "moonbase terminal", "none", "a 10 s wait (open value: ours)"],
+    ["3", "`phase_moonbase`", "`accelerator`", "moonbase terminal", "none", "the terminal used (600 s at most, ours)"],
     ["4", "`phase_goto_launchtubes`", "`moonbase` (48)", "goto", "none", "the goto at its trigger bound to the `launchtubes` location"],
     ["5", "`phase_3_launchtubes`", "`launchtubes`", "find_guardian, button_false", "`bundle_43f9e8c0`", "the helipad squads, `pt_guardian_down` (inferred), then the button used"],
     ["6", "`phase_door_launchtubes`", "`launchtubes`", "kill_all", "`bundle_43f9e8c0`", "the gate objects and squads, done once the squads are dead (ours)"],
@@ -261,8 +264,8 @@ const DARK_BEYOND = {
   regionNote: "Regions: a phase's region is the slice its first objective is active in (the terminal objective is active in 8 until 48 is entered); the introduction, accelerator and terminal phases are in `accelerator`, the walk in `moonbase`, the rest in `launchtubes`.",
   replay: "`phase_intro_cin` begins at 0 s, `phase_1_accelerator` 21, `phase_moonbase` 133, `phase_goto_launchtubes` 145, `phase_3_launchtubes` 169, `phase_door_launchtubes` 215, `phase_4_launchtubes` 239, `phase_5_launchtubes` 260, `phase_launchtubes_complete` 345, `activity_complete` at about 370 s with 17 assists",
   members: 102,
-  openValues: "- 75 s, then 1 s and 2 s: the reference waits up to 75 s for the moonbase terminal's use (`phase_moonbase`); the use is not wired here, so the whole 75 s is waited (ours), then the reference's 1 s and 2 s.\n- 3 s: the wait before the activity completes (`phase_launchtubes_complete`). Open value, ours.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
-  openList: "Open: the two cinematic phases' places; what completes the terminal objective and each button; what `pt_guardian_down`, `pt_wizard` and the trigger groups gate; the wizard spawn; the sequences.",
+  openValues: "- 600 s, then 1 s and 2 s: how long the script waits for the moonbase terminal's use (`phase_moonbase`; ours: the way there takes about six minutes in gameplay videos of the original, the reference caps it at 75 s), then the reference's 1 s and 2 s.\n- 180 s: how long `button_false` and `button_ghost` are waited on before the script goes on (ours). Their objects carry no identifier, so each is bound to its objective object's (our pairing, by the row names).\n- 3 s: the wait before the activity completes (`phase_launchtubes_complete`). Open value, ours.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
+  openList: "Open: the two cinematic phases' places; what completes each button; what `pt_guardian_down`, `pt_wizard` and the trigger groups gate; the wizard spawn; the sequences.",
   notWritten: [
     "The mission's dialogue and music sequences, the cinematics' contents and the objectives' own incoming and completion lines beyond waiting on them.",
     "The phases' trigger groups and volumes (`tg_m1_accel_combat`, `tg_moon_m1_door_so`, `tg_moon_m1_climax_so` and their volumes), the music triggers, `tv_obj_defend`, `tv_loot`, the wizard trigger's use, the action points and the objectives' phase-side objects and squads.",

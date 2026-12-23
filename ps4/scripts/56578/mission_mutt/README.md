@@ -67,7 +67,7 @@ Order is inferred (above): the phase names. The objectives of a phase are listed
 | 5 | `mission_mutt_tomb_enter_elevator_phase` | `tomb` (152) | `mutt_tomb_enter_elevator_trigger_objective` | `bundle_eff29b22` | the elevator squads; the objective's trigger (inferred) |
 | 6 | `mission_mutt_tomb_enter_chamber_phase` | `tomb` (152) | `mutt_tomb_enter_chamber_trigger_objective`, `mutt_tomb_find_button_objective` | `bundle_eff29b22` | the chamber squads; the objective's trigger (inferred); done once dead (ours) |
 | 7 | `mission_mutt_tomb_boss_phase` | `tomb` (152) | `mutt_tomb_press_button_objective`, `mutt_tomb_pick_up_axe_objective`, `mutt_tomb_boss_generic_objective` | `bundle_eff29b22` | 10 s waits (open values, ours); the axe objects; the three Iron Lords and three waves in steps (ours) |
-| 8 | `mission_mutt_tomb_escape_phase` | `tomb` (152) | `mutt_tomb_start_destruct_objective`, `mutt_tomb_escape_objective` | `bundle_eff29b22` | a 10 s wait (open value, ours); the escape squads (ours) |
+| 8 | `mission_mutt_tomb_escape_phase` | `tomb` (152) | `mutt_tomb_start_destruct_objective`, `mutt_tomb_escape_objective` | `bundle_eff29b22` | the destruct console used (180 s at most, ours); the escape squads (ours) |
 | 9 | `mission_mutt_tomb_end_phase` | `tomb` (152) | none (inferred) | none | `set_activity_complete()`, the cinematic `black_screen_cinematic`, the lifetime's `end_game(30)` |
 
 Regions: a phase's region is the slice set the bundle of its objectives is served in (inferred).
@@ -81,14 +81,15 @@ The test also checks that every declared member (138 of them) is a row of its bu
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- 10 s (four times): what completes the elevator interaction, the button, the pick-up of the axe and the start of the destruct. Open value, placeholder of ours.
+- 10 s (three times): what completes the elevator interaction, the button and the pick-up of the axe. Open value, placeholder of ours.
+- 180 s: how long the destruct console's use is waited on before the script goes on (ours).
 - 3 s: the wait before the activity completes. Open value, ours.
 - Which phase and objective each squad belongs to, that the pit and thunderdome squads belong to the fortress phase and the grouping and the steps are ours.
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives (nothing shows any of them), failure and retry, checkpoints and rewards are in neither the rows nor any capture.
-Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction, button, axe and destruct objectives; the conditions of every trigger; the bundles' own triggers; the region names of two slice sets.
+Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction, button and axe objectives; the conditions of every trigger; the bundles' own triggers; the region names of two slice sets.
 Everything the scripts do about them is ours and labelled so above. Where a section waits on a trigger whose condition is inferred, it would stall in game if the trigger never fires.
 
 ## Not written

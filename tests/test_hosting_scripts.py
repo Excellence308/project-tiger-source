@@ -70,6 +70,13 @@ class DeployStagesFirst(unittest.TestCase):
         for word in calls[0].split():
             self.assertIn('${' + word.split('=')[0] + ':-', release)
 
+    def test_going_live_rebuilds_the_tower_tables(self):
+        """They are made from the release's fixtures: the hosted server served ten days old ones (seen 23 Dec)."""
+        for script in ('deploy/d1-autodeploy', 'd1-release'):
+            text = (HOSTING / script).read_text(encoding='utf-8')
+            after = re.split(r'(?m)^.*mv -T \S+\.new"? \S+.*$', text)[-1].splitlines()[1]
+            self.assertRegex(after, r'^\s*(D1H_SRC=\$SRC )?\S+/d1-tower-areas"? ', script)
+
     @needs_bash
     def test_a_release_that_is_not_promoted_is_removed(self):
         deploy = (HOSTING / 'deploy' / 'd1-autodeploy').read_text(encoding='utf-8')

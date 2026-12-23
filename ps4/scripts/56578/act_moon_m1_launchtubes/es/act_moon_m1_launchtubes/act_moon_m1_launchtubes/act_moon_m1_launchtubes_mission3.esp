@@ -4,14 +4,14 @@
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission3.esp
 #
 # Phase 3, phase_moonbase: the moonbase terminal. One objective, pf_obj_moonbase_m1_terminal (no
-# trigger of its own; its interactable object is not written), active in slice 8 until slice 48 is
-# entered (capture). The 56578 reference waits for the terminal's use for up to 75 seconds (the
-# Ghost talks while it is up; in the run it was written from the objective cleared 77 s after it
-# came up with no interaction on the wire), then a second, then two more for the Ghost's last
-# line; here nothing completes it, so the objective is done after those 78 s (the audio sequences
-# are not written). Ours: the terminal's use is not wired.
+# trigger of its own), active in slice 8 until slice 48 is entered (capture). Its console is
+# pf_placement_m1_terminal in the bundle bundle_c4e501ec: the objective is done once a player has
+# used it, or after 600 s (ours: the way there takes about six minutes in gameplay videos of the
+# original), then a second, then two more for the Ghost's last line (the audio sequences are not
+# written).
 
 act_moon_m1_launchtubes_objective_nav pf_obj_moonbase_m1_terminal
+encounter_handle bundle_c4e501ec
 
 script init(): pass
 
@@ -19,7 +19,9 @@ script complete(): pass
 
 script main():
     pf_obj_moonbase_m1_terminal.announce()
-    sleep(75)  # the reference's wait for the terminal's use, which it caps at 75 s
+    bundle_c4e501ec.arm_console()
+    sleep_until_timeout(bundle_c4e501ec.console_used(), 600)  # stand-in, ours: an unreported use never stops the mission
+    bundle_c4e501ec.disarm_console()
     sleep(1)
     sleep(2)
     pf_obj_moonbase_m1_terminal.finish()

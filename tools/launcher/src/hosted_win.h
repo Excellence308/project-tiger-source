@@ -30,7 +30,10 @@ KeyState keyState();
 std::string loadKey();
 // Replaces the key file atomically (a temporary file beside it, then a rename), readable by this Windows user only. `key` must have the
 // shape parseTesterKey gives. False with `error` (plain words, never the key) when it could not be kept.
+// A key that differs from the one before also sets the kept account aside (forgetAccount) and counts in keyChanges().
 bool saveKey(const std::string& key, std::string& error);
+// How often this run saved another key: an account answer asked for before the last change is about another account.
+unsigned keyChanges();
 void wipe(std::string& secret);
 
 // True under Wine or Proton (ntdll.dll exports wine_get_version). Looked up once. The decisions that use it take the bool (d1l::thisPcBlockedReason).
@@ -69,6 +72,8 @@ d1l::AccountAnswer putAccount(const std::string& key, const std::string& name, c
 // %LOCALAPPDATA%\d1reimagined\account.json: {"name","account","start"}, display only (never the key). False when there is none or it is not valid.
 bool loadAccountCache(d1l::Account& out);
 void saveAccountCache(const d1l::Account& a);
+// account.json becomes account-before.json: no screen and no Play uses it any more, but earlier logs hold that name and reports go on hiding it.
+void forgetAccount();
 // The Guardian name of this run, kept in memory so reports hide it (the saved account's name is hidden too). Empty clears it.
 void rememberAccountName(const std::string& name);
 

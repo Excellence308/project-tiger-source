@@ -46,3 +46,5 @@ int d1_player_pos(float pos[3]);
 void d1_teleport(float metres, char* status, int n);
 int d1_ui_invite_key(int key, int down); // 'y' / 'n' while a fireteam invitation shows; 1 when taken
 void d1_ui_invite_poll(void);
+float d1_ui_label_width(const char* s, float em);  // the panel's font, for the keys in the game's prompts
+void d1_ui_label_draw(const char* s, float em, float x, float y, u8* mask, int w, int h);

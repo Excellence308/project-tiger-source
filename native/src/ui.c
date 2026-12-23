@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // d1native: the F10 panel and the stats overlay. Drawn on the CPU into the picture's own pixel
 // format and copied into the window's image after the game's picture (vk.c), so they need no
-// shaders. Text comes from a system font (fontconfig's sans-serif) through stb_truetype.
+// shaders. Text comes from a system font (fontconfig's sans-serif; Segoe UI on Windows) through stb_truetype.
 //
 // Tabs: Video (frame rate, frame-rate guard, FSR and its sharpness, field of view, fullscreen),
 // Mouse (look sensitivity, aim multiplier, menu cursor speed, invert), Audio (volume), Controls
@@ -332,15 +332,21 @@ static int g_line;  // line height in pixels
 enum { FONT_UNINIT = 0, FONT_LOADING = 1, FONT_READY = 2, FONT_FAILED = 3 };
 static atomic_int g_font_state;
 
-static void* font_load_worker(void* arg) {
-    (void)arg;
-    pthread_setname_np(pthread_self(), "d1:font");
+static void font_load_sync(void) {
+#ifdef _WIN32
+    const char* win = getenv("WINDIR");
+    char seg[512], arial[512];
+    snprintf(seg, sizeof seg, "%s/Fonts/segoeui.ttf", win ? win : "C:/Windows");
+    snprintf(arial, sizeof arial, "%s/Fonts/arial.ttf", win ? win : "C:/Windows");
+    const char* fallbacks[] = {seg, arial, NULL};
+#else
     char path[512] = "";
     FILE* p = popen("fc-match -f '%{file}' 'sans-serif:style=Regular' 2>/dev/null", "r");
     if (p) { if (!fgets(path, sizeof path, p)) path[0] = 0; pclose(p); }
     const char* fallbacks[] = {path, "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
                                "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                                "/usr/share/fonts/TTF/DejaVuSans.ttf", NULL};
+#endif
     u8* loaded = NULL;
     for (int i = 0; fallbacks[i] && !loaded; i++) {
         if (!fallbacks[i][0]) continue;
@@ -360,10 +366,68 @@ static void* font_load_worker(void* arg) {
         g_ttf = loaded;
         atomic_store_explicit(&g_font_state, FONT_READY, memory_order_release);
     } else {
-        d1_log("[ui] no font found (fontconfig's sans-serif, Noto, DejaVu, Liberation): the F10 panel has no text");
+        d1_log("[ui] no font found (Windows: Segoe UI, Arial; Linux: fontconfig's sans-serif, Noto, DejaVu, Liberation): the F10 panel has no text");
         atomic_store_explicit(&g_font_state, FONT_FAILED, memory_order_release);
     }
+}
+
+static void* font_load_worker(void* arg) {
+    (void)arg;
+    pthread_setname_np(pthread_self(), "d1:font");
+    font_load_sync();
     return NULL;
+}
+
+static void font_wait_ready(void) {
+    int st = atomic_load_explicit(&g_font_state, memory_order_acquire);
+    if (st == FONT_UNINIT) {
+        int expected = FONT_UNINIT;
+        if (atomic_compare_exchange_strong(&g_font_state, &expected, FONT_LOADING)) {
+            font_load_sync();
+            return;
+        }
+        st = expected;
+    }
+    while (st == FONT_LOADING) {
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+        st = atomic_load_explicit(&g_font_state, memory_order_acquire);
+    }
+}
+
+// The panel's font for d1prompts.c's keys (any thread): a label's width at `em` pixels, and its
+// coverage drawn into a w*h mask from x with its baseline at y. Width 0: no font.
+float d1_ui_label_width(const char* s, float em) {
+    font_wait_ready();
+    stbtt_fontinfo f;
+    if (!g_ttf || !stbtt_InitFont(&f, g_ttf, 0)) return 0;
+    float k = stbtt_ScaleForMappingEmToPixels(&f, em), w = 0;
+    for (; *s; s++) { int adv, lsb; stbtt_GetCodepointHMetrics(&f, (u8)*s, &adv, &lsb); w += adv * k; }
+    return w;
+}
+void d1_ui_label_draw(const char* s, float em, float x, float y, u8* mask, int w, int h) {
+    font_wait_ready();
+    stbtt_fontinfo f;
+    if (!g_ttf || !stbtt_InitFont(&f, g_ttf, 0)) return;
+    float k = stbtt_ScaleForMappingEmToPixels(&f, em);
+    for (; *s; s++) {
+        int adv, lsb, x0, y0, x1, y1, ix = (int)floorf(x), iy = (int)floorf(y);
+        float fx = x - ix, fy = y - iy;
+        stbtt_GetCodepointHMetrics(&f, (u8)*s, &adv, &lsb);
+        stbtt_GetCodepointBitmapBoxSubpixel(&f, (u8)*s, k, k, fx, fy, &x0, &y0, &x1, &y1);
+        int gw = x1 - x0, gh = y1 - y0;
+        u8* g = gw > 0 && gh > 0 ? malloc((size_t)gw * gh) : NULL;
+        if (g) {
+            stbtt_MakeCodepointBitmapSubpixel(&f, g, gw, gh, gw, k, k, fx, fy, (u8)*s);
+            for (int j = 0; j < gh; j++)
+                for (int i = 0; i < gw; i++) {
+                    int px = ix + x0 + i, py = iy + y0 + j;
+                    if (px >= 0 && py >= 0 && px < w && py < h && g[j * gw + i] > mask[py * w + px]) mask[py * w + px] = g[j * gw + i];
+                }
+            free(g);
+        }
+        x += adv * k;
+    }
 }
 
 // Starts asynchronous font discovery off the Vulkan present thread (safe to call at boot).
@@ -542,7 +606,7 @@ static int options(const char* s, const char* const* names, int n, int* idx) {
     if (s) { text(cx, cy, s, COL_TXT); cy += g_line; }
     int gap = U(6), w = (cw - gap * (n - 1)) / n, h = g_line + U(6), changed = 0;
     for (int i = 0; i < n; i++)
-        if (button_at(cx + i * (w + gap), cy, w, h, names[i], *idx == i) && *idx != i) { *idx = i; changed = 1; g_dirty = 1; }
+        if (button_at(cx + i * (w + gap), cy, w, h, names[i], *idx == i)) { *idx = i; changed = 1; g_dirty = 1; }
     cy += h + U(12);
     return changed;
 }
@@ -572,7 +636,18 @@ static void tab_video(void) {
     }
     label("72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.", COL_DIM);
     heading("Picture");
-    checkbox("FSR 1 upscaling (when the window is larger than 1080p)", &g_set.fsr);
+    int fixed, res = d1_settings_resolution(&fixed);
+    if (fixed) {
+        char b[96];
+        snprintf(b, sizeof b, "Render size: %dp, set in the launcher", res);
+        label(b, COL_DIM);
+    } else {
+        static const char* const names[] = {"1080p", "1440p", "4K"};
+        int pick = res == 2160 ? 2 : res == 1440;
+        if (options("Render size", names, 3, &pick)) g_set.resolution = pick == 2 ? 2160 : pick ? 1440 : 1080;
+        if (res != d1_render_height()) label("Starts with the next launch.", COL_DIM);
+    }
+    checkbox("FSR 1 upscaling (when the window is larger than the picture)", &g_set.fsr);
     if (g_set.fsr) slider("Sharpening (0 = sharpest)", &g_set.fsr_sharp, 0.0f, 2.0f, "%.2f");
     int fs = g_fullscreen;
     if (checkbox("Fullscreen (F11)", &fs)) { g_set.fullscreen = fs; g_fs_request = 1; }
@@ -601,6 +676,10 @@ static void tab_audio(void) {
     if (slider("Volume", &v, 0, 100, "%.0f %%")) g_set.volume = (int)(v + 0.5f);
 }
 static void tab_controls(int area_h) {
+    if (d1_prompts_available()) {
+        static const char* const names[] = {"Last used", "Keyboard & mouse", "Controller"};
+        if (options("Buttons in the game's prompts", names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
+    }
     heading("Keys");
     label("Click a key and press the new one (Esc cancels). Right-click clears.", COL_DIM);
     int top = cy, rowh = g_line + U(8);
@@ -638,7 +717,7 @@ static void tab_overlay(void) {
     heading("Statistics");
     static const char* const names[] = {"Off", "FPS", "Full"};
     options(NULL, names, 3, &g_set.stats);
-    label("Shown in the top-right corner, also while this panel is closed.", COL_DIM);
+    label("Shown in the top-right corner, also while this panel is closed. Full adds a graph of the frame times.", COL_DIM);
 }
 
 // ---- Tester: position, teleport, item manager ----
@@ -798,9 +877,19 @@ static int draw_stats(int w) {
         if (cap > 0) snprintf(l[nl++], 64, "Cap %d FPS (sim %d Hz)", cap, d1_rate_sim());
         else snprintf(l[nl++], 64, "Cap Max (sim %d Hz)", d1_rate_sim());
     }
-    int h = nl * g_line + U(12);
+    int gh = g_set.stats == 2 && n ? U(48) : 0, gy = nl * g_line + U(12), gw = w - U(24);
+    int h = gy + (gh ? gh + U(12) : 0);
     fill(0, 0, w, h, COL_BG);
     fill(0, 0, U(3), h, COL_ACC);
+    // the last frames' times, oldest on the left; the graph's top is 50 ms, the line across it the time a frame has at the set rate
+    for (int x = 0; gh && x < gw; x++) {
+        float ms = 0;  // the slowest of the frames that share this column
+        for (int i = x * n / gw; i == x * n / gw || i < (x + 1) * n / gw; i++) ms = fmaxf(ms, g_ft[(g_fth + HUD_FRAME_COUNT - n + i) % HUD_FRAME_COUNT]);
+        int bar = (int)(gh * (ms < 50 ? ms : 50) / 50 + 0.5f);
+        fill(U(12) + x, gy + gh - bar, 1, bar, COL_ACC);
+    }
+    int rate = d1_rate_current();
+    if (gh && rate > 20) fill(U(12), gy + gh - gh * 20 / rate, gw, 1, COL_TXT);
     for (int i = 0; i < nl; i++) text(U(12), U(6) + i * g_line, l[i], i == 0 ? COL_TXT : COL_DIM);
     return h;
 }
@@ -839,7 +928,7 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
     int nr = 0;
     u64 off = 0;
     if (g_set.stats) {
-        int sw = U(g_set.stats == 2 ? 250 : 110), sh = U(150);
+        int sw = U(g_set.stats == 2 ? 250 : 110), sh = U(210);
         if ((u64)sw * sh * 4 <= cap) {
             C = (u32*)buf; CW = sw; CH = sh;
             memset(C, 0, (size_t)sw * sh * 4);

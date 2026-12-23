@@ -5,6 +5,7 @@
 // content export's. The phase order and the slice sets are those of the live capture of this strike (Xbox 360, build 51539;
 // notes/d1-live-captures-2026-11-05.md). Which squad takes which step, every delay and every time limit are stand-ins, not seen
 // in the game's data. Much of this world's squads sit in the phase rows themselves, so their phases place them.
+import { bundleKit } from "./carry.mjs";
 import { READY, build } from "./build.mjs";
 import { ownReadme } from "./own.mjs";
 
@@ -19,22 +20,33 @@ const HOLD = nn("sq_objective", "01", "02", "03", "04", "05", "06", "07", "08");
 const WAVES = ["4", "6", "8"].map((w) => nn("sq_strike0", `1_${w}`, `2_${w}`, `3_${w}`));
 const GUARDS = [...nn("sq_boss_guard0", 1, 2, 3, 4, 5, 6), "sq_boss_enforcer"];
 
-// a phase's own squads: pointed at the phase's objective, placed, waited on for at most 120 s (ours)
-const defs = (objective) => `def place_all(squads):
+// a phase's own squads: pointed at the phase's objective, placed, waited on until cleared
+function phaseWaits(objective, refs) {
+  // These explicitly placed combat squads live on phase rows without member lists.
+  const slots = refs.map(ref => ({ ref, mode: ref === "sq_boss" ? "never" : "plain", why: ref === "sq_boss" ? "in the last fight of this world, before its end" : "" }));
+  const kit = bundleKit(W, slots);
+  return {
+    instances: slots.map((_, i) => [W + "_squadwait", "cw_" + i]),
+    defs: `${kit.defs}
+
+def place_all(squads):
     for sq in squads:
         sq.set_objective(${objective})
+        carry_mark(sq)
         sq.place()
 
 def all_dead(squads):
     for sq in squads:
-        if sq.alive_count() > 0:
+        if not squad_gone(sq):
             return false
     return true
 
 def fight(squads):
     place_all(squads)
     sleep(8)
-    sleep_until_timeout(all_dead(squads), 120)  # open value: ours`;
+    sleep_until(all_dead(squads))`,
+  };
+}
 const list = (names) => `[${names.join(", ")}]`;
 const squads = (...names) => names.map((n) => ["squad", n]);
 
@@ -51,13 +63,13 @@ const spec = {
       name: "engineering_phase",
       region: "0x1AD5E415",
       short: "engineering: the floors and the squads to kill",
-      comment: `engineering. Once the party is ready the activity goes live. The bubble objective (done at its trigger, bound to the phase's location) with the floors' Fallen, released at the entrance volume or after 60 s (ours); then kill the engineering squads, after which the portal's end door is opened (when they are dead or after 120 s, ours). The door is also opened if the location is not reached within 120 s (ours). The doors door_a_object and door_b_object are not written: their bundle (0xdf991594) is only in slice set 16, off this strike's route as far as we know.`,
+      comment: `engineering. Once the party is ready the activity goes live. The bubble objective (done at its trigger, bound to the phase's location) with the floors' Fallen, released at the entrance volume or after 60 s (ours); then kill the engineering squads, after which the portal's end door is opened (when they are dead). The door is also opened if the location is not reached within 120 s (ours). The doors door_a_object and door_b_object are not written: their bundle (0xdf991594) is only in slice set 16, off this strike's route as far as we know.`,
       objectives: ["engineering_bubble_objective", "kill_squad_engineering"],
       areas: { engineering_bubble_objective: "engineering" },
       decls: [["location", "engineering"], ["objective", "obj_engineering_strike_phase"], ["object", "o_portal_end_door"], ...squads(...FLOOR1, ...HOLD)],
       trigs: ["pt_engineering_entrance01"],
       encs: [EN],
-      defs: defs("obj_engineering_strike_phase"),
+      ...phaseWaits("obj_engineering_strike_phase", HOLD),
       body: `${READY}
 engineering_bubble_objective.announce()
 sleep_until_timeout(pt_engineering_entrance01.is_triggered(), 60)  # open value: ours
@@ -80,18 +92,18 @@ o_portal_end_door.set_device_position(1)`,
       name: "engineering_trans_phase",
       region: "engineering",
       short: "the way on to the dig site",
-      comment: `the walk to the dig site. Done when a player is in the phase's monitor (pm_bubble_dig_site), or after 180 s (ours).`,
+      comment: `the walk to the dig site. Done when a player has entered the phase's monitor (pm_bubble_dig_site) since the last hard wipe, even if they left it again, or after 180 s (ours): the dig site itself waits for its own volume.`,
       objectives: ["obj_generic_engineering"],
       monitors: ["pm_bubble_dig_site"],
       body: `obj_generic_engineering.announce()
-sleep_until_timeout(pm_bubble_dig_site.test_any_inside(), 180)  # open value: ours
+sleep_until_timeout(pm_bubble_dig_site.was_entered(), 180)  # open value: ours
 obj_generic_engineering.finish()`,
     },
     {
       name: "dig_site_phase",
       region: "dig_site",
       short: "the dig site",
-      comment: `the dig site. One objective, go to the dig site; its squads fight on the way, and the dig site's door (strike_door_device) is opened when they are dead or given up on.`,
+      comment: `the dig site. One objective, go to the dig site; its squads fight on the way, and the dig site's door (strike_door_device) opens after its squad waits release (a reported standing squad holds; a squad never reported can carry once other squad reports flow).`,
       objectives: ["trigger_volume_dig_site"],
       encs: [DS],
       body: `trigger_volume_dig_site.announce()
@@ -106,9 +118,9 @@ sleep_until(${DS}.door_open())`,
       short: "the ruins: the waves and the boss",
       comment: `the ruins. Go to the ruins (the ledge's Vex at their volume), then kill: three waves, then the boss with its guards and the enforcer. The phase ends when the boss is dead. The warpstorms, the boss's invincibility hop-on and the volume monitors are not written.`,
       objectives: ["trigger_volume_ruins", "kill_squad_ruins"],
-      decls: [["objective", "obj_ruins_strike"], ["squad_member", "sq_boss__ultra_hydra"], ...squads(...WAVES.flat(), "sq_boss", ...GUARDS)],
+      decls: [["objective", "obj_ruins_strike"], ...squads(...WAVES.flat(), "sq_boss", ...GUARDS)],
       encs: [RU],
-      defs: defs("obj_ruins_strike"),
+      ...phaseWaits("obj_ruins_strike", [...WAVES.flat(), "sq_boss"]),
       body: `trigger_volume_ruins.announce()
 ${RU}.begin_ledge()
 sleep_until(trigger_volume_ruins.reached())
@@ -116,9 +128,8 @@ trigger_volume_ruins.finish()
 kill_squad_ruins.announce()
 ${WAVES.map((w) => `fight(${list(w)})`).join("\n")}
 place_all(${list(["sq_boss", ...GUARDS])})
-# a boss never reported alive is given up on after 30 s (ours); once seen, it must die
-sleep_until_timeout(sq_boss__ultra_hydra.is_alive(), 30)  # open value: ours
-sleep_until(not sq_boss__ultra_hydra.is_alive())
+# The final squad needs a live report and sustained fall; missing reports do not award the kill.
+sleep_until(squad_gone(sq_boss))
 kill_squad_ruins.finish()`,
     },
     {
@@ -148,7 +159,7 @@ script sc_dig():
     ${e.F("sq_strike05a", "sq_strike05b", "sq_strike05c", "sq_strike06")}
     sleep_until_timeout(pt_dig_site_hydra.is_triggered(), 60)  # open value: ours
     ${e.P("sq_strike07", "sq_strike08", "sq_strike09", "sq_strike10")}
-    sleep_until_timeout(${e.D("sq_strike07", "sq_strike08", "sq_strike09", "sq_strike10")}, 120)  # open value: ours
+    sleep_until(${e.D("sq_strike07", "sq_strike08", "sq_strike09", "sq_strike10")})
     strike_door_device.create()
     strike_door_device.set_device_position(1)
     open = true

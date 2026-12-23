@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_raid_1\venus_raid_1_expulsion.esu
+#
+# The Templar's visits before his own fight (rows venus_raid_expulsion.* at the
+# Confluxes and at the Oracles): he teleports in behind his shield, casts his
+# Ritual, which is the death of every Guardian who carries his mark, and
+# teleports out. The shield is a hop-on on what the filter names, his squad. The
+# abilities are the ones his character has in this build: "teleport" with
+# "command_script", aimed at a point of ps_teleport_node (0 where he appears, 1
+# where he leaves to), and "spell_casting" with "expulsion". Our name for the
+# class; the seconds are open values.
+
+squad sq_ultra_hydra
+squad_member sq_ultra_hydra__boss
+hop_on ho_ultra_hydra_shield
+object_filter of_ultra_hydra
+sequence au_expulsion_cue
+timer expulsion_timer
+action_point ps_teleport_node
+int before_ritual = 5     # from his arrival to the Ritual
+int ritual_most = 24      # he casts no longer than this
+int after_ritual = 14     # from the end of the Ritual to his leaving
+bool present = false
+
+command_script cs_arrive():
+    point_targeted_ability("teleport", "command_script", ps_teleport_node, 0)
+
+command_script cs_ritual():
+    ability("spell_casting", "expulsion")
+
+command_script cs_depart():
+    point_targeted_ability("teleport", "command_script", ps_teleport_node, 1)
+
+def arm():
+    of_ultra_hydra.clear()
+    of_ultra_hydra.add(sq_ultra_hydra)
+    ho_ultra_hydra_shield.set_filter(of_ultra_hydra)
+    sq_ultra_hydra.activate_temperament("temper_freeze")
+
+def arrive():
+    present = true
+    sq_ultra_hydra.place()
+    sleep(1)
+    sq_ultra_hydra__boss.execute(cs_arrive())
+    sleep(before_ritual)
+
+def casting():
+    return sq_ultra_hydra__boss.get_command_script_state() == e_command_script_state.executing
+
+def ritual():
+    au_expulsion_cue.start()
+    sq_ultra_hydra__boss.execute(cs_ritual())
+    sleep(2)
+    sleep_until_timeout(not casting(), ritual_most - 2)
+    sleep(after_ritual)
+
+def depart():
+    sq_ultra_hydra__boss.execute(cs_depart())
+    sleep(4)
+    gone()
+
+def gone():
+    au_expulsion_cue.stop()
+    sq_ultra_hydra.remove()
+    present = false
+
+# A whole visit.
+def visit():
+    arrive()
+    ritual()
+    depart()

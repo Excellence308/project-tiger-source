@@ -3,16 +3,82 @@
 #
 # es\venus_raid_1\venus_raid_1_harpy_patrol.esu
 #
-# One of the Gorgons' Labyrinth's twelve patrols (rows
-# venus_raid_cavern_harpy_patrol[n].*): the squad and its objective. The
-# shields, gaze hostile objects, filter and patrol action points are not
-# written: the community (Destinypedia, unverified) has being seen end the
-# attempt, and no row says how. Our name for the class.
+# One Gorgon of the Labyrinth (rows venus_raid_cavern_harpy_patrol[n].*): the
+# Harpy, its path (ps_harpy_patrol, a set of points it flies along again and
+# again), three shields (hop-ons on what the filter names, the Harpy itself, put
+# on once, so that one can be broken) and the way it comes back when it was
+# killed. temper_gorgon is what makes a Gorgon of it: it leaves its path as soon as
+# it sees somebody, and its gaze falls on everybody (the zone's effect ho_gaze_pit,
+# the root's, which waits for the Gorgon's own message). Its own ho_gaze is not
+# written: nothing says when it is used. Our name for the class.
 
 objective obj_harpy_patrol
 squad sq_harpy_patrol
 squad_member sq_harpy_patrol__harpy
+hop_on ho_harpy_shield1
+hop_on ho_harpy_shield2
+hop_on ho_harpy_shield3
+object_filter of_harpy
+action_point ps_harpy_patrol
+int points = 0             # how many its path has
+int shields = 0            # how many it has been given
+int back_after = 30        # open value: a killed one comes back after this
+bool killed = false        # it was, and the others do not know yet
 
-def start():
+# Several rounds in one order (an order holds 32 steps): it stops for a moment only
+# where one order ends and the next begins.
+command_script cs_patrol(count, rounds):
+    for r in range(0, rounds):
+        for i in range(0, count):
+            move_to(ps_harpy_patrol, i, i == count - 1)
+
+def start(count):
+    points = count
+    of_harpy.clear()
+    of_harpy.add(sq_harpy_patrol)
     sq_harpy_patrol.set_objective(obj_harpy_patrol)
-    sq_harpy_patrol.place()
+    sq_harpy_patrol.set_task(0)
+    sc_patrol.wake()
+
+def rounds():
+    if points > 8:
+        return 2
+    return 4
+
+def alive():
+    return sq_harpy_patrol__harpy.is_alive()
+
+def sees_somebody():
+    return sq_harpy_patrol.is_engaged()
+
+# Another Gorgon died: this one has a shield more.
+def harden():
+    shields = shields + 1
+    if shields == 1:
+        ho_harpy_shield1.set_filter_once(of_harpy)
+    elif shields == 2:
+        ho_harpy_shield2.set_filter_once(of_harpy)
+    elif shields == 3:
+        ho_harpy_shield3.set_filter_once(of_harpy)
+
+def soften():
+    shields = 0
+    ho_harpy_shield1.clear_filter()
+    ho_harpy_shield2.clear_filter()
+    ho_harpy_shield3.clear_filter()
+
+def patrolling():
+    return sq_harpy_patrol__harpy.get_command_script_state() == e_command_script_state.executing
+
+script sc_patrol():
+    while true:
+        sq_harpy_patrol__harpy.place()
+        sq_harpy_patrol__harpy.activate_temperament("temper_gorgon")
+        sleep_until(alive(), 0.5)  # slow to appear is not dead
+        while alive():
+            sq_harpy_patrol__harpy.execute(cs_patrol(points, rounds()))
+            sleep(1)
+            sleep_until(not alive() or not patrolling(), 0.5)
+        killed = true
+        sleep(back_after)
+        soften()

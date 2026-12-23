@@ -5,10 +5,11 @@
 #
 # Phase 2, phase_m06_battleground: the battleground. One objective, an interaction (no trigger,
 # and no placement row of its own in the phase): one run of the live capture shows it served in
-# slice 8. What completes it is not observed: the 10 s wait is an open value, a placeholder of
-# ours.
+# slice 8. Its console is pf_placement_m06_interact in the bundle bundle_61f2c2cd: the objective
+# is done once a player has used it, or after 180 s (ours).
 
 act_mars_m06_subway_objective_nav pf_objective_battleground_interact
+encounter_handle bundle_61f2c2cd
 
 script init(): pass
 
@@ -16,6 +17,8 @@ script complete(): pass
 
 script main():
     pf_objective_battleground_interact.announce()
-    sleep(10)  # open value: ours, nothing observed says what the interaction needs
+    bundle_61f2c2cd.arm_console()
+    sleep_until_timeout(bundle_61f2c2cd.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    bundle_61f2c2cd.disarm_console()
     pf_objective_battleground_interact.finish()
     sleep(8)  # the 56578 reference notes' wait after the interaction

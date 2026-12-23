@@ -34,14 +34,13 @@ import argparse
 import importlib.util
 import os
 import struct
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import d1paths  # noqa: E402
+from d1paths import oracle_path as oracle, run_oracle as run  # noqa: E402
 
 TAGS = {'peer': 0x808017FD, 'item': 0x80801732, 'profile': 0x80801743}
 HELMET = 0x2C
@@ -50,17 +49,6 @@ PEER_PERKS, PERK_SLOTS, NO_PERK = 0x30 + 0x768, 32, 256
 ITEM_GRID, ITEM_NODES, NODE_BYTES = 0x58, 0x5A, 36
 PROFILE_SLOTS, SLOT_SIZE, EMPTY = 0x38, 32, 0xFFFF
 EQUIPPED, EQUIPPED_COUNT = 0x2B80, 20
-
-
-def oracle():
-    return os.environ.get('D1_ORACLE') or str(d1paths.workspace() / 'd1-server' / 'target' / 'release' / 'd1-oracle.exe')
-
-
-def run(*args):
-    r = subprocess.run([oracle(), *args], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(f'd1-oracle {args[0]} failed: {r.stdout[-400:]} {r.stderr[-400:]}')
-    return r.stdout
 
 
 def talent_grid():

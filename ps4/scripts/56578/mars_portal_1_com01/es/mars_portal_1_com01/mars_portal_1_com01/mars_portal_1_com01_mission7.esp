@@ -5,6 +5,7 @@
 # a volume of the phase) and walks to the objectives
 # (pt_courtyard_objectives). The kill objective is the first courtyard Cabal and
 # the fourth gate's first squads; then the fourth door.
+# STAND-IN (ours): an unused console counts as used after 180 s.
 
 mars_portal_1_com01_objective pf_killsquads_preboss
 mars_portal_1_com01_objective_nav pf_io_door4
@@ -29,6 +30,7 @@ script main():
     pf_killsquads_preboss.finish()
     pf_io_door4.announce()
     enc_courtyard_portal1_com01.arm_door4()
-    sleep_until(enc_courtyard_portal1_com01.door4_used())
+    sleep_until_timeout(enc_courtyard_portal1_com01.door4_used(), 180)  # stand-in, ours: never a dead end
+    enc_courtyard_portal1_com01.disarm_door4()
     enc_courtyard_portal1_com01.open_door4()
     pf_io_door4.finish()

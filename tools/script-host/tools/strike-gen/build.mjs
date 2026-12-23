@@ -41,6 +41,7 @@ export function build(spec) {
     const enc = new Enc(world, e.id ?? e.bundle);
     enc.noArm = handTuned;
     enc.taskOverrides = e.tasks;
+    enc.orders = e.orders;
     let body = e.body(enc);
     // the lines of a multi-line call (see Enc.call) take the indent of the line they sit in
     let indent = "";
@@ -61,6 +62,8 @@ export function build(spec) {
     if (kit) {
       const marked = new Set(slots.map((x) => x.ref));
       body = body.replace(/^(\s*)((?:\w+)(?:\[\d+\])?)\.place\(\)$/gm, (m, ind, ref) => (marked.has(ref) || ref === "sq" ? `${ind}carry_mark(${ref})\n${m}` : m));
+      // A squad that is only placed through one named member (`<squad>__<member>.place()`) is marked there.
+      body = body.replace(/^(\s*)(\w+?)__\w+\.place\(\)$/gm, (m, ind, ref) => (marked.has(ref) && !built0.includes(`${ref}.place()`) ? `${ind}carry_mark(${ref})\n${m}` : m));
       classes.set(className(spec.world), waitClass(spec.world));
       registerWorld(spec.world);
     }
@@ -121,7 +124,8 @@ export function build(spec) {
     for (const [cls, n] of p.instances ?? []) {
       lines.push(`${cls} ${n}`);
     }
-    for (const e of p.encs ?? []) lines.push(`encounter_handle ${e}`);
+    // handles: a bundle the phase only calls (a console), whose doors it must not open
+    for (const e of [...(p.encs ?? []), ...(p.handles ?? [])]) lines.push(`encounter_handle ${e}`);
     const trigLines = [];
     for (const pt of p.trigs ?? []) {
       const tv = pt.replace(/^pt_/, "tv_");

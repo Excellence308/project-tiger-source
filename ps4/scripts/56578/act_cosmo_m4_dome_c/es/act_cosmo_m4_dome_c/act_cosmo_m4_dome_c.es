@@ -12,8 +12,8 @@
 # the flow inside a phase is read from row names and is ours or inferred wherever it says so. The
 # third phase's second objective (obj_m4_o3b) is never seen in that run and is not scripted as
 # reached (open). It is not Bungie's script (see the README beside the scripts). The bundle lists
-# the phases in no order. The mission's dialogue and music sequences, its cinematics and
-# checkpoints are not written.
+# the phases in no order. The Ghost's lines and the music are written (the sequence bundle);
+# cinematics and checkpoints are not.
 #
 #   act_cosmo_m4_dome_c_mission1.esp  cosmo_m4_phase00_array       the array, the dome's upper level
 #   act_cosmo_m4_dome_c_mission2.esp  cosmo_m4_phase01_dome_c      the corridors, the control room

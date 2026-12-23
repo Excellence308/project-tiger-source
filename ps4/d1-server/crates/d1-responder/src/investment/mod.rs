@@ -221,7 +221,12 @@ fn answer(service: u16, job: Job, version: u32) -> Served {
         Ok((what, Some(c)))
     };
     let who = crate::players::current();
-    let result = tokio::task::block_in_place(|| crate::players::run_as(who, run));
+    let result = tokio::task::block_in_place(|| {
+        crate::players::run_as(who, || {
+            let _turn = crate::vendor::save_turn().map_err(|e| Refusal::new(Status::NotAvailable, format!("{e:#}")))?;
+            run()
+        })
+    });
     let account = crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
     match result {
         Ok((what, committed)) => {
@@ -264,34 +269,100 @@ mod tests {
     fn a_stack_items_use_takes_one_only_with_the_knob() {
         let stack = ops::ItemSelector { instanced: false, instance: 0, index: 714 };
         let gear = ops::ItemSelector { instanced: true, instance: 0x401, index: -1 };
-        for held in [1, 4, 5] {
-            assert!(stack_use(&stack, held, true), "the last field is the count held, not an action");
+        // Keep the expected content indices independent of the production allowlist.
+        for content in [714_u16, 716, 718] {
+            let synthesis = ops::ItemSelector { index: content as i16, ..stack };
+            for held in [1, 4, 5] {
+                assert!(stack_use(&synthesis, held, true), "synthesis {content}: the last field is the count held, not an action");
+            }
+            assert!(!stack_use(&synthesis, 0, true));
+            assert!(!stack_use(&synthesis, 1, false), "off: as before");
+            let mut s = snapshot();
+            assert!(use_one(&mut s, &synthesis).is_err(), "an empty stack refuses");
+            s.give(content, 3, 99).unwrap();
+            use_one(&mut s, &synthesis).unwrap();
+            assert_eq!(s.quantity(content), 2, "synthesis {content}");
         }
-        assert!(!stack_use(&stack, 0, true));
         assert!(!stack_use(&ops::ItemSelector { index: 715, ..stack }, 1, true), "another consumable is left alone");
         assert!(stack_use(&ops::ItemSelector { index: 7458, ..stack }, 3, true), "a Treasure of Ages");
-        assert!(!stack_use(&stack, 1, false), "off: as before");
         assert!(!stack_use(&gear, 1, true), "an instance stays the dismantle path");
-        let mut s = snapshot();
-        assert!(use_one(&mut s, &stack).is_err(), "an empty stack refuses");
-        s.give(714, 3, 99).unwrap();
-        use_one(&mut s, &stack).unwrap();
-        assert_eq!(s.quantity(714), 2);
+    }
+
+    /// This thread's store, with a decoded profile. None without the executable, which the codec needs.
+    fn test_store() -> Option<&'static std::sync::Mutex<crate::player_store::Store>> {
+        use crate::player_store::{Identity, Sources, Store, TEST_STORE};
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return None;
+        }
+        let id = Identity { account: 0xD101_0000_0BBB_A001, character: 0xD101_0000_0BBB_A101, profile: 0xD101_0000_0BBB_A201 };
+        let mut store = Store::in_memory(id, &Sources::default());
+        store.chr_mut().profile_object = Some(snapshot().profile);
+        let m: &'static _ = Box::leak(Box::new(std::sync::Mutex::new(store)));
+        TEST_STORE.with(|t| t.set(Some(m)));
+        Some(m)
+    }
+
+    /// A purchase, a claim or a kill works on a copy of the save and writes it back: a request that arrives meanwhile
+    /// waits for that save and starts from it, and one that can't get its turn changes nothing.
+    #[test]
+    fn a_request_waits_for_the_save_in_progress() {
+        use crate::rewards::enemy_drops;
+        let Some(m) = test_store() else { return };
+        let before = store_io::load(&[], 0).unwrap();
+        let mut seeded = before.clone();
+        seeded.give(7458, 2, 99).unwrap();
+        store_io::commit(&before, &seeded, "seed").unwrap();
+        let open = || answer(402, Job::Consume(ops::ItemSelector { instanced: false, instance: 0, index: 7458 }), 5);
+        let (held, go) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let op = crate::vendor::between_ops();
+                let mut copy = m.lock().unwrap().chr().profile_object.clone().unwrap();
+                held.wait();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                enemy_drops::add(&mut copy, 7458, 0x8000_0001, 7).unwrap();
+                m.lock().unwrap().chr_mut().profile_object = Some(copy);
+                crate::vendor::save_turn_over(); // saved: the rest of the op waits for the client
+                go.wait();
+                drop(op);
+            });
+            held.wait();
+            let ran = open().push.is_some();
+            go.wait(); // before the assert: a failed one would leave the other thread waiting for ever
+            assert!(ran, "it ran while the op still waited for the client");
+        });
+        let mut kept = m.lock().unwrap().chr().profile_object.clone().unwrap();
+        assert!(enemy_drops::clear(&mut kept), "the op's change is still there");
+        assert_eq!(store_io::load(&[], 0).unwrap().quantity(7458), 1, "and so is the request's");
+
+        // As a player of its own: the tests that run beside this one must not wait for the five seconds too.
+        let own = Some(crate::player_store::Identity { account: 0xD101_0000_0BBB_B001, character: 0xD101_0000_0BBB_B101, profile: 0xD101_0000_0BBB_B201 });
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                crate::players::run_as(own, || {
+                    let _op = crate::vendor::between_ops();
+                    held.wait();
+                    go.wait();
+                })
+            });
+            held.wait();
+            let refused = crate::players::run_as(own, open).push.is_none();
+            go.wait();
+            assert!(refused, "no turn in five seconds: refused");
+        });
+        assert_eq!(store_io::load(&[], 0).unwrap().quantity(7458), 1);
+        crate::player_store::TEST_STORE.with(|t| t.set(None));
     }
 
     /// Two opens back to back, each delivered as `serve`'s caller does: the second starts from the
     /// first's profile. The codec needs the executable.
     #[test]
     fn two_quick_opens_keep_both_prizes() {
-        use crate::player_store::{Identity, Sources, Store, TEST_STORE};
-        if !std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).exists()) {
-            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+        use crate::player_store::TEST_STORE;
+        if test_store().is_none() {
             return;
         }
-        let id = Identity { account: 0xD101_0000_0BBB_A001, character: 0xD101_0000_0BBB_A101, profile: 0xD101_0000_0BBB_A201 };
-        let mut store = Store::in_memory(id, &Sources::default());
-        store.chr_mut().profile_object = Some(snapshot().profile);
-        TEST_STORE.with(|t| t.set(Some(Box::leak(Box::new(std::sync::Mutex::new(store))))));
         let before = store_io::load(&[], 0).unwrap();
         let mut seeded = before.clone();
         seeded.give(7458, 2, 99).unwrap();

@@ -13,7 +13,6 @@
 #include <string>
 #include <vector>
 
-#include "d1l/first_playthrough.h"
 #include "d1l/terms.h"
 #include "d1l/what_works.h"
 #include "items_launch.h"  // ITEMS-BUTTON
@@ -196,14 +195,14 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
     const d1l::NextStep step = m.tester ? m.setup.next : d1l::NextStep::None;
     const bool stepPending = m.tester && m.setup.state == d1l_wizard::Summary::State::Needed && step != d1l::NextStep::Play &&
                              step != d1l::NextStep::Unknown && step != d1l::NextStep::None && step != d1l::NextStep::FixRelease;
-    // What Play starts: the first story until it has been through, Orbit after (d1l::sessionForPlay); a pending next step runs first.
+    // Play signs in to Orbit; where a new Guardian starts is up to the game and the servers. A pending next step runs first.
     const auto play = [&] {
         if (stepPending) {
             act.kind = HomeKind::OpenSetup;
             act.step = step;
         } else {
             act.kind = HomeKind::Play;
-            act.session = d1l::sessionForPlay(!m.firstTime);
+            act.session = d1l::Session::Orbit;
         }
     };
 
@@ -213,7 +212,7 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
     const float textW = leftW - 2 * pad;
     const float bh = S(ds::large);
     const float titleH = S(ds::display) * 1.2f;
-    const char* playText = d1l::playCardText(!m.firstTime);
+    const char* playText = "Sign in to Orbit and choose where to go from the Director.";
     const float bodyH = paragraphHeight(fonts.inter400, ds::body, playText, textW, 1.5f);
     std::string hint;
     float hintH = 0;
@@ -225,9 +224,9 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
         hint = "Next: " + d1l::nextStepLabel(step) + ". " + d1l::nextStepHint(step);
         hintH = S(10) + paragraphHeight(fonts.inter500, ds::bodySm, hint.c_str(), textW, 1.45f);
     }
-    // After the first story (Orbit is what Play does): how to play it again, as in the original game (A Guardian Rises has no Director node afterwards).
-    const char* helpText = (!m.firstTime && !needName && !stepPending)
-                               ? "To play A Guardian Rises again, create a new Guardian in an empty character slot at character select, as in the original game."
+    // How to play the first story again, as in the original game (A Guardian Rises has no Director node afterwards).
+    const char* helpText = (!needName && !stepPending)
+                               ? "A new Guardian starts with A Guardian Rises. To play it again, create one in an empty character slot at character select, as in the original game."
                                : "";
     const float helpH = *helpText ? S(10) + paragraphHeight(fonts.inter400, ds::bodySm, helpText, textW, 1.45f) : 0.0f;
     const float contentH = pad + S(14) + S(10) + titleH + S(6) + bodyH + hintH + helpH + S(22) + bh + pad;
@@ -293,7 +292,7 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", items.tip);
             bx += iw + bgap;
             // Missions & strikes (the old tile, back after #703): the picker, on our servers only (a tester release lacks the content export and
-            // scripts table for This PC). It does not depend on the first-playthrough marker.
+            // scripts table for This PC).
             const char* pickLabel = "Missions & strikes";
             const float pw2 = std::max(S(120), buttonWidth(pickLabel, mh));
             if (button("Missions & strikes", ImVec2(bx, by), ImVec2(pw2, mh), pickLabel, ButtonKind::Outline, m.hosted).pressed) act.kind = HomeKind::PickActivity;

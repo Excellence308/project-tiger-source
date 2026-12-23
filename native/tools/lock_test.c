@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include "../src/win32.c"
 // What the rest of win32.c calls; the locks use none of it.
+const char* g_userdir = ".";
 void d1_log(const char* fmt, ...) { (void)fmt; }
 Module* d1_module_by_addr(u64 a) { (void)a; return NULL; }
 void d1_crash_report(const char* w, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, int g) { (void)w; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; }

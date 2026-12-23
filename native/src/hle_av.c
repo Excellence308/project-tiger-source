@@ -151,7 +151,7 @@ s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 len, u32 freq, u32 param)
     pthread_mutex_lock(&ports_lock);
     int h = 0;
     for (int i = 1; i < MAX_PORTS; i++)
-        if (!ports[i].used) { h = i; break; }
+        if (!ports[i].used && !ports[i].closing) { h = i; break; }
     if (h) {
         Port* p = &ports[h];
         if (!p->init_once) {
@@ -186,7 +186,8 @@ s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 len, u32 freq, u32 param)
     return h ? h : (s32)0x8026000A; // PORT_FULL
 }
 
-static void pace_clock(Port* p) {
+// When this buffer has been played, for a port without a sound device.
+static struct timespec pace_clock(Port* p) {
     u64 ns = (u64)p->len * 1000000000ull / p->freq;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -194,7 +195,7 @@ static void pace_clock(Port* p) {
     if (behind > 100000000) p->next = now; // more than 100 ms late: resync instead of bursting
     p->next.tv_nsec += ns;
     while (p->next.tv_nsec >= 1000000000) { p->next.tv_nsec -= 1000000000; p->next.tv_sec++; }
-    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &p->next, NULL);
+    return p->next;
 }
 
 static void output(int h, const void* data) {

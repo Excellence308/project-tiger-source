@@ -7,8 +7,9 @@
 # Fallen of the left, right, middle, rear and door squads and the two shank squads. STAND-INS
 # (ours): the tank is placed directly (the dropship that carries it, sq_dropship_tank, and its
 # flight paths are not written); all the Fallen are placed with it, and only the tank's death ends
-# the fight. Not written: the anti-cheese squad, monitor and volume, the squad groups, the AI
-# objectives and the firing areas.
+# the fight; which squad takes which task of the bundle's AI objectives
+# (tools/strike-gen/lair_orders.mjs). Not written: the anti-cheese squad, monitor and volume, the
+# squad groups and the firing areas.
 
 @activity_bundle("enc_blast_portal1")
 bool tank_done = false
@@ -26,6 +27,8 @@ squad sq_fallen_rear01
 squad sq_fallen_door01
 squad sq_fallen_shanks01
 squad sq_fallen_shanks02
+objective obj_tank
+objective obj_ground
 cosmo_portal_1_squadwait cw_0
 
 def arm_squad(sq):
@@ -107,8 +110,50 @@ def begin_tank():
     sc_tank.wake()
 
 script sc_tank():
-    place_squads([sq_tank, sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01, sq_fallen_shanks01, sq_fallen_shanks02], [])
-    sleep_until(squads_dead([sq_tank], []))
+    sq_tank.set_objective(obj_tank)
+    sq_tank.set_task("tank")
+    carry_mark(sq_tank)
+    sq_tank.place()
+    sq_fallen_left01.set_objective(obj_ground)
+    sq_fallen_left01.set_task("left01")
+    sq_fallen_left01.place()
+    sq_fallen_left02.set_objective(obj_ground)
+    sq_fallen_left02.set_task("left02")
+    sq_fallen_left02.place()
+    sq_fallen_right01.set_objective(obj_ground)
+    sq_fallen_right01.set_task("right01")
+    sq_fallen_right01.place()
+    sq_fallen_right02.set_objective(obj_ground)
+    sq_fallen_right02.set_task("right02")
+    sq_fallen_right02.place()
+    sq_fallen_mid01.set_objective(obj_ground)
+    sq_fallen_mid01.set_task("0x87A968D3")
+    sq_fallen_mid01.place()
+    sq_fallen_mid02.set_objective(obj_ground)
+    sq_fallen_mid02.set_task("0xD140B329")
+    sq_fallen_mid02.place()
+    sq_fallen_mid03.set_objective(obj_ground)
+    sq_fallen_mid03.set_task("0x87A968D0")
+    sq_fallen_mid03.place()
+    sq_fallen_mid04.set_objective(obj_ground)
+    sq_fallen_mid04.set_task("0x344DBB10")
+    sq_fallen_mid04.place()
+    sq_fallen_mid05.set_objective(obj_ground)
+    sq_fallen_mid05.set_task("mid03")
+    sq_fallen_mid05.place()
+    sq_fallen_rear01.set_objective(obj_ground)
+    sq_fallen_rear01.set_task("0x87A968D5")
+    sq_fallen_rear01.place()
+    sq_fallen_door01.set_objective(obj_ground)
+    sq_fallen_door01.set_task("0xA422EB12")
+    sq_fallen_door01.place()
+    sq_fallen_shanks01.set_objective(obj_ground)
+    sq_fallen_shanks01.set_task("shanks01")
+    sq_fallen_shanks01.place()
+    sq_fallen_shanks02.set_objective(obj_ground)
+    sq_fallen_shanks02.set_task("shanks02")
+    sq_fallen_shanks02.place()
+    sleep_until_timeout(squads_dead([sq_tank], []), 240)  # stand-in, ours: capped
     tank_done = true
 
 def tank_cleared():

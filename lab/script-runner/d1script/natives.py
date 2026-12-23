@@ -434,7 +434,7 @@ class ControlPath(RefOnly):
 
 
 class CommandScript(Native):
-    """A command script under construction (`cs = command_script()`), BullShcript's command_script orders as the 56578
+    """A command script under construction (`cs = command_script()`, or a call of a declared `command_script`), BullShcript's command_script orders as the 56578
     atoms (#1152): `cs.snap_to(path, marker)`, `cs.move_to(path, marker)`,
     `cs.follow_path(path)` (move_to every marker after the first, from content), `cs.sleep(seconds)`,
     `cs.scripted_sequence(name)`, `cs.set_channel_scalar(channel, value...)`, `cs.face(target, marker)`.
@@ -448,6 +448,10 @@ class CommandScript(Native):
         if f is None:
             return self.rt.missing(f'command_script.{method}', self)
         return f(*args)
+
+    def takes(self, name, known):
+        """Inside a declared `command_script` a plain call is an order: one of these, or one nothing else answers to (reported missing)."""
+        return hasattr(self, 'm_' + name) or not known
 
     def _path(self, path, what):
         if not isinstance(path, Row) or not path.ref():

@@ -19,6 +19,7 @@ act_cosmo_m4_dome_c_objective_nav obj_m4_o1b
 location array
 encounter_handle enc_dome_a_m4
 encounter_handle enc_dome_c_m4
+encounter_handle bundle_f9e600a7
 player_monitor pm_array
 
 script init(): pass
@@ -31,6 +32,7 @@ def user_import():
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    bundle_f9e600a7.begin_lines()
     enc_dome_a_m4.open_gate()
     enc_dome_c_m4.open_auto_door()
     enc_dome_a_m4.begin_upper()
@@ -38,5 +40,9 @@ script main():
     sleep_until(obj_m4_o1a.reached())
     obj_m4_o1a.finish()
     obj_m4_o1b.announce()
+    sleep_until(enc_dome_a_m4.fallen_cleared())
+    bundle_f9e600a7.array_line()
     sleep_until(enc_dome_a_m4.upper_cleared())
+    bundle_f9e600a7.codes_lines()
     obj_m4_o1b.finish()
+    sleep(3)  # the 56578 reference notes' timing

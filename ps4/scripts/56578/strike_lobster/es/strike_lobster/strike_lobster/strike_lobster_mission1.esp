@@ -15,6 +15,7 @@ strike_lobster_goto_area_nav engineering_bubble_objective
 strike_lobster_objective_nav kill_squad_engineering
 location engineering
 encounter_handle enc_engineering_lobster
+encounter_handle enc_dig_site_lobster
 trigger_volume tv_engineering_entrance01
 player_trigger pt_engineering_entrance01 bind(tv_engineering_entrance01)
 
@@ -45,6 +46,6 @@ script main():
     engineering_bubble_objective.finish()
     kill_squad_engineering.announce()
     enc_engineering_lobster.begin_objective()
-    sleep_until(enc_engineering_lobster.objective_cleared())
+    sleep_until(enc_engineering_lobster.objective_cleared() or enc_dig_site_lobster.entered())  # a party already at the dig site is not held up by what it left alive
     kill_squad_engineering.finish()
-    sleep_until(enc_engineering_lobster.floors_cleared())
+    sleep_until(enc_engineering_lobster.floors_cleared() or enc_dig_site_lobster.entered())

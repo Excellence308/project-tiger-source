@@ -9,7 +9,8 @@ stub that names the world and its start slice and nothing else). It is the strik
 with `D1_SCRIPTS_DIR_FOR=mars_portal_2=<this folder>`.
 
 Offline results only: the replay below is a unit test on the content export, with no emulator, no
-client and no player. Nothing here says the strike works in game.
+client and no player. Nothing here says the strike works in game. The order of the fights described below is
+offline replay only, not seen in game.
 
 ## Layout
 
@@ -18,7 +19,7 @@ client and no player. Nothing here says the strike works in game.
 | `es/mars_portal_2/mars_portal_2.es` | the root: the phases in order, their slice regions, the lifetime start |
 | `es/mars_portal_2/mars_portal_2/mars_portal_2_missionN.esp` | one file per phase (objectives, triggers, the flow of the phase) |
 | `es/mars_portal_2/mars_portal_2/enc_*_portal*.es` | one file per encounter bundle (squads, objects, the encounter's flow) |
-| `es/mars_portal_2/*.esu` | small classes for rows that come in groups (the phase objective and its variants) |
+| `es/mars_portal_2/*.esu` | small classes for rows that come in groups (the phase objective and its variants, the console interaction) |
 
 ## The binder is written from the rows
 
@@ -57,7 +58,7 @@ export's 60 bundle hashes; 32 match a name, and the rest (ambient, public-event 
 |---|---|---|
 | `mars_portal2_activity` | `0x3637bb69` | the seven phase rows (type 60), their objectives, triggers and volumes |
 | `enc_gatehouse_portal2` | `0x8f0e5f60` | the gatehouse cave: fifteen Cabal squads in six areas, the Mesa gatehouse door |
-| `enc_gatehouse_outer_portal2` | `0x70def2b4` | the outer gatehouse: garage, outpost, drop and push squads, the placement object, the arena (26 squads) |
+| `enc_gatehouse_outer_portal2` | `0x70def2b4` | the outer gatehouse: garage, outpost, drop and push squads, the arena (26 squads) and an outpost placement object (not used) |
 | `enc_tank_portal2` | `0xa27c9787` | the tank: staging, the repair bay, the ultra gladiator and the danger zones (136 rows) |
 | `mars_portal2_audio` | `0x83f52850` | dialogue and audio sequences and their triggers (not scripted) |
 
@@ -78,12 +79,12 @@ the phase rows' own triggers fire in this order (`phase01..._goto._player_trigge
 
 | # | Phase row | Region (slice set) | Encounter bundle | The phase |
 |---|---|---|---|---|
-| 1 | `phase00_mesa_garage` | `mesa` (112) | `enc_gatehouse_portal2` | the Mesa garage objective, the cave's six areas, the door |
+| 1 | `phase00_mesa_garage` | `mesa` (112) | `enc_gatehouse_portal2` | the Mesa garage objective: the garage's console (`bundle_77e0c26a`, the mesa's own bundle), then the door and the cave's six areas |
 | 2 | `phase01_gatehouse_outer_goto` | `gatehouse_outer` (80) | `enc_gatehouse_outer_portal2` | the garage squads, a goto bound to the `gatehouse_outer` location |
-| 3 | `phase02_gatehouse_outer_outpost` | `gatehouse_outer` (80) | `enc_gatehouse_outer_portal2` | interact (the outpost's placement), loot (a pickup), kill the phalanx squad |
-| 4 | `phase03_gatehouse_outer_tank` | `gatehouse_outer` (80) | `enc_gatehouse_outer_portal2` | the arena: drop ship, anchor, supports, the major |
+| 3 | `phase02_gatehouse_outer_outpost` | `gatehouse_outer` (80) | `enc_gatehouse_outer_portal2` | kill the three guards, counted 0 to 3: the first stands when the objective appears, each later one is placed when the one before falls |
+| 4 | `phase03_gatehouse_outer_tank` | `gatehouse_outer` (80) | `enc_gatehouse_outer_portal2` | the arena: the major, drop ship, anchor and supports all from the start; ends when the major falls |
 | 5 | `phase04_tank_goto` | `tank` (184) | none | a goto bound to the `tank` location |
-| 6 | `phase05_tank_commander` | `tank` (184) | `enc_tank_portal2` | staging, then (at `pt_staging_repair_trans`) the repair bay and the ultra gladiator |
+| 6 | `phase05_tank_commander` | `tank` (184) | `enc_tank_portal2` | staging, then (at `pt_staging_repair_trans`) the repair bay: the ultra gladiator with the resident squads, the reinforcement waves each after the one before; ends when the gladiator falls, whatever is left |
 | 7 | `phase06_postgame_wrapup` | `tank` (184) | none | the last objective, `set_activity_complete()`; `end_game(30)` |
 
 Regions: the first phase plays in the start slice (`mesa`, slice set 112, as the activity table and the capture
@@ -93,37 +94,54 @@ phases, the place they go to: the capture's stages are 112 from 25 s, 72 from 20
 names them: that the cave belongs to `phase00` and not to `phase01` is **inferred** (the capture shows only
 dialogue triggers between the slice change to the cave and the outer gatehouse's arrival volume).
 
-Replay (script seconds, from the test): `phase01` begins at 127 s, `phase02` 150, `phase03` 394, `phase04` 458,
-`phase05` 481, `phase06` 668, `activity_complete` at about 669 s with 31 assists; nearly all of it assist waits
+Replay (script seconds, from the test): `phase01` begins at 148 s, `phase02` 171, `phase03` 260, `phase04` 283,
+`phase05` 306, `phase06` 392, `activity_complete` at about 393 s with 19 assists; much of it is assist waits
 (20 s each) where a player would be the real wait.
 
 ## Values that are not content rows
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective.esu`,
-  `*_goto_area.esu`, `*_loot_objective.esu`, `*_objective_short.esu`). Open value, placeholder of ours.
-- 1: the pickup count that ends the loot objective (`mars_portal_2_loot_objective.esu`). Open value: the rows
-  have a loot row and no count.
+  `*_goto_area.esu`, `*_objective_short.esu`). Open value, placeholder of ours.
+- 3: the guard objective's total. The export's row carries no count; it is the number the original shows and the
+  number of `major_phalanx` squads in the outpost.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is. Ours.
+- The console (ours, so that it is no dead end): the mesa console starts by itself 45 s after the party is at the
+  garage, or 180 s after the announce if the garage's monitor never reports. The 180 s also runs out while a working
+  monitor has not seen anyone yet, so the cave can start before a slow party arrives.
+- No wait on a squad, a guard or a boss has a limit, and the waits on the player walking somewhere have none
+  either. A guard, the major and the gladiator are each alone in their squad, so each falls on his member's
+  report or on the squad's count of 0 after it was reported alive (ours). Whether the gatehouse door is the cave's
+  entrance or exit is not in the data.
+- What the mesa console starts (the door, then the cave) is our reading: the export links no squad and no door to it.
 - `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
-- The order of the squads within a phase and which outpost squads go with which objective: ours (the rows say
-  neither); the phalanx members (`sq_outpost_push_anchor2__major_phalanx` is waited on) are named in the rows.
+- The order of the squads within a phase and which other squads come with which guard: ours (the rows say
+  neither). The guards are the three squads with a `major_phalanx` member: `sq_outpost_platform_anchor` first, then
+  `sq_outpost_drop_anchor1`, then `sq_outpost_push_anchor2`; which of the last two is second is our reading. The
+  first guard's wait reads the squad's count (no member row), the other two the member or the squad's count.
+- The bundle's interact and loot objectives of the outpost are not used: they are not part of the strike in
+  gameplay of the original; the rows exist and may belong to another mode.
+- Orders: a squad whose spawn or room a task's area clearly is gets that objective and task as it is placed (ours;
+  22 squads). The others get none from these scripts.
+- The waves in the repair bay come after the gladiator and the residents are placed together; the bay's squads are
+  placed only once the staging squads are dead and the party is at the bay.
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags for this strike are unknown, and a
   phase without the decorator is never wiped.
 
 ## Not written (open items)
 
-- The objectives' encounter-binding rows (type 61: `pf_obj_mesa_garage._object` and the like) and the nav points that are not an objective's own (those are shown: an objective whose bundle has a `_nav_point` row uses the `*_nav.esu` class of its kind, which shows the waypoint while the objective is active and clears it when it is done), the cave's
+- The objectives' encounter-binding rows (type 61: `pf_obj_mesa_garage._object` and the like; the console's object carries
+  the same identifiers) and the nav points that are not an objective's own (those are shown: an objective whose bundle has a `_nav_point` row uses the `*_nav.esu` class of its kind, which shows the waypoint while the objective is active and clears it when it is done), the cave's
   two reinforcement volumes (`tv_cave_center_reinf`, `tv_cave_exit_reinf`: volumes with no trigger or monitor
   row) and `phase03`'s volume (`tv_tank_objective`, the same).
 - The outer gatehouse's three vehicles, the interceptor squads, the drop ship's flight (the harvester passenger
   and the enter and exit paths), the tank's sixteen danger-zone objects with their hop-ons, filters and
   volumes, the stim and the smoke, the anti-camp squads, the squad groups (`sqg_*`: the rows list no
-  children) and the AI objectives (`obj_*` rows).
+  children) and the AI objectives (`obj_*` rows) beyond the orders above.
 - The two goto triggers (`phase01`, `phase04`) have no volume row; each is bound to the phase's location row
   from the phase's `user_import` (our reading; the reference notes for the Nexus bind a monitor to a location the
   same way).
-- The phalanx filter (`of_phalanx`) and the outpost placement's filter.
+- The phalanx filter (`of_phalanx`).
 
 ## Run it
 
@@ -132,10 +150,10 @@ node --test test/four_strikes.test.mjs     # in tools/script-host; the replay ne
 ```
 
 `D1_BUNDLES_DIR` is the content export folder holding `mars_portal_2.json`. The test compiles the folder (no
-errors), checks that every declared member is a row of its bundle with the row's type (105 members),
+errors), checks that every declared member is a row of its bundle with the row's type (108 members),
 then replays from phase 0 with an assist of 20 s and expects the 7 phases once each, in order,
-`activity_complete` and `ended`, no failed thread and every assist logged. The same test file runs the other
-three strikes (`cosmo_portal_2`, `mars_portal_1`, `venus_portal_2`).
+`activity_complete` and `ended`, no failed thread and every assist logged. The same test file runs other
+strikes too. `test/cerberus_console.test.mjs` checks the console, the order of the fights and what ends each phase.
 
 In the lab, the sidecar knob `D1_SCRIPTS_DIR_FOR=mars_portal_2=<this folder>` (one world per run, set in the profile's `[sidecar]` section; the lab's extra-settings list is itself split on `;`, so pass one entry) and
 `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts, the same way King's Fall and the Vault of Glass are

@@ -35,7 +35,7 @@ that needs it. With it the Director also shows the Dreadnaught.
 | 435 | Needed by 83 activities, among them every Dreadnaught activity (Patrol the Dreadnaught, The Dreadnaught, Dread Patrol, the Taken King strikes and King's Fall). Without it the Dreadnaught is empty. | **Not in the default list since #726**: our servers add it (and 128 for Vault of Glass) only for a picked activity that needs it (tools/launcher/activities.tsv), because some of that content still crashes or stalls.
 | 830, 833, 834 | Read together by 116 activities' join rules (Crucible, the Dreadnaught's strikes and raids among them). The Director's Dark Below requirement reads 830 and 833; with them clear it is not met. |
 | 832 | The Director's Dark Below requirement. Without it The Dark Below shows "requires". |
-| 1761 | The Director's Vault of Glass (Venus) and Crota's End (Moon) nodes, and nothing else in the game's data: without it the Director only hints at them (node state 2, artwork and no marker), and they cannot be selected. The Vault of Glass node also takes 1638. Read from the nodes' own state lists (0x264360, 56578). Whether the raid can then be launched is still its own rule (128 for the Vault of Glass). |
+| 1761 | The Director's Vault of Glass (Venus) and Crota's End (Moon) nodes, and nothing else in the game's data: without it the Director only hints at them (node state 2, artwork and no marker), and they cannot be selected. 1761 alone is enough: with it, and without 1638, the Vault of Glass could be picked from orbit and launched (56578, one Guardian). The Vault of Glass node takes 1638, or its own completion flag, in place of 1761; that is only read, not tried. Read from the nodes' own state lists (0x264360, 56578). Whether the raid can then be launched is still its own rule (128 for the Vault of Glass). |
 | 2480 | The level-15 subclasses (Bladedancer, Defender, Sunsinger): each definition's unlock list reads it (opcode 1), next to its class flag (Hunter 2493, Titan 2515, Warlock 2522). Unset, they show "Requires level 15" at any level. Source: the contributor's reading of the subclass definitions (#788). A level-40 tester whose list lacked it was refused Defender (17 December). Served from level 15 with `D1_SUBCLASS_LEVELS=1`. |
 | 2539, 2549 | No activity rule reads them; in the default list since October. |
 | 2667 | No activity rule reads it; served with 2669 in the tested set. |
@@ -79,8 +79,10 @@ so a created Guardian was banned from every patrol. The default list above serve
 
 ## An existing player store
 
-The store keeps the list it was seeded with. To bring an existing Guardian to the default list while
-the game runs, append one line to the run's `store-control.txt` (it applies from the next sign-in):
+The store keeps the list it was seeded with, so a Guardian that already exists on This PC does not get
+a flag that joins the default list later: without 1761 the Vault of Glass and Crota's End stay greyed
+out for it until the line below has been used once (`unlock +1761` does for these two). To bring an
+existing Guardian to the default list while the game runs, append one line to the run's `store-control.txt` (it applies from the next sign-in):
 
 ```
 unlock -3389 -305 -309 -3392 -307 -310 +435 +830 +832 +833 +1761 +2667 +2669 +3912 +5015 +5436 +5987 +6018

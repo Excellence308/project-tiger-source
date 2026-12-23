@@ -121,6 +121,17 @@ class RollingGate(unittest.TestCase):
             self.assertIn(needle, build)
         self.assertIn("sha256sum -c SHA256SUMS.txt", job_block(self.text, "publish"))
 
+    def test_native_bundle_is_built_pinned_and_passed(self):
+        # The launcher's "Run without the emulator" needs bin/native in the zip (0.1.34 shipped without it).
+        build = job_block(self.text, "build")
+        for needle in ("-NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip", "native/build-win.ps1", "SDL3-3.4.8-win32-x64.zip",
+                       "bin/native/SDL3.dll", "bin/native/shadPS4.exe"):
+            self.assertIn(needle, build)
+        # downloads that are built from are pinned: the MinGW zip by SHA-256, the headers by commit
+        self.assertRegex(build, r"\$mingwSha = '[0-9a-f]{64}'")
+        self.assertRegex(build, r"\$vkCommit = '[0-9a-f]{40}'")
+        self.assertIn("is not the pinned", build)
+
     def test_rolling_build_never_takes_githubs_latest(self):
         # The site publishes a rolling build after its checks and marks it Latest then; before that, GitHub's Latest
         # page must not offer it (testers installed an unreleased build from there, #1357).

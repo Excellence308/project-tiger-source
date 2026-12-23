@@ -58,8 +58,8 @@ Order is inferred (above): the phase names. The objectives of a phase are listed
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
 | 1 | `pitbull_penthouse_goto_phase` | `0x1fe2db2a` (40, the start) | `pitbull_penthouse_goto_objective` | `bundle_b3107af0` | ready; the courtyard squads; the penthouse monitor (inferred) |
-| 2 | `pitbull_penthouse_interact_phase` | `penthouse` (136) | `pitbull_penthouse_interactable_objective`, `pitbull_penthouse_terminal_objective` | `bundle_88fb49f0` | the placements and the upper and lower squads; 10 s waits (open values, ours) |
-| 3 | `pitbull_atrium_open_door_phase` | `0x92a9921f` (0) | `pitbull_atrium_open_door_objective`, `pitbull_atrium_drop_down_objective` | `bundle_e45dbdc3` | the door placement and squads; a 10 s wait (open value, ours); the drop-down trigger (inferred) |
+| 2 | `pitbull_penthouse_interact_phase` | `penthouse` (136) | `pitbull_penthouse_interactable_objective`, `pitbull_penthouse_terminal_objective` | `bundle_88fb49f0` | the placements and the upper and lower squads; a 10 s wait (open value, ours); the terminal used (180 s at most, ours) |
+| 3 | `pitbull_atrium_open_door_phase` | `0x92a9921f` (0) | `pitbull_atrium_open_door_objective`, `pitbull_atrium_drop_down_objective` | `bundle_e45dbdc3` | the door console and squads; the console used (180 s at most, ours); the drop-down trigger (inferred) |
 | 4 | `pitbull_atrium_get_data_phase` | `0x92a9921f` (0) | `pitbull_atrium_clear_objective` | `bundle_e45dbdc3` | the engineering squads, done once dead (ours) |
 | 5 | `pitbull_atrium_defend_phase` | `0x92a9921f` (0) | `pitbull_atrium_get_data_objective`, `pitbull_atrium_clear_again_objective` | `bundle_e45dbdc3` | the get-data placement; a 10 s wait (open value, ours); the three waves in steps (ours) |
 | 6 | `pitbull_end_phase` | `0x92a9921f` (0) | none (inferred) | none | a 3 s wait (open value, ours), then `set_activity_complete()` and the lifetime's `end_game(30)` |
@@ -75,14 +75,15 @@ The test also checks that every declared member (72 of them) is a row of its bun
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- 10 s (four times): what completes the interaction, the terminal, the opening of the door and the get-data objective. Open value, placeholder of ours.
+- 10 s (twice): what completes the interaction and the get-data objective. Open value, placeholder of ours.
+- 180 s (twice): how long the terminal's and the door console's use is waited on before the script goes on (ours).
 - 3 s: the wait before the activity completes. Open value, ours.
 - Which phase and objective each squad belongs to, that the penthouse monitor is the first objective's end and that the waves are in steps are ours.
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives (nothing shows any of them), failure and retry, checkpoints and rewards are in neither the rows nor any capture.
-Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction, terminal, door and data objectives; the conditions of every trigger; the region names of two slice sets.
+Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the interaction and data objectives; the conditions of every trigger; the region names of two slice sets.
 Everything the scripts do about them is ours and labelled so above. Where a section waits on a trigger whose condition is inferred, it would stall in game if the trigger never fires.
 
 ## Not written

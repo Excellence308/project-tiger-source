@@ -12,6 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 RUNNER = REPO / 'lab' / 'script-runner'
 sys.path.insert(0, str(RUNNER))
 from d1script import lang as L  # noqa: E402
+from d1script.interp import Env  # noqa: E402
 from d1script.runtime import SCRIPT_EXT, Runtime  # noqa: E402
 
 
@@ -26,6 +27,27 @@ class ScriptRunnerTests(unittest.TestCase):
             except L.ParseError as e:
                 bad.append(f'{p.relative_to(REPO)}: {e}')
         self.assertEqual(bad, [])
+
+    def test_a_declared_command_script_gives_its_orders(self):
+        mod = L.parse('''@member_counts([{0x19C57E66: 2, 0x19C57E65: 1}, {}])
+squad sq_a
+command_script cs_go(times):
+    for i in range(0, times):
+        sleep(1 + i)
+    scripted_sequence("wave")
+    ability("teleport", "command_script")
+def go():
+    return cs_go(2)
+''', 'made up')
+        self.assertEqual((mod.funcs['cs_go'].kind, [d.name for d in mod.decls]), ('command_script', ['sq_a']))
+        said = []
+        rt = Runtime(said.append, lambda line: None)
+        env = Env(rt.instantiate(L.Module('made up', funcs=mod.funcs), '', 1, ''), {}, 'test')
+        counts = rt.run_sync(rt.interp.ev(mod.decorators[0][1][0], env))
+        self.assertEqual(counts, [{0x19C57E66: 2, 0x19C57E65: 1}, {}])
+        orders = rt.run_sync(rt.interp.ev(L.Call(1, L.Name(1, 'go')), env))
+        self.assertEqual([(a['atom'], a.get('seconds')) for a in orders.atoms], [('sleep', 1.0), ('sleep', 2.0), ('scripted_sequence', None)])
+        self.assertEqual([m['missing'] for m in said if 'missing' in m], ['command_script.ability'], 'an order the runner has no atom for is said, not lost')
 
     def test_a_world_folder_overlays_only_its_own_files(self):
         with tempfile.TemporaryDirectory() as t:

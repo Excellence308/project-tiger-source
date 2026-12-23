@@ -15,15 +15,18 @@ generation 2, no encounter. Which variant of a vendor stands where is a guess. T
 from a live Tower capture; until then this is the stand-in.
 
 --world-table OUT also writes a copy of `mission/world-table-tower.txt` whose Tower rows name the new
-list (the list's file name, so keep both files in one folder). Serve it with
-D1_AH_SENSOR_AUTHORITY=3,1,0 in the Tower sessions.
+list (the list's file name, so keep both files in one folder) and start on the plaza, the start slice
+set `worlds/activities.tsv` has for the Tower. (The hand tables start in Tower North, the only area
+their own list has characters for.) --orbit-table OUT does the same for the orbit sessions'
+`mission/world-table-cine-live.txt`. Serve them with D1_AH_SENSOR_AUTHORITY=3,1,0.
 
 Ported from New-TowerNpcList.ps1 by xpbeats00-sudo (Platinum Banner), used with the owner's approval;
-the logic and the output are the same.
+the list is the same.
 
-  d1-tower-npcs.py --out LIST [--world-table OUT] [--fixtures DIR] [--bundles 0x80c7a31a,0x80c7a2ee]
+  d1-tower-npcs.py --out LIST [--world-table OUT] [--orbit-table OUT] [--fixtures DIR] [--bundles 0x80c7a31a,0x80c7a2ee]
 """
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -31,6 +34,9 @@ from pathlib import Path
 HAND = 'mission/sensor-clients-city_tower_default1-squads.txt'
 TABLE = 'worlds/bundles.tsv'
 WORLD_TABLE = 'mission/world-table-tower.txt'
+ORBIT_TABLE = 'mission/world-table-cine-live.txt'
+ACTIVITIES = 'worlds/activities.tsv'
+TOWER = 'city_tower_default1'
 DEFAULT_BUNDLES = ('0x80c7a31a', '0x80c7a2ee')
 NORTH_GROUP = '0x8d3f1166'
 HEX = r'0x[0-9a-fA-F]+'
@@ -87,23 +93,39 @@ def build(hand_lines, table_lines, bundles=DEFAULT_BUNDLES):
     return lines, added, squads
 
 
-def retarget_world_table(text, new_name):
-    hand = Path(HAND).name
-    if hand not in text:
-        raise ValueError("The Tower rows were not found in the world table (the table changed?)")
-    return text.replace(hand, new_name)
+def tower_start(activity_lines):
+    """The Tower's start slice set in the generated activity table."""
+    head = next(l for l in activity_lines if l.startswith('index\t')).split('\t')
+    rows = [dict(zip(head, l.split('\t'))) for l in activity_lines]
+    starts = {r['start_region'] for r in rows if r.get('world') == TOWER}
+    if len(starts) != 1 or not min(starts).isdigit():
+        raise ValueError(f'No single start for {TOWER} in {ACTIVITIES}: {sorted(starts)}')
+    return min(starts)
 
 
-def write_lines(path, lines):
+def retarget_world_table(text, new_name, start):
+    """Point the table's two Tower rows (list, start slice set) at the new list and start."""
+    row = re.compile(rf'^(\d+\s+{TOWER}\s+{HEX}\s+){re.escape(Path(HAND).name)}([ \t]+)\d+[ \t]*$', re.M)
+    text, n = row.subn(lambda m: f'{m.group(1)}{new_name}{m.group(2)}{start}', text)
+    if n != 2:
+        raise ValueError(f'Expected two Tower rows in the world table, found {n} (the table changed?)')
+    return text
+
+
+def write_text(path, text):
+    """In one step: a session that starts meanwhile reads the old file or the new one."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(''.join(l + '\n' for l in lines), encoding='utf-8', newline='')
+    new = path.with_name(path.name + '.new')
+    new.write_text(text, encoding='utf-8', newline='')
+    os.replace(new, path)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--out', required=True, help='the extended Tower list to write')
     ap.add_argument('--world-table', metavar='OUT', help='also write world-table-tower.txt naming the new list')
+    ap.add_argument('--orbit-table', metavar='OUT', help='also write world-table-cine-live.txt naming the new list')
     ap.add_argument('--fixtures', default=str(Path(__file__).resolve().parents[2] / 'ps4/fixtures/56578'))
     ap.add_argument('--bundles', default=','.join(DEFAULT_BUNDLES), help='bundle tags to append, comma separated')
     a = ap.parse_args(argv)
@@ -111,14 +133,16 @@ def main(argv=None):
     hand = read_lines(fx / HAND)
     bundles = [b for b in a.bundles.split(',') if b and b != 'none']
     lines, added, squads = build(hand, read_lines(fx / TABLE), bundles)
-    write_lines(a.out, lines)
+    write_text(a.out, ''.join(l + '\n' for l in lines))
     n = sum(1 for l in hand if not l.startswith('#'))
     print(f'Tower list: {added} records added ({squads} squads) to the hand list of {n}; written to {a.out}')
-    if a.world_table:
-        text = (fx / WORLD_TABLE).read_text(encoding='utf-8')
-        Path(a.world_table).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.world_table).write_text(retarget_world_table(text, Path(a.out).name), encoding='utf-8', newline='')
-        print(f'World table: Tower rows name {Path(a.out).name}; written to {a.world_table}')
+    for source, out in ((WORLD_TABLE, a.world_table), (ORBIT_TABLE, a.orbit_table)):
+        if not out:
+            continue
+        start = tower_start(read_lines(fx / ACTIVITIES))
+        text = retarget_world_table((fx / source).read_text(encoding='utf-8'), Path(a.out).name, start)
+        write_text(out, text)
+        print(f'World table: Tower rows name {Path(a.out).name} and start at {start}; written to {out}')
     return 0
 
 

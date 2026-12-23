@@ -4,8 +4,9 @@
 # es\moon_portal_2\moon_portal_2\moon_portal_2_mission2.esp
 #
 # Phase 2, phase01: the scan. Three waves (left, right, rear), a gate lock opening behind each;
-# when the last is down the scan completes and the exit opens. A lock also opens after 180 s
-# (ours), so a squad that is never seen dead cannot keep the party in.
+# when the last is down the scan completes and the exit opens. A reported defender holds its lock.
+# Unreported companions can carry only after squad reports flow; a clock alone does not finish the
+# scan.
 
 player_objective po_kill_reinforcements
 nav_point ap_waveannounce_1

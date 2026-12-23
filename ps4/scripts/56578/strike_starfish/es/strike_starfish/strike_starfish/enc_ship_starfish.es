@@ -8,10 +8,11 @@
 # servitor (squad sq_bossbattle_boss01, member __servitor), two reinforcement squads, a dropship
 # with two drop squads, four shank squads and the three cannons (arc, solar, void) with their
 # supports. Authored from the row names; which squads are the guards and which the boss's is ours
-# (the rows say neither). Not written: the servitor's shield and invulnerability hop-ons, the soul
+# (the rows say neither), and so is which squad takes which task of the bundle's AI objectives
+# (lair_orders.mjs). Not written: the servitor's shield and invulnerability hop-ons, the soul
 # effects, the teleport points, the arena entry volume, the pit and air kill volumes, the
-# quarantine volume, the cheese-test monitors, the tendril clouds, the stim and ammo drops, the AI
-# objectives and the squad groups (the rows list no children).
+# quarantine volume, the cheese-test monitors, the tendril clouds, the stim and ammo drops and the
+# squad groups (the rows list no children).
 
 @activity_bundle("enc_ship_starfish")
 bool guards_done = false
@@ -24,6 +25,8 @@ squad sq_bossbattle_fallen04
 squad sq_bossbattle_sweeper01
 squad sq_bossbattle_anticheese01
 squad sq_bossbattle_anticheese02
+objective obj_ship_trash
+objective obj_bossbattle_fallen
 squad sq_bossbattle_boss01
 squad sq_bossbattle_shanks01
 squad sq_bossbattle_shanks02
@@ -294,7 +297,35 @@ def begin_guards():
     sc_guards.wake()
 
 script sc_guards():
-    fight([sq_bossbattle_fallen01, sq_bossbattle_fallen02, sq_bossbattle_fallen03, sq_bossbattle_fallen04, sq_bossbattle_sweeper01, sq_bossbattle_anticheese01, sq_bossbattle_anticheese02], [])
+    sq_bossbattle_fallen01.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen01.set_task("0x160337B3")
+    carry_mark(sq_bossbattle_fallen01)
+    sq_bossbattle_fallen01.place()
+    sq_bossbattle_fallen02.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen02.set_task("0x08B00B68")
+    carry_mark(sq_bossbattle_fallen02)
+    sq_bossbattle_fallen02.place()
+    sq_bossbattle_fallen03.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen03.set_task("0x08B00B6B")
+    carry_mark(sq_bossbattle_fallen03)
+    sq_bossbattle_fallen03.place()
+    sq_bossbattle_fallen04.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen04.set_task("0xEB1A8062")
+    carry_mark(sq_bossbattle_fallen04)
+    sq_bossbattle_fallen04.place()
+    sq_bossbattle_sweeper01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_sweeper01.set_task("shanks02")
+    carry_mark(sq_bossbattle_sweeper01)
+    sq_bossbattle_sweeper01.place()
+    sq_bossbattle_anticheese01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_anticheese01.set_task("reinf01")
+    carry_mark(sq_bossbattle_anticheese01)
+    sq_bossbattle_anticheese01.place()
+    sq_bossbattle_anticheese02.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_anticheese02.set_task("shanks03")
+    carry_mark(sq_bossbattle_anticheese02)
+    sq_bossbattle_anticheese02.place()
+    sleep_until(squads_dead([sq_bossbattle_fallen01, sq_bossbattle_fallen02, sq_bossbattle_fallen03, sq_bossbattle_fallen04, sq_bossbattle_sweeper01, sq_bossbattle_anticheese01, sq_bossbattle_anticheese02], []))
     guards_done = true
 
 def guards_cleared():
@@ -306,8 +337,44 @@ def begin_boss():
 # The servitor with its shanks and reinforcements, the dropship and the cannons;
 # the boss is down when the servitor falls and the rest is dead.
 script sc_boss():
-    place_squads([sq_bossbattle_boss01, sq_bossbattle_shanks01, sq_bossbattle_shanks02, sq_bossbattle_shanks03, sq_bossbattle_shanks04, sq_bossbattle_reinf01, sq_bossbattle_reinf02], [])
-    fight([sq_dropship_fallen01, sq_bossbattle_dropsquad01, sq_bossbattle_dropsquad02], [])
+    sq_bossbattle_boss01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_boss01.set_task("0x0898CE74")
+    carry_mark(sq_bossbattle_boss01)
+    sq_bossbattle_boss01.place()
+    sq_bossbattle_shanks01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_shanks01.set_task("0x05CFCE11")
+    carry_mark(sq_bossbattle_shanks01)
+    sq_bossbattle_shanks01.place()
+    sq_bossbattle_shanks02.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_shanks02.set_task("0x05CFCE12")
+    carry_mark(sq_bossbattle_shanks02)
+    sq_bossbattle_shanks02.place()
+    sq_bossbattle_shanks03.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_shanks03.set_task("0xC2BCD7F6")
+    carry_mark(sq_bossbattle_shanks03)
+    sq_bossbattle_shanks03.place()
+    sq_bossbattle_shanks04.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_shanks04.set_task("0x6D774F02")
+    carry_mark(sq_bossbattle_shanks04)
+    sq_bossbattle_shanks04.place()
+    sq_bossbattle_reinf01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_reinf01.set_task("0x0898CE72")
+    carry_mark(sq_bossbattle_reinf01)
+    sq_bossbattle_reinf01.place()
+    sq_bossbattle_reinf02.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_reinf02.set_task("0x0898CE73")
+    carry_mark(sq_bossbattle_reinf02)
+    sq_bossbattle_reinf02.place()
+    place_squads([sq_dropship_fallen01], [])
+    sq_bossbattle_dropsquad01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_dropsquad01.set_task("dropsquad01")
+    carry_mark(sq_bossbattle_dropsquad01)
+    sq_bossbattle_dropsquad01.place()
+    sq_bossbattle_dropsquad02.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_dropsquad02.set_task("dropsquad02")
+    carry_mark(sq_bossbattle_dropsquad02)
+    sq_bossbattle_dropsquad02.place()
+    sleep_until(squads_dead([sq_dropship_fallen01, sq_bossbattle_dropsquad01, sq_bossbattle_dropsquad02], []))
     fight([sq_arc_cannon, sq_solar_cannon, sq_void_cannon, sq_arc_cannon_1, sq_solar_cannon_1, sq_void_cannon_1, sq_bossbattle_cannon_support_a1, sq_bossbattle_cannon_support_a2, sq_bossbattle_cannon_support_s1, sq_bossbattle_cannon_support_s2, sq_bossbattle_cannon_support_v1, sq_bossbattle_cannon_support_v2], [])
     wait_fall(sq_bossbattle_boss01__servitor)
     sleep_until(squads_dead([sq_bossbattle_boss01, sq_bossbattle_shanks01, sq_bossbattle_shanks02, sq_bossbattle_shanks03, sq_bossbattle_shanks04, sq_bossbattle_reinf01, sq_bossbattle_reinf02], []))

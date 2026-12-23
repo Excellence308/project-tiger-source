@@ -94,16 +94,18 @@ pub const TAG_AUTHORITY: u32 = 0x8080_0CF7;
 /// and round-trips byte-identical (notes/ps4-56578-ghost-option-2026-11-08.md).
 pub const TYPED_VALUE_TYPES: &[u32] = &[0x8080_279A, 0x8080_1732, 0x8080_0004, 0x8080_0007];
 /// `0x808027E9`: an object's countdown command (bool, the timer `0x80800AB3`, bool; 56578
-/// descriptor), which the activity host writes only behind `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` (#1343).
+/// descriptor), which the activity host writes only behind `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` (#1343) or,
+/// for the activities of `D1_AH_SCRIPTS_ROWS_ACTIVITIES`, `D1_AH_SCRIPTS_SQUAD_GENERATION`.
 pub const COUNTDOWN_COMMAND_TYPE: u32 = 0x8080_27E9;
 
 /// The typed value types a sensor value's codec resolves: [`TYPED_VALUE_TYPES`], plus
-/// [`COUNTDOWN_COMMAND_TYPE`] when `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` is `1` (#1343; read once).
+/// [`COUNTDOWN_COMMAND_TYPE`] when one of the two settings that write it is `1` (read once).
 pub fn typed_value_types() -> &'static [u32] {
     static TYPES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
     TYPES.get_or_init(|| {
         let mut t = TYPED_VALUE_TYPES.to_vec();
-        if std::env::var("D1_AH_SCRIPTS_OBJECT_COUNTDOWN").is_ok_and(|v| v.trim() == "1") {
+        let on = |k: &str| std::env::var(k).is_ok_and(|v| v.trim() == "1");
+        if on("D1_AH_SCRIPTS_OBJECT_COUNTDOWN") || on("D1_AH_SCRIPTS_SQUAD_GENERATION") {
             t.push(COUNTDOWN_COMMAND_TYPE);
         }
         t

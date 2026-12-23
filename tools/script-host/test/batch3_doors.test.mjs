@@ -117,7 +117,7 @@ describe("The Last Array's doors on the content export", { skip }, () => {
     assert.ok(pos.includes(1), "a device reaches 1");
     assert.ok(pos.some((p) => Math.abs(p - 0.28) < 1e-6), "the console reaches 0.28");
     assert.ok(pos.some((p) => p === 0), "the satellites start at 0");
-    assert.equal(writes.length, 6, "gate, auto door, console, a01 (0 then 1 in one step), a02 twice");
+    assert.equal(writes.length, 7, "gate, auto door, a01 and a02 at 0, console, a01 and a02 at 1");
     // the gate is open from the first phase's start, before anything else is written
     assert.equal(writes[0].position, 1);
     assert.ok(writes[0].t < 2, `the gate opens at the start (${writes[0].t})`);
@@ -130,13 +130,14 @@ describe("The Last Array's doors on the content export", { skip }, () => {
     const used = when(logs, /sc_o2_console_state:\d+ obj_placement_m4_o2\.used\(\)/);
     const console_ = writes.find((w) => Math.abs(w.position - 0.28) < 1e-6);
     assert.ok(console_.t >= used && console_.t - used < 1, "0.28 as the use is seen");
-    // a01 goes to 0 and 1 in one step (one row), a02 to 0 and, 3 s later, 1
-    const [sat1, sat2a, sat2b] = writes.slice(3);
-    assert.equal(sat1.position, 1, "satellite a01 ends at 1");
-    assert.equal(sat2a.position, 0, "satellite a02 starts at 0");
+    // both satellites stand at 0 from the start and go to 1, 3 s apart, once the terminal is made
+    const [sat1a, sat2a, , sat1b, sat2b] = writes.slice(2);
+    assert.deepEqual([sat1a.position, sat2a.position, sat1b.position, sat2b.position], [0, 0, 1, 1]);
+    assert.ok(sat1a.t < 2 && sat2a.t < 2, "the satellites are there from the start");
+    assert.equal(sat1b.key, sat1a.key);
     assert.equal(sat2b.key, sat2a.key);
-    assert.equal(sat2b.position, 1);
-    assert.ok(Math.abs(sat2b.t - sat2a.t - 3) < 0.5, "a02 goes to 1 3 s after 0");
+    assert.ok(sat1b.t > console_.t, "they turn after the console");
+    assert.ok(Math.abs(sat2b.t - sat1b.t - 3) < 0.5, "a02 goes to 1 3 s after a01");
   });
 });
 

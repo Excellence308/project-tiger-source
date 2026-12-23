@@ -7,10 +7,13 @@
 # 740 s); the second sends the party on to the dome (pt_strike2_phase04).
 # Whether this phase plays in Dome C or already in the Hive dome is not shown
 # by the capture (its slice change comes 56 s after the second trash volume).
+# STAND-IN (ours): the objective ends with the Ghost's scan of its console (rows pf_strike_ghost02, the identifier the
+# objective's own object carries), offered as the objective is; a console not used counts as used 45 s after the place.
 
 cosmo_portal_2_objective_nav obj_r1_s2_strike2_phase04_m1
 cosmo_portal_2_objective_nav obj_r1_s2_strike2_phase04_m2
 encounter_handle enc_dome_c_portal2
+encounter_handle enc_dome_hive_portal2
 
 script init(): pass
 
@@ -28,6 +31,9 @@ script main():
     sleep_until(enc_dome_c_portal2.end_cleared())
     obj_r1_s2_strike2_phase04_m1.finish()
     obj_r1_s2_strike2_phase04_m2.announce()
+    enc_dome_hive_portal2.arm_console()
     pt_strike2_phase04.reset()
-    sleep_until(pt_strike2_phase04.is_triggered())
+    sleep_until(enc_dome_hive_portal2.console_used() or pt_strike2_phase04.is_triggered())
+    sleep_until_timeout(enc_dome_hive_portal2.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
+    enc_dome_hive_portal2.disarm_console()
     obj_r1_s2_strike2_phase04_m2.finish()

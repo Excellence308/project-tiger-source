@@ -3,26 +3,37 @@
 #
 # es\venus_raid_1\venus_raid_1_teleport.esu
 #
-# One of the Templar's five teleports (rows
-# venus_raid_ultra_hydra_teleport[n].*): the indicator objects, the cue, and
-# the red circle (volume and monitor) a player stands in to keep him from
-# teleporting (community (Destinypedia), unverified). The debug timer object is
-# not written. Our name for the class.
+# One of the Templar's five places (rows venus_raid_ultra_hydra_teleport[n].*):
+# the circle that shows where he wants to go next, the volume and monitor over it
+# (a Guardian who stands in it keeps him where he is), and his cue. The circle's
+# device says whether somebody stands in it. The ground indicator and the debug
+# timer are not written. Our name for the class.
 
 object no_teleport_indicator
-object no_teleport_indicator_ground
 sequence au_expulsion_cue
 trigger_volume tv_teleport_area
 player_monitor pm_teleport_area bind(tv_teleport_area)
+bool shown = false
 
 def show():
     no_teleport_indicator.create()
-    no_teleport_indicator_ground.create()
-    au_expulsion_cue.start()
+    shown = stood_in()
+    paint()
+
+def paint():
+    if shown:
+        no_teleport_indicator.set_device_position(1)
+    else:
+        no_teleport_indicator.set_device_position(0)
+
+# The circle follows who stands in it.
+def watch():
+    if stood_in() != shown:
+        shown = not shown
+        paint()
 
 def hide():
     no_teleport_indicator.delete_object()
-    no_teleport_indicator_ground.delete_object()
 
 def stood_in():
     return pm_teleport_area.test_any_inside()

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DefaultTask, NEAREST_ORDERS_TABLE, nearestOrdersEnv, parseOrders, readOrders } from "../src/default_task.mjs";
 import { areaDistance, build, nearestTask, readContent, scriptBundles, squadClass, squadOrders } from "../tools/nearest-orders.mjs";
-import { loadGibbon } from "../../ps4_setup/d1-worlds.mjs";
+import { fnv1, loadGibbon } from "../../ps4_setup/d1-worlds.mjs";
 
 const TYPES = { Objective: 3, Squad: 1 };
 const square = (x) => ({ min: [x, 0, 0], max: [x + 2, 2, 0], points: [[x, 0, 0], [x + 2, 0, 0], [x + 2, 2, 0], [x, 2, 0]], centre: [x + 1, 1, 0] });
@@ -49,6 +49,50 @@ describe("the generator's rule", () => {
     const far = [{ typeIndex: 1, name: "obj", tasks: [{ name: 0, at: [12] }] }];
     assert.equal(squadOrders({ name: "sq_boss" }, far, [[1, 1, 0]], areasOf, 5).no, "nearest area over 5 m");
     assert.ok(scriptBundles("act_cosmo_m0_highway").has(0x9243dffb));
+  });
+});
+
+describe("boundary and multi-spawn order geometry", () => {
+  const origin = [[0, 1, 0]];
+  const obj = (typeIndex, name, x) => ({ typeIndex, name, tasks: [{ name: 0, at: [x] }] });
+  const order = (objectives) => squadOrders({ name: "sq_grunts" }, objectives, origin, areasOf);
+
+  it("distinguishes a polygon from its bounding box and measures below its floor", () => {
+    const triangle = { ...square(0), points: [[0, 0, 0], [2, 0, 0], [0, 2, 0]] };
+    assert.ok(Math.abs(areaDistance([2, 2, 0], triangle) - Math.SQRT2) < 1e-10);
+    assert.equal(areaDistance([1, 1, -5], square(0)), 3);
+  });
+
+  it("uses every spawn and the nearest area for each spawn", () => {
+    const tasks = [{ at: [0] }, { at: [0, 10] }], spawns = [[1, 1, 0], [11, 1, 0], [11, 1, 0]];
+    assert.deepEqual(nearestTask(tasks, spawns, areasOf), { index: 1, score: 0 });
+    assert.equal(nearestTask([tasks[0]], spawns, areasOf).score, 6);
+  });
+
+  it("includes an exactly half-unit task tie and breaks exact ties by declaration index", () => {
+    // The two-area task touches the spawn but its mean centre is further away.
+    assert.deepEqual(nearestTask([{ at: [0, 20] }, { at: [0.5] }], origin, areasOf), { index: 1, score: 0 });
+    assert.deepEqual(nearestTask([{ at: [2] }, { at: [2] }], origin, areasOf), { index: 0, score: 2 });
+  });
+
+  it("prefers the base only within an inclusive three-unit objective tie", () => {
+    const east = obj(1, "obj_east", 4);
+    assert.deepEqual(order([east, obj(2, "obj", 7)]), { lines: [[2, 0], [1, 0]], tie: true });
+    assert.deepEqual(order([east, obj(2, "obj", 8)]), { lines: [[1, 0], [2, 0]], tie: false });
+  });
+
+  it("includes an objective exactly at the cap and sorts remaining candidates by row", () => {
+    assert.deepEqual(order([obj(9, "obj", 25)]), { lines: [[9, 0]], tie: false });
+    assert.deepEqual(order([obj(5, "obj_west", 9), obj(8, "obj", 4), obj(2, "obj_east", 12)]),
+      { lines: [[8, 0], [2, 0], [5, 0]], tie: false });
+  });
+
+  it("distinguishes missing objectives and areas, mixed members and transport squads", () => {
+    assert.equal(order([]).no, "no tasked objective");
+    assert.equal(order([{ typeIndex: 0, name: "obj", tasks: [{ name: 0, at: [] }] }]).no, "no task areas");
+    assert.deepEqual(squadClass({ name: "sq_group", cells: [0, 0] }), { no: "named actors only" });
+    assert.deepEqual(squadClass({ name: "sq_group", cells: [0, 1] }), { tooFar: 25 });
+    assert.deepEqual(squadClass({ name: "sq_transport", cells: [1], memberNames: [fnv1("cloud")] }), { no: "ship" });
   });
 });
 

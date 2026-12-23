@@ -8,16 +8,22 @@
 # changing and returns to 24; this phase row holds the door device and the cinematic
 # (pf_cine_110a_mrt) and no objective, so it is placed here. The cinematic starts a pause into the
 # phase (open value, from one capture run) and the phase ends when it is done (a player watching
-# or skipping it). What the door device does is not written.
+# or skipping it). What the door device does is not written. The gates of the launch tubes open
+# here (ours), so they are open in the list the client gets when it comes back to 24: opened after
+# the cinematic, in front of a party that already stood there, the temple's door stayed shut (a
+# tester's session, 23 Dec), while The Wakening's same gates, opened before the party arrives, are
+# open.
 
 object o_door_device
 act_moon_m5_strength_cutscene pf_cine_110a_mrt
+encounter_handle bundle_43f9e8c3
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_43f9e8c3.open_doors()  # stand-in (ours): opened when the area's objective starts
     sleep(3)  # open value: from one capture run
     pf_cine_110a_mrt.play()
     sleep_until(pf_cine_110a_mrt.done())

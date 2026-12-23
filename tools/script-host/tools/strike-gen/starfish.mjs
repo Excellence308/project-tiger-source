@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "./build.mjs";
 import { INTERACT_CLASS } from "../story-gen/common.mjs";
+import { lairOrders } from "./lair_orders.mjs";
 
 const W = "strike_starfish";
 const BL = "enc_blast_starfish";
@@ -149,8 +150,9 @@ set_activity_complete()`,
   encounters: [
     {
       bundle: RE,
+      orders: lairOrders,
       extraDecls: [`${W}_interact sp_placement_array`, "object o_ghost_scan_cage_orb", "object o_ghost_scan_cage_cyln"],
-      header: `The refinery: the encounter of phase01 and phase02, in the bundle ${RE} (slice set 104). The playfight (two Fallen and two Hive squads), the trash (four squads at the first volume and three at the second) and the objective's rounds (fifteen Fallen squads in three rounds with a captain major, four Hive squads and five suppressor squads). Every squad also exists as an _althive variant (the same fight with the Hive standing in): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order, and which squads belong to which phase, are ours (the number in a name is the round). Written: the Ghost scan console (sp_placement_array) and its cage objects. Not written: the laser webs, the Hive objects and bone traps, the tendril clouds, the six seraph turrets, the doors (devices), the ammo drops, the AI objectives and the squad groups (the rows list no children).`,
+      header: `The refinery: the encounter of phase01 and phase02, in the bundle ${RE} (slice set 104). The playfight (two Fallen and two Hive squads), the trash (four squads at the first volume and three at the second) and the objective's rounds (fifteen Fallen squads in three rounds with a captain major, four Hive squads and five suppressor squads). Every squad also exists as an _althive variant (the same fight with the Hive standing in): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order, and which squads belong to which phase, are ours (the number in a name is the round). Written: the Ghost scan console (sp_placement_array) and its cage objects, and a task of the bundle's AI objectives for each squad (lair_orders.mjs: which squad takes which is ours). Not written: the laser webs, the Hive objects and bone traps, the tendril clouds, the six seraph turrets, the doors (devices), the ammo drops and the squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("trash_done = false", "playfight_done = false", "objective_done = false");
         e.member("sq_objective_fallen03c__captain_major");
@@ -210,7 +212,8 @@ def objective_cleared():
     },
     {
       bundle: BL,
-      header: `The blast furnace: the encounter of phase04, in the bundle ${BL} (slice set 0). The ground Fallen (left, right, middle, rear and door squads), two shank squads, the anti-cheese squad, the tank (squad sq_tank, member __tank) with its dropship and the turret dropship. Every squad also exists as an _althive variant (with three ogres, sq_ogre01 to 03): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order is ours. Not written: the eighty Hive objects, the bone traps, the tendril clouds, the turret prefabs (interact turret and seraph turret), the cheese-test monitor and volumes, the ammo drops, the AI objectives and the squad groups (the rows list no children).`,
+      orders: lairOrders,
+      header: `The blast furnace: the encounter of phase04, in the bundle ${BL} (slice set 0). The ground Fallen (left, right, middle, rear and door squads), two shank squads, the anti-cheese squad, the tank (squad sq_tank, member __tank) with its dropship and the turret dropship. Every squad also exists as an _althive variant (with three ogres, sq_ogre01 to 03): which a run gets is not in the rows, and the variants are not written. Authored from the row names; the order is ours, and so is which squad takes which task of the bundle's AI objectives (lair_orders.mjs). Not written: the eighty Hive objects, the bone traps, the tendril clouds, the turret prefabs (interact turret and seraph turret), the cheese-test monitor and volumes, the ammo drops and the squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("blast_done = false");
         e.member("sq_tank__tank");
@@ -231,7 +234,8 @@ def blast_cleared():
     },
     {
       bundle: SH,
-      header: `The ship: the encounter of phase05 and phase06, in the bundle ${SH} (slice set 120). The ship's Fallen, the sweeper and two anti-cheese squads (the guards), and the boss fight: the servitor (squad sq_bossbattle_boss01, member __servitor), two reinforcement squads, a dropship with two drop squads, four shank squads and the three cannons (arc, solar, void) with their supports. Authored from the row names; which squads are the guards and which the boss's is ours (the rows say neither). Not written: the servitor's shield and invulnerability hop-ons, the soul effects, the teleport points, the arena entry volume, the pit and air kill volumes, the quarantine volume, the cheese-test monitors, the tendril clouds, the stim and ammo drops, the AI objectives and the squad groups (the rows list no children).`,
+      orders: lairOrders,
+      header: `The ship: the encounter of phase05 and phase06, in the bundle ${SH} (slice set 120). The ship's Fallen, the sweeper and two anti-cheese squads (the guards), and the boss fight: the servitor (squad sq_bossbattle_boss01, member __servitor), two reinforcement squads, a dropship with two drop squads, four shank squads and the three cannons (arc, solar, void) with their supports. Authored from the row names; which squads are the guards and which the boss's is ours (the rows say neither), and so is which squad takes which task of the bundle's AI objectives (lair_orders.mjs). Not written: the servitor's shield and invulnerability hop-ons, the soul effects, the teleport points, the arena entry volume, the pit and air kill volumes, the quarantine volume, the cheese-test monitors, the tendril clouds, the stim and ammo drops and the squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("guards_done = false", "boss_done = false");
         e.member("sq_bossbattle_boss01__servitor");

@@ -16,6 +16,11 @@
 
 namespace d1l {
 
+// "Start over on This PC": `folder` (the player store) renamed to "<folder>.<stamp>" beside it; nothing is deleted. Nothing when it is missing or
+// empty (no Guardian saved), Failed when the rename did not work (a program still has a file of it open): both leave it as it was.
+enum class SetAside { Done, Nothing, Failed };
+SetAside setFolderAside(const std::filesystem::path& folder, const std::string& stamp, std::filesystem::path& aside);
+
 // FNV-1a, 64 bit: enough to tell that a file is the original.
 std::uint64_t fnv1a(std::string_view bytes);
 

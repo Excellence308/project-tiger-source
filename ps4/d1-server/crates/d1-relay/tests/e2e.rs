@@ -99,8 +99,6 @@ struct Rig {
     echo: u16,
     closer: u16,
     watch: u16,
-    #[allow(dead_code)]
-    mute: u16,
     loop_echo: u16,
     udp: u16,
     eof_rx: mpsc::UnboundedReceiver<()>,
@@ -159,15 +157,7 @@ async fn rig_with(limits: ServerLimits) -> Rig {
             });
         }
     });
-    // accepts and never reads, holding every connection open
-    let (mute_l, mute) = tcp_listener(TARGET_LAB).await;
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        loop {
-            let (s, _) = mute_l.accept().await.unwrap();
-            held.push(s);
-        }
-    });
+    let mute = mute_port().await;
     // UDP echo that reports the peer port it saw, so flow separation is visible.
     let (usock, udp) = loop {
         let p = free_port();
@@ -218,7 +208,6 @@ async fn rig_with(limits: ServerLimits) -> Rig {
         echo,
         closer,
         watch,
-        mute,
         loop_echo,
         udp,
         eof_rx,

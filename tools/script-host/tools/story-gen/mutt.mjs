@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
+import { INTERACT_CLASS, consoleDefs, consoleWait } from "./common.mjs";
 import { NO_CAPTURE, buildBatch10, sections } from "./batch10_common.mjs";
 
 export const W = "mission_mutt";
@@ -19,6 +20,7 @@ const SHIP_REGION = "0xb1ccc4a0"; // 2982986912, slice 136
 export const spec = {
   world: W,
   phaseBundle: W,
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the console that starts the tomb's destruct.", { disarm: true })]],
   start: [COAST_REGION, "mission_mutt_tanker_goto_phase"],
   pad: 40,
   binds: { 0: [["mutt_tanker_goto_trigger", "mutt_tanker_goto_volume"]] },
@@ -135,11 +137,11 @@ mutt_tomb_boss_generic_objective.finish()`,
       name: "mission_mutt_tomb_escape_phase",
       region: "tomb",
       short: "start the destruct, escape",
-      comment: `the escape. Two objectives in the order of their names (ours): mutt_tomb_start_destruct_objective (what completes it is not known: an open value of ours) and mutt_tomb_escape_objective (done once the escape squads, the two initial squads and the five escape infantry squads, are dead; ours). The tomb bundle places them as the second starts. The phase's door-close and tomb-escape monitors and volumes are not written.`,
+      comment: `the escape. Two objectives in the order of their names (ours): mutt_tomb_start_destruct_objective (done once a player has used its console, mutt_tomb_start_destruct_placement, or after 180 s, ours) and mutt_tomb_escape_objective (done once the escape squads, the two initial squads and the five escape infantry squads, are dead; ours). The tomb bundle places them as the second starts. The phase's door-close and tomb-escape monitors and volumes are not written.`,
       objectives: ["mutt_tomb_start_destruct_objective", "mutt_tomb_escape_objective"],
       encs: [TOMB],
       body: `mutt_tomb_start_destruct_objective.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the destruct start
+${consoleWait(TOMB)}
 mutt_tomb_start_destruct_objective.finish()
 mutt_tomb_escape_objective.announce()
 ${TOMB}.begin_escape()
@@ -216,12 +218,15 @@ def ship_cleared():
     {
       bundle: TOMB,
       id: 0xeff29b22,
+      extraDecls: [`${W}_interact mutt_tomb_start_destruct_placement`],
       header: `The tomb: the bundle 0xeff29b22 (slice set 152; no name found for it). Written: its 46 squads, in the groups the phases place (the duct squads, the elevator squads, the chamber squads, the three Iron Lord squads, the three waves of adds and the escape squads, among them the array of five escape infantry squads), in the order of the names, and the four axe artifact objects. Which phase each group belongs to and that the groups are waited on are ours. Not written: the doors, the signal flare, the urns, the Siva objects, the lights, the console screen and the escape audio, the seven triggers and the six objectives: nothing says what places them.`,
       body(e) {
         for (const o of ["axe_artifact_object", "axe_artifact2_object", "axe_artifact3_object", "axe_artifact4_object"]) e.obj(o);
         e.bools.push("hvac_done = false", "chamber_done = false", "boss_done = false", "escape_done = false");
         const st = (list) => list.map((s) => `    ${e.P(...s)}\n    sleep_until(${e.D(...s)})`).join("\n");
-        return `def arm_axes():
+        return `${consoleDefs("mutt_tomb_start_destruct_placement")}
+
+def arm_axes():
     axe_artifact_object.create()
     axe_artifact2_object.create()
     axe_artifact3_object.create()

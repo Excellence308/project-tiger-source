@@ -61,7 +61,7 @@ Order is `capture` except the last phase, which is inferred (above). The objecti
 |---|---|---|---|---|---|
 | 1 | `cosmo_m1_phase00_dome_a` | `delta_s` (56, the start) | o1a (goto), o1b (the basement), o1c (goto) | road bundles, `enc_dome_a_m1` | ready, the road squads; o1a at its trigger; the basement squads and placement for o1b; o1c at its trigger |
 | 2 | `cosmo_m1_phase01_dome_a` | `dome_a` (64) | o2 | `enc_dome_a_m1` | the upper and rush squads are placed; done 0.8 s after the Hive wizard appears and dies (the original mission script's flow and value) |
-| 3 | `cosmo_m1_phase_end` | `dome_a` (64) | none (inferred) | none | a player is in the trigger volume on the upper floor's far side (`pt_upper_rush02_spawn`), 1.7 s (from the original mission script), then `set_activity_complete()` and the lifetime's `end_game(30)` |
+| 3 | `cosmo_m1_phase_end` | `dome_a` (64) | none (inferred) | none | a player is in the trigger volume on the upper floor's far side (`pt_upper_rush02_spawn`), or 5 s (ours), then 1.7 s (from the original mission script), then `set_activity_complete()` and the lifetime's `end_game(30)` |
 
 Regions: the first phase plays in the start slice (56), the later two in `dome_a` (64), the slice their names carry; slice 48 is passed through and has no phase of its own.
 
@@ -75,6 +75,7 @@ The test also checks that every declared member (46 of them) is a row of its bun
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
 - 0.8 s (after the wizard's death, `cosmo_m1_phase01_dome_a`) and 1.7 s (after that trigger, `cosmo_m1_phase_end`): from the original mission script, not open values.
+- The upper floor's order (the three front squads and the back squad as the party arrives, the wizard with the last rush once the front squads have fallen) and the 12 s between the Ghost's use and the next objective follow gameplay videos of the original. The 90 s after which the wizard comes anyway is ours.
 - Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).
 
 ## Not observable (open)

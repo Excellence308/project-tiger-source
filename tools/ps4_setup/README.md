@@ -72,7 +72,7 @@ For a person at the controls the whole way, two pieces replace the unattended on
   player has passed the trigger volume. The file's header lists the changes.
 - `d1-agr-postgame-watch.ps1 -Name <the same name>` makes `postgame5.sh`'s pushes from the host log (the
   Divide, Dock 13, the outro), so the post-game screens fill and CONTINUE leaves for the Tower.
-- `d1-postgame-watch.py RUN LOGS FIXTURES AH_PID` is the hosted (Linux) twin of that watcher. With `D1_STORE=1` it sends the
+- `d1-postgame-watch.py RUN LOGS FIXTURES AH_PID` is the store-aware twin of that watcher (the hosted sets and This PC's Orbit on every system). With `D1_STORE=1` it sends the
   same three states through the store's `D1_STORE_CONTROL` file instead of fixture profiles, so a created Guardian is kept.
 
 ## 56578 tutorial replay to the Divide

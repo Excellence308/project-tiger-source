@@ -24,6 +24,15 @@ HANDLERS = {
     "settings/set-language": "ui_set_language",
     "settings/get-display": "ui_get_display",
     "settings/save-display": "ui_save_display",
+    "settings/get-controls": "ui_get_controls",
+    "settings/save-controls": "ui_save_controls",
+    "settings/get-game": "ui_get_game",
+    "settings/save-game": "ui_save_game",
+    "settings/get-servers": "ui_get_servers",
+    "settings/set-servers": "ui_set_servers",
+    "settings/rename-guardian": "ui_rename_guardian",
+    "settings/save-key": "ui_save_key",
+    "settings/start-over": "ui_start_over",
     "tools/teleport": "ui_tools_teleport",
     "tools/open-items": "ui_tools_open_items",
     "friends/action": "ui_friends_action",
@@ -51,16 +60,10 @@ def clean_text(raw):
     return " ".join(s.split())[:300]
 
 
-_SECRET_RE = re.compile(
-    r"wss?://|d1t_|-----begin\s+(?:[a-z0-9 ]+\s+)?private\s+key-----|\bbearer\s+\S+|\bauthorization\s*:|\bd1_(?:test_)?relay_(?:url|key)\s*=\s*\S",
-    re.I,
-)
-
-
 def sanitize(raw):
-    """Cleaned text; "[redacted]" when it carries a relay address, auth material or a tester key (the secret boundary: they never reach the page)."""
+    """Cleaned text; "[redacted]" when it carries a relay address or a tester key (the secret boundary: they never reach the page)."""
     s = clean_text(raw)
-    return "[redacted]" if _SECRET_RE.search(s) else s
+    return "[redacted]" if "wss://" in s.lower() or "d1t_" in s.lower() else s
 
 
 def name_ok(name):
@@ -69,19 +72,14 @@ def name_ok(name):
 
 def parse_action(text):
     """(action, "") for a valid ClientAction in JSON `text`, else (None, why): the same checks as parseClientAction in ui_bridge.cpp."""
-    if not isinstance(text, str) or len(text) > INFO_MAX:
-        return None, "action must be a JSON string within size limits"
     try:
         a = json.loads(text)
     except (TypeError, ValueError):
         return None, "action must be JSON"
     if not isinstance(a, dict) or not isinstance(a.get("type"), str):
         return None, "missing string field: type"
-    kind = a["type"]
-    raw_p = a.get("payload")
-    if raw_p is not None and not isinstance(raw_p, dict):
-        return None, "payload must be an object"
-    p = raw_p or {}
+    kind, p = a["type"], a.get("payload")
+    p = p if isinstance(p, dict) else {}
     if kind not in HANDLERS:
         return None, "unknown action type: " + kind
     if kind == "open/external" and p.get("target") not in EXTERNAL:
@@ -98,10 +96,22 @@ def parse_action(text):
             act = p.get("activity")
             if act is not None and (isinstance(act, bool) or not isinstance(act, int) or not 0 <= act <= 65535 or p["session"] != "mission1"):
                 return None, "activity must be 0-65535 and goes with mission1"
-    if kind == "settings/set-language" and (isinstance(p.get("id"), bool) or not isinstance(p.get("id"), int) or p.get("id") not in LANGUAGES):
+    if kind == "settings/set-language" and (isinstance(p.get("id"), bool) or p.get("id") not in LANGUAGES):
         return None, "settings/set-language requires a payload.id of a shipped language"
     if kind == "settings/save-display" and display_problem(p):
         return None, display_problem(p)
+    if kind == "settings/save-controls" and controls_problem(p):
+        return None, controls_problem(p)
+    if kind == "settings/save-game" and not all(isinstance(p.get(k), bool) for k in GAME_KEYS):
+        return None, "settings/save-game requires every Game setting"
+    if kind == "settings/set-servers" and p.get("servers") not in ("hosted", "local"):
+        return None, "settings/set-servers requires payload.servers of hosted or local"
+    if kind == "settings/save-key" and not isinstance(p.get("key"), str):
+        return None, "settings/save-key requires payload.key"         # what is wrong with a key is said by the launcher (key_problem)
+    if kind == "settings/start-over" and p.get("confirmed") is not True:
+        return None, "settings/start-over requires payload.confirmed"
+    if kind == "settings/rename-guardian" and not name_ok(p.get("name")):
+        return None, "settings/rename-guardian requires a valid payload.name"
     if kind == "tools/teleport" and not isinstance(p.get("enabled"), bool):
         return None, "tools/teleport requires payload.enabled"
     if kind == "friends/action":
@@ -113,13 +123,13 @@ def parse_action(text):
 
 
 FULLSCREEN = ("", "off", "borderless", "exclusive")
-# What d1-linux.sh / d1-mac.sh do not apply yet (the page leaves the choice out): neither can match the monitor's rate, and d1-mac.sh reads
-# neither the render size nor the 60 Hz clock.
-DISPLAY_UNSUPPORTED = {"linux": ("fpsMonitor",), "macos": ("size", "fpsMonitor", "fps60")}
+# What the start script does not apply yet (the page leaves the choice out): d1-mac.sh reads neither the render size nor the 60 Hz clock.
+DISPLAY_UNSUPPORTED = {"linux": (), "macos": ("size", "fps60")}
+FPS_MONITOR = -2        # "Match my monitor": D1_FPS=monitor in the settings file (kFpsMatchMonitor on Windows)
 
 
 def display_problem(p):
-    """Why a settings/save-display payload cannot be used, "" when it can: displayFromJson in ui_bridge.cpp, less the monitor's rate."""
+    """Why a settings/save-display payload cannot be used, "" when it can: displayFromJson in ui_bridge.cpp."""
     whole = all(isinstance(p.get(k), int) and not isinstance(p.get(k), bool) for k in ("width", "height", "fps", "guard", "floorFps"))
     if not whole or not isinstance(p.get("fullscreen"), str) or not all(isinstance(p.get(k), bool) for k in ("showFps", "fps60")):
         return "settings/save-display requires every Display setting"
@@ -127,7 +137,7 @@ def display_problem(p):
         return "the render size is out of range"
     if p["fullscreen"] not in FULLSCREEN:
         return "unknown window mode"
-    if p["fps"] not in (-1, 0) and not 10 <= p["fps"] <= 1000:
+    if p["fps"] not in (FPS_MONITOR, -1, 0) and not 10 <= p["fps"] <= 1000:
         return "the frame rate is out of range"
     if p["guard"] not in (0, 1, 2):
         return "unknown keep game speed choice"
@@ -141,10 +151,10 @@ def display_from_env(env):
     def whole(key, lo, hi, default):
         v = env.get(key, "")
         return int(v) if re.fullmatch(r"[0-9]{1,5}", v) and lo <= int(v) <= hi else default
-    fps = whole("D1_FPS", 0, 1000, -1)
+    fps = FPS_MONITOR if env.get("D1_FPS") == "monitor" else whole("D1_FPS", 0, 1000, -1)
     mode = env.get("D1_FULLSCREEN", "")
     return {"width": whole("D1_LAUNCHER_WIDTH", 640, 7680, 1920), "height": whole("D1_LAUNCHER_HEIGHT", 360, 4320, 1080),
-            "fullscreen": mode if mode in FULLSCREEN else "", "fps": fps if fps in (-1, 0) or fps >= 10 else -1,
+            "fullscreen": mode if mode in FULLSCREEN else "", "fps": fps if fps in (FPS_MONITOR, -1, 0) or fps >= 10 else -1,
             "guard": whole("D1_FPS_FAST_GUARD", 1, 2, 0), "floorFps": whole("D1_FPS_FLOOR", 10, 60, 0),
             "showFps": env.get("D1_OVERLAY", "") not in ("", "0"), "fps60": env.get("D1_LAUNCHER_FPS60", "") not in ("", "0")}
 
@@ -153,9 +163,41 @@ def display_to_env(p):
     """The settings file lines for a checked settings/save-display payload; "" removes the line. The Display keys only."""
     size = (p["width"], p["height"]) != (1920, 1080)        # 1920x1080 is the default: no line
     return {"D1_LAUNCHER_WIDTH": str(p["width"]) if size else "", "D1_LAUNCHER_HEIGHT": str(p["height"]) if size else "",
-            "D1_FULLSCREEN": p["fullscreen"], "D1_FPS": "" if p["fps"] == -1 else str(p["fps"]),
+            "D1_FULLSCREEN": p["fullscreen"], "D1_FPS": "" if p["fps"] == -1 else "monitor" if p["fps"] == FPS_MONITOR else str(p["fps"]),
             "D1_FPS_FAST_GUARD": str(p["guard"]) if p["guard"] else "", "D1_FPS_FLOOR": str(p["floorFps"]) if p["guard"] and p["floorFps"] else "",
             "D1_OVERLAY": "1" if p["showFps"] else "", "D1_LAUNCHER_FPS60": "1" if p["fps60"] else ""}
+
+
+GAME_KEYS = ("discord", "native", "towerNpcs", "startItems")
+
+
+def sensitivity_ok(v):
+    """A sensitivity as the page sends and shows it: "" or a plain decimal number above 0 and up to 100 (plainSensitivity in ui_bridge.cpp)."""
+    return isinstance(v, str) and (v == "" or (len(v) <= 12 and re.fullmatch(r"[0-9]+\.?[0-9]*|\.[0-9]+", v) is not None and 0 < float(v) <= 100))
+
+
+def controls_problem(p):
+    """Why a settings/save-controls payload cannot be used, "" when it can."""
+    if not all(isinstance(p.get(k), bool) for k in ("pcLayout", "kbmPrompts", "invertY")) or not all(isinstance(p.get(k), str) for k in ("lookSens", "adsSens")):
+        return "settings/save-controls requires every Controls setting"
+    if not sensitivity_ok(p["lookSens"]) or not sensitivity_ok(p["adsSens"]):
+        return "a sensitivity must be a number above 0 and up to 100, or empty"
+    return ""
+
+
+def controls_from_env(env):
+    """The Controls settings of a settings file. The PC layout is on unless the file says 0 (the start script then drops the prompts too)."""
+    on = lambda k: env.get(k, "") not in ("", "0")
+    layout = env.get("D1_PC_LAYOUT", "") != "0"
+    sens = lambda k: env.get(k, "") if sensitivity_ok(env.get(k, "")) else ""
+    return {"pcLayout": layout, "kbmPrompts": layout and on("D1_KBM_PROMPTS"), "invertY": on("D1_MOUSE_INVERT_Y"),
+            "lookSens": sens("D1_MOUSE_LOOK_SENS"), "adsSens": sens("D1_MOUSE_ADS_SENS")}
+
+
+def controls_to_env(p):
+    """The settings file lines for a checked settings/save-controls payload; "" removes the line. The Controls keys only."""
+    return {"D1_PC_LAYOUT": "" if p["pcLayout"] else "0", "D1_KBM_PROMPTS": "1" if p["kbmPrompts"] and p["pcLayout"] else "",
+            "D1_MOUSE_INVERT_Y": "1" if p["invertY"] else "", "D1_MOUSE_LOOK_SENS": p["lookSens"], "D1_MOUSE_ADS_SENS": p["adsSens"]}
 
 
 def test_refused(mode):
@@ -206,7 +248,7 @@ def message(kind, payload):
 
 def init_message(version, release_label, tester_mode, servers_mode):
     return message("init", {"version": sanitize(version), "releaseLabel": sanitize(release_label), "testerMode": bool(tester_mode),
-                            "serversMode": servers_mode if servers_mode in ("hosted", "local") else "hosted"})
+                            "serversMode": servers_mode if servers_mode in ("hosted", "local") else "hosted", "serversPage": True})
 
 
 def info_message(rotation="", players="", status="", news="", teleport=False, language=1, setup="", setup_state="", setup_next="", setup_hint="",
@@ -224,6 +266,31 @@ def display_message(env, mac=False, saved=False, error=""):
     """The state/display message: the Display settings in `env`, whether this answers a save that worked, and why one did not."""
     return message("state/display", {**display_from_env(env), "unsupported": list(DISPLAY_UNSUPPORTED["macos" if mac else "linux"]),
                                      "saved": bool(saved), "error": sanitize(error)})
+
+
+def controls_message(env, saved=False, error=""):
+    """The state/controls message, as display_message."""
+    return message("state/controls", {**controls_from_env(env), "saved": bool(saved), "error": sanitize(error)})
+
+
+def game_message(env, discord, has_native, mac=False, saved=False, error=""):
+    """The state/game message, as display_message. `discord`: the switch as the start scripts read it (discord_on in d1-launcher.py). The page
+    leaves out what is not there: d1native without its files, and on macOS the Tower characters (d1-mac.sh does not place them)."""
+    gone = [k for k, there in (("native", has_native), ("towerNpcs", not mac)) if not there]
+    return message("state/game", {"discord": bool(discord), "native": env.get("D1_LAUNCHER_NATIVE") == "1", "towerNpcs": env.get("D1_LAUNCHER_TOWER_NPCS") != "0",
+                                  "startItems": env.get("D1_LAUNCHER_START_ITEMS") == "1", "unsupported": gone, "saved": bool(saved), "error": sanitize(error)})
+
+
+def game_to_env(p):
+    """The settings file lines for a checked settings/save-game payload, less Discord's (discord_lines in d1-launcher.py); "" removes the line."""
+    return {"D1_LAUNCHER_NATIVE": "1" if p["native"] else "", "D1_LAUNCHER_TOWER_NPCS": "" if p["towerNpcs"] else "0",
+            "D1_LAUNCHER_START_ITEMS": "1" if p["startItems"] else ""}
+
+
+def servers_message(servers, guardian, key_saved, rename_why="", notice="", error=""):
+    """The state/servers message (ServersState in messages.ts). There is no field for the tester key, on purpose: only whether one is saved."""
+    return message("state/servers", {"servers": "local" if servers == "local" else "hosted", "thisPcWhy": "", "keySaved": bool(key_saved), "guardian": guardian if name_ok(guardian) else "",
+                                     "renameWhy": sanitize(rename_why), "notice": sanitize(notice), "error": sanitize(error)})
 
 
 def byte_text(n):
@@ -255,7 +322,7 @@ def update_message(phase, step="download", done=0, total=0, target="", failure="
 
 def site_api_url(release_url, path, allowed):
     """<origin of the releases address><path>, "" when that may not be fetched (`allowed` is the launcher's url_allowed)."""
-    m = re.match(r"(https?://[^/?#]+)", release_url or "")
+    m = re.match(r"([a-z]+://[^/?#]*)", release_url or "")
     url = m.group(1) + path if m else ""
     return url if url and allowed(url) else ""
 
@@ -337,47 +404,21 @@ def find_dist(here):
 SHIM = """
 (function () {
   if (location.origin !== "__ORIGIN__") return;     // only our own loopback server's page gets the bridge (the launcher fills the origin in)
-  var queue = [], listeners = [], host = null, connected = false, timer = null;
+  var queue = [], listeners = [], host = null;
   window.chrome = window.chrome || {};
   window.chrome.webview = {
     postMessage: function (m) { var s = JSON.stringify(m); if (host) host.post(s); else queue.push(s); },
     addEventListener: function (t, f) { if (t === "message") listeners.push(f); },
     removeEventListener: function (t, f) { listeners = listeners.filter(function (x) { return x !== f; }); }
   };
-  function teardown() {
-    if (timer !== null) { clearTimeout(timer); timer = null; }
-    document.removeEventListener("DOMContentLoaded", tryConnect);
-    window.removeEventListener("load", tryConnect);
-  }
-  function tryConnect() {
-    if (connected) return true;
-    if (typeof qt === "undefined" || !qt.webChannelTransport || typeof QWebChannel !== "function") return false;
-    connected = true;
-    teardown();
+  function start() {
+    if (typeof qt === "undefined" || !qt.webChannelTransport) { setTimeout(start, 20); return; }
     new QWebChannel(qt.webChannelTransport, function (ch) {
       host = ch.objects.host;
-      host.message.connect(function (s) {
-        var d;
-        try { d = JSON.parse(s); } catch (_e) { return; }
-        listeners.slice().forEach(function (f) { f({ data: d }); });
-      });
+      host.message.connect(function (s) { var d = JSON.parse(s); listeners.slice().forEach(function (f) { f({ data: d }); }); });
       queue.splice(0).forEach(function (s) { host.post(s); });
     });
-    return true;
   }
-  if (!tryConnect()) {
-    document.addEventListener("DOMContentLoaded", tryConnect, { once: true });
-    window.addEventListener("load", tryConnect, { once: true });
-    // Bounded exponential fallback only if qt.webChannelTransport is injected late.
-    var delay = 25, attempts = 0, maxAttempts = 10;
-    (function fallback() {
-      if (connected || attempts >= maxAttempts) { teardown(); return; }
-      attempts += 1;
-      if (!tryConnect()) {
-        timer = setTimeout(fallback, delay);
-        delay = Math.min(delay * 2, 1000);
-      }
-    })();
-  }
+  start();
 })();
 """

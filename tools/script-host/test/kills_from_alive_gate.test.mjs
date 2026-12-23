@@ -8,13 +8,47 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { KILLS_GATE, KillsFromAlive, killsGateEnv } from "../src/kills_from_alive.mjs";
 
-const make = () => {
+const make = (gate = KILLS_GATE) => {
   const calls = [];
-  const k = new KillsFromAlive({ gate: KILLS_GATE, identOf: () => 7, kill: () => calls.push("kill"), squadKill: (i) => calls.push(`squad ${i}`) });
+  const k = new KillsFromAlive({ gate, identOf: () => 7, kill: () => calls.push("kill"), squadKill: (i) => calls.push(`squad ${i}`) });
   return { calls, k };
 };
 
 describe("kills_from_alive gate", () => {
+  it("ages incident-only traffic without waiting for a count drop", () => {
+    const { calls, k } = make({ before: 3, after: 1 });
+    for (let t = 0; t < 256; t++) k.onKillIncident(t);
+    assert.deepEqual(k.tokens, [252, 253, 254, 255]); // includes the three-second boundary
+    assert.deepEqual(calls, []);
+    k.onAlive("a:1", 8, 255); // first report, not itself a loss
+    assert.equal(k.onAlive("a:1", 3, 255), 4);
+    assert.equal(calls.length, 8); // one squad credit and one kill per matched incident
+  });
+
+  it("ages drop-only traffic without waiting for an incident", () => {
+    const { calls, k } = make({ before: 3, after: 1 });
+    k.onAlive("a:1", 257, 0);
+    for (let t = 1; t <= 256; t++) k.onAlive("a:1", 257 - t, t);
+    assert.deepEqual(k.owed.map(o => o.at), [255, 256]); // includes the one-second boundary
+    assert.deepEqual(calls, []);
+    assert.equal(k.onKillIncident(256), 1);
+    assert.equal(k.onKillIncident(256), 1);
+    assert.equal(k.onKillIncident(256), 0);
+    assert.equal(calls.length, 4);
+  });
+
+  it("prunes both lists on an unchanged count, without credit just outside the windows", () => {
+    const { calls, k } = make({ before: 3, after: 1 });
+    k.onAlive("a:1", 1, 0);
+    k.onAlive("a:1", 0, 1);
+    k.onAlive("a:1", 0, 2.125);
+    assert.equal(k.owed.length, 0);
+    k.onKillIncident(3);
+    k.onAlive("a:1", 0, 6.125);
+    assert.equal(k.tokens.length, 0);
+    assert.deepEqual(calls, []);
+  });
+
   it("credits a drop that follows a kill incident", () => {
     const { calls, k } = make();
     k.onAlive("a:1", 1, 0);

@@ -592,7 +592,7 @@ std::string describeCheck(const CheckResult& c) {
     return s;
 }
 
-bool isWarningCheckId(std::string_view id) { return id == "sku_config" || id == "old_network" || id == "modules_other" || id == "modules_unread" || id == kSkuSizeCheckId; }
+bool isWarningCheckId(std::string_view id) { return id == "sku_config" || id == "old_network" || id == "modules_other" || id == "modules_unread" || id == "packages_missing" || id == kSkuSizeCheckId; }
 
 bool skuConfigHeaderGood(std::string_view firstBytes) {
     static const char kHead[8] = {1, 0, 0, 0, 0, 0, 0, 0};
@@ -633,6 +633,7 @@ std::string plainCheckLabel(std::string_view id) {
                    {"eboot_pin", "Game executable"},
                    {"param_sfo", "Game info (param.sfo)"},
                    {"packages", "Game packages"},
+                   {"packages_missing", "Game packages"},
                    {"modules", "Game libraries (sce_module)"},
                    {"modules_other", "Game libraries (sce_module)"},
                    {"modules_unread", "Game libraries (sce_module)"},
@@ -888,6 +889,8 @@ std::string plainProblem(const CheckResult& c) {
     if (needsUpdateRename(c)) return "Your game update folder needs a new name before the emulator will use it.";
     if (c.id == "packages" && c.detail.find("damaged") != std::string::npos)
         return "Some of the game's package files are damaged (their contents do not match their own checksums), so the game would stop while loading. Copy or dump the game again.";
+    if (c.id == "packages" && c.detail.find("missing from the packages folder") != std::string::npos)
+        return "Some of the game's files are missing, so the game would close a few seconds after starting. Copy the missing files from your own copy of the game.";
     return plainProblem(c.id);
 }
 

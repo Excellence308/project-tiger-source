@@ -296,7 +296,7 @@ ${trackers}`;
 ${resetFor("reset_vandal_waits", [ULTRA, ...VANDALS])}
 
 def ultra_seen():
-    return ultra_placed and ${ULTRA}.alive_count() > 0
+    return ultra_placed and ${ULTRA}.was_reported_alive()
 
 def ultra_dead():
     return ${ULTRA}_cleared

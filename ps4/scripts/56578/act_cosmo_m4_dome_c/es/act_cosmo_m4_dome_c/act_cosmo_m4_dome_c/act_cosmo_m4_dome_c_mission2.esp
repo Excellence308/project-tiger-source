@@ -13,16 +13,20 @@
 
 act_cosmo_m4_dome_c_objective_nav obj_m4_o2
 encounter_handle enc_dome_c_m4
+encounter_handle bundle_f9e600a7
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_f9e600a7.corridor_lines()
     obj_m4_o2.announce()
     enc_dome_c_m4.begin_corridors()
     enc_dome_c_m4.arm_o2()
     enc_dome_c_m4.begin_console()
     sleep_until(enc_dome_c_m4.o2_used())
     enc_dome_c_m4.o2_disarm()
+    bundle_f9e600a7.console_lines()
     obj_m4_o2.finish()
+    sleep(6)  # the 56578 reference notes' timing

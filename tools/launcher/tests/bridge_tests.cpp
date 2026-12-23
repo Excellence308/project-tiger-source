@@ -99,6 +99,14 @@ int main() {
         EXPECT(a.type == ActionType::Play && a.target == "test-this-pc" && a.session == "tower");
         a = parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"tower"}})");
         EXPECT(a.type == ActionType::Play && a.session == "tower");
+        for (const char* extra : {R"("session":false)", R"("activity":9)", R"("session":"mission1","activity":"9")",
+                                  R"("session":"mission1","activity":1.5)", R"("session":"mission1","activity":4e2)",
+                                  R"("session":"mission1","activity":65536)", R"("session":"mission1","activity":null)"}) {
+            EXPECT(parseClientAction(std::string(R"({"type":"home/play","payload":{"mode":"test",)") + extra + "}}").type == ActionType::Invalid);
+        }
+        EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"test"}})").type == ActionType::Play);
+        EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"mission1","activity":0}})").type == ActionType::Play);
+        EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"ours","session":false}})").type == ActionType::Play);
         a = parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"mission1","activity":168}})");
         EXPECT(a.type == ActionType::Play && a.activity == 168);
         EXPECT(parseClientAction(R"({"type":"home/play","payload":{"mode":"test","session":"tower","activity":5}})").type == ActionType::Invalid);
@@ -150,6 +158,67 @@ int main() {
         const std::string shown = encodeDisplayMessage(parseClientAction(save).display, true, "");
         EXPECT(has(shown, R"("type":"state/display")") && has(shown, R"("width":2560)") && has(shown, R"("fps60":true)") && has(shown, R"("saved":true)"));
         EXPECT(has(encodeDisplayMessage({}, false, "x wss://h.example"), "[redacted]"));
+
+        // the Controls page
+        EXPECT(parseClientAction(R"({"type":"settings/get-controls"})").type == ActionType::GetControls);
+        const auto controls = [](const std::string& look) {
+            return parseClientAction(R"({"type":"settings/save-controls","payload":{"pcLayout":true,"kbmPrompts":true,"invertY":true,"adsSens":"0.6","lookSens":)" + look + "}}");
+        };
+        a = controls(R"("1.5")");
+        EXPECT(a.type == ActionType::SaveControls && a.controls.pcLayout && a.controls.kbmPrompts && a.controls.invertY && a.controls.lookSens == "1.5" && a.controls.adsSens == "0.6");
+        for (const char* good : {R"("")", R"(".5")", R"("2.")", R"("100")"}) EXPECT(controls(good).type == ActionType::SaveControls);
+        // one line of the settings file and nothing else: no line end, no hexadecimal, no exponent, no number that is not text
+        for (const char* bad : {R"("0")", R"("101")", R"("-1")", R"("\n1")", R"(" 1")", R"("0x1")", R"("1e1")", R"("1.2.3")", R"(".")", R"("0.0000000000001")", "1", "null"}) {
+            EXPECT(controls(bad).type == ActionType::Invalid);
+        }
+        EXPECT(parseClientAction(R"({"type":"settings/save-controls"})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-controls","payload":{"pcLayout":true}})").type == ActionType::Invalid);
+        const std::string keys = encodeControlsMessage(a.controls, true, "");
+        EXPECT(has(keys, R"("type":"state/controls")") && has(keys, R"("lookSens":"1.5")") && has(keys, R"("saved":true)"));
+
+        // the Game page
+        EXPECT(parseClientAction(R"({"type":"settings/get-game"})").type == ActionType::GetGame);
+        a = parseClientAction(R"({"type":"settings/save-game","payload":{"discord":false,"native":true,"towerNpcs":false,"startItems":true}})");
+        EXPECT(a.type == ActionType::SaveGame && !a.game.discord && a.game.native && !a.game.towerNpcs && a.game.startItems);
+        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":1,"native":true,"towerNpcs":false,"startItems":true}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-game","payload":{"discord":true}})").type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-game"})").type == ActionType::Invalid);
+        EXPECT(has(encodeGameMessage(a.game, false, true, ""), R"("unsupported":["native"])") && has(encodeGameMessage(a.game, false, true, ""), R"("native":true)"));
+        EXPECT(!has(encodeGameMessage(a.game, true, true, ""), "unsupported") && has(encodeGameMessage(a.game, true, true, ""), R"("type":"state/game")"));
+
+        // the Servers page
+        EXPECT(parseClientAction(R"({"type":"settings/get-servers"})").type == ActionType::GetServers);
+        a = parseClientAction(R"({"type":"settings/set-servers","payload":{"servers":"local"}})");
+        EXPECT(a.type == ActionType::SetServers && a.servers == Servers::Local);
+        EXPECT(parseClientAction(R"({"type":"settings/set-servers","payload":{"servers":"hosted"}})").servers == Servers::Hosted);
+        for (const char* bad : {R"({"servers":"test"})", R"({"servers":1})", "{}"}) {
+            EXPECT(parseClientAction(std::string(R"({"type":"settings/set-servers","payload":)") + bad + "}").type == ActionType::Invalid);
+        }
+        a = parseClientAction(R"({"type":"settings/rename-guardian","payload":{"name":"Ada_1"}})");
+        EXPECT(a.type == ActionType::RenameGuardian && a.name == "Ada_1");
+        for (const char* bad : {R"({"name":"ab"})", R"({"name":"Ada Two"})", R"({"name":"d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789"})", R"({"name":5})", "{}"}) {
+            EXPECT(parseClientAction(std::string(R"({"type":"settings/rename-guardian","payload":)") + bad + "}").type == ActionType::Invalid);
+        }
+        EXPECT(parseClientAction(R"({"type":"settings/start-over","payload":{"confirmed":true}})").type == ActionType::StartOver);
+        for (const char* bad : {R"({"confirmed":false})", R"({"confirmed":1})", "{}"}) {
+            EXPECT(parseClientAction(std::string(R"({"type":"settings/start-over","payload":)") + bad + "}").type == ActionType::Invalid);
+        }
+        EXPECT(parseClientAction(R"({"type":"settings/start-over"})").type == ActionType::Invalid);
+        a = parseClientAction(R"({"type":"settings/save-key","payload":{"key":" d1t_ABC "}})");
+        EXPECT(a.type == ActionType::SaveKey && a.key == " d1t_ABC ");  // as pasted: the caller checks it
+        for (const char* bad : {R"({"key":5})", R"({"key":null})", "{}"}) {
+            EXPECT(parseClientAction(std::string(R"({"type":"settings/save-key","payload":)") + bad + "}").type == ActionType::Invalid);
+        }
+        ServersSnapshot sv;
+        sv.servers = Servers::Local;
+        sv.guardian = "Ada_1";
+        sv.error = "x d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789";
+        const std::string servers = encodeServersMessage(sv);
+        EXPECT(has(servers, R"("type":"state/servers")") && has(servers, R"("servers":"local")") && has(servers, R"("guardian":"Ada_1")") && !has(servers, "ABCDEFGH") && has(servers, R"("keySaved":false)"));
+        sv.keySaved = true;
+        EXPECT(has(encodeServersMessage(sv), R"("keySaved":true)"));
+        sv.guardian = "not a name";
+        EXPECT(has(encodeServersMessage(sv), R"("guardian":"")"));
 
         for (const char* t : {"settings", "setup", "report-send", "report-save", "activities", "known-issues"}) {
             a = parseClientAction(std::string(R"({"type":"home/open","payload":{"target":")") + t + R"("}})");

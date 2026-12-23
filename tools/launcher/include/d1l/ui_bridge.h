@@ -5,7 +5,7 @@
 // WebView2 React UI (DESIGN-WEBVIEW2-UI.md §3). Portable (std only, no Windows calls), unit tested.
 //
 // Secrets: relay URLs (wss://) and unmasked tester keys (d1t_...) MUST NEVER cross this boundary
-// from C++ into JS. Incoming key submissions move one way (setup/save-key) and are never echoed.
+// from C++ into JS. Incoming key submissions move one way (settings/save-key) and are never echoed.
 #pragma once
 
 #include <cstdint>
@@ -40,7 +40,7 @@ struct InitSnapshot {
     Servers serversMode = Servers::Hosted;
 };
 
-enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage, HomeOpen, GetDisplay, SaveDisplay };
+enum class ActionType { Invalid, UiReady, UpdateRetry, WindowClose, OpenExternal, Play, Friends, TestTool, SetLanguage, HomeOpen, GetDisplay, SaveDisplay, GetControls, SaveControls, GetGame, SaveGame, GetServers, SetServers, RenameGuardian, StartOver, SaveKey };
 
 struct BridgeAction {
     ActionType type = ActionType::Invalid;
@@ -52,8 +52,12 @@ struct BridgeAction {
     bool enabled = false;  // TestTool "teleport": the new state of the toggle
     int language = 1;      // SetLanguage: a PS4 system language id (kLanguageIds)
     LauncherSettings display;  // SaveDisplay: the Display group (setDisplayKnobs); the other fields are the defaults and are not to be saved
-    std::string name;    // Friends (not refresh): a valid Guardian name (accountNameOk)
-    std::string error;   // non-empty when Invalid
+    LauncherSettings controls;  // SaveControls: the Controls group (setControlsKnobs), as above
+    LauncherSettings game;      // SaveGame: the Game group (setGameKnobs), as above
+    Servers servers = Servers::Hosted;  // SetServers
+    std::string name;    // RenameGuardian: a valid Guardian name. Friends (not refresh): a valid Guardian name (accountNameOk)
+    std::string key;     // SaveKey: the text as pasted, not checked yet; a secret (wipe it after use, never log it)
+    std::string error;   // non-empty when Invalid; never the payload
 };
 
 // Map d1_update phase/step/state values into a redacted bridge UpdateSnapshot.
@@ -106,6 +110,18 @@ std::string encodeInfoMessage(const InfoSnapshot& info);
 
 // The Display settings page ("state/display"): the saved values, whether this answers a save that worked, and why one did not ("" otherwise).
 std::string encodeDisplayMessage(const LauncherSettings& settings, bool saved, std::string_view error);
+// The same for the Controls page ("state/controls").
+std::string encodeControlsMessage(const LauncherSettings& settings, bool saved, std::string_view error);
+// The same for the Game page ("state/game"). `hasNative`: this install has the native files; without them the page leaves the switch out.
+std::string encodeGameMessage(const LauncherSettings& settings, bool hasNative, bool saved, std::string_view error);
+// The Servers page ("state/servers"); the fields are ServersState in messages.ts. There is no field for the tester key, on purpose:
+// only whether one is saved.
+struct ServersSnapshot {
+    Servers servers = Servers::Hosted;
+    bool keySaved = false;
+    std::string thisPcWhy, guardian, renameWhy, notice, error;
+};
+std::string encodeServersMessage(const ServersSnapshot& s);
 
 // The site's public info endpoints (same origin as /api/notice), polled at most once a minute. siteApiUrl is "" for an address that may not
 // be fetched (update.h urlAllowed).

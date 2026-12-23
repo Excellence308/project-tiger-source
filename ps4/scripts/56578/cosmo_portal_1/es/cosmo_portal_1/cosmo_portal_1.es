@@ -10,12 +10,12 @@
 # order of a live capture's triggers (Xbox 360, build 51539); it is not Bungie's script. STAND-INS
 # (ours), all of them: which squads belong to which step and the order of the waves; squads placed
 # directly in place of their dropships; the tank and the boss as the kill that ends their step;
-# the two doors opened after the tank; the laser grid taken down when the refinery waves are dead
-# (no hack interaction row); no hard wipe.
+# the two doors opened after the tank; the console's fallback (180 s after the fight before it);
+# every wait on squads but the boss's capped at 240 s; no hard wipe.
 #
 #   cosmo_portal_1_mission1.esp  phase00  the Rocket Yard: to the refinery
 #   cosmo_portal_1_mission2.esp  phase01  the refinery: in to the laser grid
-#   cosmo_portal_1_mission3.esp  phase02  the refinery: hold while the Ghost hacks the grid
+#   cosmo_portal_1_mission3.esp  phase02  the refinery: use the console, then hold while the Ghost scans
 #   cosmo_portal_1_mission4.esp  phase03  the refinery: on to the tank
 #   cosmo_portal_1_mission5.esp  phase04  the Devil Walker
 #   cosmo_portal_1_mission6.esp  phase05  into the Lair: to Sepiks and past its guards

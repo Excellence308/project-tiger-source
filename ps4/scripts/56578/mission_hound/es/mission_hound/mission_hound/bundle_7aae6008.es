@@ -34,11 +34,11 @@ squad hound_bunker_int_dreg_2_shank_1_squad
 squad hound_bunker_int_dreg_3_squad
 squad hound_bunker_int_vandal_1_squad_2
 squad hound_bunker_int_dreg_2_squad_2
+squad hound_bunker_int2_leftfront_squad
 squad hound_bunker_top_serv_1_squad
 squad hound_bunker_top_shank_3_squad
 squad hound_bunker_top_vandal_2_squad
 squad hound_bunker_top_vandal_3_squad
-squad hound_bunker_int2_leftfront_squad
 mission_hound_squadwait cw_0
 mission_hound_squadwait cw_1
 mission_hound_squadwait cw_2
@@ -56,7 +56,6 @@ mission_hound_squadwait cw_13
 mission_hound_squadwait cw_14
 mission_hound_squadwait cw_15
 mission_hound_squadwait cw_16
-mission_hound_squadwait cw_17
 
 def arm_squad(sq):
     pass
@@ -97,8 +96,6 @@ def carry_mark(sq):
         cw_15.mark()
     if sq == hound_bunker_top_vandal_3_squad:
         cw_16.mark()
-    if sq == hound_bunker_int2_leftfront_squad:
-        cw_17.mark()
     pass
 
 def squad_gone(sq):
@@ -136,8 +133,6 @@ def squad_gone(sq):
         return cw_15.gone(hound_bunker_top_vandal_2_squad, "hound_bunker_top_vandal_2_squad", false, "")
     if sq == hound_bunker_top_vandal_3_squad:
         return cw_16.gone(hound_bunker_top_vandal_3_squad, "hound_bunker_top_vandal_3_squad", false, "")
-    if sq == hound_bunker_int2_leftfront_squad:
-        return cw_17.gone(hound_bunker_int2_leftfront_squad, "hound_bunker_int2_leftfront_squad", false, "")
     return sq.alive_count() == 0
 
 @startup()
@@ -163,7 +158,6 @@ script carry_clock():
         held = cw_14.observe(hound_bunker_top_shank_3_squad, "hound_bunker_top_shank_3_squad", false, "") or held
         held = cw_15.observe(hound_bunker_top_vandal_2_squad, "hound_bunker_top_vandal_2_squad", false, "") or held
         held = cw_16.observe(hound_bunker_top_vandal_3_squad, "hound_bunker_top_vandal_3_squad", false, "") or held
-        held = cw_17.observe(hound_bunker_int2_leftfront_squad, "hound_bunker_int2_leftfront_squad", false, "") or held
         if held:
             n = n + 1
             if n >= 60:
@@ -243,8 +237,9 @@ def begin_top():
     sc_top.wake()
 
 script sc_top():
-    place_squads([hound_bunker_top_serv_1_squad, hound_bunker_top_shank_3_squad, hound_bunker_top_vandal_2_squad, hound_bunker_top_vandal_3_squad, hound_bunker_int2_leftfront_squad], [])
-    sleep_until(squads_dead([hound_bunker_top_serv_1_squad, hound_bunker_top_shank_3_squad, hound_bunker_top_vandal_2_squad, hound_bunker_top_vandal_3_squad, hound_bunker_int2_leftfront_squad], []))
+    place_squads([hound_bunker_int2_leftfront_squad], [])
+    place_squads([hound_bunker_top_serv_1_squad, hound_bunker_top_shank_3_squad, hound_bunker_top_vandal_2_squad, hound_bunker_top_vandal_3_squad], [])
+    sleep_until(squads_dead([hound_bunker_top_serv_1_squad, hound_bunker_top_shank_3_squad, hound_bunker_top_vandal_2_squad, hound_bunker_top_vandal_3_squad], []))
     top_done = true
 
 def top_cleared():

@@ -612,6 +612,7 @@ static void arm_capture_locked(const char* why) {
 void d1_capture_request(void) {
     pthread_mutex_lock(&g_lock);
     arm_capture_locked(NULL);
+    d1_prompts_report();
     pthread_mutex_unlock(&g_lock);
 }
 

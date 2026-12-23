@@ -96,7 +96,7 @@ of it assist waits (20 s each) where a player would be the real wait.
 ## Not written (open items)
 
 - The Fallen dropships' flight (pilots, enter and exit control-point sets) and the Hive ship's commands; the lasers' and blocking grids' behaviour and nutblocks; the shrieker spawn objects; the pheromone and tendril clouds; the ammo drops.
-- The squad groups (the rows list no children), the AI objectives (`obj_*` rows of type objective, the witch intro, battle and doppelganger ones among them), the firing areas, the kill volumes, the Ghost prefabs (`pf_strike_ghost01`, `pf_strike_ghost02`) and the scan the first objective of `phase01` points at (an object import and a nav point).
+- The squad groups (the rows list no children), the AI objectives (`obj_*` rows of type objective, the witch intro, battle and doppelganger ones among them), the firing areas, the kill volumes, the Ghost prefabs rows of the two scan consoles (`pf_strike_ghost01` in dome C and `pf_strike_ghost02` in the Hive dome: their console objects are written, offered with the objective; a console not used counts as used 45 s after its place is reached, ours).
 - The phases' action points and nav points, the dialogue prefab of `phase04` (`pf_md_020_30`) and the dialogue triggers of the audio bundle, the flame sequences, the boss's invincibility and debuff-removal hop-ons, the Hive lock and arena door controller objects, the reinforcement timer, the skiff's four commands, the teleport.
 - The boss chest bundle; the countdown-like encounter bindings and objective imports (row type 61) of `phase01` and `phase04`.
 - Whether `phase03_trans` sits where it does and where `phase04` plays (above), and whether the strike starts in the dry sea.

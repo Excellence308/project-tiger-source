@@ -109,6 +109,7 @@ describe("what the rules make of a squad's row", () => {
     assert.ok(t(row("sq_x", "dropship")));
     assert.ok(t(row("sq_skiff", "skiff", "pilot")));
     assert.ok(t(row("sq_ambush_cloud05", "cloud")));
+    assert.ok(t(row("sq_plat_wide_cloud", 0xf4ade490)), "the Vex clouds whose archetype has no known name");
     assert.ok(!t(row("sq_mixed", "pilot", "dreg")), "one other archetype makes it a fight");
     // pilot alone is not enough: a pike rider is an enemy that is killed; a vehicle by archetype or by name is
     assert.ok(!t(row("sq_rider", "pilot")), "pilot alone, no vehicle name");
@@ -118,6 +119,7 @@ describe("what the rules make of a squad's row", () => {
     assert.ok(!t(row("sq_cloud_gulch_cyclops", "cloud")) && !t(row("sq_cloud_minions", "cloud")) && !t(row("sq_final_anchor_cloud01", "cloud")));
     assert.ok(!t(row("sq_cloud_boss", "cloud")), "a boss is not a transport");
     assert.ok(t(row("sq_boss_skiff01", "skiff", "pilot")), "except a boss skiff, shown cycling in the capture");
+    assert.ok(t(row("sq_boss_dropship_1", "pilot")), "and a boss's dropship");
     assert.ok(t(row("sq_drop_strength_cutter", "pilot")) && t(row("sq_hawk_1", "pilot")), "a vehicle by its name");
     assert.ok(!t(row("sq_empty")), "no archetype is not a transport");
   });

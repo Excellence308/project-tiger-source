@@ -1,6 +1,7 @@
 import copy
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -218,21 +219,20 @@ class RapidObjectiveHandover(unittest.TestCase):
             mission["steps"] += [
                 {**common, "set": {old: {"0": 3}}},
                 {**common, "delay": 0.15, "set": {old: {"0": 0}, new: {"0": 1}}},
-                {**common, "delay": 1.2, "set": {new: {"0": 5}}}]
+                {**common, "delay": 3.0, "set": {new: {"0": 5}}}]
         path = Path(fixture.tmp.name) / "mission.json"
         path.write_text(json.dumps(mission), encoding="utf-8")
         client = fixture.start("--ah-heartbeat", "0.025:-1", "--ah-mission", str(path),
                                "--ah-baselines", "0x10/3/0,0x10/3/1,0x10/3/2,0x10/3/3")
-        pushes = []
-        # Each trigger comes 0.6 s after the last: well after the 0.15 s step (which must fire) and well
-        # before the 1.2 s one (which the next trigger must cancel). The last waits 3 s for its 1.2 s
-        # step: 1.5 s was not enough on a Windows runner (#191). At 0.21 s, a slow Windows runner
-        # sometimes hadn't fired the 0.15 s step yet, and the final state kept the wall at 3.
-        for report, wait in ((b"A", 0.6), (b"B", 0.6), (b"C", 3.0)):
+        states = []
+        # The next trigger comes as soon as the 0.15 s step is seen, however slow the runner: that step
+        # must fire, and the 3 s one must be cancelled by the next trigger.
+        for report, tag, value in ((b"A", 1, 1), (b"B", 2, 1), (b"C", 3, 5)):
             client.notify(15, report)
-            pushes += fixture.run_client(client, wait)[1]
-        states = [objects_in(fixture.schema, data) for _, subtype, data in pushes
-                  if subtype == bap.AH_SIMULATION]
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not (states and states[-1].get((0x10, 3, tag)) == {0: value}):
+                states += [objects_in(fixture.schema, data) for _, subtype, data in fixture.run_client(client, 0.2)[1]
+                           if subtype == bap.AH_SIMULATION]
         self.assertTrue(states)
         self.assertEqual(states[-1], {(0x10, 3, 0): {0: 0}, (0x10, 3, 1): {0: 0},
                                       (0x10, 3, 2): {0: 0}, (0x10, 3, 3): {0: 5}})

@@ -26,6 +26,7 @@
 #include "d1l/ingame_report.h"
 #include "d1l/json.h"
 #include "d1l/report.h"
+#include "d1l/report_reply.h"
 #include "d1l/session.h"
 #include "d1l/tester_id.h"
 #include "d1l/diag.h"
@@ -203,15 +204,12 @@ int httpPost(const std::wstring& url, const std::wstring& contentType, const std
     if (!WinHttpReceiveResponse(request.h, nullptr)) return 0;
     DWORD status = 0, size = sizeof status;
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) return 0;
-    response.clear();
-    for (;;) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(request.h, &avail) || avail == 0) break;
-        char buf[4096];
+    response = d1l::readReportReply([&](char* buf, size_t wanted, size_t& sizeRead) {
         DWORD got = 0;
-        if (!WinHttpReadData(request.h, buf, std::min<DWORD>(avail, sizeof buf), &got) || got == 0) break;
-        if (response.size() < 16 * 1024) response.append(buf, got);
-    }
+        const bool ok = WinHttpReadData(request.h, buf, static_cast<DWORD>(wanted), &got) != FALSE;
+        sizeRead = got;
+        return ok;
+    });
     return static_cast<int>(status);
 }
 

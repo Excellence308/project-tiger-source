@@ -70,9 +70,25 @@ class Actions:
             self.ray_data = k32.VirtualAllocEx(self.p.h, None, 0x4000, 0x3000, 0x04)
             self.ray_code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
             nxt_ = self.base + TARGET
+            # and last a single call of our own, when one is asked for (call()): while this hook is in, phantom.call_live has no
+            # place of its own to run one (every body's damage team failed on it: "site 0x74c092 is not call 0x914a80")
+            # and what the tools change in a body, looked up and written by the game's own thread (bodyops.py)
+            self.ops = None
+            try:
+                import bodyops
+                self.ops = bodyops.BodyOps(self.g, nxt_)
+                nxt_ = self.ops.cave
+            except OSError as exc:
+                print(f'actions: no body page ({exc}); bodies are moved from outside, as before')
+            self.call_data = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x04)
+            self.call_code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+            if self.call_data and self.call_code:
+                self.p.write(self.call_data, b'\0' * 0x30)
+                self.p.write(self.call_code, phantom._cave(self.call_data, nxt_, 0))
+                nxt_ = self.call_code
             if self.ray_data and self.ray_code:
                 rc_ = bytearray(RAY_CAVE)
-                for tag, val in ((b'\x11' * 8, self.ray_data), (b'\x22' * 8, self.base + RAY_FN), (b'\x33' * 8, self.base + TARGET)):
+                for tag, val in ((b'\x11' * 8, self.ray_data), (b'\x22' * 8, self.base + RAY_FN), (b'\x33' * 8, nxt_)):
                     i = rc_.index(tag); rc_[i:i + 8] = struct.pack('<Q', val)
                 self.p.write(self.ray_data, b'\0' * 0x10)
                 self.p.write(self.ray_code, bytes(rc_))
@@ -112,10 +128,31 @@ class Actions:
         gw['patch_code'](p, base + TRAMP, b'\xff\x25\x00\x00\x00\x00' + struct.pack('<Q', self.code))
         gw['patch_code'](p, site, b'\xe8' + struct.pack('<i', base + TRAMP - (site + 5)))
         self.orig = orig
+        if getattr(self, 'ops', None):
+            self.ops.live, self.g.body_ops = True, self.ops
+
+    def call(self, fn, rsi=0, edx=0, timeout=0.3):
+        """fn(edi 0, rsi, edx) once, on the game's own thread between two frames, through the hook that is in already. Returns eax, or
+        None when it did not run in time (it is taken back then)."""
+        if not getattr(self, 'call_code', None) or self.orig is None:
+            return None
+        d = self.call_data
+        self.p.write(d, struct.pack('<BxxxIIxxxxQQI', 0, 0, 0, fn, rsi & 0xFFFFFFFFFFFFFFFF, edx & 0xFFFFFFFF))
+        self.p.write(d, b'\x01')
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.p.read(d, 1)[0] == 3:
+                return self.p.u(d + 8, 'I')
+            time.sleep(0.002)
+        if self.p.read(d, 1)[0] == 1:
+            self.p.write(d, b'\x00')
+        return self.p.u(d + 8, 'I') if self.p.read(d, 1)[0] == 3 else None
 
     def uninstall(self):
         if self.orig:
             self.p.write(self.data, b'\x00')
+            if getattr(self, 'ops', None):
+                self.ops.live = False
             self.g.g['patch_code'](self.p, self.base + SITE, self.orig)
             self.orig = None
 

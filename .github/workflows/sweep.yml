@@ -93,11 +93,13 @@ jobs:
               }
               const held = (await github.rest.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: pr.head.sha, status: 'action_required', per_page: 20 })).data.total_count > 0;
               await toggle(pr, 'awaiting CI approval', held);
+              // A job that waits for a runner, or for another job, has no check yet: a new push would only start the wait again.
+              const waiting = (await github.rest.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: pr.head.sha, per_page: 100 })).data.workflow_runs.some((r) => r.status !== 'completed');
               const missing = required.filter((c) => !latest.has(c));
               const failing = required.filter((c) => latest.has(c) && latest.get(c).status === 'completed'
                 && !['success', 'skipped', 'neutral'].includes(latest.get(c).conclusion));
               let behind = false;
-              if (missing.length && !held) {
+              if (missing.length && !held && !waiting) {
                 const cmp = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `main...${pr.head.label}` }).catch(() => null);
                 behind = !!cmp && cmp.data.behind_by > 0;
               }

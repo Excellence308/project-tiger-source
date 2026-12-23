@@ -451,14 +451,12 @@ void fsr_easu_consts(float c[12], uint32_t w, uint32_t h, uint32_t W, uint32_t H
 }
 void display_gamma_consts(float c[12], uint32_t w, uint32_t h, float gamma) {
     memset(c, 0, 12 * sizeof(float));
+    // The exponent is the one shadPS4's post_process.frag applies (GPL-2.0-or-later).
     c[1] = 2.4f / (3.4f - gamma);
     c[3] = c[1] / 2.4f;
-    // Express the output sRGB linear/power split (linear_out = 0.0031308) in
-    // input sRGB codes: linear_in = 0.0031308^(1/power). For darkening
-    // (power > 1), linear_in > 0.0031308 falls in the input power segment;
-    // for brightening (power < 1), it falls in the input linear segment.
-    if (c[1] > 1) c[2] = 1.055f * powf(0.0031308f, 1.0f / (2.4f * c[1])) - 0.055f;
-    else c[2] = 12.92f * powf(0.0031308f, 1.0f / c[1]);
+    // c[2]: the input code whose adjusted light is sRGB's linear/power split.
+    float split = powf(0.0031308f, 1.0f / c[1]);
+    c[2] = split <= 0.0031308f ? 12.92f * split : 1.055f * powf(split, 1.0f / 2.4f) - 0.055f;
     c[8] = c[10] = (float)w;
     c[9] = c[11] = (float)h;
 }

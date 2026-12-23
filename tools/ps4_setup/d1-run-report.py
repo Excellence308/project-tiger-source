@@ -32,8 +32,9 @@ TRIGGER = re.compile(r'player trigger (\S+) reported')
 LIFETIME = re.compile(r'lifetime (\d+) -> (\d+)')
 OBJECTIVE = re.compile(r'objective', re.I)
 SLOW = re.compile(r'\bslow\b|turn took|took \d+(\.\d+)? ?m?s\b', re.I)
-CONN_OPEN = re.compile(r'(AH )?connection from (\S+)|client connected')
-CONN_CLOSE = re.compile(r'connection from \S+ ended|client disconnected')
+LOG_PREFIX = re.compile(r'^\s*(?:(?:TRACE|DEBUG|INFO|WARN|ERROR)\s+)?(?:\w+\{[^}]*\}:\s*)*(?:[\w:.-]+:\s+)?')
+CONN_OPEN = re.compile(r'(?:AH )?connection from \S+|client connected(?:\s+\w+=\S+)*')
+CONN_CLOSE = re.compile(r'(?:AH )?connection from \S+ (?:ended|closed)\b|client disconnected\b')
 LEVEL = re.compile(r'^\S+\s+(WARN|ERROR)\b')
 EMU = re.compile(r'^\[([^\]]+)\] <(\w+)> \(([^)]*)\) (\S+?:\d+ .*)$')
 STRONG = re.compile(r'assert|unimplemented|not implemented|unhandled exception|access violation|fatal|panic', re.I)
@@ -44,6 +45,15 @@ REFUSED = re.compile(r'NOT READY|^\s*- missing|refus|^\s*error', re.I)
 BUILD_FAIL = re.compile(r'^error(\[E\d+\])?:|could not compile|linking with .* failed|LNK\d+', re.I)
 DRAWS = re.compile(r'(\d+) draws/s')
 NUM = re.compile(r'0x[0-9a-fA-F]+|\d+(?:\.\d+)?')
+
+
+def connection_kind(body):
+    message = LOG_PREFIX.sub('', body.strip(), count=1)
+    if CONN_CLOSE.match(message):
+        return 'connection_close'
+    if CONN_OPEN.fullmatch(message):
+        return 'connection_open'
+    return None
 
 
 def parse_ts(s):
@@ -153,6 +163,11 @@ class Report:
                 self.note_screen(name, ln)
             if t is None:
                 continue
+            connection = connection_kind(body)
+            if connection:
+                self.ev(t, name, connection, body.strip()[:160])
+                if connection == 'connection_open' and first_conn is None:
+                    first_conn = t
             if timeline:
                 if prev is None:
                     prev = self.launch if self.launch and self.launch < t else t
@@ -160,10 +175,6 @@ class Report:
                     self.gaps.append(((t - prev).total_seconds(), name, prev, t))
                 prev = t
                 self.timeline_line(name, t, body, lv)
-                if first_conn is None and CONN_OPEN.search(body):
-                    first_conn = t
-            elif CONN_OPEN.search(body) or CONN_CLOSE.search(body):
-                self.ev(t, name, 'connection_close' if CONN_CLOSE.search(body) else 'connection_open', body.strip()[:160])
             if lv and lv.group(1) == 'ERROR':
                 self.ev(t, name, 'error', body.strip()[:200])
         s['last'] = prev
@@ -204,10 +215,6 @@ class Report:
             return
         if SLOW.search(b):
             self.ev(t, src, 'slow_turn', b[:200])
-        elif CONN_OPEN.search(b) and 'CAPTURED' not in b:
-            self.ev(t, src, 'connection_open', b[:160])
-        elif CONN_CLOSE.search(b):
-            self.ev(t, src, 'connection_close', b[:200])
         elif OBJECTIVE.search(b) and not (lv and lv.group(1) == 'WARN') and 'has no 56578 encoding' not in b:
             self.ev(t, src, 'objective', b[:200])
 
@@ -300,6 +307,7 @@ class Report:
         from PIL import Image, ImageDraw, ImageFont
         fr = [f for f in self.frame_list if f['sig'] is not None]
         if not fr:
+            path.unlink(missing_ok=True)  # discard the previous generated sheet on rerun
             return False
         n = max(1, self.args.max_tiles)
         if len(fr) > n:

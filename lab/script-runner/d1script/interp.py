@@ -7,7 +7,8 @@ Model (read from the project's scripts):
   * a declaration `T name` makes a member: a primitive (bool/int/float/string), a native row object bound to the
     content row `<prefix>name` of the instance's bundle, or a nested instance of class T with prefix `<prefix>name.`
     (so the root's `mission_file phase00` binds `phase00.obj_x._player_objective`);
-  * `def` is a function, `script` a thread: `@startup()` starts at session start, others sleep until `.wake()`;
+  * `def` is a function, `script` a thread: `@startup()` starts at session start, others sleep until `.wake()`; a call of a
+    `command_script` runs nothing, it gives the orders its body names (natives.CommandScript), for a member's execute();
   * a phase's instance runs `init`, then `main`; when `main` returns, `complete` runs and the next phase starts.
 Every call can suspend: evaluation is a generator; `sleep*` yield a Wait the scheduler resumes on a later tick."""
 from . import lang as L
@@ -211,6 +212,12 @@ class Interp:
             for it in n.items:
                 out.append((yield from self.ev(it, env)))
             return out
+        if t is L.DictLit:
+            out = {}
+            for k, v in n.items:
+                key = yield from self.ev(k, env)
+                out[key] = yield from self.ev(v, env)
+            return out
         if t is L.BinOp:
             if n.op == 'and':
                 a = yield from self.ev(n.left, env)
@@ -302,6 +309,12 @@ class Interp:
 
     def call(self, n, env):
         f = n.func
+        if env.orders is not None and isinstance(f, L.Name) and env.orders.takes(f.id, self.known(f.id, env)):
+            args = []
+            for a in n.args:
+                args.append((yield from self.ev(a, env)))
+            env.orders.call(f.id, args)
+            return None
         # the waits read their condition again every tick: they take the expression, not its value
         if isinstance(f, L.Name) and f.id in ('sleep_until', 'sleep_until_timeout', 'sleep_until_true'):
             cond = n.args[0]
@@ -353,20 +366,28 @@ class Interp:
             return r
         raise ScriptError(f'{env.where()} line {n.line}: {callee!r} is not callable')
 
+    def known(self, name, env):
+        """Is there anything of this name to call?"""
+        try:
+            return self.lookup(name, env, 0) is not None
+        except ScriptError:
+            return False
+
     def run_func(self, inst, func, args):
-        env = Env(inst, dict(zip(func.params, args)), func.name)
+        orders = self.rt.g_command_script() if func.kind == 'command_script' else None
+        env = Env(inst, dict(zip(func.params, args)), func.name, orders)
         try:
             yield from self.block(func.body, env)
         except _Return as r:
-            return r.value
-        return None
+            return r.value if orders is None else orders
+        return orders
 
 
 class Env:
-    __slots__ = ('inst', 'locals', 'func')
+    __slots__ = ('inst', 'locals', 'func', 'orders')
 
-    def __init__(self, inst, locals_, func):
-        self.inst, self.locals, self.func = inst, locals_, func
+    def __init__(self, inst, locals_, func, orders=None):
+        self.inst, self.locals, self.func, self.orders = inst, locals_, func, orders
 
     def where(self):
         return f'{self.inst!r}.{self.func}'

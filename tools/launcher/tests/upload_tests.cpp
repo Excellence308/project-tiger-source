@@ -11,6 +11,7 @@
 #include <string>
 
 #include "d1l/json.h"
+#include "d1l/report_reply.h"
 #include "d1l/tester_id.h"
 #include "d1l/upload.h"
 
@@ -27,6 +28,24 @@ bool has(const std::string& s, const char* part) { return s.find(part) != std::s
 }  // namespace
 
 int main() {
+    // An endless reply stops exactly at the cap, even with fragmented reads.
+    std::size_t consumed = 0;
+    auto endless = [&](char* dst, std::size_t wanted, std::size_t& got) {
+        got = std::min<std::size_t>(3000, wanted);
+        if (consumed >= 16384) { EXPECT(false); return false; }
+        consumed += got;
+        std::fill_n(dst, got, 'x');
+        return true;
+    };
+    EXPECT(d1l::readReportReply(endless).empty() && consumed == 16384);
+    for (bool finish : {true, false}) {
+        bool first = true;
+        auto shortReply = [&](char* dst, std::size_t, std::size_t& got) {
+            if (first) { first = false; dst[0] = 'x'; got = 1; return true; }
+            got = 0; return finish;
+        };
+        EXPECT(d1l::readReportReply(shortReply) == (finish ? "x" : ""));
+    }
     using namespace d1l;
 
     // --- multipart: boundary and part headers, byte for byte.

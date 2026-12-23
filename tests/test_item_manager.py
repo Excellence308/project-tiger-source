@@ -1,9 +1,11 @@
 import importlib.util
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -19,6 +21,98 @@ class ItemManagerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.im = load_item_manager()
+
+    def test_instance_counter_exhaustion_does_not_advance_state(self):
+        im = self.im
+        limit = (1 << 64) - 1
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(im, "DATA", tmp), \
+                mock.patch.object(im, "character", return_value=(0, {"items": []})), \
+                mock.patch.object(im, "entry", return_value=(0, 0)), mock.patch.object(im, "HOSTED", False):
+            state = Path(tmp, "state.json")
+            state.write_text('{"last_soid":"%x"}' % (limit - 1))
+            self.assertEqual(im.next_soid({}, b""), limit)
+            for old in (state.read_bytes(), b'{"last_soid":"10000000000000000"}'):
+                state.write_bytes(old)
+                with self.assertRaises(im.Refused):
+                    im.next_soid({}, b"")
+                self.assertEqual(state.read_bytes(), old)
+
+    def test_bad_post_bodies_are_refused_before_dispatch(self):
+        im = self.im
+        handler = object.__new__(im.Handler)
+        for path, bad, action in [
+            ("/api/keep", [], "keep"), ("/api/keep", {"unexpected": 1}, "keep"),
+            ("/api/give", {}, "give"), ("/api/equip", {"slot": False}, "equip"),
+            ("/api/talent", {"slot": 1, "node": 0.5}, "choose_talent"),
+            ("/api/xp", {"kind": "guardian"}, "set_xp"),
+            ("/api/name", {"name": [], "clan": ""}, "set_name"),
+            ("/api/guardians/restore", {"file": []}, "choose_saved_guardian"),
+        ]:
+            handler.path = path
+            with self.subTest(path=path, bad=bad), mock.patch.object(im, action) as fn:
+                with self.assertRaises(im.BadRequest):
+                    handler._route(bad)
+                fn.assert_not_called()
+        im.validate_post("/api/give", {"content": "12", "quantity": 1})
+        im.validate_post("/api/select", {})
+        im.validate_post("/api/name", {"name": "", "clan": ""})
+
+    def test_complete_distinct_snapshot_generations_and_save_rollback(self):
+        im = self.im
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            src, saved, backups = root / "source", root / "saved", root / "backups"
+            src.mkdir()
+            for key, val in (("HOSTED", False), ("SAVED_DIR", str(saved)), ("BACKUPS", str(backups))):
+                stack.enter_context(mock.patch.object(im, key, val))
+            stack.enter_context(mock.patch.object(im, "_store_dir", return_value=str(src)))
+            stack.enter_context(mock.patch.object(im, "_push_path", return_value=None))
+            stack.enter_context(mock.patch.object(im, "read_store", return_value={}))
+            stack.enter_context(mock.patch.object(im.time, "strftime", side_effect=lambda fmt: fmt.replace("%Y%m%d-%H%M%S", "20010101-010101")))
+            (src / "first.json").write_text("1")
+            gen1 = Path(im.backup_store("pre-test"))
+            im.keep()
+            (src / "first.json").unlink()
+            (src / "second.json").write_text("2")
+            gen2 = Path(im.backup_store("pre-test"))
+            self.assertNotEqual(gen1, gen2)
+            self.assertEqual((gen1 / "first.json").read_text(), "1")
+            self.assertEqual((gen2 / "second.json").read_text(), "2")
+            im.keep()
+            self.assertEqual([f.name for f in saved.iterdir()], ["second.json"])
+            im.keep()  # a second plain backup within the same second
+            prior = sorted(p.name for p in backups.iterdir())
+            with mock.patch.object(im.shutil, "copy2", side_effect=OSError("copy failed")):
+                for fn in (im.keep, lambda: im.backup_store("pre-test")):
+                    with self.assertRaises(OSError):
+                        fn()
+            self.assertEqual(sorted(p.name for p in backups.iterdir()), prior)
+            real_rename = os.rename
+            def fail_publish(a, b):
+                if Path(a).name == "copy" and Path(b) == saved:
+                    raise OSError("publish failed")
+                return real_rename(a, b)
+            with mock.patch.object(im.os, "rename", side_effect=fail_publish), self.assertRaises(OSError):
+                im.keep()
+            self.assertEqual((saved / "second.json").read_text(), "2")
+            self.assertEqual(sorted(p.name for p in backups.iterdir()), prior)
+
+    def test_same_second_pruning_keeps_the_newest_generations(self):
+        im = self.im
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            src, backups = root / "src", root / "backups"
+            src.mkdir()
+            for key, val in (("HOSTED", False), ("BACKUPS", str(backups)), ("BACKUP_KEEP", 3)):
+                stack.enter_context(mock.patch.object(im, key, val))
+            stack.enter_context(mock.patch.object(im, "_store_dir", return_value=str(src)))
+            stack.enter_context(mock.patch.object(im.time, "strftime", return_value="pre-test-20010101-010101"))
+            for value in range(9):
+                (src / "fixture.json").write_text(str(value))
+                latest = Path(im.backup_store("pre-test"))
+                self.assertEqual((latest / "fixture.json").read_text(), str(value))
+                stored = [int((gen / "fixture.json").read_text()) for gen in sorted(backups.iterdir())]
+                self.assertEqual(stored, list(range(max(0, value - 2), value + 1)))
 
     def test_place_of_and_buckets(self):
         self.assertEqual(self.im.place_of({"type": "Auto Rifle", "name": "Khvostov"}), "weapons")

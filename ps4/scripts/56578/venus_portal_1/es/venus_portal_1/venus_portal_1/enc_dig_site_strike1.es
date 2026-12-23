@@ -89,13 +89,13 @@ def squad_gone(sq):
     if sq == sq_strike06:
         return cw_7.gone(sq_strike06, "sq_strike06", false, "")
     if sq == sq_strike07:
-        return cw_8.gone(sq_strike07, "sq_strike07", true, "in the last fight of this world, before its end")
+        return cw_8.gone(sq_strike07, "sq_strike07", false, "")
     if sq == sq_strike08:
-        return cw_9.gone(sq_strike08, "sq_strike08", true, "in the last fight of this world, before its end")
+        return cw_9.gone(sq_strike08, "sq_strike08", false, "")
     if sq == sq_strike09:
-        return cw_10.gone(sq_strike09, "sq_strike09", true, "in the last fight of this world, before its end")
+        return cw_10.gone(sq_strike09, "sq_strike09", false, "")
     if sq == sq_strike10:
-        return cw_11.gone(sq_strike10, "sq_strike10", true, "in the last fight of this world, before its end")
+        return cw_11.gone(sq_strike10, "sq_strike10", false, "")
     return sq.alive_count() == 0
 
 @startup()
@@ -112,10 +112,10 @@ script carry_clock():
         held = cw_5.observe(sq_strike05b, "sq_strike05b", false, "") or held
         held = cw_6.observe(sq_strike05c, "sq_strike05c", false, "") or held
         held = cw_7.observe(sq_strike06, "sq_strike06", false, "") or held
-        held = cw_8.observe(sq_strike07, "sq_strike07", true, "in the last fight of this world, before its end") or held
-        held = cw_9.observe(sq_strike08, "sq_strike08", true, "in the last fight of this world, before its end") or held
-        held = cw_10.observe(sq_strike09, "sq_strike09", true, "in the last fight of this world, before its end") or held
-        held = cw_11.observe(sq_strike10, "sq_strike10", true, "in the last fight of this world, before its end") or held
+        held = cw_8.observe(sq_strike07, "sq_strike07", false, "") or held
+        held = cw_9.observe(sq_strike08, "sq_strike08", false, "") or held
+        held = cw_10.observe(sq_strike09, "sq_strike09", false, "") or held
+        held = cw_11.observe(sq_strike10, "sq_strike10", false, "") or held
         if held:
             n = n + 1
             if n >= 60:
@@ -181,7 +181,7 @@ script sc_dig():
     pt_dig_site_hydra.reset()
     sleep_until_timeout(pt_dig_site_hydra.is_triggered(), 60)  # open value: ours
     place_squads([sq_strike07, sq_strike08, sq_strike09, sq_strike10], [])
-    sleep_until_timeout(squads_dead([sq_strike07, sq_strike08, sq_strike09, sq_strike10], []), 120)  # open value: ours
+    sleep_until(squads_dead([sq_strike07, sq_strike08, sq_strike09, sq_strike10], []))
     strike_door_device.create()
     strike_door_device.set_device_position(1)
     open = true

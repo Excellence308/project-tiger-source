@@ -9,11 +9,16 @@
 // squad change that places bodies (bodies > 0 after none) on a squad that has an objective and no task is given one. THIS IS OURS, a
 // stand-in for whatever the original game chose, never the original's choice. A script's own set_task always wins (a change that
 // already carries a task is never touched). Rules, in order:
+//   known    D1_SCRIPTS_KNOWN_ORDERS: the objective and task the 56578 reference notes place this squad with (known-orders.tsv; needs no
+//            other knob). A squad placed there with none (-1) is left as its script placed it: no later rule runs for it. A script
+//            that names another objective than the table's falls to the rules below.
 //   name     the squad's row name (last dotted part, trailing [i] dropped, a leading sq_ removed; failing that, trailing digits and
 //            then a trailing _<letter> stripped one step at a time: _a1 -> _a -> none, 01 -> none) hashes (FNV-1) to a task name of
-//            its objective.
+//            its objective; failing all of those, the same names in the plural (sq_arena_a_trooper_c -> arena_a_troopers).
 //   table    D1_SCRIPTS_NEAREST_ORDERS: only for a squad that would get no task without it: the task precomputed from the packages'
 //            own positions for this squad on this objective (tools/nearest-orders.mjs). It can also give a squad with no objective one.
+//            (Not a rule: "the objective has one task, so take it". Ten squads of known-orders.tsv have that task, but 24 that the
+//            rules put on such an objective are placed with none.)
 //   nearest  needs positions for the squad's spawn points and for the firing areas of each task's options; picks the task whose areas
 //            are nearest the squad's spawn centroid, skipping tasks whose areas cannot hold the squad (sum of max_live < bodies where
 //            every option has a limit). The content export carries no positions today, so the host gives no geometry and this rule
@@ -67,6 +72,10 @@ export const nearestOrdersEnv = (env = process.env) => {
   return v === "1" ? NEAREST_ORDERS_TABLE : v;
 };
 
+// D1_SCRIPTS_KNOWN_ORDERS=1: the committed table of the orders squads are placed with; one line per squad, -1 = none.
+export const KNOWN_ORDERS_TABLE = fileURLToPath(new URL("../../../ps4/fixtures/56578/scripts/known-orders.tsv", import.meta.url));
+export const knownOrdersEnv = (env = process.env) => ((env.D1_SCRIPTS_KNOWN_ORDERS ?? "").trim() === "1" ? KNOWN_ORDERS_TABLE : undefined);
+
 // The table's lines (bundle, squad row, objective row, task) as "bundle:squad" -> Map(objective -> task). A squad's first
 // line is the objective it gets when nothing else names one.
 export function parseOrders(text) {
@@ -74,7 +83,7 @@ export function parseOrders(text) {
   for (const line of text.split(/\r?\n/)) {
     if (!/^0x/i.test(line)) continue;
     const [bundle, squad, objective, task] = line.split("\t").map(Number);
-    if (![bundle, squad, objective, task].every(Number.isInteger)) throw new Error(`nearest-orders: bad line "${line}"`);
+    if (![bundle, squad, objective, task].every(Number.isInteger)) throw new Error(`orders table: bad line "${line}"`);
     const key = `${bundle >>> 0}:${squad}`;
     if (!out.has(key)) out.set(key, new Map());
     out.get(key).set(objective, task);
@@ -93,7 +102,8 @@ export function pickNameTask(tasks, rowName, fnv1) {
   tasks.forEach((t, i) => {
     if (!byHash.has(t.name >>> 0)) byHash.set(t.name >>> 0, i);
   });
-  for (const cand of stemCandidates(squadStem(rowName))) {
+  const cands = stemCandidates(squadStem(rowName));
+  for (const cand of [...cands, ...cands.map((c) => `${c}s`)]) {
     const i = byHash.get(fnv1(cand) >>> 0);
     if (i !== undefined) return { index: i, label: cand };
   }
@@ -133,9 +143,11 @@ export class DefaultTask {
   // options: { bundles, types, fnv1, log(text), geometry?, objectiveMode?: "1" | "base", tasks?: false }
   // objectiveMode set: squads with no objective get one (src/default_objective.mjs). tasks false: only a squad given an objective here gets a task.
   // orders: parseOrders() of the nearest-orders table (D1_SCRIPTS_NEAREST_ORDERS), or undefined.
+  // known: parseOrders() of the known-orders table (D1_SCRIPTS_KNOWN_ORDERS), or undefined.
   // first false: rule "first" is not used (the session's setting); a squad it would have settled keeps exactly what its script gave it.
-  constructor({ bundles, types, fnv1, log, geometry, objectiveMode, tasks = true, first = true, orders }) {
+  constructor({ bundles, types, fnv1, log, geometry, objectiveMode, tasks = true, first = true, orders, known }) {
     this.orders = orders;
+    this.known = known;
     this.first = first;
     this.types = types;
     this.objectiveMode = objectiveMode;
@@ -211,6 +223,9 @@ export class DefaultTask {
       }
       return change; // the script's own set_task wins
     }
+    const known = this.known?.get(key);
+    const settled = known && this.applyKnown(known, change, row, stat, placing);
+    if (settled) return settled;
     let objective = state.objective;
     if (objective && mem.givenObjective) {
       // The script named an objective after we gave one: its own wins, and the task is chosen again on it.
@@ -235,7 +250,7 @@ export class DefaultTask {
     }
     // Table on: a task is chosen per objective, so a script that moves the squad to another gets one chosen again on it.
     const on = `${objective.bundle >>> 0}:${objective.typeIndex}`;
-    if (this.orders && mem.decided && mem.on !== on) {
+    if ((this.orders || known) && mem.decided && mem.on !== on) {
       mem.decided = false;
       mem.given = undefined;
     }
@@ -262,6 +277,30 @@ export class DefaultTask {
       next.taskInfluencer = mem.given.taskInfluencer;
     }
     return { ...change, state: next };
+  }
+
+  // Rule "known": the change to forward, or undefined when the script put the squad on another objective than the table's.
+  applyKnown(known, change, row, stat, placing) {
+    const { item, state } = change;
+    const [at, index] = known.entries().next().value;
+    if (at < 0 && !state.objective) {
+      stat.how = "known";
+      if (placing) this.log(`default-task: ${row.name} left as placed (known: placed with no orders)`);
+      return change;
+    }
+    const own = state.objective;
+    if (own && (own.bundle >>> 0 !== item.bundle >>> 0 || own.typeIndex !== at)) return undefined;
+    const objective = own || { bundle: item.bundle >>> 0, typeId: this.types.Objective, typeIndex: at };
+    const obj = this.rows.get(`${this.types.Objective}:${objective.bundle >>> 0}:${at}`);
+    const task = obj?.tasks?.[index];
+    // An export without the row (not the table's content): the other rules answer.
+    if (!obj || (index >= 0 && !task)) return undefined;
+    stat.how = "known";
+    stat.objective = own ? "script" : "known";
+    if (index >= 0) stat.task = index;
+    if (placing) this.log(`default-task: ${row.name} -> ${index >= 0 ? `task ${index} "${hex(task.name)}"` : "no task"} (known)`);
+    if (index < 0) return own ? change : { ...change, state: { ...state, objective } };
+    return { ...change, state: { ...state, objective, task: index, taskInfluencer: task.influencer } };
   }
 
   // The objective for a squad that has none (mode "1" or "base", or a table entry); logged once per placement.
@@ -338,7 +377,7 @@ export class DefaultTask {
 
   // Per-run summary for tools/task-report.mjs: one count per distinct squad placed, by how it got its task.
   summary() {
-    const out = { name: 0, first: 0, nearest: 0, none: 0, noObjective: [], objective: {}, placed: 0, placements: 0, script: 0 };
+    const out = { known: 0, name: 0, first: 0, nearest: 0, none: 0, noObjective: [], objective: {}, placed: 0, placements: 0, script: 0 };
     for (const s of this.stats.values()) {
       out.placed += 1;
       out.placements += s.placements;

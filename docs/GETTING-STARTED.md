@@ -2,6 +2,9 @@
 
 There are two ways to help. Most contributions need **no game files at all**.
 
+With PowerShell, run `./tiger.ps1 doctor` for a path-free readiness summary and tool availability. Game readiness rows require your own supported game files. Under Windows PowerShell 5.1 the pwsh row is always not ready; run the command in PowerShell 7 to check that row. A Restricted execution policy prevents the script from running; follow your administrator's policy.
+Run `./tiger.ps1 check` for contributor checks; run `./tiger.ps1 check --scripts` separately for mission scripts.
+
 ## 1. Without game files (about 15 minutes)
 
 You need Git, Python 3.14 and, for the Rust services, [Rust](https://rustup.rs) with `protoc`

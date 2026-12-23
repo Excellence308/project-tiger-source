@@ -3,56 +3,98 @@
 #
 # es\venus_raid_1\venus_raid_1_switch_pillar.esu
 #
-# One of the opening's three switch pillars (rows left_switch_pillar.*,
-# right_switch_pillar.* and center_switch_pillar.*): the altar, the volume
-# the party stands in and the monitor over it, and the objective the pillar's
-# defenders take. The attack-point sets and firing areas are not written. The
-# community (Destinypedia, unverified) calls them the three sync plates.
-# Our name for the class.
+# One of the opening's three plates (rows left_switch_pillar.*,
+# right_switch_pillar.* and center_switch_pillar.*): the altar with the plate and a
+# timer of its own, the volume and monitor over it, and the objective whose one
+# place is the plate. The community (Destinypedia, unverified) calls them the sync
+# plates. Our name for the class.
 #
-# The altar shows who holds the plate with its device (0.1 the party, 0 nobody)
-# and an objective timer that fills while the party takes it: quickly the first
-# time, slowly after a loss, when the device is set again each second. Leaving
-# lets it run out, and then the plate is nobody's. The plate counts as held once
-# its timer is full. The order is read from a live capture; the lengths and rates
-# are open values. Not written: the Vex taking a plate.
+# The plate is the party's as the raid begins, and stays theirs with nobody on it.
+# A Praetorian that stands on it takes it, whoever else does: its timer runs out and
+# fills again as the Vex's. Once he is dead a Guardian who stands there wins it back
+# the same way, and has to stay until the timer is full. The device says whose it
+# is: 0.1 the party's, 0.2 the Vex's, 0 nobody's. The order and the positions are
+# our reading of what the rows do in play; the seconds and the rates are open values.
 
 trigger_volume _volume
 player_monitor pm_volume bind(_volume)
 objective _ai_objective
 object o_altar
-int take_seconds = 7
-int first_rate = 7
-int leave_rate = 5
-bool taken = false
-bool taken_before = false
+objective_timer _altar_timer bind(o_altar)
+int take_seconds = 7       # how long either side takes
+int first_rate = 7         # as the raid begins it goes this much faster
+int spent_rate = 5         # and it runs out this much faster
+bool ours = false          # the party has it
+bool trodden = false       # a Praetorian stands on it (the encounter says so)
+bool stormed = false       # his side's Praetorians come for it
+bool by_foot = false       # nobody has it at first: a Guardian has to stand on it
 
-def raise():
+def make():
     o_altar.create()
-    sc_plate.wake()
+    _altar_timer.reset(take_seconds)
+    o_altar.set_device_position(0)
+
+# The raid begins.
+def give():
+    if by_foot:
+        ours = false
+        sc_plate.restart()
+        return
+    _altar_timer.activate(take_seconds)
+    _altar_timer.set_rate_multiplier(first_rate)
+    o_altar.set_device_position(0.1)
+    ours = true
+    sc_plate.restart()
+
+# The Spire stands: the plate goes dark.
+def retire():
+    sc_plate.kill()
+    run_out()
+    sleep(1)
+    o_altar.set_device_position(0)
+
+# A squad that comes for the plate.
+def march(sq):
+    sq.set_objective(_ai_objective)
+    sq.set_task(0)
+
+def guarded():
+    return pm_volume.test_any_inside() and not trodden
+
+# What the timer holds runs out.
+def run_out():
+    full = take_seconds - _altar_timer.get_remaining_time_in_seconds()
+    _altar_timer.set_rate_multiplier(0 - spent_rate)
+    o_altar.set_device_position(0.1)
+    sleep(full / spent_rate + 0.5)
+
+# One side fills it, and the plate says so each second. False if the other side
+# breaks in, or if the Guardian who wins it back walks off.
+def fill(position, for_party):
+    _altar_timer.activate(take_seconds)
+    o_altar.set_device_position(position)
+    for i in range(0, take_seconds):
+        sleep(1)
+        if guarded() != for_party:
+            return false
+        o_altar.set_device_position(position)
+    return true
 
 script sc_plate():
     while true:
-        sleep_until(pm_volume.test_any_inside(), 0.1)
-        o_altar.activate(take_seconds)
-        if not taken_before:
-            o_altar.set_rate_multiplier(first_rate)
-        o_altar.set_device_position(0.1)
-        while pm_volume.test_any_inside() and not o_altar.is_expired():
-            sleep_until_timeout(o_altar.is_expired() or not pm_volume.test_any_inside(), 1)
-            if taken_before and pm_volume.test_any_inside() and not o_altar.is_expired():
-                o_altar.set_device_position(0.1)
-        if pm_volume.test_any_inside():
-            taken = true
-            taken_before = true
-            sleep_until(not pm_volume.test_any_inside(), 0.1)
-            taken = false
-        o_altar.set_rate_multiplier(0 - leave_rate)
-        sleep(take_seconds / leave_rate)
-        o_altar.set_device_position(0)
-
-def assign(sq):
-    sq.set_objective(_ai_objective)
-
-def held():
-    return taken and pm_volume.test_any_inside()
+        sleep_until(trodden or not ours, 0.5)
+        if ours:
+            ours = false
+            run_out()
+        while not ours:
+            if guarded():
+                ours = fill(0.1, true)
+                if not ours:
+                    run_out()
+            elif trodden:
+                fill(0.2, false)
+                sleep_until(guarded(), 0.5)
+                run_out()
+            else:
+                o_altar.set_device_position(0)
+                sleep_until(guarded() or trodden, 0.5)

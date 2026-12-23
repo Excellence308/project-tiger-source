@@ -281,14 +281,14 @@ describe("lab assist on synthetic scripts", { skip }, () => {
     assert.ok(!out.some((m) => m.type === "log" && /not released/.test(m.text)), "reads no assisted kind: left alone");
   });
 
-  it("sleep_until_timeout is not assisted: the timeout branch comes at 120 s, not the condition at 20 s", async () => {
-    const { s } = await started("assist_timeout", assistFromEnv({ D1_AH_SCRIPTS_ASSIST: "20" }).assist);
-    const early = run(s, 60);
-    assert.equal(placed(early).length, 0, "not released at 20 s");
-    assert.equal(assistLines(early).length, 0);
-    const late = run(s, 70);
-    assert.ok(placed(late).length > 0, "the timeout ends it");
-    assert.deepEqual(s.assistList(), []);
+  it("sleep_until_timeout is released at the assist delay with the assist on, and keeps its full timeout with it off", async () => {
+    const on = await started("assist_timeout", assistFromEnv({ D1_AH_SCRIPTS_ASSIST: "20" }).assist);
+    assert.equal(placed(run(on.s, 15)).length, 0, "not before the delay");
+    assert.ok(placed(run(on.s, 15)).length > 0, "released at 20 s");
+    assert.equal(on.s.assistList().length, 1);
+    const off = await started("assist_timeout", assistFromEnv({}).assist);
+    assert.equal(placed(run(off.s, 110)).length, 0, "the script's own 120 s");
+    assert.ok(placed(run(off.s, 20)).length > 0, "the timeout ends it");
   });
 
   it("a gate no override releases is said once and retried at most every 30 s", async () => {

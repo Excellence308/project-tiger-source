@@ -49,7 +49,7 @@ export const spec = {
       name: P0,
       region: "delta_s",
       short: "the dome, the basement (the start)",
-      comment: `the start, so once the party is ready the activity goes live here. Three objectives in the order one run of the live capture shows them: obj_m1_o1a (a volume with its own trigger, active in the start slice 56 and announced again on entering 64; that its trigger is done when the party is in the volume is inferred from the row names), obj_m1_o1b (no trigger of its own; the basement's placement, an object with an interactable, and the basement squads belong to it, ours: the capture shows the squads of the Hive bundle served once slice 64 is entered, not which objective they belong to) and obj_m1_o1c (a volume with its own trigger). The tank and road bundles are served by the capture from the start until slice 64 is entered; the script places their squads as the first objective starts (ours; whether they must die is not observed). The phase's monitor pm_dome_a is declared. The Ghost's lines follow the 56578 reference notes' order and timing: five lines start when the party is ready (the sequence bundle), the first of the mission 1.5 s plus 1.3 s after that (seq_d_o1_s015), the line that sends the player to the door (seq_d_o2_s02) as the first objective is reached, the scan line (seq_d_o2_s03) once that one is done (waiting at most 30 s, the reference notes' timeout), three of the early lines stop 5 s after the first objective ends, and the line on reaching the basement (seq_d_o3_s012) as the third is reached. Trigger firing is never on the wire: what completes obj_m1_o1b is ours (the placement's use).`,
+      comment: `the start, so once the party is ready the activity goes live here. Three objectives in the order one run of the live capture shows them: obj_m1_o1a (a volume with its own trigger, active in the start slice 56 and announced again on entering 64; that its trigger is done when the party is in the volume is inferred from the row names), obj_m1_o1b (no trigger of its own; the basement's placement, an object with an interactable, and the basement squads belong to it, ours: the capture shows the squads of the Hive bundle served once slice 64 is entered, not which objective they belong to) and obj_m1_o1c (a volume with its own trigger; it is announced at least 12 s after the placement is used, ours, after gameplay videos of the original). The tank and road bundles are served by the capture from the start until slice 64 is entered; the script places their squads as the first objective starts (ours; whether they must die is not observed). The phase's monitor pm_dome_a is declared. The Ghost's lines follow the 56578 reference notes' order and timing: five lines start when the party is ready (the sequence bundle), the first of the mission 1.5 s plus 1.3 s after that (seq_d_o1_s015), the line that sends the player to the door (seq_d_o2_s02) as the first objective is reached, the scan line (seq_d_o2_s03) once that one is done (waiting at most 30 s, the reference notes' timeout), three of the early lines stop 5 s after the first objective ends, and the line on reaching the basement (seq_d_o3_s012) as the third is reached. Trigger firing is never on the wire: what completes obj_m1_o1b is ours (the placement's use).`,
       objectives: ["obj_m1_o1a", "obj_m1_o1b", "obj_m1_o1c"],
       monitors: ["pm_dome_a"],
       decls: [["location", "dome_a"]],
@@ -69,6 +69,7 @@ ${LINES}.stop_early_lines()
 obj_m1_o1b.announce()
 ${HIVE}.begin_basement()
 sleep_until(${HIVE}.placement_used())
+sleep(12)  # ours: gameplay videos of the original show the next objective 12 to 24 s after the Ghost is used; the shortest
 obj_m1_o1b.finish()
 obj_m1_o1c.announce()
 sleep_until(obj_m1_o1c.reached())
@@ -79,7 +80,7 @@ obj_m1_o1c.finish()`,
       name: P1,
       region: "dome_a",
       short: "the upper dome",
-      comment: `the upper dome. One objective, obj_m1_o2 (no trigger of its own; the phase's volume tv_obj_m1_o2 and its action point ap_o2_fallback are not written): the upper Hive squads of the encounter bundle are placed, in the order one run of the live capture serves them, and the objective is done shortly after the Hive wizard (sq_hive_upper_wizard01) has appeared and then died, not once every upper squad is dead. That is the original mission script's flow, as order and value: the wait for the wizard to stand and then fall, 0.8 s, then the objective ends. The original's ending also stops three of the mission's lines and music cues; this script does not.`,
+      comment: `the upper dome. One objective, obj_m1_o2 (no trigger of its own; the phase's volume tv_obj_m1_o2 and its action point ap_o2_fallback are not written): the upper Hive squads of the encounter bundle are placed, in the order gameplay videos of the original show (the first wave as the party arrives, the wizard once it has fallen), and the objective is done shortly after the Hive wizard (sq_hive_upper_wizard01) has appeared and then died, not once every upper squad is dead. That is the original mission script's flow, as order and value: the wait for the wizard to stand and then fall, 0.8 s, then the objective ends. The original's ending also stops three of the mission's lines and music cues; this script does not.`,
       objectives: ["obj_m1_o2"],
       encs: [HIVE],
       body: `obj_m1_o2.announce()
@@ -94,10 +95,10 @@ obj_m1_o2.finish()`,
       region: "dome_a",
       short: "the end (inferred last)",
       outro: true,
-      comment: `the end of the mission. The phase row has no objective and no other row; it is placed after the upper dome (inferred). The flow is the original mission script's, as order and value: wait until a player is in the trigger volume on the upper floor's far side (pt_upper_rush02_spawn, a row of the Hive bundle, declared by the encounter), wait 1.7 s and complete the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
+      comment: `the end of the mission. The phase row has no objective and no other row; it is placed after the upper dome (inferred). The flow is the original mission script's, as order and value: wait until a player is in the trigger volume on the upper floor's far side (pt_upper_rush02_spawn, a row of the Hive bundle, declared by the encounter), at most 5 s (ours: in gameplay videos of the original the mission ends wherever the players stand), wait 1.7 s and complete the activity. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
       encs: [HIVE],
-      body: `sleep_until(${HIVE}.far_side_reached())
+      body: `sleep_until_timeout(${HIVE}.far_side_reached(), 5)  # ours: the volume must not hold the mission
 sleep(1.7)  # from the original mission script: 1.7 s after the player is in the far-side trigger volume
 set_activity_complete()`,
     },
@@ -105,7 +106,7 @@ set_activity_complete()`,
   encounters: [
     {
       bundle: HIVE,
-      header: `The dome's Hive: the bundle ${HIVE} (slice set 64), served by one run of the live capture once slice 64 is entered. Written, in the order that run serves them: the basement's placement (obj_placement_m1_o1b, an object with an interactable), the basement thrall and troopers (sq_hive_basement_thrall01, sq_hive_basement_troopers01), the basement door (o_door01), the four scare squads (sq_hive_scare02a to d), the second troopers (sq_hive_basement_troopers02), the upper front, back and wizard squads (sq_hive_upper_front02, front03, back01, wizard01, then front01) and the rush squads (sq_hive_upper_rush01, then rush02 with back02). Which objective each belongs to is ours; the group order is capture. The basement's flow follows the 56578 reference notes' order and timing, not the capture: once the keypad is used the console's device position is set to 0.4, 5.2 s later to 1, 1.1 s later the thrall and troopers are placed, 2.7 s later the door's device position is set to 1, 2.5 s later the scare squads come in three steps 0.5 s apart (02b; 02a and 02c; 02d); nothing opens or is placed before the use. The second troopers are placed once the basement is dead (ours; the reference places them from a player trigger, which is never on the wire). Not written: the first scare squad (sq_hive_scare01) and the tier-2 squads (sq_t2_*), which that run does not serve, the other spawn triggers and monitors (pt_*, pm_*; pt_upper_rush02_spawn, the trigger on the upper floor's far side, is written and ends the mission, as the original does), the wave announce sequence and action point, the squad groups, the firing areas and what places any of them (trigger firing is never on the wire).`,
+      header: `The dome's Hive: the bundle ${HIVE} (slice set 64), served by one run of the live capture once slice 64 is entered. Written, in the order that run serves them: the basement's placement (obj_placement_m1_o1b, an object with an interactable), the basement thrall and troopers (sq_hive_basement_thrall01, sq_hive_basement_troopers01), the basement door (o_door01), the four scare squads (sq_hive_scare02a to d), the second troopers (sq_hive_basement_troopers02), and the upper floor's squads (front, back, wizard and rush; their order there is run_upper's, not the capture's). Which objective each belongs to is ours; the group order is capture. The basement's flow follows the 56578 reference notes' order and timing, not the capture: once the keypad is used the console's device position is set to 0.4, 5.2 s later to 1, 1.1 s later the thrall and troopers are placed, 2.7 s later the door's device position is set to 1, 2.5 s later the scare squads come in three steps 0.5 s apart (02b; 02a and 02c; 02d); nothing opens or is placed before the use. The second troopers are placed once the basement is dead (ours; the reference places them from a player trigger, which is never on the wire). Not written: the first scare squad (sq_hive_scare01) and the tier-2 squads (sq_t2_*), which that run does not serve, the other spawn triggers and monitors (pt_*, pm_*; pt_upper_rush02_spawn, the trigger on the upper floor's far side, is written and the ending waits on it, as the original does, for at most 5 s, ours), the wave announce sequence and action point, the squad groups, the firing areas and what places any of them (trigger firing is never on the wire).`,
       extraDecls: [`${W}_interact obj_placement_m1_o1b`],
       body(e) {
         e.bools.push("basement_done = false");
@@ -117,7 +118,7 @@ set_activity_complete()`,
         // every squad this encounter moves, by name
         const moved = e.rows.rows.filter((r) => r.typeId === 1 && /^sq_hive_(scare02|basement|upper)/.test(r.name) && !/^sq_t2_/.test(r.name)).map((r) => r.name).sort();
         return `# Every squad of the encounter is pointed at the bundle's AI objective once, and each one that moves is tasked before it is placed: a placed
-# squad without a task stands where it spawned (the squads ran at the player). The basement and the upper floor are each one script that walks the
+# squad without a task stands where it spawned (the squads ran at the player). The basement is one script and the upper floor two, walking the
 # table in the generator. sq_hive_scare02a-d and sq_hive_upper_front01 get no task, as in the 56578 reference notes.
 def begin_basement():
 ${moved.map((n) => `    ${n}.set_objective(obj_hive_dome_a01)`).join("\n")}
@@ -167,24 +168,31 @@ script lane_force_arrival():
 def begin_upper():
     run_upper.wake()
 
+# the first wave is there when the party arrives and the wizard comes, with the last rush, once it has fallen (the order gameplay videos of the
+# original show)
 script run_upper():
     ${beats(e, [
       ["entry", "pt_thrall_unfreeze"],
-      ["tasks", ["sq_hive_upper_front03", "0x355B0386"], ["sq_hive_upper_back01", "0x8E05866A"], ["sq_hive_upper_wizard01", "0x8F0587D6"]],
-      ["place", "sq_hive_upper_wizard01"],
-      0.4, ["tasks", ["sq_hive_upper_front02", "0xA422EB12"]],
-      0.8, ["tasks", ["sq_hive_upper_wizard01", "0x8F0587D9"]], ["down", "sq_hive_upper_front01"],
+      ["tasks", ["sq_hive_upper_front02", "0xA422EB12"], ["sq_hive_upper_front03", "0x355B0386"], ["sq_hive_upper_back01", "0x8E05866A"]],
+      ["place", "sq_hive_upper_front01", "sq_hive_upper_front02", "sq_hive_upper_front03", "sq_hive_upper_back01"],
+      ["raw", "lane_upper_rush.wake()"],
+      ["raw", `sleep_until_timeout(${e.D(/^sq_hive_upper_front0[1-3]$/)}, 90)  # ours: one stuck enemy must not stop the mission`],
+      ["bring", ["sq_hive_upper_wizard01", "0x8F0587D6"], ["sq_hive_upper_rush02", "0x8F0587DA"], ["sq_hive_upper_back02", "0x537FECCB"]],
+      1.2, ["tasks", ["sq_hive_upper_wizard01", "0x8F0587D9"]],
+    ])}
+
+# a lane of its own: an add, so nothing waits for it
+script lane_upper_rush():
+    ${beats(e, [
+      ["down", "sq_hive_upper_front01"],
       1.8, ["tasks", ["sq_hive_upper_front02", "0x8E058669"], ["sq_hive_upper_front03", "0x8E058669"]],
       3.5, ["tasks", ["sq_hive_upper_front02", "0x8F0587DD"], ["sq_hive_upper_front03", "0x8F0587DD"]],
       ["bring", ["sq_hive_upper_rush01", "0x185D6C4D"]],
-      ["down", "sq_hive_upper_wizard01"],
-      0.1, ["tasks", ["sq_hive_upper_wizard01", "0x8F0587D6"]],
-      0.7, ["bring", ["sq_hive_upper_rush02", "0x8F0587DA"], ["sq_hive_upper_back02", "0x537FECCB"]],
     ])}
 
 # the wizard has appeared, then is dead (the original's order: it waits for one alive, then for none)
 def wizard_seen():
-    return sq_hive_upper_wizard01.alive_count() > 0
+    return sq_hive_upper_wizard01.was_reported_alive()  # not alive_count(): it counts a placed squad before the game has shown it
 
 def wizard_dead():
     return sq_hive_upper_wizard01.alive_count() == 0

@@ -46,17 +46,22 @@ export const className = (world) => `${world}_squadwait`;
 // sq_boss_skiff01/02 cycle their members and never end; Enemy of My Enemy's sq_cabal_dropship; Ishtar Collective's vex clouds) and some were
 // never placed there (Ishtar Collective sq_fallen_dropship1/2, The Coming War's dropship_squad, Fear of the Pact's sq_ds_fallen_entrance01).
 export const TRANSPORT_ARCHETYPES = Object.freeze(["dropship", "pilot", "skiff", "cloud"]);
-const TRANSPORT_HASHES = new Set(TRANSPORT_ARCHETYPES.map((n) => fnv1(n)));
-const TRANSPORT_VEHICLES = new Set(["dropship", "skiff", "cloud"].map((n) => fnv1(n)));
+// The archetype of the Vex clouds of The Buried City and A Rising Tide, whose name is not known: the eight squads of the export that have it
+// are all named *cloud*, one member each. The client never reports them gone after their drop (hosted sessions, 22 December 2026): the
+// station fight of A Rising Tide waited for its cloud forever.
+const VEX_CLOUD = 0xf4ade490;
+const TRANSPORT_HASHES = new Set([...TRANSPORT_ARCHETYPES.map((n) => fnv1(n)), VEX_CLOUD]);
+const TRANSPORT_VEHICLES = new Set([...["dropship", "skiff", "cloud"].map((n) => fnv1(n)), VEX_CLOUD]);
 
 // A transport squad: it has members, every one is a transport archetype, and the squad is a vehicle: its archetypes include a dropship, a skiff
 // or a cloud, or its name holds dropship, drop, skiff, cutter, hawk or cloud. `pilot` alone is not enough (a pike rider is an enemy that is
 // killed). Whatever the archetype, a name with pike, tank, cyclops, boss, minion or anchor is never a transport (no evidence that those are
-// not waited on in the original); the one exception is a boss squad that is a skiff (sq_boss_skiff01/02, shown cycling in the capture).
+// not waited on in the original); the exception is a boss squad that is a skiff (sq_boss_skiff01/02, shown cycling in the capture) or, ours by
+// the same reading, a dropship (King of the Mountain's sq_boss_dropship_1 to _4, whose only member is the pilot).
 export const transportTest = () => (row) => {
   if (!row || (row.memberNames ?? []).length === 0 || !row.memberNames.every((h) => TRANSPORT_HASHES.has(h >>> 0))) return false;
   const name = row.name.split(".").pop();
-  if (/pike|tank|cyclops|minion|anchor/i.test(name) || (/boss/i.test(name) && !/skiff/i.test(name))) return false; // sq_boss_skiff01/02: the capture shows their members cycling
+  if (/pike|tank|cyclops|minion|anchor/i.test(name) || (/boss/i.test(name) && !/skiff|dropship/i.test(name))) return false; // sq_boss_skiff01/02: the capture shows their members cycling
   return row.memberNames.some((h) => TRANSPORT_VEHICLES.has(h >>> 0)) || /dropship|drop|skiff|cutter|hawk|cloud/i.test(name);
 };
 
@@ -298,6 +303,9 @@ export function finalSquads(phases, encounters) {
   for (let i = phases.length - 1; i >= 0; i--) {
     const all = [...(phases[i].body ?? "").matchAll(/sleep_until\(([^\n]*)\)\s*$/gm)].map((m) => m[1]);
     for (const wt of all.reverse()) {
+      // A phase-owned terminal squad has its own wait instance, not an encounter slot.
+      // Do not mark a preceding encounter (e.g. the Nexus dig site) as the final fight.
+      if (/^squad_gone\(\w+\)$/.test(wt)) return new Map();
       const got = waitSquads(wt, encounters);
       if (got.size) return got;
     }
@@ -343,17 +351,20 @@ ${clock.map((s) => `        held = ${call(s, slots.indexOf(s), "observe")} or he
 // and the README). The READMEs are written by many generators in no common order, so the paragraph is appended once at the end of the run.
 const worlds = new Set();
 export const registerWorld = (world) => worlds.add(world);
+// A world whose own waits are capped by a clock says so instead of the two sentences that would then be false.
+const capped = new Map(); // world -> { standing, clock }
+export const cappedWaits = (world, text) => capped.set(world, text);
 const MARK = "## The wait on a squad (ours)";
 export const readmeNote = (world) => `${MARK}
 
 **Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (\`squads_dead()\` and \`fight()\`) go through one shared rule, written in \`${world}_squadwait.esu\` and in the \`carry_clock\` thread of each script that waits on squads.
-- A squad counts as fallen only after the client reported it alive (\`was_reported_alive()\`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (\`alive_count()\`, or \`count_at_firing_area()\` when a named member keeps the roster up) has then held at 0 for ${OV.hold} s (\`held_down()\`, measured by the host from the client's own reports; a count above 0 in that time starts the ${OV.hold} s again). A squad reported alive has no cap.
+- A squad counts as fallen only after the client reported it alive (\`was_reported_alive()\`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (\`alive_count()\`, or \`count_at_firing_area()\` when a named member keeps the roster up) has then held at 0 for ${OV.hold} s (\`held_down()\`, measured by the host from the client's own reports; a count above 0 in that time starts the ${OV.hold} s again). ${capped.get(world)?.standing ?? "A squad reported alive has no cap."}
 - A squad the client has not reported alive (never reported, or reported only at 0) more than ${OV.neverReported} s after ITS OWN placement is carried on: the wait ends and the script writes one line, \`${world}: the client never reported <squad> alive within ${OV.neverReported} s of placing it, carrying on\`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the ${OV.neverReported} s again. No squad is carried on until the client has reported at least one squad alive in this world (\`reports_flowing()\`); until then every wait holds and one line per ${OV.logEvery} s says "no squad report from the game yet in this world: waits hold".
 - Never carried on: a boss (a one-member squad whose row name ends in \`boss\`, \`boss_squad\`, \`miniboss\` or \`ultra\`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every ${OV.logEvery} s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
 - Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk or cloud; a name with pike, tank, cyclops, minion or anchor never is, nor is a boss that is not a skiff). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
 - Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
 - Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
-- Every wait writes a line when it starts and one naming what released it. The ${OV.hold} s, ${OV.neverReported} s and ${OV.logEvery} s, the boss and transport rules and the carry-on itself are open values of ours. No clock completes a mission or an objective. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+- Every wait writes a line when it starts and one naming what released it. The ${OV.hold} s, ${OV.neverReported} s and ${OV.logEvery} s, the boss and transport rules and the carry-on itself are open values of ours. ${capped.get(world)?.clock ?? "No clock completes a mission or an objective."} A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
 `;
 process.on("exit", () => {
   for (const world of worlds) {

@@ -10,7 +10,6 @@
 
 #include "d1l/session.h"
 #include "imgui.h"
-#include "d1l/first_playthrough.h"
 #include "d1l/what_works.h"
 #include "setup_wizard.h"
 
@@ -30,7 +29,6 @@ struct HomeModel {
     std::string notice;             // the maintenance notice banner text ("" = none; notice.h)
     std::string clockText;          // snapshot mode: a fixed clock ("" = the PC clock)
     std::vector<d1l::WorkSection> whatWorks;  // tools/launcher/what-works.txt, parsed; empty: no panel
-    bool firstTime = false;         // the first story is not done yet: Play starts A Guardian Rises, then the Tower (else Orbit); d1l/first_playthrough.h
     FirstRun firstRun = FirstRun::None;  // the step before Play that is still open (after Setup): Name shows "Choose your name" instead of Play
 };
 

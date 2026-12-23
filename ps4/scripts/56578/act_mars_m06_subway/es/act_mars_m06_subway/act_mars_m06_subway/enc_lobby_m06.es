@@ -93,7 +93,7 @@ def squad_gone(sq):
     if sq == sq_s_back_support2:
         return cw_1.gone(sq_s_back_support2, "sq_s_back_support2", false, "")
     if sq == sq_n_cloud2:
-        return cw_2.gone(sq_n_cloud2, "sq_n_cloud2", false, "")
+        return cw_2.skip("sq_n_cloud2")
     return sq.alive_count() == 0
 
 @startup()
@@ -104,7 +104,6 @@ script carry_clock():
         held = false
         held = cw_0.observe(sq_s_back_support1, "sq_s_back_support1", false, "") or held
         held = cw_1.observe(sq_s_back_support2, "sq_s_back_support2", false, "") or held
-        held = cw_2.observe(sq_n_cloud2, "sq_n_cloud2", false, "") or held
         if held:
             n = n + 1
             if n >= 60:

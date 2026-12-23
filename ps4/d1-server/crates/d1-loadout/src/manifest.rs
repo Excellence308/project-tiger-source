@@ -46,21 +46,27 @@ pub struct WorldManifest {
     source: PathBuf,
     /// Decompressed copy on disk, removed on drop. `None` when the caller pointed us at a database
     /// that was already unpacked.
-    scratch: Option<PathBuf>,
+    // Struct fields drop in declaration order: close SQLite before unlinking on Windows.
+    _scratch: Option<tempfile::TempPath>,
 }
 
-impl Drop for WorldManifest {
-    fn drop(&mut self) {
-        if let Some(p) = &self.scratch {
-            let _ = std::fs::remove_file(p);
-        }
+// A local disk-use policy, not a file-format limit. The documented sample is 59 MB.
+const DEFAULT_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+fn extract_bounded(mut source: impl std::io::Read, target: &mut impl std::io::Write, max: u64) -> Result<()> {
+    std::io::copy(&mut (&mut source).take(max), target)?;
+    if source.read(&mut [0u8; 1])? != 0 {
+        bail!("manifest exceeds the configured unpacked-byte limit");
     }
+    Ok(())
 }
 
 impl WorldManifest {
     /// Open a `.content` archive (or an already-unpacked SQLite file).
     ///
-    /// `scratch_dir` is where the 59 MB database is unpacked; it is removed again on drop.
+    /// Archives are extracted to an exclusively created scratch file. The local default is
+    /// 128 MiB; set D1_LOADOUT_MAX_UNPACKED_BYTES to a positive byte count for a larger archive.
+    /// A directly opened SQLite file needs no extraction or scratch-space allowance.
     pub fn open(path: &Path, scratch_dir: &Path) -> Result<WorldManifest> {
         let magic = {
             let mut f = std::fs::File::open(path)
@@ -76,7 +82,7 @@ impl WorldManifest {
                 path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
             )?;
-            return Ok(WorldManifest { conn, source: path.to_path_buf(), scratch: None });
+            return Ok(WorldManifest { conn, source: path.to_path_buf(), _scratch: None });
         }
         if !magic.starts_with(b"PK") {
             bail!(
@@ -97,19 +103,22 @@ impl WorldManifest {
             bail!("expected exactly one member in {}, found {}", path.display(), zip.len());
         }
         let mut member = zip.by_index(0)?;
-        let name = member.name()?.to_string();
-        let out = scratch_dir.join(format!("{}.sqlite", sanitise(&name)));
-        {
-            let mut w = std::fs::File::create(&out)
-                .with_context(|| format!("creating {}", out.display()))?;
-            std::io::copy(&mut member, &mut w)
-                .with_context(|| format!("inflating {name}"))?;
-        }
+        let limit = match std::env::var("D1_LOADOUT_MAX_UNPACKED_BYTES") {
+            Ok(s) => s.parse::<u64>().ok().filter(|n| *n > 0)
+                .context("D1_LOADOUT_MAX_UNPACKED_BYTES must be a positive byte count")?,
+            Err(std::env::VarError::NotPresent) => DEFAULT_MAX_BYTES,
+            Err(_) => bail!("D1_LOADOUT_MAX_UNPACKED_BYTES must be a positive byte count"),
+        };
+        let mut scratch = tempfile::NamedTempFile::new_in(scratch_dir)?;
+        extract_bounded(&mut member, scratch.as_file_mut(), limit).context("inflating manifest")?;
+        let scratch = scratch.into_temp_path(); // close the writer before opening SQLite
         let conn = Connection::open_with_flags(
-            &out,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+            &scratch,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        Ok(WorldManifest { conn, source: path.to_path_buf(), scratch: Some(out) })
+        // Opening SQLite is lazy: ensure the member contains a readable schema before returning.
+        conn.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
+        Ok(WorldManifest { conn, source: path.to_path_buf(), _scratch: Some(scratch) })
     }
 
     pub fn source(&self) -> &Path {
@@ -262,12 +271,6 @@ fn string_of(v: &serde_json::Value, key: &str) -> String {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
 }
 
-fn sanitise(name: &str) -> String {
-    name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect()
-}
-
 /// Find `manifest/data/world_<lang>_*.content` by walking up from `start`.
 ///
 /// The crates live in `d1-server/crates/<crate>`, the manifest lives at the repository root, and the
@@ -311,4 +314,59 @@ pub fn default_scratch_dir() -> PathBuf {
         }
     }
     std::env::temp_dir().join("d1-loadout")
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn archive_at(path: &Path, bytes: &[u8]) -> Result<()> {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path)?);
+        zip.start_file("same-member", zip::write::SimpleFileOptions::default())?;
+        zip.write_all(bytes)?;
+        zip.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_open_handles_are_independent_and_clean_up() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("sample.sqlite");
+        Connection::open(&db)?.execute("CREATE TABLE synthetic(x INTEGER)", [])?;
+        let archive = dir.path().join("sample.zip");
+        archive_at(&archive, &std::fs::read(&db)?)?;
+        let scratch = dir.path().join("scratch");
+        let first = WorldManifest::open(&archive, &scratch)?;
+        let second = WorldManifest::open(&archive, &scratch)?;
+        assert_eq!(scratch.read_dir()?.count(), 2);
+        drop(first);
+        assert_eq!(scratch.read_dir()?.count(), 1);
+        assert_eq!(second.tables()?, vec!["synthetic"]);
+        drop(second);
+        assert_eq!(scratch.read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn actual_output_is_bounded_even_without_a_size_hint() -> Result<()> {
+        let mut out = Vec::new();
+        assert!(extract_bounded(&b"four"[..], &mut out, 3).is_err());
+        assert_eq!(out, b"fou");
+        out.clear();
+        extract_bounded(&b"four"[..], &mut out, 4)?;
+        assert_eq!(out, b"four");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_database_leaves_no_scratch_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("invalid.zip");
+        archive_at(&archive, b"not a database")?;
+        let scratch = dir.path().join("scratch");
+        assert!(WorldManifest::open(&archive, &scratch).is_err());
+        assert_eq!(scratch.read_dir()?.count(), 0);
+        Ok(())
+    }
 }

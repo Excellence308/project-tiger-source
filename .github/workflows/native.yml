@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Native offline checks
+on:
+  push:
+    branches: [main]
+    paths: ['native/**', '.github/workflows/native.yml']
+  pull_request:
+    paths: ['native/**', '.github/workflows/native.yml']
+
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Vulkan headers and software device
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan-dev mesa-vulkan-drivers
+      - name: Build native (do not launch)
+        run: make -j2 all
+      - name: Run offline checks with lavapipe
+        run: |
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          export VK_DRIVER_FILES="${icds[0]}"
+          make -j2 check
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        id: msys
+        with:
+          msystem: UCRT64
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-vulkan-headers
+      - name: Build native (do not launch)
+        working-directory: native
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $toolchain = Join-Path $env:MSYS_ROOT 'ucrt64'
+          $bin = Join-Path $toolchain 'bin'
+          $env:PATH = "$bin;$env:PATH"
+          .\build-win.ps1 -Mingw $bin -VulkanInclude (Join-Path $toolchain 'include')
+      - name: Run offline Windows checks
+        working-directory: native
+        shell: msys2 {0}
+        run: make CC=gcc CHECK_PLATFORM=windows check

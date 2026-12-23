@@ -37,8 +37,19 @@ Use from a sibling script (works under `python -I`, which drops the script direc
 prints one (as a forward-slash path, for shell scripts). D1Paths.ps1 is the
 PowerShell twin and must resolve the same way.
 """
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
+
+def oracle_path():
+    return os.environ.get('D1_ORACLE') or str(workspace() / 'd1-server' / 'target' / 'release' / 'd1-oracle.exe')
+
+
+def run_oracle(*args):
+    r = subprocess.run([oracle_path(), *args], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'd1-oracle {args[0]} failed: {r.stdout[-400:]} {r.stderr[-400:]}')
+    return r.stdout
+
 
 # name -> (parent location or None, default path below the parent)
 LOCATIONS = {

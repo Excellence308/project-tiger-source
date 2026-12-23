@@ -19,6 +19,7 @@
 #![allow(dead_code)]
 
 pub mod currencies;
+pub mod enemy_drops;
 pub mod engrams;
 pub mod grimoire;
 pub mod item_instance;
@@ -195,7 +196,7 @@ pub const RULES: &[Rule] = &[
     rule("grid.prerequisites", "A node needs its prerequisites active, and no node it is exclusive with", "Manifest fields; semantics community", Community),
     rule("grid.auto_unlock", "autoUnlocks nodes activate as soon as they are available", "Manifest field; semantics community", Community),
     rule("grid.random_roll", "Random nodes pick one of their steps uniformly when the instance is made", "Placeholder distribution, needs evidence", Placeholder),
-    rule("grid.node_cost", "A weapon or armour node costs 500 Glimmer and 10 Weapon Parts (armour: Armor Materials); subclass nodes are free", "Capture: one live 801 (#328) contradicted \"free\"; its third material is not named. Stand-in, needs evidence: the content's node-step requirement lists", Placeholder),
+    rule("grid.node_cost", "A node costs the requirement set its step names (four sets: the element's byte +0x86 picks); subclass nodes are free", "Client content: talent grid steps and the requirement table 0x80A5E242, equal to the manifest on every step", Verified),
     rule("grid.xp_share", "Every equipped item with a grid, and the subclass, gains the full XP the character earns", "Community (that they all gain); the split is a placeholder, needs evidence", Placeholder),
     rule("kill.xp", "Each enemy kill pays the character and its equipped items 20 XP (D1_KILL_XP)", "Six live captures, 51539: 20 was the commonest amount (353 of 1008 kills), then 35 and 55. Stand-in, needs evidence: the enemy's rank is not read from the kill chain, so every kill pays 20", Placeholder),
     rule("item.element_fields", "Element 0x80801732: SOID +0x00, level +0x18, content index +0x24, XP +0x38, progression ordinal +0x44, grid index +0x58, stat values +0x98", "Client reading (ps4/design/items-and-gear.md section 2)", Verified),

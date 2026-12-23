@@ -42,13 +42,18 @@ index	kind	name	identifier	unlock	lab
 218	story	Queen's Ransom	mission_traitor	-	untested
 220	story	The Silent Fang	quest_infidel	-	untested
 223	story	Wolves' Gambit	quest_safari	-	untested
+225	story	Tenebrous Tunnels	quest_apollo	-	untested
 235	story	The Coming War	mission_darksnow	-	untested
 238	story	Lost to Light	mission_deja	-	untested
 240	story	Summoner's Circle	mission_destroyer	-	untested
 241	story	Cayde's Stash	mission_elevator	-	untested
+244	story	The Prime's Path	quest_hydrogen	-	whole-assisted
+246	story	Knock Knock	quest_lithium	-	untested
 250	story	Fear's Embrace	mission_microwave	-	untested
 254	story	Enemy of My Enemy	mission_omen	-	untested
+256	story	A New Den	quest_oxygen	-	whole-assisted
 259	story	Paradox	mission_paradox	-	untested
+261	story	Blighted Coven	quest_peekaboo	-	whole-assisted
 268	story	Last Rites	mission_souvenir	-	untested
 270	story	Outbound Signal	mission_toaster	-	untested
 273	story	Regicide	mission_topknot	-	untested

@@ -79,6 +79,12 @@ describe("step 0: task name", () => {
     const r = pickObjective({ fnv1: hash, mode: "1", objectives: [objective("obj_a", 1, [task("zz")]), objective("obj_b", 2, [task("zz")])], rowName: "sq_zz" });
     assert.deepEqual(r, { open: "several" });
   });
+  it("takes the plural of the name when no objective has the name itself", () => {
+    const both = [objective("obj_a", 1, [task("zz"), task("caves")]), objective("obj_b", 2, [task("cave"), task("halls")])];
+    const pick = (rowName) => pickObjective({ fnv1: hash, mode: "1", objectives: both, rowName });
+    assert.deepEqual([pick("sq_hall_b").objective.typeIndex, pick("sq_hall_b").task], [2, 1]);
+    assert.deepEqual([pick("sq_cave_a").objective.typeIndex, pick("sq_cave_a").task], [2, 0], "the exact name wins over a plural elsewhere");
+  });
   it("reads a _squadNN suffix", () => {
     const r = pickObjective({ fnv1: hash, mode: "1", objectives: [objective("obj_a", 1, [task("a"), task("fall_back")]), objective("obj_b", 2)], rowName: "sq_fall_back_squad03" });
     assert.equal(r.rule, "task-name");

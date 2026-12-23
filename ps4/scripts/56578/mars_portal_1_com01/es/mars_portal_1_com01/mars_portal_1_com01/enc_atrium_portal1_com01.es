@@ -13,8 +13,8 @@
 # and the kill volume.
 
 @activity_bundle("enc_atrium_portal1_com01")
-mars_portal_1_com01_door pf_io_door1
-mars_portal_1_com01_door pf_io_door2
+mars_portal_1_com01_interact pf_io_door1
+mars_portal_1_com01_interact pf_io_door2
 bool first_done = false
 bool second_done = false
 squad sq_office_cabal01
@@ -106,8 +106,11 @@ def arm_door1():
 def door1_used():
     return pf_io_door1.used()
 
+def disarm_door1():
+    pf_io_door1.disarm()
+
 def open_door1():
-    pf_io_door1.open()
+    pf_io_door1._object.delete_object()
 
 def begin_second():
     sc_second.wake()
@@ -133,8 +136,11 @@ def arm_door2():
 def door2_used():
     return pf_io_door2.used()
 
+def disarm_door2():
+    pf_io_door2.disarm()
+
 def open_door2():
-    pf_io_door2.open()
+    pf_io_door2._object.delete_object()
 
 # The second kill objective's own extra (pf_atrium_kill_vex_turrets, a row the
 # reworked phase03 adds): the Vex turret squad. Which squad its encounter binding

@@ -85,7 +85,8 @@ pub struct Committed {
 }
 
 /// Write `after` (a handler's result on `before`) to the store; encode the objects it touched,
-/// in its log's order.
+/// in its log's order. The edited objects go in whole, so the caller holds the save turn from [`load`] on
+/// (`vendor::save_turn`): a change made meanwhile would be undone.
 pub fn commit(before: &Snapshot, after: &Snapshot, what: &str) -> anyhow::Result<Committed> {
     let oracle = crate::vendor::oracle_path();
     let mut changes = Vec::new();

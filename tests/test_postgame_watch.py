@@ -211,6 +211,14 @@ class Watch(unittest.TestCase):
         self.assertTrue(w.publish_results(5))
         self.assertIn('phase7', (self.run_dir / 'ah-control.txt').read_text())
 
+    def test_it_waits_for_the_host_log_before_it_reads_anything(self):
+        # This PC on Windows: the watcher starts before the boot has made the log folder
+        w = self.watcher(None)
+        w.logs, w.host_log, w.out = (str(self.logs / 'boot' / n) for n in ('', 'activity-host.log', 'postgame-watch.log'))
+        w.start_timeout = 0
+        self.assertEqual(w.run_loop(), 2)
+        self.assertFalse((self.logs / 'boot').exists())
+
     def test_another_missions_slice_sets_are_not_its_cues(self):
         follow = 'activity follow: the client launched activity hash 0x{:08x} = index {}; publishing it instead of 416'
         log = self.logs / 'activity-host.log'

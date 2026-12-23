@@ -115,12 +115,15 @@ pub enum LoginRefusal {
     /// This npid already has a live connection. **Not** an error to paper over: it is the
     /// two-instance fixture telling you both instances were configured the same.
     AlreadyLoggedIn,
+    /// The connection is no longer registered.
+    ConnectionGone,
 }
 
 impl LoginRefusal {
     pub fn as_error_type(self) -> ErrorType {
         match self {
             Self::AlreadyLoggedIn => ErrorType::LoginAlreadyLoggedIn,
+            Self::ConnectionGone => ErrorType::Invalid,
         }
     }
 }
@@ -174,14 +177,6 @@ impl ServerState {
         self.sessions.lock().unwrap().get(&conn_id).and_then(|s| s.ctx_id)
     }
 
-    /// Attach the npid this connection claimed at `Login`, so `disconnect` can release it and
-    /// `RequestSignalingInfos` can find it.
-    pub fn set_npid(&self, conn_id: u64, npid: &str) {
-        if let Some(s) = self.sessions.lock().unwrap().get_mut(&conn_id) {
-            s.npid = npid.to_string();
-        }
-    }
-
     /// The identity minted for `npid`, or the configured one if that npid never logged in.
     pub fn identity_for(&self, npid: &str) -> Identity {
         self.identities
@@ -210,16 +205,20 @@ impl ServerState {
             reported_npid.to_string()
         };
 
-        // ⚠ Two locks, never nested: `disconnect` takes `sessions` then `by_npid`, so taking them
-        // the other way round here would be a lock-order inversion - a deadlock that would appear
-        // only when a login and a disconnect raced, i.e. only in the two-instance run.
-        let existing = self.by_npid.lock().unwrap().get(&npid).copied();
-        if let Some(other) = existing {
-            if other != conn_id && self.sessions.lock().unwrap().contains_key(&other) {
+        // Reserve the name and update the session together, always locking sessions first.
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            let session = sessions.get_mut(&conn_id).ok_or(LoginRefusal::ConnectionGone)?;
+            let mut names = self.by_npid.lock().unwrap();
+            if names.get(&npid).is_some_and(|owner| *owner != conn_id) {
                 return Err(LoginRefusal::AlreadyLoggedIn);
             }
+            if session.npid != npid && names.get(&session.npid) == Some(&conn_id) {
+                names.remove(&session.npid);
+            }
+            session.npid.clone_from(&npid);
+            names.insert(npid.clone(), conn_id);
         }
-        self.by_npid.lock().unwrap().insert(npid.clone(), conn_id);
 
         let mut identities = self.identities.lock().unwrap();
         let identity = identities
@@ -252,11 +251,13 @@ impl ServerState {
     ///
     /// Returns whatever the remaining members must be told.
     pub fn disconnect(&self, conn_id: u64) -> Option<crate::rooms::Outcome> {
-        let handle = self.sessions.lock().unwrap().remove(&conn_id);
-        if let Some(h) = &handle {
-            let mut by_npid = self.by_npid.lock().unwrap();
-            if by_npid.get(&h.npid) == Some(&conn_id) {
-                by_npid.remove(&h.npid);
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            if let Some(handle) = sessions.remove(&conn_id) {
+                let mut names = self.by_npid.lock().unwrap();
+                if names.get(&handle.npid) == Some(&conn_id) {
+                    names.remove(&handle.npid);
+                }
             }
         }
         self.rooms.lock().unwrap().drop_connection(conn_id)
@@ -422,6 +423,34 @@ mod tests {
         assert!(state.push_to("PlayerA", vec![1, 2]));
         assert_eq!(rx.try_recv().unwrap(), vec![1, 2]);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn simultaneous_claim_has_one_owner_and_can_be_reused_after_disconnect() {
+        use std::{sync::Barrier, thread};
+        let state = ServerState::new(cfg(IdentityMode::Fixed));
+        let a = handle(&state, "", 2);
+        let b = handle(&state, "", 3);
+        let gate = Barrier::new(2);
+        let claim = |conn| {
+            gate.wait();
+            state.login(conn, "Same")
+        };
+        let (first, second) = thread::scope(|scope| {
+            let one = scope.spawn(|| claim(a));
+            let two = scope.spawn(|| claim(b));
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        let (winner, loser, identity) = match (first, second) {
+            (Ok((_, id)), Err(LoginRefusal::AlreadyLoggedIn)) => (a, b, id),
+            (Err(LoginRefusal::AlreadyLoggedIn), Ok((_, id))) => (b, a, id),
+            _ => panic!("expected exactly one owner"),
+        };
+        assert_eq!(state.session(winner).unwrap().npid, "Same");
+        assert!(state.session(loser).unwrap().npid.is_empty());
+        state.disconnect(winner);
+        assert_eq!(state.login(winner, "Same"), Err(LoginRefusal::ConnectionGone));
+        assert_eq!(state.login(loser, "Same").unwrap().1, identity);
     }
 
     #[test]

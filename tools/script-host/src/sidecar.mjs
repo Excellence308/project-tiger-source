@@ -19,7 +19,7 @@ import { CallTrace, callTraceEnv } from "./call_trace.mjs";
 import { loadBullshcript } from "./bullshcript.mjs";
 import { IncidentTable } from "./incidents.mjs";
 import { defaultObjectiveEnv } from "./default_objective.mjs";
-import { defaultTaskEnv, nearestOrdersEnv, readOrders } from "./default_task.mjs";
+import { defaultTaskEnv, knownOrdersEnv, nearestOrdersEnv, readOrders } from "./default_task.mjs";
 import { killsFromAliveEnv, killsGateEnv } from "./kills_from_alive.mjs";
 import { earlyTriggersEnv } from "./early_triggers.mjs";
 import { guessAreaBundles, ScriptSet, scriptsDirFromEnv, synthesiseLifetimeBinders } from "./scripts.mjs";
@@ -46,8 +46,8 @@ export class Sidecar {
 
   send(msg) {
     // Lua notes only when asked; stub calls and unanswered natives always.
-    // The assist's lines (lab, synthetic) always go out so the host can count them.
-    const assisted = msg.type === "log" && typeof msg.text === "string" && /^(?:⚠ ASSIST|assist \(lab|sandbox: )/.test(msg.text);
+    // The assist's lines (lab, synthetic) always go out so the host can count them, and the orders' lines, which say who was sent where.
+    const assisted = msg.type === "log" && typeof msg.text === "string" && /^(?:⚠ ASSIST|assist \(lab|sandbox: |default-(?:task|objective): )/.test(msg.text);
     // The call trace goes out as its own message type, which the process prints on stderr and never puts on the wire.
     const traced = msg.type === "log" ? this.trace?.pick(msg.text) : undefined;
     if (traced !== undefined) this.write({ text: traced, type: "trace" });
@@ -133,6 +133,13 @@ export class Sidecar {
     } catch (error) {
       this.error(`D1_SCRIPTS_NEAREST_ORDERS: ${error.message}`);
     }
+    let knownOrders;
+    const knownTable = knownOrdersEnv(env);
+    try {
+      knownOrders = knownTable && readOrders(knownTable);
+    } catch (error) {
+      this.error(`D1_SCRIPTS_KNOWN_ORDERS: ${error.message}`);
+    }
     this.session = await ActivitySession.create({
       activity: msg.activity,
       assist,
@@ -145,6 +152,7 @@ export class Sidecar {
       emit: (m) => this.send(m),
       extraBundles,
       incidents,
+      knownOrders,
       earlyTriggers: earlyTriggersEnv(env),
       killsFromAlive: killsFromAliveEnv(env),
       killsGate: killsGateEnv(env),

@@ -92,7 +92,7 @@ of it assist waits (20 s each) where a player would be the real wait.
 
 ## Not written (open items)
 
-- `phase00_dark` (above), the launch tubes' encounter bundle (`0x43f9e8c3`: gate, court, tube and end squads and sixteen triggers; name not found) and the phase-00 dialogue triggers, the Hive door panel and the respiration points.
+- `phase00_dark` (above), the launch tubes' encounter bundle (`0x43f9e8c3`: gate, court, tube and end squads and sixteen triggers; name not found) and the phase-00 dialogue triggers, the Hive door panel (the door objective's console, `pf_i_door_placement`, is written: offered with the objective; not used, it counts as used 45 s after the door's trigger, ours) and the respiration points.
 - The Fallen variant of the upper citadel (`_fallen` squads and the two `hive_fallen` mixes) and its objective rows.
 - The seraph turrets with their destruction hop-ons, the bone traps, the tendril clouds, the ogre-roar, fly-by and room-b volumes, the cutter-platform objects and monitor, the grounded hop-on, the no-spawn and spawn-override volumes, the kill volumes, the ammo drops.
 - The wormway's anti-camp squads and monitors, the stealth test squad, the damage hop-on and volumes, the phogoth proximity trigger, the boss room's quarantine volume, the dropship's enter and exit points.

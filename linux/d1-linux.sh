@@ -6,7 +6,6 @@
 #   This PC   the servers run on this machine (run)
 #   hosted    the game plays on our servers through d1-relay and your tester key (hosted)
 #
-#   d1-linux.sh [--client=shadps4|d1native] <command> ...
 #   d1-linux.sh prepare [hosted]  plain ELF + served manifest from your dump (once); "prepare hosted" writes only the client patch
 #   d1-linux.sh net-up [ports]    the lab network, needed by run (and hosted on an emulator without a contained network): lo alias 10.77.0.2 + hosts redirects +
 #                                 ports below 1024 for ordinary programs (sudo). "net-up ports" does only the ports part.
@@ -24,7 +23,6 @@
 #                                 script's runs folder, where it finds the newest This PC run), D1_ORACLE, D1_EBOOT, D1_GAME
 #
 # Per-run knobs (environment or linux.env):
-#   D1_CLIENT=shadps4|d1native   client backend (default: shadps4; or pass --client=shadps4|d1native before the subcommand)
 #   D1_LINUX_EMU_ENV="K=V K=V"  extra emulator knobs after the profile's, e.g. "D1_FPS=30 D1_DRAW_STATS=1"
 #   D1_LINUX_NET=auto|contained|lab  which network the emulator uses. auto: run uses the lab network that net-up makes (the
 #                               contained network for This PC is untested: opt in with contained); hosted uses the emulator's
@@ -52,8 +50,7 @@
 #                  sessions; the launcher's "Start over on This PC" keeps it aside and offers creation again
 #   D1_LAUNCHER_ITEMS_PORT=N  hosted: a free local port (1024-65535) for the item manager on our servers; the relay client listens on 127.0.0.1:N
 #                  when the server offers items and says so in RUN/relay-items.txt (N, none or cannot-bind). The launcher chooses it
-#   D1_LAUNCHER_TOWER_NPCS=0  This PC: turns off "Tower characters" (the characters of all three Tower areas, on by default;
-#                  sets D1_AH_TOWER_ALL_AREAS=1 declaratively; set D1_AH_TOWER_ALL_AREAS_LEGACY=1 for the old fixture-copy flow)
+#   D1_LAUNCHER_TOWER_NPCS=0  This PC: turns off "Tower characters" (the characters of all three Tower areas, on by default)
 #   D1_LAUNCHER_FPS60=1   (the older D1_FPS60=1 still works) the 60 Hz engine clock client patch (ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml) instead of the stock 30 Hz one: the
 #                  launcher's "Frame rate above 30 (experimental)". Off by default: above 30 the first mission's Breach -> Divide
 #                  transition has a confirmed crash (project issue 662)
@@ -73,19 +70,6 @@ set +x   # the relay address must never reach a trace: no xtrace, inherited or a
 unset SHELLOPTS BASHOPTS BASH_XTRACEFD _d1_relay_url _d1_relay_args 2>/dev/null || true
 set -euo pipefail
 
-_cli_client=""
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --client=*) _cli_client="${1#--client=}"; shift ;;
-        --client)
-            [[ $# -ge 2 ]] || { printf 'd1-linux: --client requires shadps4 or d1native\n' >&2; exit 2; }
-            _cli_client="$2"; shift 2 ;;
-        --) shift; break ;;
-        *) break ;;
-    esac
-done
-_env_client="${D1_CLIENT:-}"
-
 LAB_IP=10.77.0.2            # the guest's own address (what the game sees)
 CONTAINED_HOST=127.77.0.2   # the contained network's host side
 LOW_PORT_OFFSET=20000       # guest ports 80 and 443 become 20080 and 20443 on the host (no root needed)
@@ -94,21 +78,6 @@ END='# <<< D1 local redirects'
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/d1reimagined"
 CONF="$CONF_DIR/linux.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
-if [[ -n "$_cli_client" ]]; then
-    D1_CLIENT="$_cli_client"
-elif [[ -n "$_env_client" ]]; then
-    D1_CLIENT="$_env_client"
-elif [[ -z "${D1_CLIENT:-}" ]]; then
-    case "$(basename -- "${D1_EMU_BIN:-}")" in
-        d1native|d1native-emu.sh) D1_CLIENT=d1native ;;
-        *) D1_CLIENT=shadps4 ;;
-    esac
-fi
-unset _cli_client _env_client
-case "$D1_CLIENT" in
-    shadps4|d1native) ;;
-    *) printf 'd1-linux: D1_CLIENT must be shadps4 or d1native (got %s)\n' "$D1_CLIENT" >&2; exit 1 ;;
-esac
 # One set of setting names on all three systems: the Windows launcher's (launcher.env). The older Linux names D1_FPS60, D1_WIDTH and
 # D1_HEIGHT still work when the new one is not set, so nobody loses a setting; the new one wins when both are.
 adopt_setting_names() {
@@ -119,27 +88,24 @@ adopt_setting_names() {
     [[ -z "${D1_LAUNCHER_HEIGHT:-}" ]] || D1_HEIGHT="$D1_LAUNCHER_HEIGHT"
 }
 adopt_setting_names
+# "Match my monitor" (D1_FPS=monitor, the Windows launcher's word): the cap is the monitor's refresh rate minus 3, 30 to 1000, so the present queue
+# stays empty (monitorFpsCap in tools/launcher/src/session.cpp). The launcher gives the rate for each start (D1_LAUNCHER_MONITOR_HZ); without a
+# known one (this script run by hand, or 0 or 1) there is no cap and the session's default stays. The emulator only ever sees a number.
+resolve_monitor_fps() {
+    [[ "${D1_FPS:-}" == monitor ]] || return 0
+    local hz="${D1_LAUNCHER_MONITOR_HZ:-}" cap
+    unset D1_FPS
+    [[ "$hz" =~ ^[1-9][0-9]{0,4}$ ]] && (( hz > 1 )) || return 0
+    cap=$(( hz - 3 )); (( cap >= 30 )) || cap=30; (( cap <= 1000 )) || cap=1000
+    export D1_FPS="$cap"
+}
+resolve_monitor_fps
 # The Linux release zip: this file is <root>/linux/d1-linux.sh and <root>/bin/linux/ holds the servers and the emulator (an AppImage).
-# They are used unless D1_USE_OWN=1 (a developer testing their own build). In d1native mode the bundled servers are still used, but
-# shadPS4.AppImage is never forced in place of d1native.
+# They are used unless D1_USE_OWN=1 (a developer testing their own build).
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "$_here/../RELEASE.txt" && -d "$_here/../bin/linux" && "${D1_USE_OWN:-}" != 1 ]]; then
-    D1_SRC="$_here/.."; D1_SERVER_BIN="$_here/../bin/linux/servers"
-    if [[ "$D1_CLIENT" == shadps4 ]]; then
-        D1_EMU="$_here/../bin/linux"; D1_EMU_BIN=""
-        [[ -f "$D1_EMU/shadPS4.AppImage" ]] && D1_EMU_BIN="$D1_EMU/shadPS4.AppImage"
-    fi
-fi
-if [[ "$D1_CLIENT" == d1native ]]; then
-    if [[ -z "${D1_EMU_BIN:-}" ]]; then
-        for _n in "${D1N_HOME:+$D1N_HOME/d1native-emu.sh}" "$_here/../native/d1native-emu.sh" "${D1_SRC:+$D1_SRC/native/d1native-emu.sh}"; do
-            [[ -n "$_n" && -f "$_n" ]] && { D1_EMU_BIN="$_n"; break; }
-        done
-        unset _n
-    fi
-    if [[ -n "${D1_EMU_BIN:-}" && -z "${D1_EMU:-}" ]]; then
-        D1_EMU="$(dirname -- "$D1_EMU_BIN")"
-    fi
+    D1_SRC="$_here/.."; D1_EMU="$_here/../bin/linux"; D1_SERVER_BIN="$_here/../bin/linux/servers"; D1_EMU_BIN=""
+    [[ -f "$D1_EMU/shadPS4.AppImage" ]] && D1_EMU_BIN="$D1_EMU/shadPS4.AppImage"
 fi
 unset _here
 D1_DATA="${D1_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/D1Reimagined}"
@@ -213,62 +179,21 @@ resolve_emu() {
 }
 emu_has() { [[ -f "$EMU_GREP" ]] && grep -aq -- "$1" "$EMU_GREP"; }
 
-# Structured capability probing: query "<client> --capabilities" (one capability token per line, exit 0).
-# Fall back to legacy executable byte-grepping ONLY for older shadps4 binaries that do not implement --capabilities.
-EMU_CAPS_EXE=""
-EMU_CAPS_PROBED=0
-EMU_CAPS_OUT=""
-probe_client_caps() {
-    if [[ "$EMU_CAPS_PROBED" != 0 && "$EMU_CAPS_EXE" == "$EMU_EXE" ]]; then return 0; fi
-    EMU_CAPS_EXE="$EMU_EXE"
-    EMU_CAPS_PROBED=2
-    EMU_CAPS_OUT=""
-    [[ -x "$EMU_EXE" ]] || return 0
-    local out="" rc=0
-    if has_cmd timeout; then
-        out="$(timeout 5 "$EMU_EXE" --capabilities </dev/null 2>/dev/null)" || rc=$?
-    else
-        out="$("$EMU_EXE" --capabilities </dev/null 2>/dev/null)" || rc=$?
-    fi
-    if (( rc == 0 )) && [[ -n "$out" ]]; then
-        local valid=1 line
-        while IFS= read -r line; do
-            line="${line%$'\r'}"
-            [[ -z "$line" ]] && continue
-            if ! [[ "$line" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then valid=0; break; fi
-        done <<< "$out"
-        if (( valid )); then
-            EMU_CAPS_PROBED=1
-            EMU_CAPS_OUT="$out"
-        fi
-    fi
-}
-client_has_cap() { # $1 = capability token (contained-net | low-port-offset)
-    probe_client_caps
-    if [[ "$EMU_CAPS_PROBED" == 1 ]]; then
-        printf '%s\n' "$EMU_CAPS_OUT" | tr -d '\r' | grep -qxF -- "$1"
-        return $?
-    fi
-    # Legacy fallback for older shadps4 builds without --capabilities.
-    [[ "$D1_CLIENT" == shadps4 ]] || return 1
-    case "$1" in
-        contained-net) emu_has D1_NET_CONTAINED ;;
-        low-port-offset) emu_has D1_NET_LOW_PORT_OFFSET ;;
-        *) return 1 ;;
-    esac
-}
-
-# Which network the client runs on: contained (its own, no root) or lab (alias + hosts redirects, net-up).
+# Which network the emulator runs on: contained (its own, no root) or lab (alias + hosts redirects, net-up).
 NET=lab; OFFSET=0; HOST_IP="$LAB_IP"
-choose_net() { # $1 = local (This PC: auto means lab) or hosted (auto means contained when the client supports it)
+choose_net() { # $1 = local (This PC: auto means lab) or hosted (auto means contained when the emulator has it)
     local want="${D1_LINUX_NET:-auto}" kind="${1:-local}"
     [[ "$want" != auto || "$kind" != local ]] || want=lab
     case "$want" in auto|contained|lab) ;; *) say "d1-linux: D1_LINUX_NET must be auto, contained or lab" >&2; return 1 ;; esac
-    if [[ "$want" != lab ]] && client_has_cap contained-net; then
+    if is_native_emu; then
+        [[ "$want" != contained ]] || { say "d1-linux: D1_LINUX_NET=contained does not go with d1native: it has no contained network on Linux. Remove D1_LINUX_NET (d1native then uses the lab network, net-up), or play with the emulator" >&2; return 1; }
+        return 0
+    fi
+    if [[ "$want" != lab ]] && emu_has D1_NET_CONTAINED; then
         NET=contained; HOST_IP="$CONTAINED_HOST"
-        if client_has_cap low-port-offset; then OFFSET="$LOW_PORT_OFFSET"; fi
+        if emu_has D1_NET_LOW_PORT_OFFSET; then OFFSET="$LOW_PORT_OFFSET"; fi
     elif [[ "$want" == contained ]]; then
-        say "d1-linux: this client ($D1_CLIENT) has no contained network (contained-net not reported by --capabilities): build a contained-network binary, or unset D1_LINUX_NET" >&2
+        say "d1-linux: this emulator has no contained network (D1_NET_CONTAINED is not in it): build the d1 branch, or unset D1_LINUX_NET" >&2
         return 1
     fi
 }
@@ -468,9 +393,6 @@ cleanup() {
     trap - EXIT INT TERM HUP
     local p
     [[ "$(head -n 1 "$PIDFILE" 2>/dev/null)" != "$$" ]] || rm -f "$PIDFILE"   # only this run's own file
-    if [[ -n "${EMU_PID:-}" && "$(head -n 1 "$CLIENT_PIDFILE" 2>/dev/null)" == "$EMU_PID" ]]; then
-        rm -f "$CLIENT_PIDFILE"
-    fi
     say "stopping: ${pids[*]:-}"
     for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null || true; done
     sleep 1
@@ -488,34 +410,10 @@ install_traps() {
 
 # The pid file of this run: line 1 is this script's pid, then the pids it started. It lets a later run tell a leftover
 # (the script is gone) from a live run, and stop only those pids.
-PID_DIR="$D1_DATA/pids"
 PIDFILE="$D1_DATA/servers.pid"
-CLIENT_PIDFILE="$PID_DIR/client.pid"
 write_pidfile() { mkdir -p "$D1_DATA"; { echo "$$"; printf '%s\n' "${pids[@]:-}"; } > "$PIDFILE"; }
-write_client_pidfile() { mkdir -p "$PID_DIR"; printf '%s\n' "$1" > "$CLIENT_PIDFILE"; }
 # True when $1 is alive and its command line mentions $2 (a recycled pid is not ours).
 pid_is() { [[ -r "/proc/$1/cmdline" ]] && [[ "$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)" == *"$2"* ]]; }
-# Find the running client process (shadps4 or d1native): tracked PID file first, then process-name fallback.
-client_pid() {
-    local p=""
-    if [[ -s "$CLIENT_PIDFILE" ]]; then
-        IFS= read -r p < "$CLIENT_PIDFILE" || true
-        if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null &&
-           ( pid_is "$p" "shadps4" || pid_is "$p" "d1native" ); then
-            printf '%s\n' "$p"
-            return 0
-        fi
-    fi
-    if has_cmd pgrep; then
-        p="$(pgrep -x shadps4 2>/dev/null | head -n 1 || true)"
-        [[ -n "$p" ]] || p="$(pgrep -x d1native 2>/dev/null | head -n 1 || true)"
-        if [[ -n "$p" ]]; then
-            printf '%s\n' "$p"
-            return 0
-        fi
-    fi
-    return 1
-}
 stop_leftovers() { # $1 = the servers' folder
     [[ -s "$PIDFILE" ]] || return 0
     local owner p list=()
@@ -535,29 +433,19 @@ stop_leftovers() { # $1 = the servers' folder
 }
 
 # The Guardian name this run signs in as: D1_PLAYER_NAME when it is 3 to 16 letters, digits, _ or -, else D1Guardian (what D1Paths.ps1
-# -Npid does on Windows). For shadps4 it goes into users.json (user 1000) at every start; for d1native it is passed via D1_USER_NAME.
-# The name is never printed.
+# -Npid does on Windows). It goes into the emulator's users.json (user 1000) at every start (creating users.json when missing and
+# ensuring user 1000 signs in to the local shadNet); the name is never printed.
 set_npid() {
     local npid=D1Guardian
     # a name from the relay seat (D1_NET_SELF set) is used as it is, even when it has 1 or 2 characters
     local min=3; [[ -n "${D1_NET_SELF:-}" ]] && min=1
     [[ "${D1_PLAYER_NAME:-}" =~ ^[A-Za-z0-9_-]{$min,16}$ ]] && npid="$D1_PLAYER_NAME"
-    if [[ "${D1_CLIENT:-shadps4}" == d1native ]]; then
-        export D1_USER_NAME="${D1_USER_NAME:-$npid}"
-        export D1_USER_NAME_FROM="${D1_USER_NAME_FROM:-D1_PLAYER_NAME}"
-        return 0
-    fi
     update_users_json "$npid" >/dev/null || say "note: the Guardian name could not be set in users.json"
 }
 
-# The client patch to start with: $PATCH, or with D1_FPS60=1 (default for d1native unless explicitly disabled) the 60 Hz one
-# made the same way (AppVer matched to the base+update dump).
+# The client patch to start with: $PATCH, or with D1_FPS60=1 the 60 Hz one made the same way (AppVer matched to the base+update dump).
 client_patch() {
-    local use60="${D1_FPS60:-}"
-    if [[ "$D1_CLIENT" == d1native && -z "$use60" && "${D1_LAUNCHER_FPS60:-}" != 0 ]]; then
-        use60=1
-    fi
-    if [[ "$use60" == 1 ]]; then
+    if [[ "${D1_FPS60:-}" == 1 ]]; then
         local src="$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml" dst="$D1_DATA/d1-lab-orbit-60hz-0133.xml"
         if [[ -f "$src" ]] && sed 's/AppVer="01.00"/AppVer="01.33"/g' "$src" > "$dst"; then echo "$dst"; return 0; fi
         echo "no 60 Hz client patch in this release: playing at the stock 30 Hz clock" >&2
@@ -592,7 +480,7 @@ os.replace(tmp, path)
 PY
 }
 
-# The profile's emulator knobs ($1). The launcher's Settings are already in the environment and win over them (an empty one is skipped).
+# The profile's emulator knobs ($1), then the Discord ones: every start of the game goes through here. The launcher's Settings are already in the environment and win over them (an empty one is skipped).
 apply_emu_env() {
     local n kv k v chosen=()
     for n in D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR D1_MOUSE_LOOK_SENS D1_MOUSE_ADS_SENS \
@@ -606,47 +494,62 @@ apply_emu_env() {
     for kv in ${chosen[@]+"${chosen[@]}"}; do export "$kv"; done
     # The PC layout off takes its mouse layers with it, as on Windows (the profile turns them on).
     [[ "${D1_PC_LAYOUT:-}" != 0 ]] || unset D1_MOUSE_CURSOR D1_MOUSE_BUTTONS D1_MOUSE_LOOK D1_PAD_KEEP_KEYBOARD D1_KBM_PROMPTS
+    export_discord_knobs
 }
 
-# shadPS4-only environment knobs that must never leak into d1native (d1native reads settings.ini instead).
-SHADPS4_ONLY_KNOBS=(
-    D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR
-    D1_MOUSE_LOOK_SENS D1_MOUSE_ADS_SENS D1_MOUSE_SENS D1_MOUSE_INVERT_Y D1_MOUSE
-    D1_KBM_PROMPTS D1_PC_LAYOUT D1_MOUSE_LOOK D1_MOUSE_BUTTONS D1_MOUSE_CURSOR
-    D1_PAD_KEEP_KEYBOARD D1_TELEPORT D1_WIDTH D1_HEIGHT D1_VIDEO
-)
+# Discord rich presence (#474; the Windows launcher's Start-D1Session.ps1): the emulator shows "Project Tiger" with the session as its state
+# line. On unless the Settings switch "Show what I'm playing in Discord" (D1_LAUNCHER_DISCORD=0) is off; a D1_DISCORD, D1_DISCORD_STATE or
+# D1_DISCORD_APP_ID of the tester's own wins. An emulator build without these knobs ignores them. The state is named after the session
+# (orbit, Play together: "In orbit"; Mission 1: the picked activity's name from tools/launcher/activities.tsv, else "A Guardian Rises"; the Tower).
+discord_state() { # $1 = the session, $2 = the activity index (Mission 1 only); prints the state line, or nothing for a session that has none
+    local name=""
+    case "${1:-}" in
+        orbit|together|test-together) printf '%s\n' "In orbit" ;;
+        tower) printf '%s\n' "The Tower" ;;
+        mission1)
+            if [[ "${2:-}" =~ ^[0-9]+$ && -f "${D1_SRC:-}/tools/launcher/activities.tsv" ]]; then
+                name="$(awk -F'\t' -v i="$2" '$1 == i { sub(/\r$/, "", $3); print $3; exit }' "$D1_SRC/tools/launcher/activities.tsv" 2>/dev/null)"
+            fi
+            printf '%s\n' "${name:-A Guardian Rises}" ;;
+    esac
+}
+export_discord_knobs() { # the session and activity of the caller (cmd_hosted's $session and $activity, cmd_run's $want)
+    if [[ "${D1_LAUNCHER_DISCORD:-}" == 0 ]]; then export D1_DISCORD=0
+    elif [[ -z "${D1_DISCORD:-}" ]]; then export D1_DISCORD=1; fi
+    if [[ -z "${D1_DISCORD_STATE:-}" ]]; then
+        local state; state="$(discord_state "${session:-${want:-}}" "${activity:-}")"
+        [[ -z "$state" ]] || export D1_DISCORD_STATE="$state"
+    fi
+}
 
 start_emulator() {
     local run="$1" envfile="$2" patch
     patch="$(client_patch)"
     set_npid
     touch "$run/emu-started"
-    [[ "$D1_CLIENT" == shadps4 ]] && apply_language
+    apply_language
     ( cd "$D1_EMU"
-      if [[ "$D1_CLIENT" == d1native ]]; then
-          # d1native is a first-class client: keep shadPS4-only knobs out of its environment, and do not force XWayland on NVIDIA.
-          unset "${SHADPS4_ONLY_KNOBS[@]}"
-          if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${SDL_VIDEODRIVER:-}" ]]; then
-              export SDL_VIDEODRIVER="${SDL_VIDEO_DRIVER:-wayland,x11}"
-          fi
-      else
-          apply_emu_env "$envfile"
-          [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
-          if [[ "${D1_WIDTH:-}" =~ ^[0-9]+$ && "${D1_HEIGHT:-}" =~ ^[0-9]+$ ]] && ! [[ "$D1_WIDTH" == 1920 && "$D1_HEIGHT" == 1080 ]]; then
-              export D1_VIDEO=1
-          fi
-          # The test teleport is a button in the in-game F10 panel (the D1 Video controls): the Windows launcher always switches that panel on.
-          [[ "${D1_TELEPORT:-}" == 1 ]] && export D1_VIDEO=1
-          # On a Wayland desktop with the NVIDIA driver the emulator's window can fail ("Failed to create swapchain:
-          # ErrorSurfaceLostKHR"); X11 (XWayland) works. The tester's own SDL_VIDEODRIVER, or D1_LINUX_EMU_ENV, wins.
-          if [[ -z "${SDL_VIDEODRIVER:-}" && "${XDG_SESSION_TYPE:-}" == wayland && -n "${DISPLAY:-}" && -d /proc/driver/nvidia ]]; then
-              export SDL_VIDEODRIVER=x11
-          fi
+      apply_emu_env "$envfile"
+      # d1native-emu.sh looks for the update itself (<game>-UPDATE) unless it is told: this script may have found <game>-patch.
+      if is_native_emu; then export D1_UPDATE; fi
+      # Its button prompts have a setting of their own (F10), so the launcher's switch being off must be said: nothing set means that one decides.
+      # The render size goes to it by its own name (the emulator's is in config.json); one the tester set by hand wins.
+      [[ -z "${native_start:-}" ]] || export D1_KBM_PROMPTS="${D1_KBM_PROMPTS:-0}" D1_RESOLUTION="${D1_RESOLUTION:-${D1_WIDTH:-1920}x${D1_HEIGHT:-1080}}"
+      [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
+      if [[ "${D1_WIDTH:-}" =~ ^[0-9]+$ && "${D1_HEIGHT:-}" =~ ^[0-9]+$ ]] && ! [[ "$D1_WIDTH" == 1920 && "$D1_HEIGHT" == 1080 ]]; then
+          export D1_VIDEO=1
+      fi
+      # The test teleport is a button in the in-game F10 panel (the D1 Video controls): the Windows launcher always switches that panel on.
+      [[ "${D1_TELEPORT:-}" == 1 ]] && export D1_VIDEO=1
+      # On a Wayland desktop with the NVIDIA driver the emulator's window can fail ("Failed to create swapchain:
+      # ErrorSurfaceLostKHR"); X11 (XWayland) works. The tester's own SDL_VIDEODRIVER, or D1_LINUX_EMU_ENV, wins.
+      if [[ -z "${SDL_VIDEODRIVER:-}" && "${XDG_SESSION_TYPE:-}" == wayland && -n "${DISPLAY:-}" && -d /proc/driver/nvidia ]]; then
+          export SDL_VIDEODRIVER=x11
       fi
       for kv in ${D1_LINUX_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
       export D1_GUEST_IP="$LAB_IP"
       if [[ "$NET" == contained ]]; then
-          # The client reads D1_NET_HOSTS as a plain path; it fails closed (refuses everything) on a bad value.
+          # The emulator reads D1_NET_HOSTS as a plain path; it fails closed (refuses everything) on a bad value.
           export D1_NET_CONTAINED="$CONTAINED_HOST" D1_NET_HOSTS="$D1_SRC/tools/ps4_setup/d1-hosts.txt"
           if (( OFFSET > 0 )); then export D1_NET_LOW_PORT_OFFSET="$OFFSET"; else unset D1_NET_LOW_PORT_OFFSET; fi
       else
@@ -657,7 +560,6 @@ start_emulator() {
         >"$run/emulator.log" 2>&1 &
     EMU_PID=$!
     pids+=("$EMU_PID")
-    write_client_pidfile "$EMU_PID"
 }
 
 # The emulator must say it has the contained network, or it is stopped (its own refusals would otherwise go unseen).
@@ -725,25 +627,19 @@ read_profile() {
         TOOLS="$D1_DATA/tools" WORKSPACE="$D1_DATA" || die "the profile could not be read"
 }
 
-# Tower characters (#1091): enable all three Tower areas declaratively via D1_AH_TOWER_ALL_AREAS=1 so the activity host
-# loads them directly without wiping/cloning fixtures or running sed -i on every Orbit launch.
-# Set D1_AH_TOWER_ALL_AREAS_LEGACY=1 only if running against an older d1-activity-host that needs the staged world table.
+# Tower characters (#1091): the orbit session's world table names the Tower North hand list only, so the plaza's and the hangar's vendors are
+# missing when it goes to the Tower. Same steps as Start-D1Session.ps1: copy the fixtures' mission folder to the staging folder, make the
+# all-areas list and the table that names it (and starts on the plaza) with tools/ps4_setup/d1-tower-npcs.py, and set D1_AH_WORLD_TABLE and
+# D1_AH_SENSOR_AUTHORITY. Returns 1 (and sets nothing) when anything is missing or fails.
 tower_npcs() { # $1 = the run folder
-    if [[ "${D1_AH_TOWER_ALL_AREAS_LEGACY:-0}" == 1 ]]; then
-        local tool="$D1_SRC/tools/ps4_setup/d1-tower-npcs.py" fix="$D1_SRC/ps4/fixtures/56578" stage="$D1_DATA/staging/launcher"
-        local list=sensor-clients-city_tower_all-areas.txt old=sensor-clients-city_tower_default1-squads.txt table
-        [[ -f "$tool" ]] || { say "Tower characters: $tool is missing (update the checkout)"; return 1; }
-        [[ -d "$fix/mission" ]] || return 1
-        rm -rf "$stage/mission"; mkdir -p "$stage" || return 1
-        cp -r "$fix/mission" "$stage/mission" || return 1
-        python3 -I "$tool" --out "$stage/mission/$list" --fixtures "$fix" >"$1/tower-npcs.log" 2>&1 || { say "Tower characters: d1-tower-npcs.py failed (see $1/tower-npcs.log)"; return 1; }
-        table="$stage/mission/world-table-cine-live.txt"
-        [[ "$(grep -o "$old" "$table" 2>/dev/null | wc -l)" == 2 ]] || { say "Tower characters: the Tower's list is not named twice in the world table (upstream's table changed?)"; return 1; }
-        sed -i "s/$old/$list/g" "$table" || return 1
-        export D1_AH_WORLD_TABLE="$table" D1_AH_SENSOR_AUTHORITY=3,1,0
-        return 0
-    fi
-    export D1_AH_TOWER_ALL_AREAS=1 D1_AH_SENSOR_AUTHORITY="${D1_AH_SENSOR_AUTHORITY:-3,1,0}"
+    local tool="$D1_SRC/tools/ps4_setup/d1-tower-npcs.py" fix="$D1_SRC/ps4/fixtures/56578" stage="$D1_DATA/staging/launcher"
+    local list=sensor-clients-city_tower_all-areas.txt table="$D1_DATA/staging/launcher/mission/world-table-cine-live.txt"
+    [[ -f "$tool" ]] || { say "Tower characters: $tool is missing (update the checkout)"; return 1; }
+    [[ -d "$fix/mission" ]] || return 1
+    rm -rf "$stage/mission"; mkdir -p "$stage" || return 1
+    cp -r "$fix/mission" "$stage/mission" || return 1
+    python3 -I "$tool" --out "$stage/mission/$list" --orbit-table "$table" --fixtures "$fix" >"$1/tower-npcs.log" 2>&1 || { say "Tower characters: d1-tower-npcs.py failed (see $1/tower-npcs.log)"; return 1; }
+    export D1_AH_WORLD_TABLE="$table" D1_AH_SENSOR_AUTHORITY=3,1,0
 }
 
 cmd_run() {
@@ -849,6 +745,7 @@ EOF
         --cert "$out/tls.crt" --key "$out/tls.key" </dev/null >"$out/responder-loopback.log" 2>"$out/responder-loopback.err.log" ) & pids+=($!)
     local ah_args=(serve --bind "$HOST_IP:4110"); [[ -n "$ACTIVITY" ]] && ah_args+=(--activity "$ACTIVITY")
     "$bin/d1-activity-host" "${ah_args[@]}" </dev/null >"$out/activity-host.log" 2>"$out/activity-host.err.log" & pids+=($!)
+    local ah_pid=$!
     write_pidfile
     say "waiting for the servers and the activity host (up to 30 minutes: a mission schedule is encoded first; a progress line every 10 s)..."
     local ok=0 t=0 seen="" x
@@ -869,9 +766,16 @@ EOF
         die "servers not reachable after ${t}s; send the lines above and: tail -n 20 \"$out/responder.log\""
     fi
     say "servers up after ${t}s."
+    # A Guardian Rises' post-game screens in an Orbit session, as on Our servers. It ends with the activity host.
+    if [[ "$want" == orbit ]]; then
+        python3 -I "$D1_SRC/tools/ps4_setup/d1-postgame-watch.py" "$out" "$out" "$D1_SRC/ps4/fixtures/56578" "$ah_pid" \
+            </dev/null >>"$out/postgame-watch.err.log" 2>&1 & pids+=($!)
+        write_pidfile
+    fi
     # The game gets the CPU first when the activity host or the responders are busy at the same time.
     for p in "${pids[@]}"; do renice -n 10 -p "$p" >/dev/null 2>&1 || true; done
     say "servers up (shadNet, responders, activity host for ${ACTIVITY:-its default}; network: $NET). Starting the game; press X at the title."
+    if native_wanted && native_files; then say "Run without the emulator is on, but it needs Our servers or the Test server. Playing with the emulator."; fi
     start_emulator "$out" "$out/profile/emulator.env"
     if [[ "$NET" == contained ]]; then confirm_contained "$out"; fi
     watch_progress "$out/emulator.log"
@@ -949,10 +853,72 @@ TOGETHER_UNSUPPORTED="Our servers can't do Play together yet. Try again later."
 # Play together, on Our servers' set or the Test servers' own.
 shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
 
+# Settings "Run without the emulator (experimental)" (D1_LAUNCHER_NATIVE=1), as on Windows: d1native (the native/ folder of the source) stands in for
+# the emulator on a project-servers start (Our servers, the Test server), not on This PC. native/d1native-emu.sh takes the emulator's command line
+# and runs d1native. It is built here when it is not built yet or its sources changed (make decides), so the first start takes a while.
+# A native start always takes the 60 Hz client patch (it carries the unsigned-manifest flag Our servers need, and d1native sets the rate on it).
+# d1native has no contained network on Linux: the lab network (net-up) is used (choose_net).
+# The separate native launcher (native/Play-Native.sh) runs a copy of this script with its own d1native-emu.sh as D1_EMU_BIN and the same
+# linux.env: that start is a native one already and native_wanted leaves it alone.
+is_native_emu() { [[ "${D1_EMU_BIN:-}" == */d1native-emu.sh ]]; }
+native_files() { [[ -f "$D1_SRC/native/Makefile" && -x "$D1_SRC/native/d1native-emu.sh" ]]; }
+native_wanted() { [[ "${D1_LAUNCHER_NATIVE:-}" == 1 ]] && ! is_native_emu; }
+
+# make in its own process group, so that a stop (the launcher's Stop, Ctrl-C) ends the compilers too: install_traps comes later in the start.
+# The lock is held by make as well: a build that outlived its script (kill -9) still keeps a second one out of the folder.
+native_build() { # $1 = the native folder, $2 = the log
+    local pid="" rc=0 lock=""
+    if has_cmd flock; then
+        exec {lock}>"$D1_DATA/d1native-build.lock"
+        flock -n "$lock" || die "Run without the emulator: an earlier build of d1native is still running. Wait a minute and press Play again."
+    fi
+    trap 'native_build_stop "$pid" 130' INT
+    trap 'native_build_stop "$pid" 143' TERM
+    trap 'native_build_stop "$pid" 129' HUP
+    set -m
+    make -C "$1" -j"$(nproc 2>/dev/null || echo 2)" d1native </dev/null >"$2" 2>&1 & pid=$!
+    set +m
+    wait "$pid" || rc=$?
+    trap - INT TERM HUP
+    [[ -z "$lock" ]] || exec {lock}>&-
+    return "$rc"
+}
+native_build_stop() { # $1 = make's process group, $2 = the exit code
+    trap - INT TERM HUP
+    say "stopping the d1native build"
+    if [[ -n "$1" ]]; then kill -TERM -- "-$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; fi
+    exit "$2"
+}
+
+native_prepare() { # sets D1_EMU_BIN and D1_FPS60 for this start; without native files the emulator is used; stops when the build fails
+    local nd="$D1_SRC/native" c miss=()
+    if ! native_files; then     # a release zip on the same linux.env: Settings does not show the switch there, so it must not stop Play
+        say "Run without the emulator: not used, this install has no native files ($nd); Play uses the emulator"
+        return 0
+    fi
+    for c in gcc make python3; do has_cmd "$c" || miss+=("$c"); done
+    if (( ${#miss[@]} )); then
+        [[ -x "$nd/d1native" ]] ||
+            die "Run without the emulator: building d1native needs ${miss[*]}. Fedora: sudo dnf install gcc make python3 SDL3 openssl fontconfig vulkan-loader-devel"
+        say "NOTE: d1native could not be checked or rebuilt (missing: ${miss[*]}): starting the one built $(date -r "$nd/d1native" '+%Y-%m-%d %H:%M' 2>/dev/null || echo earlier), which may be older than this source"
+    else
+        say "d1native: checking the build (the first time can take a minute)..."
+        local log="$D1_DATA/d1native-build.log"; mkdir -p "$D1_DATA"
+        if ! native_build "$nd" "$log"; then
+            tail -n 15 "$log" >&2
+            die "Run without the emulator: building d1native failed (the whole output is in $log). A missing header usually means a -devel package (Fedora: vulkan-loader-devel). Or turn it off in Settings to play with the emulator."
+        fi
+    fi
+    [[ -x "$nd/d1native" ]] || die "Run without the emulator: d1native is not built in $nd"
+    D1_EMU_BIN="$nd/d1native-emu.sh"; D1_FPS60=1; native_start=1
+    say "d1native stands in for the emulator (Settings: Run without the emulator)"
+}
+
 cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = an activity index (mission1 only)
     set +x
     need D1_GAME; need D1_SRC; need D1_EMU
     local session="${1:-orbit}" activity="${2:-}" bin; bin="$(bin_dir)"
+    ! native_wanted || native_prepare
     resolve_emu
     # tower: on our servers the Tower is Mission 1's own start; the hosted set plays it and goes on to the Tower. Start-D1Session.ps1
     # (hostedTower, relay session = -Session) gives the relay --session tower and the same session-base.env emulator profile.
@@ -995,7 +961,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
     choose_net hosted || exit 1
     # With the lab network the relay listens on the lab address (its default), as the Windows boot does without a contained emulator.
     check_net
-    if client_pid >/dev/null || pgrep -x d1-relay >/dev/null; then
+    if pgrep -x shadps4 >/dev/null || pgrep -x d1-relay >/dev/null; then
         die "a game or relay is already running (close the game window and wait a few seconds)"
     fi
 
@@ -1066,7 +1032,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
 cmd_perfcheck() {
     local pid run rep
     has_cmd perf || die "perfcheck needs perf (Fedora: sudo dnf install perf; Ubuntu: sudo apt install linux-tools-generic)"
-    pid="$(client_pid)" || die "the game is not running: start it with run or hosted, get into the game, then run perfcheck from a second terminal"
+    pid="$(pgrep -x shadps4 | head -n 1)" || die "the game is not running: start it with run or hosted, get into the game, then run perfcheck from a second terminal"
     run="$(ls -dt "$D1_DATA"/runs/*/ 2>/dev/null | head -n 1)"; run="${run%/}"
     [[ -n "$run" ]] || die "no run folder under $D1_DATA/runs"
     rep="$run/perfcheck-$(date +%H%M%S).txt"
@@ -1076,9 +1042,9 @@ cmd_perfcheck() {
         grep -iE "Vulkan (instance|device|api)|GPU|driver" "$run/emulator.log" | head -n 6 | cut -c1-200
         echo "# busiest processes (%CPU: 100 = one core)"
         ps -A -o pid,%cpu,rss,comm --sort=-%cpu | head -n 10
-        echo "# client threads above 3% of a core (pid $pid)"
+        echo "# shadps4 threads above 3% of a core"
         ps -L -o tid,%cpu,comm -p "$pid" | awk 'NR==1{print; next} $2+0>=3'
-        echo "# where client time goes (perf, 10 s; heaviest first)"
+        echo "# where shadps4's time goes (perf, 10 s; heaviest first)"
         if perf record -o "$run/perf.data" -F 99 -g -p "$pid" -- sleep 10 >/dev/null 2>&1; then
             perf report -i "$run/perf.data" --stdio --no-children --sort symbol 2>/dev/null | grep -v '^#' | grep -v '^$' | head -n 30
         else
@@ -1146,9 +1112,9 @@ cmd_status() {
     resolve_emu 2>/dev/null || true
     if [[ -n "${D1_EMU:-}" && -f "$EMU_EXE" ]]; then
         choose_net hosted 2>/dev/null || true
-        say "client ($D1_CLIENT): $EMU_EXE; network for hosted: $NET$( (( OFFSET > 0 )) && echo ", ports 80/443 at +$OFFSET" ); for run (This PC): $( [[ "${D1_LINUX_NET:-auto}" == contained ]] && echo "contained (untested)" || echo lab )"
+        say "emulator: $EMU_EXE; network for hosted: $NET$( (( OFFSET > 0 )) && echo ", ports 80/443 at +$OFFSET" ); for run (This PC): $( [[ "${D1_LINUX_NET:-auto}" == contained ]] && echo "contained (untested)" || echo lab )"
     else
-        say "client ($D1_CLIENT): not found (set D1_EMU or D1_EMU_BIN; linux/README.md says how to build it)"
+        say "emulator: not found (set D1_EMU to the folder holding shadps4; linux/README.md says how to build it)"
     fi
     local cfg_st="config.json missing" usr_st="users.json missing"
     [[ -f "$EMU_USER/config.json" ]] && cfg_st="config.json present"

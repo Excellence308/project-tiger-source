@@ -6,6 +6,9 @@ inputs are described in [ps4/README.md](ps4/README.md), and the retained PS3 che
 use the help and ideas forums on the [community Discord](https://d1reimagined.com/discord). Issues are for
 build failures, protocol investigations and proposed experiments.
 
+Contributor guides: [mission scripts](docs/dev/mission-scripts.md), [offline tests](docs/dev/offline-tests.md),
+[reading a log](docs/dev/read-a-log.md), and [settings](docs/dev/settings.md).
+
 ## Already working in a fork or your own project?
 
 Anyone who wants to help is welcome, including people who have started a project of their own: the
@@ -23,6 +26,9 @@ quiet. Everything merged is credited in [CREDITS.md](CREDITS.md) and the release
   changed files over a branch from `main`, and open the pull request from there; a maintainer can help.
   The inputs check keeps game files, keys and large binaries out of every pull request, so nothing private
   can slip in by accident.
+
+With PowerShell, run `./tiger.ps1 doctor` for a path-free readiness summary and tool availability.
+Run `./tiger.ps1 check` for contributor checks; run `./tiger.ps1 check --scripts` separately for mission scripts.
 
 ## Opening a pull request
 

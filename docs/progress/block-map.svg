@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="686" viewBox="0 0 880 686" role="img" aria-label="Block map: one square per activity, by kind and state" font-family='system-ui, -apple-system, "Segoe UI", sans-serif'>
 <title>Block map: one square per activity, by kind and state</title>
-<desc>One square per activity (234), grouped by kind, ordered by activity index. States: works in game 26, partial 53, offline only 81, stub 74, missing 0.</desc>
+<desc>One square per activity (234), grouped by kind, ordered by activity index. States: works in game 28, partial 57, offline only 75, stub 74, missing 0.</desc>
 <style>
 :root{--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--base:#c3c2b7;--grid:#e1e0d9;--stroke:#c3c2b7;--s0:#104281;--t0:#ffffff;--s1:#256abf;--t1:#ffffff;--s2:#5598e7;--t2:#0b0b0b;--s3:#86b6ef;--t3:#0b0b0b;--s4:#e1e0d9;--t4:#0b0b0b}
 @media (prefers-color-scheme: dark){:root{--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#898781;--base:#383835;--grid:#2c2c2a;--stroke:#383835;--s0:#cde2fb;--t0:#0b0b0b;--s1:#86b6ef;--t1:#0b0b0b;--s2:#3987e5;--t2:#0b0b0b;--s3:#1c5cab;--t3:#ffffff;--s4:#2c2c2a;--t4:#ffffff}}
@@ -25,7 +25,7 @@
 <text x="488" y="64" class="ink2" font-size="12">stub</text>
 <rect class="f4" x="620" y="54" width="12" height="12" rx="2"/>
 <text x="638" y="64" class="ink2" font-size="12">missing</text>
-<text x="20" y="106" class="ink" font-size="12" font-weight="bold">Story missions (50): 22 works in game, 16 partial, 7 offline only, 5 stub</text>
+<text x="20" y="106" class="ink" font-size="12" font-weight="bold">Story missions (50): 24 works in game, 19 partial, 2 offline only, 5 stub</text>
 <rect class="f1" x="20" y="116" width="12" height="12" rx="2" data-state="partial" data-id="164"><title>164 A Guardian Rises: partial</title></rect>
 <rect class="f0" x="34" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="166"><title>166 Restoration: works in game</title></rect>
 <rect class="f0" x="48" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="168"><title>168 The Dark Within: works in game</title></rect>
@@ -43,7 +43,7 @@
 <rect class="f0" x="216" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="193"><title>193 Eye of a Gate Lord: works in game</title></rect>
 <rect class="f1" x="230" y="116" width="12" height="12" rx="2" data-state="partial" data-id="196"><title>196 Exclusion Zone: partial</title></rect>
 <rect class="f0" x="244" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="198"><title>198 The Buried City: works in game</title></rect>
-<rect class="f1" x="258" y="116" width="12" height="12" rx="2" data-state="partial" data-id="200"><title>200 The Garden's Spire: partial</title></rect>
+<rect class="f0" x="258" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="200"><title>200 The Garden's Spire: works in game</title></rect>
 <rect class="f1" x="272" y="116" width="12" height="12" rx="2" data-state="partial" data-id="202"><title>202 A Rising Tide: partial</title></rect>
 <rect class="f1" x="286" y="116" width="12" height="12" rx="2" data-state="partial" data-id="204"><title>204 The Black Garden: partial</title></rect>
 <rect class="f0" x="300" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="207"><title>207 Fist of Crota: works in game</title></rect>
@@ -53,16 +53,16 @@
 <rect class="f0" x="356" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="216"><title>216 The Ruling House: works in game</title></rect>
 <rect class="f1" x="370" y="116" width="12" height="12" rx="2" data-state="partial" data-id="218"><title>218 Queen's Ransom: partial</title></rect>
 <rect class="f0" x="384" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="220"><title>220 The Silent Fang: works in game</title></rect>
-<rect class="f1" x="398" y="116" width="12" height="12" rx="2" data-state="partial" data-id="223"><title>223 Wolves' Gambit: partial</title></rect>
+<rect class="f0" x="398" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="223"><title>223 Wolves' Gambit: works in game</title></rect>
 <rect class="f0" x="412" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="235"><title>235 The Coming War: works in game</title></rect>
 <rect class="f2" x="426" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="238"><title>238 Lost to Light: offline only</title></rect>
-<rect class="f2" x="440" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="240"><title>240 Summoner's Circle: offline only</title></rect>
+<rect class="f1" x="440" y="116" width="12" height="12" rx="2" data-state="partial" data-id="240"><title>240 Summoner's Circle: partial</title></rect>
 <rect class="f1" x="454" y="116" width="12" height="12" rx="2" data-state="partial" data-id="241"><title>241 Cayde's Stash: partial</title></rect>
-<rect class="f2" x="468" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="254"><title>254 Enemy of My Enemy: offline only</title></rect>
-<rect class="f2" x="482" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="259"><title>259 Paradox: offline only</title></rect>
-<rect class="f2" x="496" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="268"><title>268 Last Rites: offline only</title></rect>
+<rect class="f1" x="468" y="116" width="12" height="12" rx="2" data-state="partial" data-id="254"><title>254 Enemy of My Enemy: partial</title></rect>
+<rect class="f1" x="482" y="116" width="12" height="12" rx="2" data-state="partial" data-id="259"><title>259 Paradox: partial</title></rect>
+<rect class="f1" x="496" y="116" width="12" height="12" rx="2" data-state="partial" data-id="268"><title>268 Last Rites: partial</title></rect>
 <rect class="f0" x="510" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="270"><title>270 Outbound Signal: works in game</title></rect>
-<rect class="f2" x="524" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="273"><title>273 Regicide: offline only</title></rect>
+<rect class="f1" x="524" y="116" width="12" height="12" rx="2" data-state="partial" data-id="273"><title>273 Regicide: partial</title></rect>
 <rect class="f0" x="538" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="275"><title>275 The Dreadnaught: works in game</title></rect>
 <rect class="f0" x="552" y="116" width="12" height="12" rx="2" data-state="works in game" data-id="277"><title>277 The Promethean Code: works in game</title></rect>
 <rect class="f1" x="566" y="116" width="12" height="12" rx="2" data-state="partial" data-id="387"><title>387 King of the Mountain: partial</title></rect>
@@ -76,8 +76,8 @@
 <rect class="f3" x="678" y="116" width="12" height="12" rx="2" data-state="stub" data-id="576"><title>576 The Taken War: stub</title></rect>
 <rect class="f3" x="692" y="116" width="12" height="12" rx="2" data-state="stub" data-id="577"><title>577 The Iron Lords: stub</title></rect>
 <rect class="f2" x="706" y="116" width="12" height="12" rx="2" data-state="offline only" data-id="612"><title>612 Ritual of Sacrifice: offline only</title></rect>
-<text x="20" y="158" class="ink" font-size="12" font-weight="bold">Strikes (22): 16 partial, 3 offline only, 3 stub</text>
-<rect class="f2" x="20" y="168" width="12" height="12" rx="2" data-state="offline only" data-id="17"><title>17 Weekly Nightfall Strike: offline only</title></rect>
+<text x="20" y="158" class="ink" font-size="12" font-weight="bold">Strikes (22): 17 partial, 2 offline only, 3 stub</text>
+<rect class="f1" x="20" y="168" width="12" height="12" rx="2" data-state="partial" data-id="17"><title>17 Weekly Nightfall Strike: partial</title></rect>
 <rect class="f2" x="34" y="168" width="12" height="12" rx="2" data-state="offline only" data-id="41"><title>41 Weekly Heroic Strike: offline only</title></rect>
 <rect class="f3" x="48" y="168" width="12" height="12" rx="2" data-state="stub" data-id="71"><title>71 Vanguard Nightfall: stub</title></rect>
 <rect class="f1" x="62" y="168" width="12" height="12" rx="2" data-state="partial" data-id="72"><title>72 Fallen S.A.B.E.R.: partial</title></rect>

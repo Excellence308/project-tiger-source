@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
 import { HDR, comment } from "../strike-gen/lib.mjs";
-import { INTERACT_CLASS } from "./common.mjs";
+import { INTERACT_CLASS, consoleEncounter, consoleWait, listenerBind } from "./common.mjs";
 import { DROP_FROM, SHIP_CAP, SHIP_RUNTIME, flyIn, flyOut } from "./moon_ship.mjs";
 
 export const W = "act_moon_m1_launchtubes";
 // No name was found for the mission's two encounter bundles: each is a file named for its group id (ours).
 const ACC = "bundle_2495f541";
 const LT = "bundle_43f9e8c0";
+const TERM = "bundle_c4e501ec"; // the moonbase bundle that holds the terminal (no name found for it)
 
 // ---- the reference's squads, tasks and ship paths, as tables (tasks are tasks of the bundle's objectives in the export) ---------------
 const ALL = ["sq_interior_back", "sq_interior_melee", "sq_interior_front", "sq_drop_initial", "sq_drop_a", "sq_drop_c", "sq_drop_d"];
@@ -57,7 +58,7 @@ export const spec = {
   pad: 28,
   extraClasses: [
     [`${W}_cutscene`, CUTSCENE],
-    [`${W}_interact`, INTERACT_CLASS(W, "Used by the button placements (button_a, button_false and button_ghost).")],
+    [`${W}_interact`, INTERACT_CLASS(W, "Used by the button placements (button_a, button_false and button_ghost) and the moonbase terminal.", { listener: true })],
   ],
   encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and from when, is capture (see the README). The sequence and audio bundles are not written.`,
   rootComment: `The Dark Beyond (world ${W}; activity 174 and the activities that name the same world). The root starts nothing of its own: it declares the nine phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the places of the first phase (phase_intro_cin, the introduction cinematic) and of phase_4_launchtubes (its cinematic, between the door and the fifth phase) are inferred, and phase_launchtubes_complete is the last by the capture; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics' contents and checkpoints are not written.`,
@@ -95,6 +96,7 @@ pf_gen_obj_explore.finish()
 pf_objective_button_a.announce()
 pf_placement_button_a.arm()
 sleep_until(pf_placement_button_a.used())
+pf_placement_button_a.disarm()
 ${ACC}.begin_false_start()
 sleep_until_timeout(${ACC}.west_ship_in(), ${SHIP_CAP})  # open value (ours): a safety net on the reference's wait for the dropship, which has no cap there; the ship is placed 13 s after the press and needs well under the rest to be seen
 sleep(2)
@@ -115,10 +117,11 @@ sleep(7)`,
       name: "phase_moonbase",
       region: "accelerator",
       short: "the moonbase terminal",
-      comment: `the moonbase terminal. One objective, pf_obj_moonbase_m1_terminal (no trigger of its own; its interactable object is not written), active in slice 8 until slice 48 is entered (capture). The 56578 reference waits for the terminal's use for up to 75 seconds (the Ghost talks while it is up; in the run it was written from the objective cleared 77 s after it came up with no interaction on the wire), then a second, then two more for the Ghost's last line; here nothing completes it, so the objective is done after those 78 s (the audio sequences are not written). Ours: the terminal's use is not wired.`,
+      comment: `the moonbase terminal. One objective, pf_obj_moonbase_m1_terminal (no trigger of its own), active in slice 8 until slice 48 is entered (capture). Its console is pf_placement_m1_terminal in the bundle ${TERM}: the objective is done once a player has used it, or after 600 s (ours: the way there takes about six minutes in gameplay videos of the original), then a second, then two more for the Ghost's last line (the audio sequences are not written).`,
       objectives: ["pf_obj_moonbase_m1_terminal"],
+      encs: [TERM],
       body: `pf_obj_moonbase_m1_terminal.announce()
-sleep(75)  # the reference's wait for the terminal's use, which it caps at 75 s
+${consoleWait(TERM, 600)}
 sleep(1)
 sleep(2)
 pf_obj_moonbase_m1_terminal.finish()`,
@@ -145,6 +148,7 @@ pf_objective_goto.finish()`,
       objectives: ["pf_gen_obj_find_guardian", "pf_objective_button_false"],
       trigs: ["pt_guardian_down"],
       instances: [[`${W}_interact`, "pf_placement_button_false"]],
+      userImport: [listenerBind(W, W, "phase_3_launchtubes", "pf_placement_button_false", "pf_objective_button_false")].map((b) => b.line),
       encs: [LT],
       body: `pf_gen_obj_find_guardian.announce()
 ${LT}.begin_helipad()
@@ -153,7 +157,8 @@ sleep(1)
 pf_gen_obj_find_guardian.finish()
 pf_objective_button_false.announce()
 pf_placement_button_false.arm()
-sleep_until(pf_placement_button_false.used())
+sleep_until_timeout(pf_placement_button_false.used(), 180)  # stand-in, ours: an unreported use never stops the mission
+pf_placement_button_false.disarm()
 sleep(1)
 sleep(6)
 pf_objective_button_false.finish()`,
@@ -223,18 +228,21 @@ tg_moon_m1_climax_so.deactivate()`,
       comment: `the end. One objective, pf_objective_button_ghost (no trigger of its own; its phase-side object is not written): an interaction (the phase's pf_placement_button_ghost: an object with an interactable), done once used (ours). The mission then ends as the 56578 reference notes have it: the activity completes on the pickup and the lifetime ends the game 30 s after the results (the value the #506 scripts use).`,
       objectives: ["pf_objective_button_ghost"],
       instances: [[`${W}_interact`, "pf_placement_button_ghost"]],
+      userImport: [listenerBind(W, W, "phase_launchtubes_complete", "pf_placement_button_ghost", "pf_objective_button_ghost")].map((b) => b.line),
       body: `pf_objective_button_ghost.announce()
 pf_placement_button_ghost.arm()
-sleep_until(pf_placement_button_ghost.used())
+sleep_until_timeout(pf_placement_button_ghost.used(), 180)  # stand-in, ours: an unreported use never stops the mission
+pf_placement_button_ghost.disarm()
 pf_objective_button_ghost.finish()
 set_activity_complete()`,
     },
   ],
   encounters: [
+    consoleEncounter(W, TERM, 0xc4e501ec, "pf_placement_m1_terminal", `The moonbase: the bundle 0xc4e501ec (slice set 48). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 600 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
     {
       bundle: ACC,
       id: 0x2495f541,
-      header: `The accelerator: in the bundle 0x2495f541 (no name found for it), active in slice 8 in the capture. The squads' tasks, the two dropships, the order and the delays are taken from the 56578 reference notes of it, written here from tables. begin_accel() is the bundle loading: every squad is set to its objective (the pike squads to the patrol objectives), the invisible devices are created and the true-start and patrol threads start. begin_false_start() is the first press of the button: six seconds on the room's audio plays, seven more and the Fallen of the room come in (back and melee, on their tasks) and the west dropship flies in; once a player has left the drop volume (pt_drop_exit, reset first) the front Fallen come in and two seconds on the west ship drops sq_drop_initial, leaving five seconds later. The true start follows that drop's death: a second on the audio, five more and the east dropship flies in; eight seconds on it drops sq_drop_a and sq_drop_c (the wave is announced), five seconds on it leaves, fifteen on it returns and, once a player has left the accelerator (pt_accel_exit), drops sq_drop_c again (the reference does) and sq_drop_d. Once sq_drop_d has fallen the drop squads are retasked, nine seconds on and after sq_drop_c is dead (plus seven) the lookouts and the pike squads are given their tasks and nothing more (the reference only sets their tasks and places none of them). The dropships fly command scripts through the shared ship helper (arrive at an entry path with the doors open, depart by an exit path with them shut). The waits are the reference's own and have no cap; the one wait on a dropship being seen has a safety net of ours (see the phase). Not written: the music and the Ghost's lines (another bundle), the pike squad's task changes while it fights.`,
+      header: `The accelerator: in the bundle 0x2495f541 (no name found for it), active in slice 8 in the capture. The squads' tasks, the two dropships, the order and the delays are taken from the 56578 reference notes of it, written here from tables. begin_accel() is the bundle loading: every squad is set to its objective (the pike squads to the patrol objectives), the invisible devices are created and the true-start and patrol threads start. begin_false_start() is the first press of the button: six seconds on the room's audio plays, seven more and the Fallen of the room come in (back and melee, on their tasks) and the west dropship flies in; once a player has left the drop volume (pt_drop_exit, reset first) the front Fallen come in and two seconds on the west ship drops sq_drop_initial, leaving five seconds later. The true start follows that drop's death: a second on the audio, five more and the east dropship flies in; eight seconds on it drops sq_drop_a and sq_drop_c (the wave is announced), five seconds on it leaves, fifteen on it returns and, once a player has left the accelerator (pt_accel_exit), drops sq_drop_c again (the reference does) and sq_drop_d. Once sq_drop_d has fallen the drop squads are retasked, nine seconds on and after sq_drop_c is dead (plus seven) the lookouts and the pike squads are placed on their tasks (the reference only sets the tasks; gameplay videos of the original show them out there as the defence ends). The dropships fly command scripts through the shared ship helper (arrive at an entry path with the doors open, depart by an exit path with them shut). The waits are the reference's own and have no cap; the one wait on a dropship being seen has a safety net of ours (see the phase). Not written: the music and the Ghost's lines (another bundle), the pike squad's task changes while it fights.`,
       extraDecls: ["c_command_script __cs"],
       body(e) {
         e.sq(...ALL, "sq_north_dome", "sq_north_ridge", "sq_east_left", "sq_east_right", "sq_pike", "sq_pike_a", "sq_pike_b", "sq_dropship_west", "sq_dropship_east");
@@ -335,7 +343,7 @@ script patrol_handover():
     sleep(9)
     sleep_until(${e.D("sq_drop_c")})
     sleep(7)
-${PATROL.map(([n, t]) => `    ${n}.set_task("${t}")`).join("\n")}
+${PATROL.map(([n, t]) => `    ${n}.set_task("${t}")\n    ${n}.place()`).join("\n")}
     sleep(2)
     sq_pike_a.set_task("0x02BB4AA3")`;
       },
@@ -343,7 +351,7 @@ ${PATROL.map(([n, t]) => `    ${n}.set_task("${t}")`).join("\n")}
     {
       bundle: LT,
       id: 0x43f9e8c0,
-      header: `The launch tubes: in the bundle 0x43f9e8c0 (no name found for it), woken on entering slice 25 in the capture. The gate and the court take their tasks, delays and order from the 56578 reference notes of it, written here from tables. begin_gate() is the player back at the gate after the Hive cinematic: the three gate locks are deleted (the doors stand-in has made them with the other gate objects), two seconds on the gate's Knights and first thrall go in on their tasks, two on the thrall is retasked to the loiter task and the other three thralls are set to the objective a second apart (the reference does not place them, so neither does this). The court: the turret group at pt_spawn_court_turret and the interior groups at pt_spawn_court_interior, each on its task, the volumes reset as the gate opens; the Knight (sq_court_high_b) goes in on its task when the party reaches the Ghost, its spawn performance started (place_knight(); the reference sets the task of the court groups only and places none of them, so neither does this). Written, ours: the helipad, tube and end squads, placed in the capture's order; the reference does not script them. The waits for a volume have no cap, as the reference has none. Not written: the gate's music, the Ghost's line and the tubes' ramps.`,
+      header: `The launch tubes: in the bundle 0x43f9e8c0 (no name found for it), woken on entering slice 25 in the capture. The gate and the court take their tasks, delays and order from the 56578 reference notes of it, written here from tables. begin_gate() is the player back at the gate after the Hive cinematic: the three gate locks are deleted (the doors stand-in has made them with the other gate objects), two seconds on the gate's Knights and first thrall go in on their tasks, two on the thrall is retasked to the loiter task and the other three thralls come in on the objective a second apart (the reference only sets the objective; placing them there, on the first thrall's task, is ours: the original's gate fight has more thralls). The court: the turret group at pt_spawn_court_turret and the interior groups at pt_spawn_court_interior, each on its task, the volumes reset as the gate opens; the Knight (sq_court_high_b) goes in on its task when the party reaches the Ghost, its spawn performance started (place_knight(); the reference only sets the court groups' tasks; the original's Acolytes stand in the hall on arrival, so this places them at the same volumes). Written, ours: the helipad, tube and end squads, placed in the capture's order; the reference does not script them. The waits for a volume have no cap, as the reference has none. Not written: the gate's music, the Ghost's line and the tubes' ramps.`,
       body(e) {
         e.bools.push("helipad_done = false");
         e.obj("o_gate_lock01", "o_gate_lock02", "o_gate_lock03");
@@ -352,7 +360,7 @@ ${PATROL.map(([n, t]) => `    ${n}.set_task("${t}")`).join("\n")}
         e.trig("pt_spawn_court_turret", "pt_spawn_court_interior");
         const court = COURT.map(([pt, list]) => `script at_${pt.slice(3)}():
     sleep_until(${pt}.is_triggered())
-${list.map(([n, t]) => `    arm_squad(${n})\n    ${n}.set_task("${t}")`).join("\n")}`).join("\n\n");
+${list.map(([n, t]) => `    arm_squad(${n})\n    ${n}.set_task("${t}")\n    ${n}.place()`).join("\n")}`).join("\n\n");
         return `def begin_helipad():
     helipad.wake()
 
@@ -377,11 +385,17 @@ ${LOCKS.map((n) => `    ${n}.delete_object()`).join("\n")}
     sq_gate_thrall_intro.place()
     sleep(2)
     arm_squad(sq_gate_thrall_c)
+    sq_gate_thrall_c.set_task("0xA422EB12")  # ours: the intro thrall's task
+    sq_gate_thrall_c.place()
     sq_gate_thrall_intro.set_task("0xA422EB12")
     sleep(1)
     arm_squad(sq_gate_thrall_d)
+    sq_gate_thrall_d.set_task("0xA422EB12")  # ours: the intro thrall's task
+    sq_gate_thrall_d.place()
     sleep(1)
     arm_squad(sq_gate_thrall_a)
+    sq_gate_thrall_a.set_task("0xA422EB12")  # ours: the intro thrall's task
+    sq_gate_thrall_a.place()
 
 def court_interior_reached():
     return pt_spawn_court_interior.is_triggered()

@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_raid_1\venus_raid_1_pit.esu
+#
+# The well of light in the middle of the Templar's Well (rows
+# venus_raid_pit_p1.* at the Confluxes, venus_raid_pit_p2.* at the Oracles): the
+# pool a marked Guardian steps into to be cleansed, and three monitors, one
+# inside the other. The cleansing is the object's own. Used, it runs dry for a
+# while and comes back. Our name for the class.
+
+object o_well
+trigger_volume tv_large
+player_monitor pm_large bind(tv_large)
+trigger_volume tv_medium
+player_monitor pm_medium bind(tv_medium)
+trigger_volume tv_small
+player_monitor pm_small bind(tv_small)
+int dry_after = 10     # open value: how long it lasts from the first Guardian in it
+int dry_for = 20       # open value: how long it stays away
+
+def open(position):
+    o_well.create()
+    sleep(1)
+    o_well.set_device_position(position)
+
+def raise():
+    sc_well.wake()
+
+def drop():
+    sc_well.kill()
+    o_well.delete_object()
+
+script sc_well():
+    open(0.2)
+    while true:
+        sleep_until(pm_medium.test_any_inside(), 0.5)
+        sleep(dry_after)
+        o_well.delete_object()
+        sleep(dry_for)
+        open(0.1)

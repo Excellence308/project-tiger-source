@@ -161,8 +161,7 @@ impl GridState {
         Ok(Ok(()))
     }
 
-    /// Activate `node` (a player's choice). Its cost is [`ph::NODE_GLIMMER_COST`] (`grid.node_cost`),
-    /// which the caller charges.
+    /// Activate `node` (a player's choice). Its cost (`grid.node_cost`) is the caller's to charge.
     pub fn activate(&mut self, node: u16) -> Result<()> {
         match self.can_activate(node)? {
             Ok(()) => {

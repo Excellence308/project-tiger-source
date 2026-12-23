@@ -160,6 +160,9 @@ def synthetic_self(segments=2, **elf):
     return head + bytes(32 * segments) + synthetic_elf(**elf)
 
 
+START_PKGS = tuple('ps4_%s_unp4_0.pkg' % n for n in ('client_bootstrap', 'ui_startup', 'ui_bootflow'))
+
+
 class Layout:
     """A fake tester install under a temp dir; .env() is a clean environment pointing at it."""
 
@@ -170,7 +173,8 @@ class Layout:
         (self.game / 'packages').mkdir()
         (self.game / 'eboot.bin').write_bytes(eboot)
         (self.game / 'sce_sys' / 'param.sfo').write_bytes(make_sfo() if sfo is None else sfo)
-        (self.game / 'packages' / 'x.pkg').write_bytes(b'pkg')
+        for name in START_PKGS:
+            (self.game / 'packages' / name).write_bytes(b'pkg')
         (self.game / 'sce_module').mkdir()
         for lib in ('libSceFios2.prx', 'libc.prx'):   # the two libraries the modules row requires
             (self.game / 'sce_module' / lib).write_bytes(synthetic_elf())   # a made-up module header: the modules row passes
@@ -561,12 +565,15 @@ class OrbitProfileParity(unittest.TestCase):
         'D1_STORE_DIR': "full-game's lab staging folder; This PC keeps the store's own default (the player's %LOCALAPPDATA%)",
         'D1_STORE_PLAYER': "the store's own default (local)",
         'D1_AH_OBJECTIVE_INCOMING_MODE': 'script bridge: the incoming objective mode',
+        'D1_AH_HARD_WIPE': 'script bridge: the timed hard wipe, kept to the activities of D1_AH_SCRIPTS_ROWS_ACTIVITIES',
         'D1_SCRIPTS_DIR': 'script sidecar: private restored scripts',
         'D1_TIGER_DIR': 'script sidecar: the tiger checkout',
         'D1_BUNDLES_DIR': 'script sidecar: the private bundle export',
         'D1_DRAW_STATS': 'emulator measurement knob',
         'D1_GPU_WAIT_YIELD': 'emulator experimental knob',
     }
+    # Full-game keys This PC sets to another value: a new Guardian plays A Guardian Rises, with Our servers' values.
+    NEW_GUARDIAN = ('D1_AH_MISSION_STEPS', 'D1_AH_SENSOR_AUTHORITY_ACTIVITIES')
     LAB_ONLY_PREFIXES = ('D1_AH_SCRIPTS',)   # the script bridge needs node, the tiger checkout and the bundle export
 
     def resolve(self, lay, profile):
@@ -598,9 +605,23 @@ class OrbitProfileParity(unittest.TestCase):
             with self.subTest(key=key):
                 if self.lab_only(key):
                     self.assertNotIn((section, key), orbit, f'{key} is lab-only but set in the orbit profile')
-                else:
+                elif key not in self.NEW_GUARDIAN:
                     self.assertEqual(orbit.get((section, key)), value,
                                      f'{key} (full-game.env) is neither inherited by session-base.env nor in LAB_ONLY')
+
+    def test_orbit_gives_a_new_guardian_the_hosted_mission_values(self):
+        hosting = REPO / 'ps4' / 'hosting'
+        mission = dict(re.findall(r'^(D1_\w+)=(.*)$', (hosting / 'sessions' / 'mission1.env').read_text(encoding='utf-8'), re.M))
+        (authority,) = re.findall(r'D1_AH_SENSOR_AUTHORITY_ACTIVITIES=([\d,]+)', (hosting / 'd1-set-run').read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            orbit = self.resolve(lay, SESSION_PROFILE)
+        self.assertEqual(orbit['server', 'D1_AH_SENSOR_AUTHORITY_ACTIVITIES'], authority)
+        for key in ('D1_LOOT_GRANT', 'D1_LOOT_GRANT_ROSTER', 'D1_AH_MISSION_STEPS', 'D1_AH_SENSOR_AUTHORITY'):
+            with self.subTest(key=key):
+                # the values are paths below the fixtures: compare what follows that folder, whatever the separators
+                tail = lambda v: re.sub(r'(?:[A-Za-z]:)?[^=:|;]*/fixtures/56578/|\$\{FIXTURES\}/', '', v.replace('\\', '/'))
+                self.assertEqual(tail(orbit['server', key]), tail(mission[key]))
 
     def test_orbit_never_sets_the_script_bridge(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -705,7 +726,8 @@ exit $LASTEXITCODE
         with tempfile.TemporaryDirectory() as tmp:
             lay = Layout(tmp, with_servers=False, eboot=b'other', manifest=None, elf=None)
             (lay.game / 'sce_sys' / 'param.sfo').unlink()
-            (lay.game / 'packages' / 'x.pkg').unlink()
+            for name in START_PKGS:
+                (lay.game / 'packages' / name).unlink()
             r = self.run_setup(lay, '-Json')
             self.assertEqual(r.returncode, 1)
             checks = self.checks(r)
@@ -760,6 +782,59 @@ exit $LASTEXITCODE
                 c = self.checks(self.run_setup(lay, '-Json', '-PkgExe', str(stub), env=env))['packages']
                 self.assertTrue(c['ok'], c)
             self.assertEqual(len(log.read_text().split()), 2, 'the failure ran again, the pass ran once and was cached')
+
+    def test_packages_check_names_a_missing_start_file_and_looks_in_both_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)
+            base, upd = lay.game / 'packages', lay.game.parent / (lay.game.name + '-UPDATE')
+            (upd / 'sce_sys').mkdir(parents=True)
+            (upd / 'packages').mkdir()
+            (upd / 'sce_sys' / 'param.sfo').write_bytes(make_sfo(**SplitDump.UPDATE))
+            (upd / 'eboot.bin').write_bytes(EBOOT)
+            (lay.game / 'sce_sys' / 'param.sfo').write_bytes(make_sfo(**SplitDump.BASE))
+            (base / 'x.pkg').write_bytes(b'pkg')
+            for in_update in (1, 2, 3):   # all present: split between base and update, then all in the update
+                name = START_PKGS[in_update - 1]
+                (base / name).rename(upd / 'packages' / name)
+                c = self.checks(self.run_setup(lay, '-Json'))['packages']
+                self.assertTrue(c['ok'], (in_update, c))
+            (upd / 'packages' / START_PKGS[1]).unlink()
+            (upd / 'packages' / START_PKGS[2]).rename(upd / 'packages' / START_PKGS[2].upper())
+            c = self.checks(self.run_setup(lay, '-Json'))['packages']
+            self.assertFalse(c['ok'], c)
+            self.assertEqual(c['detail'], START_PKGS[1] + ' missing from the packages folder; the game would close a few seconds after starting.')
+            self.assertIn('the number of files must match', c['fix'])
+
+    def test_packages_cut_off_partway_warn_without_blocking(self):
+        table = REPO / 'ps4' / 'fixtures' / '56578' / 'package-generations.txt'
+        names = ['ps4_x_%s_%s.pkg' % (i, g) for line in table.read_text().splitlines() if not line.startswith('#')
+                 for i, gens in [line.split()] for g in gens]
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = Layout(tmp)   # its registry's label is not 56578's, so the other tests never see this row
+            for n in names + ['ps4_x_0059_en_0.pkg']:
+                (lay.game / 'packages' / n).write_bytes(b'')
+            registry = lay.registry.read_text(encoding='utf-8')
+            lay.registry.write_text(registry.replace('test-build', '56578.test'), encoding='utf-8')
+            full = self.run_setup(lay, '-Json')
+            self.assertNotIn('packages_missing', self.checks(full))
+            for n in names[1000:]:
+                (lay.game / 'packages' / n).unlink()
+            cut = self.run_setup(lay, '-Json')
+            c = self.checks(cut)
+            self.assertTrue(c['packages']['ok'], c['packages'])
+            self.assertFalse(c['packages_missing']['ok'])
+            self.assertTrue(c['packages_missing']['detail'].startswith("%d of the game's package files are missing." % (len(names) - 1000)), c)
+            self.assertEqual(cut.returncode, full.returncode, 'a warning never changes the result')
+            self.assertRegex(self.run_setup(lay).stdout, r'(?m)^WARN\s+packages_missing\b')
+            # no table beside the scripts: no row
+            bare = Path(tmp) / 'bare' / 'tools' / 'ps4_setup'
+            shutil.copytree(SETUP, bare)
+            r = pwsh(['-File', str(bare / TESTER_SETUP.name), '-Json'], lay.env())
+            self.assertTrue(self.checks(r)['packages']['ok'], r.stdout + r.stderr)
+            self.assertNotIn('packages_missing', self.checks(r))
+            # another build: no row
+            lay.registry.write_text(registry, encoding='utf-8')
+            self.assertNotIn('packages_missing', self.checks(self.run_setup(lay, '-Json')))
 
     def test_make_manifest_keeps_a_pinned_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1609,7 +1684,7 @@ class SplitDump(unittest.TestCase):
             # compare long forms: the script expands an 8.3 TEMP (RUNNER~1) that the test's tmp path still carries
             self.assertEqual([os.path.realpath(d) for d in dirs], [os.path.realpath(base / 'packages'), os.path.realpath(upd / 'packages')])   # base first, the update last (it wins a name clash)
             c = self.checks(lay)
-            self.assertIn('1 in base + 1 in update', c['packages']['detail'])
+            self.assertIn('3 in base + 1 in update', c['packages']['detail'])
 
     def test_make_manifest_reads_the_update_eboot_and_the_base_packages(self):
         with tempfile.TemporaryDirectory() as tmp:

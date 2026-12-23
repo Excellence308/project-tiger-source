@@ -3,16 +3,59 @@
 #
 # es\venus_raid_1\venus_raid_1_conflux_center.esu
 #
-# The centre Conflux (rows venus_raid_defense_center.*): the side Confluxes'
-# members and one more objective, _ai_objective_sacrifice. The community
-# (Destinypedia, unverified) has each Conflux take four sacrifices before it
-# fails; no row holds the count, so none is written. Our name for the class.
+# The centre Conflux (rows venus_raid_defense_center.*). As the side ones
+# (venus_raid_1_conflux), but the two tasks, the block and the ground before it,
+# are in an objective of their own, _ai_objective_sacrifice; _ai_objective holds
+# only a task on the ground further out, which nothing here uses. Our name for
+# the class.
 
 object o_vex_block
 sequence _sound
 objective _ai_objective
 objective _ai_objective_sacrifice
+int sacrifices = 0
+int stood = 0                 # seconds a Vex has stood at the block
+bool occupied = false         # one stands there now (the encounter says so, each second)
+int sacrifice_seconds = 7     # open value: how long one stands there before it gives itself up
+int sacrifice_limit = 4       # community (Destinypedia, unverified): a Conflux that takes this many is lost
 
-def raise():
+def make():
     o_vex_block.create()
+    o_vex_block.set_device_position(0)
+
+def defend():
+    sacrifices = 0
+    stood = 0
+    occupied = false
+    if not o_vex_block.is_alive():
+        make()
+    o_vex_block.set_device_position(0.1)
+
+def approach(sq):
+    sq.set_objective(_ai_objective_sacrifice)
+    sq.set_task("0xA422EB12")
+
+def storm(sq):
+    sq.set_task("0x44F6FE73")
+
+# One second of the fight. A Vex that stood at the block long enough gives itself
+# up; true once the Conflux has taken all it can.
+def hold():
+    if not occupied:
+        stood = 0
+        return false
+    occupied = false
+    stood = stood + 1
+    if stood < sacrifice_seconds:
+        return false
+    stood = 0
+    sacrifices = sacrifices + 1
+    o_vex_block.set_device_position(0.1 + 0.1 * sacrifices)
     _sound.start()
+    return sacrifices >= sacrifice_limit
+
+def saved():
+    o_vex_block.set_device_position(0.5)
+
+def drop():
+    o_vex_block.delete_object()

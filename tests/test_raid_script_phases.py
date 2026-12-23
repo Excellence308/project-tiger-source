@@ -91,6 +91,15 @@ class RaidScriptPhases(unittest.TestCase):
             self.assertEqual([e['evidence'] for e in again[name]['encounters']],
                              [e['evidence'] for e in r['encounters']], name)
 
+    def test_a_raids_chests_are_the_generators(self):
+        for name, r in self.raids.items():
+            self.assertEqual(self.gen.raid_chests(name, r['encounters']), r.get('chests', []), name)
+        chests = self.raids['Vault of Glass']['chests']
+        self.assertEqual(len({c['incident'] for c in chests}), len(chests), 'each has an incident of its own')
+        seen = {c['incident'] for c in chests if 'NOT seen' not in c['evidence']['source']}
+        self.assertEqual(seen, {2731, 2402}, 'an incident the client was not seen to send says so')
+        self.assertFalse({c['id'] for c in chests} & {e['id'] for r in self.raids.values() for e in r['encounters']}, 'and a lockout of its own')
+
 
 if __name__ == '__main__':
     unittest.main()

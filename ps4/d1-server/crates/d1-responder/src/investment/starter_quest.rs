@@ -384,6 +384,7 @@ fn tried(k: Key) -> Result<u32, String> {
 
 /// The sign-on grant for the current player. `Ok(true)`: settled; `Ok(false)`: try again.
 fn run_signon(k: Key) -> Result<bool, String> {
+    let Ok(_turn) = crate::vendor::save_turn() else { return Ok(false) };
     let _one = LOCK.lock().map_err(|_| "starter quest: lock poisoned".to_string())?;
     // Bounded: an edit that is never pushed does not hold the grant back for good.
     if profile_in_flight() && tried(k)? < MAX_ATTEMPTS {
@@ -443,8 +444,8 @@ pub fn on_completed(activity: u16) -> Option<String> {
     if !enabled() || !STEP_ENDS.iter().any(|e| e.2 == activity) {
         return None;
     }
-    let run = || -> Result<Option<String>, String> {
-        let _one = LOCK.lock().map_err(|_| "lock poisoned".to_string())?;
+    let run = || -> anyhow::Result<Option<String>> {
+        let _one = LOCK.lock().map_err(|_| anyhow::anyhow!("lock poisoned"))?;
         if activity == A_GUARDIAN_RISES {
             if let Ok(mut a) = AGR_SEEN.lock() {
                 if !a.contains(&key()) {
@@ -452,17 +453,17 @@ pub fn on_completed(activity: u16) -> Option<String> {
                 }
             }
         }
-        let before = store_io::load(&[], 1).map_err(|e| format!("{e:#}"))?;
+        let before = store_io::load(&[], 1)?;
         let mut after = before.clone();
-        let Some(note) = advance(&mut after, activity, &store_io::template())? else { return Ok(None) };
-        let c = store_io::commit(&before, &after, &note).map_err(|e| format!("not committed: {e:#}"))?;
+        let Some(note) = advance(&mut after, activity, &store_io::template()).map_err(anyhow::Error::msg)? else { return Ok(None) };
+        let c = store_io::commit(&before, &after, &note)?;
         queue(crate::players::current(), c);
         Ok(Some(note))
     };
     match run() {
         Ok(n) => n,
         Err(e) => {
-            tracing::warn!("      ⛔ starter quest: the swap for activity {activity} failed: {e}");
+            tracing::warn!("      ⛔ starter quest: the swap for activity {activity} failed: {e:#}");
             None
         }
     }

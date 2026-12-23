@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "./build.mjs";
+import { INTERACT_CLASS, consoleAtPlace, consoleDefs } from "../story-gen/common.mjs";
 
 const W = "strike_turtle_dlc03";
 const UP = "enc_turtle_uppercitadel_dlc03";
@@ -16,6 +17,7 @@ def done(o):
 
 const spec = {
   world: W,
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the console of the upper citadel's door.", { disarm: true })]],
   phaseBundle: "strike_turtle_dlc03",
   start: ["launchtubes", "phase00"],
   pad: 8,
@@ -26,9 +28,10 @@ const spec = {
       name: "phase00",
       region: "launchtubes",
       short: "to the upper citadel's entrance and its door",
-      comment: `from the launch tubes to the upper citadel. Once the party is ready the activity goes live. Three objectives in the order their names give: go to the upper citadel's entrance, go to the objective's entrance (the gate guards are woken by their volume on the way) and use the door (done at the door's trigger, pt_objective_door). The dialogue triggers (pt_dialog120_played, pt_play_m02_10t), the Hive door panel and the respiration points are not used. The launch tubes' squads (the gate guards, the court, the tubes) are in a bundle with no name found and are not written.`,
+      comment: `from the launch tubes to the upper citadel. Once the party is ready the activity goes live. Three objectives in the order their names give: go to the upper citadel's entrance, go to the objective's entrance (the gate guards are woken by their volume on the way) and use the door (done when its console, pf_i_door_placement, is used; a console not used counts as used 45 s after the door's trigger, pt_objective_door; ours). The dialogue triggers (pt_dialog120_played, pt_play_m02_10t) and the respiration points are not used. The launch tubes' squads (the gate guards, the court, the tubes) are in a bundle with no name found and are not written.`,
       objectives: ["pf_tv_uppercitadel_entrance", "pf_tv_objective_entrance", "pf_i_door"],
       trigs: ["pt_spawn_gate_guards", "pt_objective_door"],
+      handles: [UP],
       body: `${READY}
 pf_tv_uppercitadel_entrance.announce()
 sleep_until(pf_tv_uppercitadel_entrance.reached())
@@ -38,7 +41,7 @@ sleep_until(pt_spawn_gate_guards.is_triggered())
 sleep_until(pf_tv_objective_entrance.reached())
 pf_tv_objective_entrance.finish()
 pf_i_door.announce()
-sleep_until(pt_objective_door.is_triggered())
+${consoleAtPlace(UP, "pt_objective_door.is_triggered()")}
 pf_i_door.finish()`,
     },
     {
@@ -131,12 +134,15 @@ set_activity_complete()`,
     {
       bundle: UP,
       header: `The upper citadel: the encounter of phase01, in the bundle ${UP} (slice set 96). The Hive set (the overlook, the lower hall, three rounds of left, right and rear waves with sustain squads, and the wave boss: a wave-boss squad and two ogre squads with members __ogre) and, not written, the Fallen set (the _fallen squads and the two hive_fallen mixes). Authored from the row names; the order, and the number in a name as the round, are ours. Not written: the three seraph turrets, the bone traps, the tendril clouds, the ogre-roar, room-b spawn and fly-by volumes, the kill volume, the AI objectives and the squad groups (the rows list no children).`,
+      extraDecls: [`${W}_interact pf_i_door_placement`],
       body(e) {
         e.bools.push("hall_done = false", "round1_done = false", "round2_done = false", "round3_done = false", "boss_done = false");
         e.trig("pt_spawn_overlook_skirmish", "pt_spawn_skirmish");
         e.member("sq_wave_boss_ogre__ogre");
         e.member("sq_wave_boss_ogre_1__ogre");
-        return `def begin_hall():
+        return `${consoleDefs("pf_i_door_placement")}
+
+def begin_hall():
     sc_hall.wake()
 
 # The overlook at its skirmish volume, then the lower hall at its own.

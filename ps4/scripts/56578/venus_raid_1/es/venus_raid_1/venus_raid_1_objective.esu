@@ -5,28 +5,24 @@
 #
 # The raid's phase objective: the player objective and the two lines (sequences)
 # the bundle keeps beside it (rows <phase>.<name>._player_objective,
-# ._incoming_sequence and ._completion_sequence). The phase that owns it decides
-# when it is done. Our name and our order; Bungie's are unknown.
-#
-# Open values: how long a line may hold the objective before it moves on is not
-# known from the rows or any capture; 15 s is our placeholder.
+# ._incoming_sequence and ._completion_sequence). It is announced, stands a moment
+# later, and is taken off when the phase is done with it. Neither line is played:
+# nothing we know of the raid in play starts them. Our name for the class; the
+# seconds are an open value.
 
 sequence _completion_sequence
 sequence _incoming_sequence
 player_objective _player_objective
+int incoming_seconds = 2
 
-# The incoming line starts as the objective is shown, and the objective goes
-# active once the line has played (or the placeholder limit runs out).
 def announce():
-    _incoming_sequence.start()
     _player_objective.set_incoming()
-    sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see above)
+    sleep(incoming_seconds)
     _player_objective.set_active()
 
-# The objective is marked complete first; it is hidden once the completion line
-# has played (or the placeholder limit runs out).
 def finish():
-    _player_objective.set_complete()
-    _completion_sequence.start()
-    sleep_until_timeout(_completion_sequence.is_done(), 15)  # open value (see above)
+    _player_objective.clear()
+
+# Taken off without a word: another objective takes its place.
+def hide():
     _player_objective.clear()

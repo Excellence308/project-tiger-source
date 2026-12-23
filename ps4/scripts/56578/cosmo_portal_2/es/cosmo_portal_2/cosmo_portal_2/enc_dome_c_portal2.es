@@ -15,6 +15,7 @@
 # and the Ghost prefab.
 
 @activity_bundle("enc_dome_c_portal2")
+cosmo_portal_2_interact pf_strike_ghost01
 bool ground_done = false
 bool majors_done = false
 bool array_done = false
@@ -90,6 +91,15 @@ squad sq_fallen_trash05
 squad sq_fallen_trash06
 squad sq_fallen_trash_boss01
 squad sq_fallen_trash_boss02
+
+def arm_console():
+    pf_strike_ghost01.arm()
+
+def console_used():
+    return pf_strike_ghost01.used()
+
+def disarm_console():
+    pf_strike_ghost01.disarm()
 
 def place_group(squads):
     for sq in squads:

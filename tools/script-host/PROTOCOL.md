@@ -69,18 +69,24 @@ it names unlicensed paths). Where this document differs, the difference is marke
 | `squad_alive` | `bundle, type_index, count` | udt 6, squad live count (`sense.rs`) | `alive_count()` |
 | `squad_state` | `bundle, type_index, state` | udt 6, the squad record's state byte (B image `+0x19`) on a decoded change | only for a squad that never sent `squad_alive`: a `1` after a `2` or `3` counts as reported alive then at 0 (`held_down()`); a `2`/`3` after that stands it back up. Meaning of the states not established: one tester run (15 Dec) |
 | `squad_combat` | `…, count` | udt 6 | in-combat count |
-| `squad_tally` | `…, tally[]` | udt 6 | failed placements per cell |
+| `squad_tally` | `…, tally[]` | udt 6, B image `+0x20` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | the bodies lost per cell since the squad's generation began; `squad_alive` is then what was asked for less these |
+| `squad_at_area` | `…, count` | udt 6, B image `+0xC` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | `count_at_firing_area()`: how many stand at the firing area of the squad's task |
+| `squad_engaged` | `…, engaged` | udt 6, B image `+0x1A` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | `is_engaged()`: a member has seen somebody |
+| `hop_on` | `…, active` | udt 6 kind 0x18, B image `+4` (`D1_AH_SCRIPTS_HOP_ONS`) | `is_active()`: the effect is on something |
 | `squad_kill` | `ident, at?` | kill incidents | a kill credited to the squads with that identifier |
 | `kill` | `details` (BullShcript's `KillFilterDetails`) | kill incidents | kill listeners |
-| `object_alive` | `…, alive` | udt 6 (later) | |
+| `object_alive` | `…, alive` | udt 6 kind 4, B image `+4`, of the incarnation the scripts last made (`D1_AH_SCRIPTS_OBJECT_STATES`) | `is_alive()` |
+| `object_held` | `…, held, key?` | udt 6 kind 4, the carry component in B (`D1_AH_SCRIPTS_OBJECT_STATES`) | `is_held()`: somebody carries the object (`key`: which player) |
+| `safe_zone` | `bundle, type_index, inside` | udt 6 kind 0x1B (B tag 0x8080077E), i32 at image +0, on a change (`D1_AH_SCRIPTS_OBJECT_STATES`) | `any_objects_are_inside()`: how many objects of its filter stand in the zone |
+| `monitor_all` | `bundle, type_index, all` | udt 6 kind 0x1C (B tag 0x808005C3), bool at image +1, on a change (`D1_AH_SCRIPTS_OBJECT_STATES`) | `pm_*.test_all_inside()`: every player stands in the volume |
 | `player_monitor` | `bundle, type_index, count` | udt 6 kind 0x1C (B tag 0x808005C3), count at image +4, on a decoded change only (`D1_AH_SCRIPTS_PLAYER_MONITOR`) | `pm_*.get_count()` / `test_any_inside()` |
-| `actor_state` | `bundle, type_index, generation, cookie, pc, failed` | udt 6 kind 2 (B tag 0x808005D9) on a decoded change (`D1_AH_SCRIPTS_MEMBER_STATES`): the incarnation the member applied (+0), its command script's current order (+0xC; the order count once the script ended), the cookie it took (+0x10), creation failed (+0x44) | a named member's command script progress (covers the planned `actor_command_script`) |
+| `actor_state` | `bundle, type_index, generation, cookie, pc, heartbeat?, failed` | udt 6 kind 2 (B tag 0x808005D9) on a decoded change (`D1_AH_SCRIPTS_MEMBER_STATES`): the incarnation the member applied (+0), its command script's current order (+0xC; the order count once the script ended), the cookie it took (+0x10), creation failed (+0x44); `heartbeat` (+0x14, up every few seconds while an order runs) only where the row settings are on | a named member's command script progress (covers the planned `actor_command_script`) |
 | `passenger_state` | `bundle, type_index, generation, passenger` | udt 6 kind 0x25 (B tag 0x8080228D) on a decoded change (`D1_AH_SCRIPTS_MEMBER_STATES`): the generation the seat committed and who it holds (`null`: none) | a seat's rider is aboard / dropped |
 | `health` | `…, current, max` | udt 6 (later) | |
 | `objective_count` | `…, slot?, count` | udt 6 (later) | objective slot counts |
 | `actor_bound` | `…, flag7, flag8` | udt 6 (later) | |
 | `actor_health` | `…, fraction` | udt 6 (later) | |
-| `actor_drop_ack` | `…, drop_id, in_progress` | udt 6 (later) | |
+| `actor_drop_ack` | `…, drop_id, in_progress` | udt 6 kind 2, B image `+0x30` and `+0x34` (`D1_AH_SCRIPTS_SQUAD_GENERATION`) | the drop a carrier took last, counted from 1 each time it is placed, and whether it is still at it: `is_dropping()`; with `D1_AH_SCRIPTS_CARRIERS` the end of a drop lets its squads go (`spawnMode` 3, then 2) |
 | `actor_standing` | `…, epoch, standing` | udt 6 (later) | |
 | `actor_command_script` | `…, cookie_running?, heartbeat?, pc_reached?` | udt 6 (later) | |
 | `actor_state` | `bundle, type_index, generation, cookie, pc, failed` | named member report, when enabled by the host | updates command progress only when generation and cookie match a command issued to the current actor, creation succeeded and the program counter is in range |
@@ -180,6 +186,22 @@ encounters (`enc_*`) are separate bundles, and only content lists which ones an 
 `ready` comes in reply to `start`, not to `hello`, because unresolved bindings are only known once
 `start` has bound the rows. **Differs from §4.3** for that reason. Section 4.3 has no `loaded`
 message; this protocol adds it as the reply to `hello`.
+
+### What a row change can carry beyond BullShcript's state
+
+Each is sent only where the scripts used the verb, or with the setting named, so a change without them reads as before. The host
+writes them only in the activities of `D1_AH_SCRIPTS_ROWS_ACTIVITIES`, the ones its row settings (`D1_AH_SCRIPTS_SQUAD_GENERATION`,
+`_HOP_ONS`, `_OBJECT_STATES`, `_SQUAD_CELLS`, `_ABILITIES`, `_CARRIERS`) are for, and starts the sidecar of any other one with those
+settings empty: there no verb of `row_reports.mjs` is installed, a player who spawns again does not change `all_dead`, and
+BullShcript's scheduler is left as it is.
+
+| `kind` | Field | From | Meaning |
+|---|---|---|---|
+| `squad` | `roster[]` | `D1_AH_SCRIPTS_SQUAD_CELLS` | the squad's bodies per cell, split as the content has them. BullShcript gives the split only for a squad whose script names its counts, and the sum alone (`bodies`) for every other one |
+| `squad`, `actor` | `spawnMode` | `D1_AH_SCRIPTS_CARRIERS` | how the squad, and a named member of it, comes: 3 while a carrier has it (`drop_squad()`), 2 once it let go and after a `respawn()`; absent: placed. The host writes it with `D1_AH_SCRIPTS_SQUAD_GENERATION` |
+| `lifetime` | `respawnPoint` | `set_respawn_point(slice_set, name)`, `clear_respawn_point()` | `{sliceSet, name}`: the named spawn points the party comes back at. `null` = none again; absent = as it was |
+| `objective` | `slots[]`, `unk1` | `reset()` | one value for every task the objective has (BullShcript changes the first one's) and the count of resets |
+| `sequence` | `pairs[]` | `set_switch_mask(mask)` | a pair whose `value` is the empty name's hash is a switch mask, its `name` the mask; one pair a switch, up to three |
 
 ### The lifetime
 

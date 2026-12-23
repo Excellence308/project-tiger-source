@@ -3,8 +3,9 @@
 #
 # es\venus_portal_1\venus_portal_1\venus_portal_1_mission2.esp
 #
-# Phase 2, engineering_trans_phase: the walk to the dig site. Done when a player is in the phase's
-# monitor (pm_bubble_dig_site), or after 180 s (ours).
+# Phase 2, engineering_trans_phase: the walk to the dig site. Done when a player has entered the
+# phase's monitor (pm_bubble_dig_site) since the last hard wipe, even if they left it again, or
+# after 180 s (ours): the dig site itself waits for its own volume.
 
 venus_portal_1_objective obj_generic_engineering
 player_monitor pm_bubble_dig_site
@@ -15,5 +16,5 @@ script complete(): pass
 
 script main():
     obj_generic_engineering.announce()
-    sleep_until_timeout(pm_bubble_dig_site.test_any_inside(), 180)  # open value: ours
+    sleep_until_timeout(pm_bubble_dig_site.was_entered(), 180)  # open value: ours
     obj_generic_engineering.finish()

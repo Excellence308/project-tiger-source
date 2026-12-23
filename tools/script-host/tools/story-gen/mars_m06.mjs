@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
-import { INTERACT_CLASS, listenerBind } from "./common.mjs";
+import { INTERACT_CLASS, listenerBind, consoleEncounter, consoleWait } from "./common.mjs";
 import { PRELUDE, beats, lane } from "./beats.mjs";
 import { squadSetClass } from "./batch9_common.mjs";
 
@@ -26,6 +26,7 @@ const GATES345 = [
   ["sq_warpgate3_support2", "sq_warpgate5_support2"],
   ["sq_warpgate4_support2"],
 ];
+const BG = "bundle_61f2c2cd"; // the battleground bundle that holds the console (no name found for it)
 const INFINITE = "sq_warpgate5_support_infinite";
 // The five warp gates keep their squad in rows pf_warp_gateN._squad. Our name for the class.
 const GATE = squadSetClass(
@@ -41,7 +42,7 @@ export const spec = {
   phaseBundle: W,
   start: ["plains", "phase_m06_battleground_goto"],
   pad: 32,
-  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the subway's closing interaction.", { listener: true })], GATE],
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the battleground console and the subway's closing interaction.", { listener: true })], GATE],
   encountersComment: `The encounters are the mission's own bundles, each in the file named for its bundle (the FNV-1 of the file name is the bundle's group id; the names were recovered by hashing candidates against the export's group ids, see the README). Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README).`,
   rootComment: `A Rising Tide (world ${W}; activity 202 and the activities that name the same world). The root starts nothing of its own: it declares the eight phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the two lobby objectives overlap in that run and are run one after the other here; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: plains is slice set 144, battleground 8, lobby 96 and subway 176; slices 16 (bg_ruin) and 192 (transit) are passed through and are no phase's region). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 144 and move 144, 8, 16, 192, 96, 176. A phase's region here is the slice its first objective is served in in that run. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -64,10 +65,11 @@ pf_objective_battleground_goto.finish()`,
       name: "phase_m06_battleground",
       region: "battleground",
       short: "the battleground interaction",
-      comment: `the battleground. One objective, an interaction (no trigger, and no placement row of its own in the phase): one run of the live capture shows it served in slice 8. What completes it is not observed: the 10 s wait is an open value, a placeholder of ours.`,
+      comment: `the battleground. One objective, an interaction (no trigger, and no placement row of its own in the phase): one run of the live capture shows it served in slice 8. Its console is pf_placement_m06_interact in the bundle ${BG}: the objective is done once a player has used it, or after 180 s (ours).`,
       objectives: ["pf_objective_battleground_interact"],
+      encs: [BG],
       body: `pf_objective_battleground_interact.announce()
-sleep(10)  # open value: ours, nothing observed says what the interaction needs
+${consoleWait(BG)}
 pf_objective_battleground_interact.finish()
 sleep(8)  # the 56578 reference notes' wait after the interaction`,
     },
@@ -143,7 +145,7 @@ pf_objective_generic_clear.finish()`,
       comment: `the end of the mission. One objective, an interaction (no trigger): its placement (pf_placement_subway_interact, an object with its filter in this phase) is placed as it starts and the objective is done once a player has used it (ours); one run of the live capture shows it served in slice 176, after which the activity completes.. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_objective_subway_interact"],
       instances: [[`${W}_interact`, "pf_placement_subway_interact"]],
-      userImport: [listenerBind(W, W, "phase_m06_subway_close", "pf_placement_subway_interact", "pf_objective_subway_interact")].filter(Boolean).map((b) => b.line),
+      userImport: [listenerBind(W, W, "phase_m06_subway_close", "pf_placement_subway_interact", "pf_objective_subway_interact")].map((b) => b.line),
       decls: [["object", "m06_subway_ghost_pulse"]],
       body: `sleep(5)  # the 56578 reference notes' wait before the Ghost's pulse
 m06_subway_ghost_pulse.create()
@@ -160,6 +162,7 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    consoleEncounter(W, BG, 0x61f2c2cd, "pf_placement_m06_interact", `The battleground: the bundle 0x61f2c2cd (slice set 8). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 180 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
     {
       bundle: LOB,
       header: `The lobby: the bundle ${LOB} (slice set 96). Written: the south and north squads one run of the live capture shows activate on the entry to 96, in that order, and the seven triggers (pt_s_cloud_spawn, pt_s_mid_spawn, pt_s_back_spawn, pt_n_plat_spawn, pt_n_plat_entered, pt_n_pit_approach, pt_n_pit_mid, each behind a volume; the cloud, back, platform and pit-approach triggers start groups, read from the names, ours; the rest are declared and not waited on). Not written: the squads that never changed in that run (sq_s_cloud3 and its support), the clouds' members, the squad groups, the firing areas and the lobby objectives' encounter rows.`,
@@ -279,12 +282,12 @@ ${lane(e, "lane_plat", [
 ${lane(e, "lane_g1", [
   ["trig", "pt_warpgate1"], 1,
   ["raw", [1, 2, 3, 4, 5].map((n) => `of_warpgate.remove(pf_warp_gate${n}._squad)`).join("\n")],
-  ["place", T("warpgate1_support1", "0xAC171CF7"), T("warpgate1_support3", "0xAC171CF7")],
+  ["place", T("warpgate1_support1", "0xAC171CF7"), T("warpgate1_support3", "0xAC171CF7"), "sq_warpgate1_support4"],
   ["thin", "sq_warpgate1_support1", 3, 1], ["tasks", T("warpgate1_support1", "0x80C9B1F0"), T("warpgate1_support3", "0x80C9B1F0")],
 ])}
 
 ${lane(e, "lane_g2", [
-  ["trig", "pt_warpgate2"], 1, ["place", T("warpgate2_support1", "0x64B8747A"), T("warpgate2_support2", "0x64B8747A"), T("warpgate2_support4", "0xF23A76E1")],
+  ["trig", "pt_warpgate2"], 1, ["place", T("warpgate2_support1", "0x64B8747A"), T("warpgate2_support2", "0x64B8747A"), T("warpgate2_support4", "0xF23A76E1"), "sq_warpgate2_support3"],
   ["thin", "sq_warpgate2_support4", 3, 1],
   ["tasks", T("warpgate2_support1", "0x7FC280D9"), T("warpgate2_support2", "0x7FC280D9"), T("warpgate2_support4", "0x4E9047FD")],
 ])}

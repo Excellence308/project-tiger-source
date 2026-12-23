@@ -22,6 +22,15 @@ from the team's average.
            star  'with you'   60 s with no catch-up and damage dealt -> chase_m +2 m (up to the leash)
   combat   mark  'idle'       no damage for 20 s with an enemy within 35 m -> chase_m +3 m (engages more)
   stuck    mark  'stuck'      put on its hold spot by the brain after 20 s with no way there -> slow_m +0.5 m
+  raid     (raid.py tells it how each part's job went)
+           star  'stopped him' / mark 'lost the plate'      the Praetorian who came for its plate -> boss_m -1 / +5 m (it starts
+                                                                                          on him, with all it has, from further off)
+           star  'won it back'                              a plate the Vex had
+           star  'kept it clean' / mark 'let one through'   the bot's Conflux            -> guard_r +0.5 / -1 m (it stands closer)
+           star  'Oracle down'   / mark 'Oracle missed'     the Oracle it was given      -> near_m +1 / -4 m (it goes nearer first)
+           star  'kept him here' / mark 'let him go'        the Templar's ring           -> slow_m -0.5 m, sprinting allowed
+           mark  'seen'          a Gorgon saw it before it saw you                       -> trail_m +3 m (it stays further back)
+           mark  'lost the pillar'  a Praetorian shut the way to the past                -> guard_r -1 m
   death    noted per bot (deaths, time alive) for the class report.
 
 Log: bodylab/teacher/coach-<date-time>.csv (t, world, phase, bot, event, why, x, y, z, habit, value) and a COACH line in
@@ -31,8 +40,9 @@ import math
 import os
 import time
 
-HABITS = {'slow_m': 3.0, 'chase_m': 40.0, 'sprint_hold': 1.0}
-LIMITS = {'slow_m': (2.0, 8.0), 'chase_m': (15.0, 60.0), 'sprint_hold': (0.0, 1.0)}
+HABITS = {'slow_m': 3.0, 'chase_m': 40.0, 'sprint_hold': 1.0, 'guard_r': 8.0, 'near_m': 26.0, 'trail_m': 5.0, 'boss_m': 45.0}
+LIMITS = {'slow_m': (2.0, 8.0), 'chase_m': (15.0, 60.0), 'sprint_hold': (0.0, 1.0), 'guard_r': (4.0, 12.0), 'near_m': (12.0, 34.0),
+          'trail_m': (4.0, 20.0), 'boss_m': (30.0, 70.0)}
 HELD_STAR_S = 30.0
 LEFT_M = 2.0
 FELL_M = 4.0
@@ -143,6 +153,13 @@ class Coach:
         self.tally(i)['stuck'] += 1
         self.tally(i)['marks'] += 1
         self.adjust(i, 'slow_m', 0.5, now, me, 'mark stuck', 'no way to its hold for 20 s')
+
+    def raid(self, i, good, key, delta, now, me, event, why):
+        # how the bot's job in a part of the raid went (raid.py)
+        self.tally(i)['stars' if good else 'marks'] += 1
+        jobs_ = self.tally(i).setdefault('jobs', {})
+        jobs_[event] = jobs_.get(event, 0) + 1
+        self.adjust(i, key, delta, now, me, f"{'star' if good else 'mark'} {event}", why)
 
     def on_death(self, i, now, me):
         self.tally(i)['deaths'] += 1
@@ -259,6 +276,10 @@ class Coach:
 
     def combat_tick(self, b, st_, me, now):
         B = self.B
+        r_ = getattr(B, 'RAID', None)
+        if r_ is not None and (r_.quiet(b.i) or r_.still(b.i, me)):
+            st_['idle_t'] = None                # told to sneak or to stand: not idle
+            return
         near = any(e.get('pos') and now - e.get('seen', 0.0) < 3.0 and math.dist(e['pos'][:2], me[:2]) < ENEMY_NEAR_M
                    for e in list(B.ENEMIES.values()))
         dealt = any(now - t < IDLE_S for t, _ in st_['dmg'])
@@ -280,7 +301,8 @@ class Coach:
             lines.append(f'  bot {i}: {c["stars"]} stars, {c["marks"]} marks (overshot {c["overshot"]}, fell {c["fell"]}, '
                          f'late {c["late"]}, stuck {c["stuck"]}, off plate {c["truant"]}x {c["off_s"]:.0f} s, wandered {c["wandered"]}, idle {c["idle"]}), held {c["held_s"]:.0f} s, '
                          f'kills {c["kills"]}, damage {c["dmg"]:.0f}, deaths {c["deaths"]}; habits slow {h["slow_m"]:.1f} m, '
-                         f'chase {h["chase_m"]:.0f} m, sprint to holds {"yes" if h["sprint_hold"] >= 0.5 else "no"}')
+                         f'chase {h["chase_m"]:.0f} m, sprint to holds {"yes" if h["sprint_hold"] >= 0.5 else "no"}'
+                         + (', raid: ' + ', '.join(f'{k} {n}x' for k, n in sorted(c['jobs'].items())) if c.get('jobs') else ''))
         return lines
 
 

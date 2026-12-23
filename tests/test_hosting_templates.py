@@ -162,9 +162,11 @@ class Templates(unittest.TestCase):
         for name in ('d1-activity-env', 'd1-orbit-env', 'd1-set-run'):
             for k in re.findall(r'\bD1_[A-Z0-9_]*[A-Z0-9]\b', (HOSTING / name).read_text(encoding='utf-8')):
                 knobs.setdefault(k, name)
+        # Same Unicode word boundaries as the per-knob searches, in a single pass.
+        references = set(re.findall(r'\bD1_[A-Z0-9_]+\b', code))
         unread = {}
         for k, where in knobs.items():
-            if re.search(rf'\b{k}\b', code):
+            if k in references:
                 continue
             if k in self.READ_BY_HOSTING:
                 self.assertIn(k, (HOSTING / self.READ_BY_HOSTING[k]).read_text(encoding='utf-8'))

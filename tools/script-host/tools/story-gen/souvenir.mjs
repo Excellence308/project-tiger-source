@@ -91,7 +91,7 @@ export const spec = {
       body: `${READY}
 goto_lens_objective.announce()
 ${SENTRY}.place_sentries()
-sleep_until(interior_trigger.is_triggered())
+sleep_until(interior_trigger.is_triggered() or bridge_trigger.is_triggered())
 goto_lens_objective.finish()
 lens_get_key_objective.announce()
 carry_hive.arm()

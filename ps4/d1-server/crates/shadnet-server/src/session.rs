@@ -256,6 +256,7 @@ impl Session {
 
         let (npid, identity) = match self.state.login(self.conn_id, &reported) {
             Ok(v) => v,
+            Err(LoginRefusal::ConnectionGone) => return self.reply(packet, ErrorType::Invalid, &[]),
             Err(LoginRefusal::AlreadyLoggedIn) => {
                 // ⭐ Not a nuisance error: in a two-instance run this is the fixture telling you
                 // both instances were handed the same identity, which §4 of the plan calls the
@@ -272,7 +273,6 @@ impl Session {
         };
 
         self.npid = npid.clone();
-        self.state.set_npid(self.conn_id, &npid);
 
         // Must carry at least one populated field: shadPS4 rejects an empty blob as malformed.
         let reply = shadnet_proto::LoginReply {

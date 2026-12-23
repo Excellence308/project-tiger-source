@@ -7,9 +7,9 @@
 # found for it; it is shared by the mars valley worlds). Written: the props the 56578 reference
 # notes put out as the bundle loads (the patrol beacons, the large gate teleport, the Taken haze,
 # and the sunken gate and the cable at rest, device position 0), so the gate and the cable are in
-# the world's first list. Not written: the Vex gate's defenders and the gate's wake (this mission
-# does not use them), the Cabal patterns, the Taken base, the monitor and the other objects of the
-# bundle.
+# the world's first list. Also written: the monitor's console (scp_placement_monitor, offered by
+# the last phase). Not written: the Vex gate's defenders and the gate's wake (this mission does
+# not use them), the Cabal patterns, the Taken base and the other objects of the bundle.
 
 @activity_bundle(0x866b68df)
 object o_gate_teleport_large_start
@@ -17,6 +17,7 @@ object o_valley_taken_fx
 static_array<object, 3> patrol_beacons
 act_mars_m01_valley_specopsgate scp_specops_gate
 act_mars_m01_valley_overload scp_specops_overload
+act_mars_m01_valley_interact scp_placement_monitor
 
 def place_group(squads):
     for sq in squads:
@@ -64,3 +65,12 @@ script sc_valley_rest():
         prop.create()
     scp_specops_gate.stand()
     scp_specops_overload.stand()
+
+def arm_console():
+    scp_placement_monitor.arm()
+
+def console_used():
+    return scp_placement_monitor.used()
+
+def disarm_console():
+    scp_placement_monitor.disarm()

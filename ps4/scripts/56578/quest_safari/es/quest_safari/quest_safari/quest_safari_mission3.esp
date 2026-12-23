@@ -25,7 +25,7 @@ script complete(): pass
 script main():
     bundle_f300fb1f.begin_intro()
     vault_trigger_volume_objective.announce()
-    sleep_until(vault_trigger_volume_objective.reached())
+    sleep_until(vault_trigger_volume_objective.reached() or trough_trigger_volume_objective.reached())
     vault_trigger_volume_objective.finish()
     trough_trigger_volume_objective.announce()
     sleep_until(trough_trigger_volume_objective.reached() or bundle_f300fb1f.is_intro_cleared())

@@ -14,6 +14,7 @@ D1Settings g_set = {.mouse = 1, .look_sens = 1.0f, .ads_mult = 1.0f, .cursor_sen
 static D1KbmGameplayState g_test_kbm;
 void d1_kbm_get(D1KbmGameplayState* out) { *out = g_test_kbm; }
 void d1_log(const char* fmt, ...) { (void)fmt; }
+int d1_render_height(void) { return 1080; }
 int d1_mem_valid(u64 addr, u64 len) { return addr >= 0x10000 && len != 0; }
 Module* d1_module_by_addr(u64 addr) { (void)addr; return NULL; }
 u8* d1_near_alloc(u64 near, u32 n) { (void)near; (void)n; return NULL; }

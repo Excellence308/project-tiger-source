@@ -3,6 +3,7 @@
 #pragma once
 #include <string.h>
 #include "d1.h"
+#include "drawq.h"
 #include "gcn_translate.h"
 
 enum { ST_OK, ST_GAPS, ST_FAIL };
@@ -119,6 +120,44 @@ typedef struct {
     u32 rsrc1, rsrc2;  // COMPUTE_PGM_RSRC1/2
     int indirect;      // 1 if indirect dispatch
 } ComputeInfo;
+
+// The export formats that change a translation: the packed 16-bit ones other than half floats
+// (the rest export the same either way), so most pixel shaders keep one translation.
+static inline u32 d1_colf_key(u32 colf) {
+    u32 k = 0;
+    for (int i = 0; i < 8; i++) {
+        u32 f = (colf >> (4 * i)) & 15;
+        if (f >= 5 && f <= 8) k |= f << (4 * i);
+    }
+    return k;
+}
+// What chooses a stage's translation, besides the code itself and the texture types.
+typedef struct { u64 addr, fetch; u32 ps_ena, ps_addr, colf, zero, cntl[32]; } StageKey;
+static inline StageKey d1_stage_key(u64 addr, u64 fetch, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf) {
+    StageKey k = {addr, fetch, ps_ena, ps_addr, d1_colf_key(colf), 0, {0}};
+    for (int i = 0; ps_cntl && i < 32; i++) k.cntl[i] = ps_cntl[i];
+    return k;
+}
+static inline int same_stage_key(const StageKey* k, u64 addr, u64 fetch, u32 ena, u32 input, const u32* cntl, u32 colf) {
+    static const u32 zero[32];
+    return k->addr == addr && k->fetch == fetch && k->ps_ena == ena && k->ps_addr == input &&
+           k->colf == d1_colf_key(colf) && !memcmp(k->cntl, cntl ? cntl : zero, sizeof k->cntl);
+}
+
+// The split (off with D1_DRAW_SPLIT=0): the "d1 GPU" thread reads the command streams and hands what it finds to a second
+// thread, which records it (draw.c, "The split"; hle_gpu.c, recorder_run). NULL: one thread does both.
+extern DrawQ* d1_split;
+enum { DM_DRAW = DQ_USER, DM_CTX, DM_SYNC, DM_FENCE, DM_DMA, DM_FLUSH, DM_REGION, DM_WORK, DM_FLIP, DM_RECORDED, DM_CORE };
+// why the reader had to wait until the recorder had done everything so far
+enum { DRAIN_WRITE, DRAIN_COPY, DRAIN_DMA, DRAIN_ROOM, DRAIN_STATS, DRAIN_SWITCH, DRAIN_N };
+extern u64 d1_split_drains[DRAIN_N];
+void d1_split_drain(int why);
+void d1_split_signal(void);  // the game is about to learn that memory it submitted is free
+int d1_split_dma(u64 dst, u64 src, u64 n);
+int d1_draw_split(DrawQ* q);
+void d1_draw_run(const u32* ctx, const void* msg);
+void d1_draw_region(u32 r);
+void d1_draw_note_sync(void);
 
 // Pending GPU DMA count and aggregate [lo, hi) address envelope (hi == 0 when ndma == 0).
 extern int d1_draw_ndma;

@@ -179,14 +179,7 @@ std::vector<Shot> screens() {
                             d1ui::drawHome(st, homeModel(tester, s, note), size, 0.016f, animating);
                         }});
     };
-    home("home-play", 0, true, summaryFor(ok));  // after the first story: Play signs in to Orbit
-    list.push_back({"home-play-first", [](ImVec2 size) {  // before it: Play starts A Guardian Rises, then the Tower
-                        d1ui::HomeState st;
-                        d1ui::HomeModel m = homeModel(true, summaryFor(allPassing()));
-                        m.firstTime = true;
-                        bool animating = false;
-                        d1ui::drawHome(st, m, size, 0.016f, animating);
-                    }});
+    home("home-play", 0, true, summaryFor(ok));  // Play signs in to Orbit
     home("home-setup-needed", 0, true, summaryFor(part));
     home("home-setup-needed-nogame", 0, true, summaryFor(none), "Setup is not finished. The Setup screen shows what to fix");
     home("home-setup-complete", 0, true, summaryFor(ok));

@@ -69,7 +69,7 @@ pf_po_secure.finish()`,
       comment: `the dome. Three objectives in the capture's order: analyze (the dome's trigger, then the analyze interaction, an object with an interactable bound to it; that the objective is done by using it is inferred from the rows), defend (the encounter's four waves, ours) and return (a volume with its own trigger). The terminal cage object (o_m02_terminal_cage), the objectives' phase-side objects (row type 61) and the nav points are not written.`,
       objectives: ["pf_po_analyze", "pf_po_defend", "pf_po_return"],
       instances: [[`${W}_interact`, "pf_ia_analyze"]],
-      userImport: [listenerBind(W, W, "phase02", "pf_ia_analyze", "pf_po_analyze")].filter(Boolean).map((b) => b.line),
+      userImport: [listenerBind(W, W, "phase02", "pf_ia_analyze", "pf_po_analyze")].map((b) => b.line),
       trigs: ["pt_dome"],
       encs: [ST],
       body: `pf_po_analyze.announce()

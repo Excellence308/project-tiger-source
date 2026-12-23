@@ -43,6 +43,34 @@ class CuiSettingsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already present'):
             M.video_candidate(changed, 0x1234)
 
+    def test_choice_values_and_labels_match_their_rows(self):
+        changed, manifest = M.video_candidate(fixture(), 0x1234)
+        tag = M.Settings(changed)
+        def label(hash_):
+            return manifest['strings'][f'{hash_:08x}']
+        expected = [
+            ('Frame Rate', 'Applies immediately.', ['30', '60', '100', '144', '240', 'Uncapped']),
+            ('Resolution', 'Applies when the game next starts.',
+             ['1920 x 1080', '2560 x 1440', '3840 x 2160']),
+        ]
+        for row, (title, help_, labels) in zip(tag.rows[-2:], expected):
+            with self.subTest(title=title):
+                self.assertEqual(label(tag.u32(row + 4)), title)
+                self.assertEqual(label(tag.u32(row + 8)), help_)
+                choices = M.array(changed, row + 24, 16)
+                actual = [(tag.u32(c), label(tag.u32(c + 4)), label(tag.u32(c + 8)))
+                          for c in choices]
+                self.assertEqual(actual, [(i, name, help_) for i, name in enumerate(labels)])
+
+    def test_last_two_signed_byte_ids_are_available(self):
+        source = bytearray(fixture())
+        struct.pack_into('<I', source, 0xa0, 125)
+        changed, _ = M.video_candidate(source, 0x1234)
+        self.assertEqual(M.Settings(changed).summary()['ids'], [125, 126, 127])
+        struct.pack_into('<I', source, 0xa0, 126)
+        with self.assertRaisesRegex(ValueError, 'no two spare'):
+            M.video_candidate(source, 0x1234)
+
     def test_corrupt_references_and_counts_fail_closed(self):
         for offset, fmt, value in ((0x80, '<q', -0x80), (8, '<Q', 4097),
                                    (0x2c, '<I', 0), (0, '<Q', 1)):

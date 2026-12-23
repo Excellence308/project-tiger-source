@@ -122,6 +122,7 @@ squad sq_base_final_hive
 squad sq_base_final_hive_1
 squad sq_base_final_hive_2
 squad sq_base_final_hive_3
+strike_dolphin_dlc03_interact pf_strike_ghost01
 strike_dolphin_dlc03_squadwait cw_0
 strike_dolphin_dlc03_squadwait cw_1
 strike_dolphin_dlc03_squadwait cw_2
@@ -753,6 +754,15 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+def arm_console():
+    pf_strike_ghost01.arm()
+
+def console_used():
+    return pf_strike_ghost01.used()
+
+def disarm_console():
+    pf_strike_ghost01.disarm()
 
 def begin_ground():
     sc_ground.wake()

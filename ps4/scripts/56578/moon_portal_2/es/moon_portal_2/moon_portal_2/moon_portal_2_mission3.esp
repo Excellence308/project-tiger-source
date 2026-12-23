@@ -4,7 +4,9 @@
 # es\moon_portal_2\moon_portal_2\moon_portal_2_mission3.esp
 #
 # Phase 3, phase02: past the door to the lower citadel; the ogre roars twice on the way, at the
-# hall encounter's two volumes.
+# hall encounter's two volumes. The client did not report the entrance's own volume in either of
+# the two played runs of 22 and 23 December 2026, and both stood still here; the second roar's
+# volume, reported in both, stands just before it.
 
 moon_portal_2_goto_nav pf_tv_lowercitadel_entrance
 encounter_handle enc_uppercitadel_portal2
@@ -18,9 +20,9 @@ script complete(): pass
 script main():
     enc_uppercitadel_portal2.arm_roars()
     pf_tv_lowercitadel_entrance.announce()
-    sleep_until(enc_uppercitadel_portal2.first_roar() or pf_tv_lowercitadel_entrance.reached())
+    sleep_until(enc_uppercitadel_portal2.first_roar() or enc_uppercitadel_portal2.second_roar() or pf_tv_lowercitadel_entrance.reached())
     moon_portal2_ogreroar01.start()
     sleep_until(enc_uppercitadel_portal2.second_roar() or pf_tv_lowercitadel_entrance.reached())
     moon_portal2_ogreroar02.start()
-    sleep_until(pf_tv_lowercitadel_entrance.reached())
+    sleep_until_timeout(pf_tv_lowercitadel_entrance.reached(), 15)  # open value: ours, the few steps from the second roar to the entrance
     pf_tv_lowercitadel_entrance.finish()

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Replay authored SDL input through the native event handler and pad poller without opening SDL.
+// Guest camera/subclass/UI state is not emulated. SDL scancodes and button bits are inputs/outputs.
+#define _GNU_SOURCE
+#include <assert.h>
+#ifdef NDEBUG
+#error assertions required
+#endif
+#include <time.h>
+static long replay_ms=123;
+static int replay_time(clockid_t id,struct timespec *t) { (void)id; t->tv_sec=1000+replay_ms/1000; t->tv_nsec=replay_ms%1000*1000000; return 0; }
+#define clock_gettime replay_time
+#include "../src/input.c"
+#include "../src/d1mouse.c"
+#include "../src/settings.c"
+#undef clock_gettime
+
+// Only the two cursor coordinates consumed by on_cursor are mapped in this mock.
+static struct { u8 unused[0x350]; float xy[2]; } menu_cursor;
+int d1_mem_valid(u64 addr,u64 len) { return addr==(uintptr_t)menu_cursor.xy && len==sizeof menu_cursor.xy; }
+static bool keys[512];
+static int panel;
+static int render_h=1080;
+int d1_render_height(void) { return render_h; }
+static int prompts_pad=-1; // what the prompts were last told was used
+void d1_prompts_input(int pad) { prompts_pad=pad; }
+
+static const bool *key_state(int *n) { *n=512; return keys; }
+
+
+int d1_ui_open(void) { return panel; }
+void d1_ui_toggle(void) { panel=!panel; }
+void d1_ui_key(u16 sc) { (void)sc; }
+void d1_ui_mouse_move(float x,float y) { (void)x;(void)y; }
+void d1_ui_mouse_button(int b,int down) { (void)b;(void)down; }
+void d1_ui_wheel(float y) { (void)y; }
+void d1_capture_request(void) {}
+void d1_log(const char *fmt,...) { (void)fmt; }
+int d1_ui_invite_key(int key,int down) { (void)key;(void)down;return 0; }
+void d1_ui_invite_poll(void) {}
+void d1_ui_teleport_status(const char *s){(void)s;}
+float d1_ui_teleport_distance(void){return 0;}
+void d1_teleport(float metres,char *status,int n){(void)metres;(void)status;(void)n;}
+
+// The event bytes are authored SDL3 ABI records, not traces from a player.
+static void event(u32 type,int button,float x,float y) {
+    union { u32 aligned[32]; u8 raw[128]; } e={0};
+    memcpy(e.raw,&type,4);
+    if(type==0x400) { memcpy(e.raw+36,&x,4); memcpy(e.raw+40,&y,4); }
+    if(type==0x401 || type==0x402) {e.raw[24]=(u8)button; e.raw[25]=type==0x401;}
+    if(type==0x403) memcpy(e.raw+28,&y,4);
+    handle_event(e.raw);
+}
+static PadState sample(void) {
+    PadState s={0,128,128,128,128,0,0};
+    D1KbmGameplayState gp={0};
+    poll_kbm(&gp, &s);
+    if (gp.move_fb > 0.5f) s.ly = 0; else if (gp.move_fb < -0.5f) s.ly = 255;
+    if (gp.move_lr > 0.5f) s.lx = 0; else if (gp.move_lr < -0.5f) s.lx = 255;
+    if (gp.actions & (1u << D1_ACT_FIRE))    { s.buttons |= B_R2; s.r2 = 255; }
+    if (gp.actions & (1u << D1_ACT_AIM))     { s.buttons |= B_L2; s.l2 = 255; }
+    if (gp.actions & (1u << D1_ACT_GRENADE)) s.buttons |= B_L1;
+    if (gp.actions & (1u << D1_ACT_MELEE))   s.buttons |= B_R1;
+    if (gp.actions & (1u << D1_ACT_JUMP))    s.buttons |= B_CROSS;
+    if (gp.actions & (1u << D1_ACT_CROUCH))  s.buttons |= B_CIRCLE;
+    if (gp.actions & (1u << D1_ACT_RELOAD))  s.buttons |= B_SQUARE;
+    if (gp.actions & (1u << D1_ACT_SWITCH))  s.buttons |= B_TRIANGLE;
+    return s;
+}
+int main(void) {
+    pSDL_GetKeyboardState=key_state; d1_settings_default_keys(); d1_settings_default_mouse(); g_rel=1;
+    g_installed=1; g_native_look_ok=1; g_last_look_ms=now_ms(); // authored active-look state, not a guest hook
+    event(0x400,0,12,-4); assert(g_dx==12 && g_dy==-4);
+    float sy,sp,fy,fp; int active;
+    d1_mouse_pending_angles(&sy,&sp,&fy,&fp,&active); assert(active && sy!=0 && sp!=0);
+    keys[26]=1; // W
+    event(0x401,1,0,0); event(0x400,0,12,-4);
+    PadState s=sample(); assert(s.ly==0 && s.r2==255 && s.buttons==B_R2 && g_dx==24 && g_dy==-8);
+    float my,mp;
+    d1_mouse_pending_angles(&my,&mp,&fy,&fp,&active); assert(active && my==2*sy && mp==2*sp);
+    event(0x402,1,0,0); s=sample(); assert(s.ly==0 && !s.r2 && !s.buttons);
+    keys[26]=0; keys[20]=1; s=sample(); assert(s.buttons==B_L1); // Q is grenade, not jump
+    keys[20]=0; keys[44]=1; s=sample(); assert(s.buttons==B_CROSS);
+    keys[44]=0;
+    int grenade=-1;
+    for(int i=0;i<D1_NACT;i++) if(!strcmp(d1_actions[i].name,"Grenade"))grenade=i;
+    assert(grenade>=0); g_set.keys[grenade][0]=10; // remap to G
+    assert(!strcmp(d1_key_name(g_set.keys[grenade][0]),"G"));
+    keys[20]=1;assert(!sample().buttons);keys[20]=0;keys[10]=1;assert(sample().buttons==B_L1);keys[10]=0;
+    g_cursor_ms=now_ms(); event(0x401,1,0,0); assert(sample().buttons==B_CROSS);event(0x402,1,0,0);g_cursor_ms=0;
+
+    // The event loop drains queued SDL events before update_relative(). Losing focus must gate
+    // input immediately, even if focus returns in that same drain and g_rel never changes.
+    event(0x20F,0,0,0); event(0x401,1,0,0); event(0x400,0,12,-4); event(0x403,0,0,1);
+    event(0x20E,0,0,0); s=sample();
+    assert(!s.buttons && !s.r2 && g_dx==24 && g_dy==-8 && !g_wheel_until);
+    // Discard a pending weapon-switch tap on blur as well.
+    event(0x403,0,0,1); assert(g_wheel_until);
+    event(0x20F,0,0,0);event(0x20E,0,0,0);assert(!g_wheel_until);
+    // New events after regaining focus still work.
+    event(0x401,1,0,0);event(0x400,0,4,2);s=sample();
+    assert(s.r2==255 && g_dx==28 && g_dy==-6);
+    // Drive the actual native cursor consumption routine, pointed at synthetic coordinates only.
+    u64 regs[2]={0,(uintptr_t)&menu_cursor};
+    menu_cursor.xy[0]=20; menu_cursor.xy[1]=40;
+    g_cursor_ms=0; on_cursor(regs,NULL); // first menu tick consumes stale travel without moving
+    assert(menu_cursor.xy[0]==20 && menu_cursor.xy[1]==40 && !g_dx && !g_dy);
+    event(0x400,0,4,-7); on_cursor(regs,NULL);
+    assert(menu_cursor.xy[0]==24 && menu_cursor.xy[1]==33 && !g_dx && !g_dy);
+    render_h=2160; event(0x400,0,4,-7); on_cursor(regs,NULL); render_h=1080; // twice the space, twice the step
+    assert(menu_cursor.xy[0]==32 && menu_cursor.xy[1]==19);
+    // The prompts follow the mouse, but not a nudge of it, and not while another window has the focus.
+    replay_ms+=500; prompts_pad=1; event(0x400,0,2,1); assert(prompts_pad==1);
+    event(0x400,0,12,-4); assert(!prompts_pad);
+    replay_ms+=500; prompts_pad=1; for(int i=0;i<12;i++) {replay_ms++; event(0x400,0,1,0);} assert(!prompts_pad); // 1000 reports a second, a count each
+    replay_ms+=500; prompts_pad=1; for(int i=0;i<40;i++) {replay_ms++; event(0x400,0,i&1?2:-2,0);} assert(prompts_pad==1); // shaken, not moved
+    for(int i=0;i<10;i++) {replay_ms+=200; event(0x400,0,2,0);} assert(prompts_pad==1); // drifting
+    prompts_pad=1; event(0x20F,0,0,0); event(0x400,0,12,-4); assert(prompts_pad==1); event(0x20E,0,0,0);
+    // Pad buttons left without a key: V is triangle once neither weapon action has one, Z and X are
+    // L2 and R2 in menus only, and none of them takes a key that an action has.
+    event(0x402,1,0,0); d1_settings_default_keys(); g_cursor_ms=0; s=sample(); assert(!s.buttons);
+    keys[29]=1; assert(!sample().buttons); g_cursor_ms=now_ms(); assert(sample().buttons==B_L2); keys[29]=0;
+    keys[27]=1; assert(sample().buttons==B_R2); keys[27]=0; g_cursor_ms=0;
+    memset(g_set.keys[11],0,sizeof g_set.keys[11]); memset(g_set.keys[12],0,sizeof g_set.keys[12]);
+    keys[25]=1; assert(sample().buttons==B_TRIANGLE);
+    g_set.keys[grenade][0]=25; assert(!d1_spare_key(SPARE_TRIANGLE) && sample().buttons==B_L1); keys[25]=0;
+    puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons and same-batch focus replay");
+}

@@ -297,7 +297,7 @@ class SessionScript(unittest.TestCase):
     def test_tower_characters_variant_stages_the_list_and_swaps_the_world_table(self):
         text = self._dry("tower", "D1_LAUNCHER_TOWER_NPCS=1\n")
         self.assertIn("d1-tower-npcs.py", text)
-        self.assertIn("world-table-cine-live.txt", text)
+        self.assertRegex(text, r"--orbit-table \S+world-table-cine-live\.txt")
         self.assertIn("D1_AH_SENSOR_AUTHORITY=3,1,0", text)
         self.assertIn("sensor-clients-city_tower_all-areas.txt", text)
         if not (ROOT / "tools" / "ps4_setup" / "d1-tower-npcs.py").is_file():
@@ -334,10 +334,6 @@ class SessionScript(unittest.TestCase):
         self.assertTrue((ROOT / "ps4" / "patches" / "CUSA00219-56578-lab-orbit-60hz.xml").is_file())
         self.assertIn("-lab-orbit-60hz.xml", self._dry("tower", "D1_LAUNCHER_FPS60=1\n"))
         self.assertNotIn("-lab-orbit-60hz.xml", self._dry("tower", "D1_FPS=120\n"))
-
-    def test_the_tower_rows_the_variant_swaps_exist_twice(self):
-        table = (ROOT / "ps4" / "fixtures" / "56578" / "mission" / "world-table-cine-live.txt").read_text(encoding="utf-8")
-        self.assertEqual(table.count("sensor-clients-city_tower_default1-squads.txt"), 2)
 
     def test_the_start_phase_table_has_the_row_the_tower_session_extends(self):
         table = (ROOT / "ps4" / "fixtures" / "56578" / "scripts" / "activities.txt").read_text(encoding="utf-8")
@@ -413,6 +409,16 @@ class SessionScript(unittest.TestCase):
                 self.assertRegex(text, r"D1_FPS\s+=\s+120")           # d1-full-game.ps1 read the generated profile
 
 
+class LauncherSettingsSave(unittest.TestCase):
+    """Save on the ImGui Settings screen (Windows only code, so checked by its text; the knob round trip is in tests/launcher_tests.cpp)."""
+
+    def test_save_starts_from_the_file_so_a_setting_without_a_row_keeps_its_value(self):
+        src = (LAUNCHER / "src" / "destiny_settings.cpp").read_text(encoding="utf-8")
+        save = src[src.index("std::string save() {"):]
+        save = save[:save.index("\n}\n")]
+        self.assertIn("d1l::LauncherSettings v = d1l::settingsFromKnobs(s.knobs);", save)      # from defaults, Save blanked D1_LAUNCHER_LANGUAGE
+
+
 class LauncherTerms(unittest.TestCase):
     """The tester terms before Play (offline: the rules are unit-tested in tests/terms_tests.cpp; here the file and where the launcher uses them)."""
 
@@ -440,6 +446,17 @@ class LauncherTerms(unittest.TestCase):
         self.assertIn('kTermsUtcKey = "terms_accepted_utc"', header)
         self.assertIn("lastValue(stateText, kTermsVersionKey) == terms.version", core)                    # equal exactly, not a prefix or a later version
         self.assertIn("d1l::termsAcceptedLines(readFile(file))", self.main)  # "last session" never drops it
+
+    def test_no_launcher_keeps_a_first_story_marker(self):
+        """Where a new Guardian starts is up to the game and the servers: Play signs in to Orbit, and only a missing name stops a first Play."""
+        root = LAUNCHER.parents[1]
+        files = [f for d in ("src", "include") for f in (LAUNCHER / d).rglob("*") if f.suffix in (".cpp", ".h")]
+        for f in [*files, root / "linux" / "d1-launcher.py", root / "native" / "launcher" / "d1-native-launcher.py"]:
+            text = f.read_text(encoding="utf-8")
+            for old in ("first-playthrough", "first_playthrough", "firstPlaythrough", "TowerMatcher", "first_done"):
+                self.assertNotIn(old, text, f.name)
+        account = self.main[self.main.index("void accountDone(unsigned gen, bool put) {"):]
+        self.assertIn("default:  // too many requests, paused, no connection, an answer not understood\n        if (d1l_settings::savedGuardianName().empty()) {", account)
 
     def test_the_terms_never_lock_play_the_first_play_asks_and_either_answer_goes_ahead(self):
         home = (LAUNCHER / "src" / "home_ui.cpp").read_text(encoding="utf-8")

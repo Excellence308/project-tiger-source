@@ -9,7 +9,7 @@
 #   1. checks the tools and the loopback setup the sets need;
 #   2. builds the four servers and the relay with cargo (when a binary is missing, or with --build);
 #   3. assembles a release copy the way d1-release does and points <home>/root/current at it;
-#   4. makes the Tower's all-areas world tables (d1-tower-areas);
+#   4. makes the Tower's all-areas world tables (d1-release runs d1-tower-areas);
 #   5. makes ONE tester key (once: <home>/tester-key.txt, mode 0600, never printed) and the relay's keys file;
 #   6. writes <home>/hosting.env (the settings every script reads; see d1h-common.sh) and the rollout flags;
 #   7. prints what to give the client, then runs the relay in the foreground on 127.0.0.1 with d1-slot as its
@@ -194,17 +194,17 @@ fi
 export D1H_ENV_FILE=$envfile
 step 4 "assemble the release copy and the Tower tables"
 if [[ $dry == 1 ]]; then
-  say "would: publish a release copy of the build (d1-release) and run d1-tower-areas, when the build or fixtures are newer than <home>/root/current"
+  say "would: publish a release copy of the build with its Tower tables (d1-release), when the build or fixtures are newer than <home>/root/current"
 else
   . "$envfile"
   cur_rev=${D1H_CURRENT:-$D1H_ROOT/current}/REVISION
   geared=${D1H_CURRENT:-$D1H_ROOT/current}/repo/ps4/generated/profile-geared-unlocked.bin
   if [[ $release == 1 || ! -e $cur_rev || ! -e $geared ]] \
      || [[ -n $(find "${BINS[@]/#/$TARGET/}" "$REPO/ps4/fixtures" "$REPO/ps4/scripts" "$REPO/ps4/profiles" "$REPO/tools/script-host" \
-                     "$REPO/tools/ps4_setup/d1-postgame-watch.py" "$REPO/tools/item_manager" -newer "$cur_rev" -print -quit 2>/dev/null) ]]; then
+                     "$REPO/tools/ps4_setup/d1-postgame-watch.py" "$REPO/tools/ps4_setup/d1-tower-npcs.py" "$REPO/tools/item_manager" -newer "$cur_rev" -print -quit 2>/dev/null) ]]; then
     say "assembling the release copy"
     D1H_RELEASE_REV=$rev D1H_RELEASE_FORCE=1 "$HERE/d1-release"
-    "$HERE/d1-tower-areas"
+    [[ -s ${D1H_PRIVATE:-$D1H_ROOT/private}/tower-areas/world-table-tower-all-areas.txt ]] || { echo "up: the Tower tables are missing: run d1-tower-areas" >&2; exit 1; }
   else
     say "the release copy is current ($(basename "$(readlink "${D1H_CURRENT:-$D1H_ROOT/current}")"))"
   fi

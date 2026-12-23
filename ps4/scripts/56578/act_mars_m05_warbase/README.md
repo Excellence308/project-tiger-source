@@ -64,7 +64,7 @@ Order is `capture` except the last phase, which is inferred (above). The objecti
 |---|---|---|---|---|---|
 | 1 | `phase_1_rubicon_goto` | `plains` (144, the start) | goto the Rubicon | none | ready, then the goto |
 | 2 | `phase_3_mesa_goto` | `rubicon` (160) | goto the mesa | `enc_rubicon_amb1` | the Rubicon's squads, then the goto |
-| 3 | `phase_4_mesa` | `mesa` (112) | the button | none | a wait (open value, ours) |
+| 3 | `phase_4_mesa` | `mesa` (112) | the button | none | the console used (180 s at most, ours) |
 | 4 | `phase_5_gatehouse_goto` | `mesa` (112, then 72) | goto the gatehouse | none | the goto |
 | 5 | `phase_6_gatehouse` | `gatehouse` (72) | wall, ambush, door button | `enc_gatehouse_m05` | the wall trigger; the waves and mini-boss, dead (ours); the door placement, used once |
 | 6 | `phase_7_warbase_goto` | `gatehouse` (72, then 224) | goto the warbase | none | the goto |
@@ -84,14 +84,14 @@ The test also checks that every declared member (111 of them) is a row of its bu
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
 - Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.
-- 10 s: the mesa button (it has no placement row of its own): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.
+- 180 s: how long the script waits for the use of the mesa console `pf_placement_button` (bundle `77e0c26a`) before it goes on. Ours, so an unreported use never stops the mission.
 - 3 s: the wait before the activity completes. Open value, ours.
 - Which squads each objective counts, which trigger starts which group, and what the buttons do are ours.
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives one run of the live capture never shows, failure and retry, checkpoints and rewards are in neither the rows nor the capture.
-Open: what completes the mesa button; the invulnerability hop-on (`ho_ultra_invuln`: no verb of its type is known); the squads that run does not show change.
+Open: the invulnerability hop-on (`ho_ultra_invuln`: no verb of its type is known); the squads that run does not show change.
 Everything the scripts do about them is ours and labelled so above.
 
 ## Not written

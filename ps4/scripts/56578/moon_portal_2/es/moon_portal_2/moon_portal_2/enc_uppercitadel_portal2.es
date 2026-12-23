@@ -267,8 +267,7 @@ script sc_scan():
     sq_wave_left03.set_task("0x98EF3AF4")
     carry_mark(sq_wave_left03)
     sq_wave_left03.place()
-    sleep_until_timeout(sq_wave_left01.alive_count() > 0 or sq_wave_left02.alive_count() > 0 or sq_wave_left03.alive_count() > 0, 10)  # open value: ours
-    sleep_until_timeout(sq_wave_left01.alive_count() == 0 or sq_wave_left02.alive_count() == 0 or sq_wave_left03.alive_count() == 0, 60)  # open value: ours
+    sleep_until(squad_gone(sq_wave_left01) or squad_gone(sq_wave_left02) or squad_gone(sq_wave_left03))
     sleep(6)
     sq_wave_left_sustain01.set_objective(obj_uppercitadel_objective)
     sq_wave_left_sustain01.set_task("0x3223A0F6")
@@ -279,7 +278,7 @@ script sc_scan():
     carry_mark(sq_wave_left_sustain02)
     sq_wave_left_sustain02.place()
     sleep(2)
-    sleep_until_timeout(squads_dead([sq_wave_left01, sq_wave_left02, sq_wave_left03, sq_wave_left_sustain01, sq_wave_left_sustain02], []), 180)  # open value: ours
+    sleep_until(squads_dead([sq_wave_left01, sq_wave_left02, sq_wave_left03, sq_wave_left_sustain01, sq_wave_left_sustain02], []))
     open_lock(o_gate_lock01)
     waves = 1
     sleep(9)
@@ -295,8 +294,7 @@ script sc_scan():
     sq_wave_right03.set_task("0x938DF279")
     carry_mark(sq_wave_right03)
     sq_wave_right03.place()
-    sleep_until_timeout(sq_wave_right01.alive_count() > 0 or sq_wave_right02.alive_count() > 0 or sq_wave_right03.alive_count() > 0, 10)  # open value: ours
-    sleep_until_timeout(sq_wave_right01.alive_count() == 0 or sq_wave_right02.alive_count() == 0 or sq_wave_right03.alive_count() == 0, 60)  # open value: ours
+    sleep_until(squad_gone(sq_wave_right01) or squad_gone(sq_wave_right02) or squad_gone(sq_wave_right03))
     sleep(6)
     sq_wave_right_sustain01.set_objective(obj_uppercitadel_objective)
     sq_wave_right_sustain01.set_task("0x7D1550BB")
@@ -307,7 +305,7 @@ script sc_scan():
     carry_mark(sq_wave_right_sustain02)
     sq_wave_right_sustain02.place()
     sleep(2)
-    sleep_until_timeout(squads_dead([sq_wave_right01, sq_wave_right02, sq_wave_right03, sq_wave_right_sustain01, sq_wave_right_sustain02], []), 180)  # open value: ours
+    sleep_until(squads_dead([sq_wave_right01, sq_wave_right02, sq_wave_right03, sq_wave_right_sustain01, sq_wave_right_sustain02], []))
     open_lock(o_gate_lock02)
     waves = 2
     sleep(9)
@@ -327,15 +325,14 @@ script sc_scan():
     sq_wave_rear04.set_task("rear03")
     carry_mark(sq_wave_rear04)
     sq_wave_rear04.place()
-    sleep_until_timeout(sq_wave_rear01.alive_count() > 0, 10)  # open value: ours
-    sleep_until_timeout(sq_wave_rear01.alive_count() == 0, 120)  # open value: ours
+    sleep_until(squad_gone(sq_wave_rear01))
     sleep(1)
     sq_wave_boss.set_objective(obj_uppercitadel_objective)
     sq_wave_boss.set_task("rear04")
     carry_mark(sq_wave_boss)
     sq_wave_boss.place()
     sleep(2)
-    sleep_until_timeout(squads_dead([sq_wave_rear01, sq_wave_rear02, sq_wave_rear03, sq_wave_rear04, sq_wave_boss], []), 180)  # open value: ours
+    sleep_until(squads_dead([sq_wave_rear01, sq_wave_rear02, sq_wave_rear03, sq_wave_rear04, sq_wave_boss], []))
     o_scan_sphere_1.set_device_position(1)
     pf_i_door_placement._object.set_device_position(1)
     sleep(1)

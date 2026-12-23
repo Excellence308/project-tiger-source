@@ -115,6 +115,8 @@ members, every one a row of its bundle with the row's type; no member is "not a 
 - `end_game(30)`: follows the #506 scripts' usage, unverified (e.g.
   `cosmo_portal_2`, which this folder follows).
 - Test budgets (assist 20 s, 7200 s limit) are ours.
+- The orders of the six engine bay and hall squads: the objective `objective_overlord_door_to_tank` has a task with each squad's
+  own name, so they get that one. Offline only: not seen in game. The other squads of the hold get none from the script.
 - The squads of each wave and their order, which squads answer which objective, and which of the plain and
   `_taken` variants the strike plays (the plain ones are placed): ours (the rows say none of it).
 - That the six `o_device_control_*` objects are the controls of `pf_disable_turrets`, and that they are used

@@ -1,61 +1,57 @@
 # SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# esenus_raid_1enus_raid_1_tower.esu
+# es\venus_raid_1\venus_raid_1_tower.esu
 #
-# The opening's tower (rows venus_raid_warp_ruins_tower.*): the laser, the
-# tower, the scaffolding, the frame and the eye. The community (Destinypedia,
-# unverified) has the Spire the three plates raise; which of these pieces is
-# the Spire is not in the rows, so the host raises them together. Our name for
-# the class.
-#
-# The tower, scaffolding, frame and eye share one objective timer, the sync: it
-# runs on while the three plates are held (fill) and back while one is lost
-# (drain). The tower's device comes on shortly after it is made, and the laser's
-# once the sync is full (fire). Which piece carries what is read from a live
-# capture; the lengths are open values.
+# The opening's tower (rows venus_raid_warp_ruins_tower.*), the Spire of the
+# community's account (Destinypedia, unverified): the tower itself, its scaffolding,
+# its frame, the eye and the laser. The first four share one timer, and how far it
+# has run is how far the Spire stands: it runs on while the party has every plate
+# and back while the Vex have one. The tower is dark until its device comes on, a
+# little after it is made; the laser fires when the Spire is up. Our name for the
+# class; the seconds are open values.
 
 object o_laser
 object o_tower
 object o_scaffolding
 object o_frame
 object o_eye
-int power_seconds = 4
-int fire_seconds = 1
-bool started = false
+objective_timer _tower_timer bind(o_tower)
+objective_timer _scaffolding_timer bind(o_scaffolding)
+objective_timer _frame_timer bind(o_frame)
+objective_timer _eye_timer bind(o_eye)
+int build_seconds = 120    # with every plate held all the way
 
-def raise():
+def make():
     o_tower.create()
+    o_tower.snap_device_position(0)
     o_scaffolding.create()
     o_frame.create()
     o_eye.create()
+    for t in timers():
+        t.reset(build_seconds)
     o_laser.create()
-    sc_power.wake()
+    o_laser.snap_device_position(0)
 
-script sc_power():
-    sleep(power_seconds)
-    o_tower.set_device_position(1)
+def light():
+    o_tower.snap_device_position(1)
 
-def pieces():
-    return [o_tower, o_scaffolding, o_frame, o_eye]
+def timers():
+    return [_tower_timer, _scaffolding_timer, _frame_timer, _eye_timer]
 
-def fill(seconds):
-    for piece in pieces():
-        if started:
-            piece.set_rate_multiplier(1)
-        else:
-            piece.activate(seconds)
-    started = true
+def begin():
+    for t in timers():
+        t.activate(build_seconds)
 
-def drain():
-    for piece in pieces():
-        piece.set_rate_multiplier(-1)
+def go(rate):
+    for t in timers():
+        t.set_rate_multiplier(rate)
 
-def full():
-    return started and o_tower.is_expired()
+def stands():
+    return _tower_timer.is_expired()
 
 def fire():
-    for piece in pieces():
-        piece.stop()
-    sleep(fire_seconds)
-    o_laser.set_device_position(1)
+    for t in timers():
+        t.stop()
+    sleep(1)
+    o_laser.snap_device_position(1)

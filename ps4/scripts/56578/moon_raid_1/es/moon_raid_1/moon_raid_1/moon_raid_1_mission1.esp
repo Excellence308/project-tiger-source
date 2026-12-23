@@ -33,5 +33,6 @@ script main():
     invis_device_controller_sigil.create()
     hellmouth_bridge.build()
     pt_bridge_complete.reset()
-    sleep_until(pt_bridge_complete.is_triggered())
+    # or the Abyss: a tester's party that fell reached it without passing the bridge's end
+    sleep_until(pt_bridge_complete.is_triggered() or raid1_abyss_maze.entered())
     raid1_hellmouth_descent_obj.finish()

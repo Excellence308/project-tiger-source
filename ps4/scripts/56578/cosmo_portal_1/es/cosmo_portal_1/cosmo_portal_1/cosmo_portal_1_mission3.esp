@@ -3,11 +3,13 @@
 #
 # es\cosmo_portal_1\cosmo_portal_1\cosmo_portal_1_mission3.esp
 #
-# Phase 3, phase02: the hack. One player objective; the Ghost's lines (m02_x20 to m02_x60) and the
-# alarm are started between the waves (the lines' places are ours). The phase ends when the waves
-# are dead and the grid comes down (ours: the rows hold no hack interaction or timer).
+# Phase 3, phase02: the hack. The objective is announced and the console becomes usable (the
+# encounter); the party uses it, the Ghost's scan starts and the Repel objective counts the three
+# laser webs as they come down, one per wave. The order is the original's. The places of the lines
+# (m02_x20 to m02_x60) and the alarm are ours.
 
 cosmo_portal_1_objective_nav obj_s1_phase02_m1
+player_objective po_repel_fallen01
 encounter_handle enc_refinery_portal1
 sequence m02_alarm
 sequence m02_x20
@@ -22,16 +24,24 @@ script complete(): pass
 
 script main():
     obj_s1_phase02_m1.announce()
+    enc_refinery_portal1.begin_waves()
+    sleep_until(enc_refinery_portal1.scan_started())
     m02_x20.start()
     m02_alarm.start()
-    enc_refinery_portal1.begin_waves()
+    obj_s1_phase02_m1.finish()
+    po_repel_fallen01.set_incoming()
+    po_repel_fallen01.set_active()
+    po_repel_fallen01.progress_activate(0, 3)
     sleep_until(enc_refinery_portal1.wave_count() >= 1)
+    po_repel_fallen01.progress_update(1)
     m02_x30.start()
     sleep_until(enc_refinery_portal1.wave_count() >= 2)
+    po_repel_fallen01.progress_update(2)
     m02_x40.start()
     sleep_until(enc_refinery_portal1.wave_count() >= 3)
+    po_repel_fallen01.progress_update(3)
+    po_repel_fallen01.set_complete()
     m02_x50.start()
-    sleep_until(enc_refinery_portal1.waves_cleared())
+    sleep_until_timeout(m02_x50.is_done(), 15)  # open value: ours
     m02_x60.start()
-    enc_refinery_portal1.drop_grid()
-    obj_s1_phase02_m1.finish()
+    po_repel_fallen01.clear()

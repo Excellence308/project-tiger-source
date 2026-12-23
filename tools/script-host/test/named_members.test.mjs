@@ -4,7 +4,7 @@
 // named_members.mjs on synthetic content (made-up names and indices, no game data).
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import { NamedMembers } from "../src/named_members.mjs";
 
 const types = { Actor: 2, Squad: 1 };
@@ -44,6 +44,75 @@ describe("named members", () => {
     const again = [squad(1, { bodies: 1, objective, task: 0, taskInfluencer: 1, wave: 0 })];
     n.apply(again);
     assert.equal(again.filter((c) => c.kind === "actor").length, 0, "a member is placed once");
+  });
+
+  describe("with D1_AH_SCRIPTS_SQUAD_GENERATION", () => {
+    const was = process.env.D1_AH_SCRIPTS_SQUAD_GENERATION;
+    before(() => { process.env.D1_AH_SCRIPTS_SQUAD_GENERATION = "1"; });
+    after(() => { if (was === undefined) delete process.env.D1_AH_SCRIPTS_SQUAD_GENERATION; else process.env.D1_AH_SCRIPTS_SQUAD_GENERATION = was; });
+    // what goes out about members, as [row, placed, incarnation]
+    const out = (n, ...changes) => {
+      n.apply(changes);
+      return changes.filter((c) => c.kind === "actor").map((c) => [c.item.typeIndex, c.state.placed, c.state.incarnation ?? 1]);
+    };
+    const placed = (at, more) => squad(1, { bodies: 1, killed: 0, objective, placedAt: at, wave: 0, ...more });
+    const two = { bundle: B, typeIndex: 2 };
+
+    it("takes a squad's member away with it and brings a new one with its next placement", () => {
+      const n = new NamedMembers(content, types);
+      assert.deepEqual(out(n, placed(5)), [[2, true, 1]]);
+      assert.deepEqual(out(n, placed(5, { task: 3 })), [], "a task is no placement");
+      assert.deepEqual(out(n, placed(5, { bodies: 0 })), [[2, false, 1]]);
+      assert.deepEqual(out(n, placed(9)), [[2, true, 2]]);
+      assert.equal(n.scriptsOwn(two, 2), 1, "the scripts know it as their first");
+      assert.equal(n.scriptsOwn(two, 1), 0, "a late report of the one before");
+    });
+
+    it("brings the member back after a hard wipe", () => {
+      const n = new NamedMembers(content, types);
+      out(n, placed(5));
+      n.reportMember(two, true);
+      n.wiped();
+      assert.deepEqual(out(n, squad(1, { carried: false, wave: 1 })), [[2, false, 1]]);
+      assert.deepEqual(out(n, placed(80, { wave: 1 })), [[2, true, 2]]);
+    });
+
+    it("brings a member the scripts placed back after a hard wipe, and with its squad", () => {
+      const n = new NamedMembers(content, types);
+      assert.deepEqual(out(n, placed(5), actor(2, { placed: true })), [[2, true, 1]]);
+      assert.deepEqual(out(n, actor(2, { incarnation: 2, placed: true })), [[2, true, 2]]);
+      n.wiped();
+      assert.deepEqual(out(n, squad(1, { carried: false, wave: 1 }), actor(2, { incarnation: 2, placed: false })), [[2, false, 2]]);
+      assert.deepEqual(out(n, placed(80, { wave: 1 })), [[2, true, 3]]);
+      assert.equal(n.scriptsOwn(two, 3), 1);
+    });
+
+    it("brings a dead member back with respawn() and with its own first place(), not with an order", () => {
+      const n = new NamedMembers(content, types);
+      const dies = () => { n.reportMember(two, true); n.reportMember(two, false); };
+      out(n, placed(5));
+      dies();
+      assert.deepEqual(out(n, placed(5, { task: 1 })), []);
+      assert.deepEqual(out(n, placed(9, { bodies: 2 })), [[2, true, 2]]);
+      dies();
+      assert.deepEqual(out(n, actor(2, { commandScript: { atoms: [], cookie: 1 }, placed: true })), [[2, true, 2]]);
+      assert.deepEqual(out(n, actor(2, { commandScript: { atoms: [], cookie: 1 }, placed: true })), [[2, true, 3]]);
+    });
+
+    it("sends orders to a member whose squad is gone without bringing it back", () => {
+      const n = new NamedMembers(content, types);
+      out(n, placed(5), actor(2, { placed: true }));
+      assert.deepEqual(out(n, placed(5, { bodies: 0 })), [[2, false, 1]]);
+      assert.deepEqual(out(n, actor(2, { commandScript: { atoms: [], cookie: 1 }, placed: true })), [[2, false, 1]]);
+      assert.deepEqual(out(n, actor(2, { commandScript: { atoms: [], cookie: 1 }, incarnation: 2, placed: true })), [[2, true, 2]]);
+    });
+
+    it("leaves a killed squad's member to the squad's own kill", () => {
+      const n = new NamedMembers(content, types);
+      out(n, placed(5));
+      assert.deepEqual(out(n, placed(5, { killed: 1 })), []);
+      assert.deepEqual(out(n, placed(9, { bodies: 2, killed: 1 })), [[2, true, 2]]);
+    });
   });
 
   it("leaves a member the script holds back for its own place()", () => {

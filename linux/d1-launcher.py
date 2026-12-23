@@ -41,64 +41,20 @@ VERSION = "0.2"
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import d1_ui_bridge as bridge  # noqa: E402  (the web UI's bridge, no Qt)
-# One launcher for Linux and macOS (and native d1native client via --native / D1_CLIENT=d1native):
-# PLAT picks the runner script, the settings file and the release folders.
+# One launcher for Linux and macOS: PLAT picks the runner script, the settings file and the release folders.
 MAC = sys.platform == "darwin"
+NET_KEY = "D1_MAC_NET" if MAC else "D1_LINUX_NET"  # the setting the platform's script reads
 PLAT = "macos" if MAC else "linux"
 SCRIPT_NAME = "d1-mac.sh" if MAC else "d1-linux.sh"
-
-
-def _parse_client_cli(argv):
-    native = os.environ.get("D1_CLIENT") == "d1native" or os.environ.get("D1_LAUNCHER_NATIVE") == "1"
-    d1n_home = os.environ.get("D1N_HOME", "")
-    rest = []
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--native" or a == "--client=d1native":
-            native = True
-            i += 1
-        elif a == "--client=shadps4":
-            native = False
-            i += 1
-        elif a == "--client" and i + 1 < len(argv):
-            native = argv[i + 1] == "d1native"
-            i += 2
-        elif a.startswith("--d1n-home="):
-            d1n_home = a.split("=", 1)[1]
-            i += 1
-        elif a == "--d1n-home" and i + 1 < len(argv):
-            d1n_home = argv[i + 1]
-            i += 2
-        else:
-            rest.append(a)
-            i += 1
-    return (native and not MAC), d1n_home, rest
-
-
-NATIVE, _D1N_CLI_HOME, _QT_ARGS = _parse_client_cli(sys.argv[1:])
-D1N_HOME = Path(_D1N_CLI_HOME).resolve() if _D1N_CLI_HOME else (HERE.parent / "native")
 # Release mode: the launcher sits in <release>/linux/ (or macos/) of the release zip, which carries its own servers
 # (bin/<PLAT>/servers) and emulator (bin/linux/shadPS4.AppImage, bin/macos/shadps4). Nothing needs building or locating.
 REL = HERE.parent if (HERE.name == PLAT and (HERE.parent / "RELEASE.txt").is_file() and (HERE.parent / "bin" / PLAT).is_dir()) else None
 CONF_DIR = Path.home() / ".config" / "d1reimagined"
 CONF = CONF_DIR / ("mac.env" if MAC else "linux.env")
-NATIVE_CONF = CONF_DIR / "native.env"     # native client settings (the Project Tiger folder, legacy window mode)
-D1N_DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "d1native"
-D1N_SETTINGS = D1N_DATA / "settings.ini"   # d1native's own settings (the in-game F10 panel writes the same file)
 KEYFILE = next((f for f in (CONF_DIR / "tester-key.txt", CONF_DIR / "tester-key") if f.is_file()), CONF_DIR / "tester-key.txt")   # Play-macOS.command wrote the second
 LAB_IP = "10.77.0.2"
 HOSTS_MARK = f"# >>> D1 local redirects ({SCRIPT_NAME})"
 SERVER_BINS = ("shadnet-server", "d1-responder", "d1-activity-host", "d1-relay")
-
-
-def enable_native(d1n_home=None):
-    """Switch module state into d1native mode (used by CLI flags and tests)."""
-    global NATIVE, D1N_HOME
-    NATIVE = not MAC
-    if d1n_home is not None:
-        D1N_HOME = Path(d1n_home).resolve()
-    refresh_rel()
 
 
 # ---------------------------------------------------------------- askpass mode (run by sudo, not the GUI)
@@ -191,24 +147,6 @@ def read_env():
             vals[new] = vals[old]                  # a settings file from before the shared names
     if vals.get("D1_LAUNCHER_FPS60", "") not in ("", "0"):
         vals["D1_LAUNCHER_FPS60"] = "1"            # anything but 0 is on, as d1-linux.sh and the Windows launcher read it
-    if globals().get("NATIVE"):
-        # Native client mode: Project Tiger folder supplies servers/patches; d1native is the client.
-        tiger = tiger_dir()
-        if tiger:
-            vals["D1_SRC"] = str(tiger)
-            if is_release(tiger):
-                vals["D1_EMU"] = str(tiger / "bin" / "linux")
-                if (tiger / "bin" / "linux" / "servers").is_dir():
-                    vals["D1_SERVER_BIN"] = str(tiger / "bin" / "linux" / "servers")
-        elif check_src(HERE.parent):
-            vals.setdefault("D1_SRC", str(HERE.parent))
-        if not vals.get("D1_EMU") or not Path(vals["D1_EMU"]).is_dir():
-            vals["D1_EMU"] = str(D1N_HOME)
-        vals["D1_CLIENT"] = "d1native"
-        vals["D1_EMU_BIN"] = str(D1N_HOME / "d1native-emu.sh")
-        vals["D1_FPS60"] = "1"
-        vals["D1_NO_REMOTE_KNOBS"] = "1"
-        return vals
     if REL:
         own = vals.get("D1_USE_OWN") == "1"      # developers: keep their own source and emulator
         put = vals.setdefault if own else vals.__setitem__
@@ -241,195 +179,15 @@ def write_env(updates):
     CONF.write_text("\n".join(out) + "\n")
 
 
-# ---------------------------------------------------------------- native client (d1native) helpers
-def _read_kv(path):
-    vals = {}
-    try:
-        text = path.read_text()
-    except OSError:
-        return vals
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        try:
-            parts = shlex.split(v)
-            vals[k.strip()] = parts[0] if parts else ""
-        except ValueError:
-            vals[k.strip()] = v.strip()
-    return vals
+def discord_on(env):
+    """Settings > Show what I'm playing in Discord: on unless the file says 0, in the setting or in an older D1_DISCORD (settingsFromKnobs in
+    the Windows launcher, and what export_discord_knobs in the start scripts does)."""
+    return env.get("D1_LAUNCHER_DISCORD") != "0" and env.get("D1_DISCORD") != "0"
 
 
-def read_native():
-    return _read_kv(NATIVE_CONF)
-
-
-def write_native(updates):
-    """native.env: set or remove (empty value) the given keys; every other line stays."""
-    CONF_DIR.mkdir(parents=True, exist_ok=True)
-    lines = NATIVE_CONF.read_text().splitlines() if NATIVE_CONF.is_file() else ["# Project Tiger: Native (d1native's launcher)"]
-    done, out = set(), []
-    for line in lines:
-        k = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
-        if k in updates:
-            if updates[k] != "" and k not in done:
-                out.append(f"{k}={shlex.quote(updates[k])}")
-            done.add(k)
-        else:
-            out.append(line)
-    for k, v in updates.items():
-        if k not in done and v != "":
-            out.append(f"{k}={shlex.quote(v)}")
-    NATIVE_CONF.write_text("\n".join(out) + "\n")
-
-
-def is_release(p):
-    p = Path(p)
-    return (p / "RELEASE.txt").is_file() and (p / "bin" / "linux").is_dir() and (p / "linux" / "d1-linux.sh").is_file()
-
-
-def is_tiger(p):
-    """A Project Tiger folder the native launcher can use: a Linux release, or a source checkout (both have linux/d1-linux.sh)."""
-    if not p:
-        return False
-    p = Path(p)
-    return (p / "linux" / "d1-linux.sh").is_file() and (is_release(p) or check_src(p))
-
-
-def tiger_version(p):
-    try:
-        m = re.search(r"(\d+)\.(\d+)\.(\d+)", (Path(p) / "RELEASE.txt").read_text().splitlines()[0])
-        return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
-    except (OSError, IndexError):
-        return (0, 0, 0)
-
-
-def find_tiger():
-    """The newest Project Tiger release (else a source checkout) in the usual places, or None."""
-    seen, found = set(), []
-    linux_src = _read_kv(CONF).get("D1_SRC")
-    roots = [HERE.parent, D1N_HOME.parent]
-    if linux_src:
-        roots.insert(0, Path(linux_src))
-    home = Path.home()
-    bases = [home, home / "Games", home / "Downloads", home / "Applications", home / "Documents", home / ".local" / "share"]
-    for b in bases:
-        roots.append(b)
-        try:
-            for c in sorted(b.iterdir()):
-                if c.is_dir() and not c.name.startswith("."):
-                    roots.append(c)
-                    if "tiger" in c.name.lower() or "d1" in c.name.lower():
-                        roots += [x for x in sorted(c.iterdir()) if x.is_dir()]
-        except OSError:
-            pass
-    for r in roots:
-        try:
-            key = r.resolve()
-        except OSError:
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        if is_tiger(key):
-            found.append(key)
-    if not found:
-        return None
-    rel = [f for f in found if is_release(f)]
-    return max(rel, key=tiger_version) if rel else found[0]
-
-
-def tiger_dir():
-    t = read_native().get("D1N_TIGER", "")
-    if t and is_tiger(t):
-        return Path(t)
-    if is_tiger(HERE.parent):
-        return HERE.parent
-    return None
-
-
-def refresh_rel():
-    """In native mode, REL tracks the chosen Project Tiger folder when it is a release."""
-    global REL
-    if not NATIVE:
-        return REL
-    t = tiger_dir()
-    REL = t if t and is_release(t) else None
-    return t
-
-
-def native_built():
-    """'ok', 'stale' (a source file is newer than the program) or 'missing'."""
-    exe = D1N_HOME / "d1native"
-    try:
-        built = exe.stat().st_mtime
-    except OSError:
-        return "missing"
-    newest = 0.0
-    for pat in ("src/*.c", "src/*.h", "src/*.S", "Makefile", "gen_hle.py"):
-        for f in D1N_HOME.glob(pat):
-            try:
-                if f.stat().st_mtime > time.time():
-                    os.utime(f)   # a zip has no time zone: west of its maker the files are from the future, newer than any build
-                newest = max(newest, f.stat().st_mtime)
-            except OSError:
-                pass
-    return "stale" if newest > built else "ok"
-
-
-# d1native's own settings.ini ("key = value" lines; the F10 panel writes it too)
-def _ini_lines():
-    try:
-        return D1N_SETTINGS.read_text().splitlines()
-    except OSError:
-        return []
-
-
-def read_ini():
-    return {k.strip(): v.split("#", 1)[0].strip() for k, _, v in (l.partition("=") for l in _ini_lines()) if _ and not k.strip().startswith("#")}
-
-
-def write_ini(updates):
-    """Set (or, with an empty value, remove) keys of settings.ini; key bindings and every other line stay as they are."""
-    out, done = [], set()
-    for line in _ini_lines() or ["# d1native settings (the F10 panel writes this file)"]:
-        k = line.partition("=")[0].strip()
-        if "=" in line and not k.startswith("#") and k in updates:
-            if updates[k] != "" and k not in done:
-                out.append(f"{k} = {updates[k]}")
-            done.add(k)
-        else:
-            out.append(line)
-    for k, v in updates.items():
-        if k not in done and v != "":
-            out.append(f"{k} = {v}")
-    D1N_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = D1N_SETTINGS.with_name("settings.ini.launcher.tmp")
-    tmp.write_text("\n".join(out) + "\n")
-    os.replace(tmp, D1N_SETTINGS)
-
-
-NATIVE_RUN_LIBS = {   # what d1native loads when it runs -> package per package manager
-    "SDL3": ("libSDL3.so.0", {"dnf": "SDL3", "apt-get": "libsdl3-0", "pacman": "sdl3"}),
-    "Vulkan": ("libvulkan.so.1", {"dnf": "vulkan-loader", "apt-get": "libvulkan1", "pacman": "vulkan-icd-loader"}),
-    "OpenSSL 3": ("libssl.so.3", {"dnf": "openssl-libs", "apt-get": "libssl3", "pacman": "openssl"}),
-}
-NATIVE_BUILD_TOOLS = {"gcc": {"dnf": "gcc", "apt-get": "gcc", "pacman": "gcc"}, "make": {"dnf": "make", "apt-get": "make", "pacman": "make"},
-                      "python3": {"dnf": "python3", "apt-get": "python3", "pacman": "python"},
-                      "fc-match": {"dnf": "fontconfig", "apt-get": "fontconfig", "pacman": "fontconfig"}}
-
-
-def has_lib(soname):
-    pats = (f"/usr/lib64/{soname}*", f"/usr/lib/{soname}*", f"/usr/lib/*/{soname}*", f"/lib64/{soname}*", f"/lib/*/{soname}*")
-    return any(glob.glob(p) for p in pats)
-
-
-def native_missing():
-    """[(name, {mgr: package})] of what d1native still needs to build and run."""
-    out = [(t, pk) for t, pk in NATIVE_BUILD_TOOLS.items() if not which(t)]
-    out += [(n, pk) for n, (so, pk) in NATIVE_RUN_LIBS.items() if not has_lib(so)]
-    return out
+def discord_lines(on, old):
+    """The settings lines for that switch. Turning it on also removes a saved D1_DISCORD=0, which would keep it off."""
+    return {"D1_LAUNCHER_DISCORD": "" if on else "0", **({"D1_DISCORD": ""} if on and old.get("D1_DISCORD") == "0" else {})}
 
 
 def data_dir(env=None):
@@ -438,9 +196,56 @@ def data_dir(env=None):
     return Path(env.get("D1_DATA") or default)
 
 
+def key_text(text):
+    """A pasted key without the blanks, quotes (straight, curly, the backtick Discord uses for code) and byte order mark around it."""
+    return "".join(text.split()).strip("\"'`\u2018\u2019\u201c\u201d\u200b\ufeff")
+
+
+def key_problem(text):
+    """Why `text` is not a tester key ("" when it is one), in the words of keyProblemText (tools/launcher/src/hosted.cpp); never quotes it."""
+    t = key_text(text)
+    if valid_key_text(text):
+        return ""
+    if not t:
+        return "Paste your tester key first."
+    if t[:4].lower() != "d1t_"[:len(t)]:
+        return "That is not a tester key. A key starts with d1t_."
+    if len(t) < 36:
+        return "That key is too short. Copy all of it from Discord."
+    if len(t) > 36:
+        return "That is longer than a key. Copy only the key from Discord."
+    return "That key has a character a key never has. Copy it again from Discord."
+
+
+def store_key(text):
+    """Check and keep a pasted tester key, readable by this user only; "" or why not (never the key). Written beside the file, then renamed
+    over it, as on Windows: a failure never leaves half a key, and the old one stays until the new one is in place."""
+    why = key_problem(text)
+    if why:
+        return why
+    tmp, before = KEYFILE.with_name(KEYFILE.name + ".tmp"), read_key()
+    try:
+        CONF_DIR.mkdir(parents=True, exist_ok=True)
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+            fh.write(valid_key_text(text) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, KEYFILE)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return "Destiny could not keep your key on this PC."
+    if valid_key_text(text) != before:
+        forget_account()
+    return ""
+
+
 def valid_key_text(text):
     """The launcher's rule: d1t_ in lower case, then 32 characters 0-9 A-Z without I L O U (any case typed)."""
-    t = "".join(text.split()).strip("\"'")
+    t = key_text(text)
     if len(t) != 36 or t[:4].lower() != "d1t_":
         return None
     rest = t[4:].upper()
@@ -623,31 +428,50 @@ def ports_ok():
 
 
 _contained_cache = {}
-_CAP_LINE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
-def probe_capabilities(exe_path):
-    """Query `<client> --capabilities` (one capability token per line, exit 0). Returns a frozenset of tokens, or None if unsupported."""
-    if not exe_path or not os.access(exe_path, os.X_OK):
+def native_folder(env):
+    """The native/ folder of the source (d1native, built on the first start that uses it), or None: not on macOS, and not without it."""
+    src = env.get("D1_SRC", "")
+    if MAC or not src:
         return None
+    d = Path(src) / "native"
+    emu = d / "d1native-emu.sh"
+    return d if (d / "Makefile").is_file() and emu.is_file() and os.access(emu, os.X_OK) else None      # native_files in d1-linux.sh
+
+
+def native_on(env):
+    """Settings > Run without the emulator: d1-linux.sh hosted starts d1native, which has no contained network of its own on Linux."""
+    return env.get("D1_LAUNCHER_NATIVE") == "1" and native_folder(env) is not None
+
+
+def emu_contained(env):
+    """(carries the contained network, can move ports 80/443), as d1-linux.sh will see it. An AppImage is read once the script
+    has unpacked it; until then the CI-built one (which has both) is assumed."""
+    if native_on(env):
+        return (False, False)
+    net = env.get(NET_KEY, "auto")
+    if net == "lab":
+        return (False, False)
+    b = env.get("D1_EMU_BIN") or ""
+    if b.endswith(".AppImage"):
+        found = sorted((data_dir(env) / "appimage").glob("*/usr/bin/shadps4"), key=lambda q: q.stat().st_mtime)
+        path = found[-1] if found else None
+        if path is None:
+            return (True, True)
+    else:
+        path = Path(b) if b.startswith("/") else Path(env.get("D1_EMU", "")) / (b or "shadps4")
     try:
-        r = subprocess.run([str(exe_path), "--capabilities"], check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode != 0:
-        return None
-    lines = [line.strip() for line in r.stdout.splitlines() if line.strip()]
-    if not lines or not all(_CAP_LINE_RE.fullmatch(line) for line in lines):
-        return None
-    return frozenset(lines)
-
-
-def _legacy_shadps4_contained(binary_path):
-    """Legacy fallback ONLY for older shadps4 binaries that do not support `--capabilities`."""
+        st = path.stat()
+    except OSError:
+        return (False, False)
+    key = (str(path), st.st_mtime_ns)
+    if key in _contained_cache:
+        return _contained_cache[key]
     needles = (b"D1_NET_CONTAINED", b"D1_NET_LOW_PORT_OFFSET")
     found = [False, False]
     try:
-        with open(binary_path, "rb") as fh:
+        with open(path, "rb") as fh:
             tail = b""
             while True:
                 chunk = fh.read(8 << 20)
@@ -662,53 +486,7 @@ def _legacy_shadps4_contained(binary_path):
                     break
     except OSError:
         pass
-    return (found[0], found[1])
-
-
-def emu_contained(env):
-    """(carries the contained network, can move ports 80/443), as d1-linux.sh will see it.
-
-    Queries `--capabilities` on the client binary (checking for `contained-net` and `low-port-offset`), falling back to legacy
-    binary scanning ONLY for older shadps4 binaries that do not support `--capabilities`. An AppImage is probed once unpacked;
-    until then the CI-built one (which has both) is assumed.
-    """
-    net = env.get("D1_MAC_NET" if MAC else "D1_LINUX_NET", "auto")
-    if net == "lab":
-        return (False, False)
-    client = env.get("D1_CLIENT") or ("d1native" if NATIVE else "shadps4")
-    b = env.get("D1_EMU_BIN") or (str(D1N_HOME / "d1native-emu.sh") if client == "d1native" else "")
-    fallback_path = None
-    if b.endswith(".AppImage"):
-        found = sorted((data_dir(env) / "appimage").glob("*/AppRun"), key=lambda q: q.stat().st_mtime)
-        if not found:
-            return (True, True)
-        path = found[-1]
-        cand = path.parent / "usr" / "bin" / "shadps4"
-        fallback_path = cand if cand.is_file() else path
-    else:
-        path = Path(b) if b.startswith("/") else Path(env.get("D1_EMU", "")) / (b or "shadps4")
-        fallback_path = path
-    try:
-        st = path.stat()
-    except OSError:
-        return (False, False)
-    # For d1native-emu.sh, include the sibling d1native binary's mtime in the cache key so rebuilds invalidate it immediately.
-    sibling_mtime = None
-    if path.name == "d1native-emu.sh":
-        try:
-            sibling_mtime = (path.parent / "d1native").stat().st_mtime_ns
-        except OSError:
-            sibling_mtime = None
-    key = (str(path), st.st_mtime_ns, sibling_mtime, client)
-    if key in _contained_cache:
-        return _contained_cache[key]
-    caps = probe_capabilities(path)
-    if caps is not None:
-        res = ("contained-net" in caps, "low-port-offset" in caps)
-    elif client == "shadps4" and path.name not in ("d1native", "d1native-emu.sh"):
-        res = _legacy_shadps4_contained(fallback_path)
-    else:
-        res = (False, False)
+    res = (found[0], found[1])
     _contained_cache[key] = res
     return res
 
@@ -755,6 +533,7 @@ def key_saved():
 # hidden in a bug report; the log says "account set (a0123456789ab)" with the account id only.
 ACCOUNT_URL = "https://d1reimagined.com/api/tester/account"
 ACCOUNT_FILE = CONF_DIR / "account.json"        # display only: refreshed at every Play on the project's servers
+ACCOUNT_BEFORE = CONF_DIR / "account-before.json"     # the account of the key before this one: read only to keep its name out of reports
 NAME_HINT = "3 to 16 letters, digits, _ or -"
 BODY_MAX = 65536
 
@@ -831,6 +610,7 @@ def failed_text(ans):
     return f"The servers gave an answer Destiny does not understand (status {ans['status']}). Try again in a little while."
 
 
+RENAME_BLOCKED = "Save your tester key first."
 KEY_REFUSED_TEXT = ("The servers did not accept your tester key. Check that you pasted all of it, or get a new key: "
                     "type /tester-key in our Discord.")
 
@@ -891,9 +671,18 @@ def friends_call(key, op, name=""):
         return 0, b""
 
 
-def read_account_cache():
+def forget_account():
+    """Another tester key is saved: the kept account is not its own. Set aside, not deleted: earlier logs hold that name, and scrub() hides it."""
     try:
-        d = json.loads(ACCOUNT_FILE.read_text())
+        if read_account_cache():
+            os.replace(ACCOUNT_FILE, ACCOUNT_BEFORE)
+    except OSError:
+        pass
+
+
+def read_account_cache(file=None):
+    try:
+        d = json.loads((file or ACCOUNT_FILE).read_text())
     except (OSError, ValueError):
         return None
     return d if isinstance(d, dict) and name_ok(d.get("name")) and account_id_ok(d.get("account")) else None
@@ -907,82 +696,11 @@ def write_account_cache(acct):
         fh.write("\n")
 
 
-# ---------------------------------------------------------------- the first story (the Windows launcher's one Play button, release 0.1.13)
-# Until the player has been through A Guardian Rises and reached the Tower, Play starts that (the Mission 1 session); after that every
-# Play signs in to Orbit and the player uses the Director, as in the original game. "Been through" is a marker file with one ISO date,
-# written while the game runs as soon as the emulator's log shows the Tower (the rule of d1l::TowerMatcher in tools/launcher).
-FIRST_MARK = CONF_DIR / "first-playthrough.txt"
-AGR_MARK = b"activity_index=164"
-TOWER_MARKS = (b"requesting activity host startup [activity HASH(0xdf283afb) (activity_index=1,",
-               b"requesting activity host startup [activity HASH(0x6eaf0959) (activity_index=165,")
-INWORLD_MARK = b"Entering state 'activity:in_world'"
-CARD_FIRST = "Your first time: A Guardian Rises, then the Tower."
-CARD_AFTER = "Sign in to Orbit and choose where to go from the Director."
+# ---------------------------------------------------------------- the home screen
+CARD_TEXT = "Sign in to Orbit and choose where to go from the Director."
 ITEMS_PORT = 8777           # item_manager.py's own default (D1_ITEM_MANAGER_PORT changes it)
 BRAND = "Project Tiger"       # the name in the window's top bar
 KNOWN_ISSUES_URL = "https://github.com/p3n1cillin/project-tiger-source/blob/main/docs/KNOWN-ISSUES.md"
-
-
-def first_done():
-    """True when the marker's first non-blank line is a plausible ISO date; a missing or damaged marker offers the first story again."""
-    try:
-        text = FIRST_MARK.read_text(errors="replace")
-    except OSError:
-        return False
-    text = text.lstrip("\ufeff \t\r\n")
-    line = (text.splitlines() or [""])[0].rstrip(" \t")
-    m = re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", line)
-    return bool(m) and 2000 <= int(m[1]) <= 2999 and 1 <= int(m[2]) <= 12 and 1 <= int(m[3]) <= 31
-
-
-def write_first_marker():
-    CONF_DIR.mkdir(parents=True, exist_ok=True)
-    FIRST_MARK.write_text(time.strftime("%Y-%m-%d") + "\n")
-
-
-def clear_first_marker():
-    try:
-        FIRST_MARK.unlink()
-    except OSError:
-        pass
-
-
-class TowerMatcher:
-    """In ONE emulator log, in this order and on separate lines: A Guardian Rises asked for, then the Tower (or on our servers the
-    reveal, which they serve the Tower under) asked for, then the next 'activity:in_world'. Counting in_world lines is not the rule."""
-
-    def __init__(self):
-        self.carry = b""
-        self.stage = 0          # 0 waiting for the first story, 1 for the Tower, 2 for in_world, 3 reached
-
-    def reset(self):
-        self.__init__()
-
-    @property
-    def reached(self):
-        return self.stage >= 3
-
-    def _line(self, text):
-        if self.stage >= 3:
-            return
-        marks = (AGR_MARK,) if self.stage == 0 else TOWER_MARKS if self.stage == 1 else (INWORLD_MARK,)
-        if any(m in text for m in marks):
-            self.stage += 1     # one stage per line: the next mark must be on a later line
-
-    def feed(self, piece):
-        while piece and self.stage < 3:
-            nl = piece.find(b"\n")
-            if nl < 0:
-                self.carry = self.carry + piece if len(self.carry) + len(piece) <= (1 << 20) else b""
-                return
-            self._line(self.carry + piece[:nl])
-            self.carry = b""
-            piece = piece[nl + 1:]
-
-    def finish(self):
-        if self.carry:
-            self._line(self.carry)
-        self.carry = b""
 
 
 def read_what_works(src):
@@ -1031,11 +749,12 @@ FRIENDLY = [
     (r"the relay ended \(exit", "The connection to the project's servers ended.", "Press Play to reconnect."),
     (r"servers not reachable after|a server exited early", "The local servers did not start.",
      "Open Diagnostics > Copy bug report and send it to the project."),
+    (r"building d1native (failed|needs)", "The native game runner could not be built.",
+     "The log says what is missing. Or turn off Run without the emulator in Settings."),
+    (r"earlier build of d1native is still running", "The native game runner is still being built.", "Wait a minute, then press Play again."),
+    (r"D1_LINUX_NET=contained does not go with d1native", "This network setting does not go with Run without the emulator.",
+     "Clear Network in Settings, or turn off Run without the emulator."),
     (r"set D1_(GAME|SRC|EMU)", "A folder is not set.", "Choose your game folder on the Setup page."),
-    (r"d1native-emu: d1native is not built|d1native-emu: the build failed", "d1native is not built yet.",
-     "Run Setup > Build d1native (or `make -C native`) and try again."),
-    (r"cannot open .*libvulkan|no Vulkan|vkCreateInstance failed", "d1native could not start Vulkan.",
-     "Check that your graphics driver's Vulkan support is installed (vulkan-loader and Mesa's Vulkan drivers)."),
 ]
 
 
@@ -1047,6 +766,8 @@ def friendly(line):
 
 
 PROGRESS = [
+    (r"d1native: checking the build", "Building the native game runner (the first time can take a minute)..."),
+    (r"Playing with the emulator\.$", "Run without the emulator needs Our servers or the Test server. Playing with the emulator."),
     (r"unpacking the emulator", "Unpacking the emulator (once)..."),
     (r"connecting to our servers", "Connecting to the project's servers..."),
     (r"relay ready", "Connected. Starting the game..."),
@@ -1082,9 +803,9 @@ def scrub(text):
     text = text.replace(home, "~")
     for pat, rep in SECRET_PATTERNS:
         text = pat.sub(rep, text)
-    acct = read_account_cache()
-    if acct:                                  # the Guardian name is shown to the tester, never put in a report
-        text = text.replace(acct["name"], "(hidden)")
+    for acct in (read_account_cache(), read_account_cache(ACCOUNT_BEFORE)):
+        if acct:                              # the Guardian name is shown to the tester, never put in a report
+            text = text.replace(acct["name"], "(hidden)")
     return text
 
 
@@ -1115,25 +836,18 @@ def grep_lines(path, pattern, n):
 
 
 def build_report(run, env):
-    head = (f"Project Tiger: Native launcher {VERSION} (d1native: {native_built()})"
-            if NATIVE else f"Project Tiger Linux launcher {VERSION}")
-    lines = [head, f"date: {time.strftime('%Y-%m-%d %H:%M:%S %z')}", f"system: {platform.platform()}"]
+    lines = [f"Project Tiger Linux launcher {VERSION}", f"date: {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
+             f"system: {platform.platform()}"]
     try:
         for l in Path("/etc/os-release").read_text().splitlines():
             if l.startswith("PRETTY_NAME="):
                 lines.append("distro: " + l.split("=", 1)[1].strip('"'))
     except OSError:
         pass
-    if NATIVE:
-        t = tiger_dir()
-        lines.append("Project Tiger folder: " + (t.name if t else "not chosen") + (" (release)" if REL else ""))
-        ini = read_ini()
-        lines.append("d1native settings: " + " ".join(f"{k}={ini[k]}" for k in ("fps", "fps_guard", "fsr", "mouse", "stats") if k in ini))
-    else:
-        shown = ("D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT", "D1_FPS", "D1_FPS_FAST_GUARD", "D1_FULLSCREEN", "D1_OVERLAY", "D1_PC_LAYOUT")
-        lines.append("settings: " + " ".join(f"{k}={env[k]}" for k in shown if env.get(k)))
-        if REL:
-            lines.append("release mode: " + str(REL.name))
+    shown = ("D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT", "D1_FPS", "D1_FPS_FAST_GUARD", "D1_FULLSCREEN", "D1_OVERLAY", "D1_PC_LAYOUT")
+    lines.append("settings: " + " ".join(f"{k}={env[k]}" for k in shown if env.get(k)))
+    if REL:
+        lines.append("release mode: " + str(REL.name))
     lines.append(f"servers built: {servers_built(env.get('D1_SRC', ''))} (relay only: {servers_built(env.get('D1_SRC', ''), True)}); "
                  f"prepared: {prepared(env)} (hosted: {prepared(env, True)}); "
                  f"network: {lab_up()}; key saved: {key_saved()}; low ports open: {ports_ok()}")
@@ -1375,11 +1089,53 @@ def local_store_dir(script, session):
     will use: the session's profile may set its own (the full-game profile does), else D1_STORE_DIR, else the responder's default.
     None when the script cannot say."""
     try:
-        r = subprocess.run(["bash", str(script), "store-dir", session], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["bash", str(script), "store-dir", session], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+                           env={k: v for k, v in os.environ.items() if k != "D1_STORE_SUFFIX"})      # This PC's own, not the Test server's on This PC
     except (OSError, subprocess.SubprocessError):
         return None
     out = r.stdout.strip().splitlines()
     return Path(out[-1]) if r.returncode == 0 and out else None
+
+
+START_OVER_ASK = ("Your This PC Guardian (gear and progress) is set aside, and the next Play on This PC opens character creation. "
+                  "Nothing is deleted, and your Guardian on our servers stays as it is.")
+
+
+def start_over_store(w):
+    """(the player store of This PC's own Guardian, "", False) for "Start over on This PC", else (None, why not, whether that is a fault)."""
+    if w.proc is not None or (w.items_proc is not None and w.items_proc.state() != QProcess.ProcessState.NotRunning):
+        return None, "Close the game first. If you opened the item manager, close Destiny and open it again.", False
+    if w.script is None:
+        return None, f"The {SCRIPT_NAME} script was not found, so the This PC Guardian cannot be located.", False
+    if local_session_running(w.script):
+        return None, "A This PC session is running (the game or its servers, started here or from a terminal). Close it first.", False
+    store = local_store_dir(w.script, "orbit")
+    if store is None:
+        return None, "Could not find where This PC keeps the Guardian. Set your game and source folders in Setup first.", True
+    try:
+        empty = not store.is_dir() or not any(store.iterdir())
+    except OSError:
+        return None, "The Guardian's folder could not be read, so nothing was changed.", True
+    if empty:
+        return None, "No Guardian has been saved on This PC yet, so there is nothing to set aside.", False
+    return store, "", False
+
+
+def put_guardian_aside(store):
+    """The store renamed to <store>.<time> beside it; nothing is deleted. (the new path, "") or (None, why not)."""
+    aside = store.with_name(f"{store.name}.{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        if aside.exists():
+            raise OSError("there is one already")
+        store.rename(aside)
+    except OSError:
+        return None, "The Guardian's folder could not be moved, so nothing was changed. Close every program that uses it and try again."
+    return aside, ""
+
+
+def start_over_done(aside):
+    where = "~/" + aside.relative_to(Path.home()).as_posix() if aside.is_relative_to(Path.home()) else str(aside)
+    return f"Done. Your Guardian is kept in {where}. The next Play on This PC opens character creation."
 
 
 def local_session_running(script):
@@ -3176,12 +2932,10 @@ class Launcher(QMainWindow):
                 ver = " " + (REL / "RELEASE.txt").read_text().splitlines()[0].replace("Project Tiger tester release", "").strip()
             except (OSError, IndexError):
                 pass
-        brand_title = "Project Tiger: Native" if NATIVE else "Project Tiger"
-        self.setWindowTitle(f"{brand_title}{(' -' + ver) if (NATIVE and ver) else ver} - {'macOS' if MAC else 'Linux'}")
+        self.setWindowTitle(f"Project Tiger{ver} - {'macOS' if MAC else 'Linux'}")
         self.resize(1200, 780)
-        self.qs = QSettings("d1reimagined", "native-launcher" if NATIVE else "linux-launcher")
-        self.script, self.script_problem = None, ""
-        self.ensure_script()
+        self.qs = QSettings("d1reimagined", "linux-launcher")
+        self.script = self.find_script()
         self.proc = None
         self.queue = []
         self.on_done = None
@@ -3189,7 +2943,6 @@ class Launcher(QMainWindow):
         self.play_run_folder = None
         self.play_output = ""
         self.output_line = ""
-        self.watch = None          # the first-story watch of a running Mission 1 session
         self.player_name = ""      # this Play's Guardian name on the project's servers ("" = D1Guardian)
         self.items_proc = None     # the item manager (tools/item_manager), started by the Items button
         self.items_url = ""
@@ -3280,18 +3033,11 @@ class Launcher(QMainWindow):
         self.refresh_all()
         self.build_menu()
         if not self.script:
-            if NATIVE:
-                self.tabs.setCurrentIndex(1)
-                self.set_banner(self.script_problem, "bad" if tiger_dir() else "info")
-            else:
-                self.set_banner(f"{SCRIPT_NAME} was not found next to this program. Put d1-launcher.py in the same folder as {SCRIPT_NAME}.", "bad")
+            self.set_banner(f"{SCRIPT_NAME} was not found next to this program. Put d1-launcher.py in the same folder as {SCRIPT_NAME}.", "bad")
         elif self.first_run():
             self.tabs.setCurrentIndex(1)
-            msg = ("Welcome. Open Setup to choose your game folder and paste your tester key, then press Play. "
-                   "Play does the one-time setup for you, including building d1native." if NATIVE else
-                   "Welcome. Open Setup to choose your game folder and paste your tester key, then press Play. "
-                   "Play does the one-time setup for you.")
-            self.set_banner(msg, "info")
+            self.set_banner("Welcome. Open Setup to choose your game folder and paste your tester key, then press Play. "
+                            "Play does the one-time setup for you.", "info")
         else:
             self.set_banner("Ready.", "ok")
         if self.web_note:
@@ -3305,9 +3051,6 @@ class Launcher(QMainWindow):
         self.hosted_items_timer.start(1500)
         self.items_timer = QTimer(self)
         self.items_timer.timeout.connect(self.items_tick)
-        self.watch_timer = QTimer(self)
-        self.watch_timer.timeout.connect(self.poll_first_story)
-        self.watch_timer.start(3000)
         self.load_what_works()
         self.update_guardian_label()
         geo = self.qs.value("geometry")
@@ -3328,7 +3071,7 @@ class Launcher(QMainWindow):
         self.stage_timer.setSingleShot(True)
         self.stage_timer.timeout.connect(self.stage_in_background)
         self.start_background_work()
-        if read_env().get("D1_LAUNCHER_START_ITEMS") == "1" and self.rb_local.isChecked():
+        if self.web is None and read_env().get("D1_LAUNCHER_START_ITEMS") == "1" and self.rb_local.isChecked():     # (with the web UI: ui_home_play)
             QTimer.singleShot(1500, lambda: self.start_items(quiet=True) if not self.items_running() else None)
 
     # ---------------------------------------------------------------- basics
@@ -3337,27 +3080,10 @@ class Launcher(QMainWindow):
         forced = os.environ.get("D1_GUI_SCRIPT")
         if forced and Path(forced).is_file():
             return Path(forced)
-        if NATIVE:
-            t = tiger_dir()
-            if t and (t / "linux" / "d1-linux.sh").is_file():
-                return t / "linux" / "d1-linux.sh"
         for c in (HERE / SCRIPT_NAME, HERE / "macos" / SCRIPT_NAME):
             if c.is_file():
                 return c
         return None
-
-    def ensure_script(self):
-        """Refresh REL and locate d1-linux.sh / d1-mac.sh directly (no copy or runtime text patching)."""
-        if NATIVE:
-            refresh_rel()
-        self.script = self.find_script()
-        if self.script:
-            self.script_problem = ""
-        elif NATIVE:
-            self.script_problem = "Choose the Project Tiger folder on the Setup page (the release folder with Play-Linux.sh, or a source checkout)."
-        else:
-            self.script_problem = f"{SCRIPT_NAME} was not found next to this program."
-        return self.script
 
     def say(self, text):
         self.log.appendPlainText(text)
@@ -3376,20 +3102,13 @@ class Launcher(QMainWindow):
 
     def first_run(self):
         env = read_env()
-        if NATIVE:
-            return not (env.get("D1_GAME") and tiger_dir() and prepared(env, True))
         return not (env.get("D1_GAME") and prepared(env, True))
 
     def script_cmd(self, *args):
-        if NATIVE:
-            self.ensure_script()
-            return ["bash", str(self.script), "--client=d1native", *args]
         return ["bash", str(self.script), *args]
 
     # ---------------------------------------------------------------- tabs
     def go(self, page):
-        if NATIVE and page == 2:
-            self.load_native_settings()  # F10 may have changed them since launch
         self.tabs.setCurrentIndex(page)
 
     def on_enter(self):
@@ -3423,7 +3142,7 @@ class Launcher(QMainWindow):
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setFixedSize(38, 38)
         top.addWidget(logo)
-        brand = QLabel("Project Tiger: Native" if NATIVE else BRAND)
+        brand = QLabel(BRAND)
         brand.setObjectName("brand")
         top.addWidget(brand)
         self.release_pill = QLabel(self.release_text())
@@ -3545,8 +3264,6 @@ class Launcher(QMainWindow):
             m = re.search(r"tester release\s+(\S+)", (REL / "RELEASE.txt").read_text().splitlines()[0], re.I) if REL else None
         except (OSError, IndexError):
             m = None
-        if NATIVE:
-            return f"d1native · servers {m[1]}" if m else ("d1native · source" if tiger_dir() else "d1native")
         return f"Tester release {m[1]}" if m else ("macOS" if MAC else "Linux")
 
     # ---------------------------------------------------------------- the Windows launcher's home (tools/launcher/ui), same bridge messages
@@ -3557,8 +3274,6 @@ class Launcher(QMainWindow):
         self.languages_scanning = False
         self.ui_mode, self.test_actions = None, []        # the last Play's mode; the Launcher menu's test-only entries
         self.ui_info = {"players": "", "rotation": "", "status": ""}
-        if NATIVE:
-            return
         if QWebEngineView is None:
             self.web_note = WEB_MISSING
             return
@@ -3727,6 +3442,9 @@ class Launcher(QMainWindow):
         for i in range(self.session.count()):
             if self.session.itemData(i) == session:
                 self.session.setCurrentIndex(i)
+        # "Start the item manager by itself", as on Windows: with a Test server Play on This PC, so it opens that server's own Guardian (D1_STORE_SUFFIX)
+        if mode == "test-this-pc" and read_env().get("D1_LAUNCHER_START_ITEMS") == "1" and not self.items_running():
+            self.start_items(quiet=True)
         if session == "test-together":                # a button of the Test server's card, never an entry of the session list
             self.on_play(shared=session)
         else:
@@ -3744,16 +3462,92 @@ class Launcher(QMainWindow):
     def ui_save_display(self, act):
         old = read_env()
         upd = with_older_names(bridge.display_to_env(act))
+        error = self.save_page(upd)
+        self.ui_send(bridge.display_message(read_env(), MAC, saved=not error, error=error))
+        if not error:
+            self.apply_render_size(old, upd)
+
+    # settings/get-controls and settings/save-controls: the Controls page, the same way
+    def ui_get_controls(self, act):
+        self.ui_send(bridge.controls_message(read_env()))
+
+    def ui_save_controls(self, act):
+        error = self.save_page(bridge.controls_to_env(act))
+        self.ui_send(bridge.controls_message(read_env(), saved=not error, error=error))
+
+    # settings/get-game and settings/save-game: the Game page, the same way
+    def ui_get_game(self, act, saved=False, error=""):
+        env = read_env()
+        self.ui_send(bridge.game_message(env, discord_on(env), native_folder(env) is not None, MAC, saved, error))
+
+    def ui_save_game(self, act):
+        error = self.save_page({**bridge.game_to_env(act), **discord_lines(act["discord"], read_env())})
+        self.ui_get_game(act, saved=not error, error=error)
+        self.refresh_all()              # without the emulator needs the Network step
+
+    # settings/get-servers, set-servers, save-key and rename-guardian: the Servers page; each applies at once. The page sends a new tester
+    # key once and is only ever told whether one is saved
+    def ui_get_servers(self, act=None, notice="", error=""):
+        acct, saved = read_account_cache(), bool(read_key())
+        self.ui_send(bridge.servers_message("local" if self.rb_local.isChecked() else "hosted", acct["name"] if acct else "", saved,
+                                            "" if saved else RENAME_BLOCKED, notice, error))
+
+    def ui_save_key(self, act):
+        why = store_key(act["key"])
+        self.say("the tester key was not saved" if why else "tester key saved")
+        if not why:
+            self.key_changed()
+        self.ui_get_servers(notice="" if why else "Your key is saved.", error=why)
+
+    def ui_set_servers(self, act):
+        if self.proc is not None or self.queue:
+            self.ui_get_servers(error="Stop the game first.")
+            return
+        (self.rb_local if act["servers"] == "local" else self.rb_hosted).setChecked(True)
+        self.qs.setValue("servers", act["servers"])
+        self.ui_push()
+        self.ui_get_servers(notice="Saved.")
+
+    def ui_rename_guardian(self, act):
+        key = read_key()
+        if not key:
+            self.ui_get_servers(error=RENAME_BLOCKED)
+            return
+
+        def answered(ans):
+            if read_key() != key:           # another key was saved meanwhile: this answer is not about its account
+                return
+            r = ans["result"] if ans else "unreachable"
+            if r == "ok":
+                self.set_account(ans["account"])
+                self.ui_get_servers(notice="Name changed.")
+            elif r == "rejected":
+                self.ui_get_servers(error=ans["message"])
+            elif r == "key_refused":
+                self.ui_get_servers(error="The servers did not accept your tester key. Save the right one under Tester key.")
+            else:
+                self.ui_get_servers(error=failed_text(ans or {"result": r}))
+        self.ui_call(account_request, ("PUT", key, act["name"]), answered)
+
+    def ui_start_over(self, act):           # settings/start-over: the page has asked "are you sure" (parse_action requires it)
+        store, why, _bad = start_over_store(self)
+        done = None
+        if store is not None:
+            done, why = put_guardian_aside(store)
+        if done:
+            self.say(f"This PC Guardian set aside: {done.name}")
+        self.ui_get_servers(notice=start_over_done(done) if done else "", error=why)
+
+    def save_page(self, upd):
+        """Write one settings page's keys; "" or why it did not work. The Qt Settings window then shows (and would save) the same values."""
         try:
             write_env(upd)
         except OSError as e:
-            self.say(f"settings: could not save the Display settings ({e.strerror})")
-            self.ui_send(bridge.display_message(old, MAC, error="The settings file could not be written."))
-            return
-        self.load_settings()                # the Settings window shows (and would save) the same values
+            self.say(f"settings: could not save ({e.strerror})")
+            return "The settings file could not be written."
+        self.load_settings()
         self.say(f"settings saved to {CONF}")
-        self.ui_send(bridge.display_message(read_env(), MAC, saved=True))
-        self.apply_render_size(old, upd)
+        return ""
 
     # tools/teleport: the Settings switch "F10 test teleport" (D1_TELEPORT)
     def ui_tools_teleport(self, act):
@@ -3863,19 +3657,6 @@ class Launcher(QMainWindow):
         left.addLayout(row)
         self.play_game_ok = QLabel("")
         left.addWidget(self.play_game_ok)
-        if NATIVE:
-            left.addWidget(QLabel("Project Tiger folder (the Linux release: servers, relay, patches)"))
-            row = QHBoxLayout()
-            self.play_tiger = QLineEdit()
-            self.play_tiger.setReadOnly(True)
-            self.play_tiger.setPlaceholderText("The ProjectTiger-linux folder (the one with Play-Linux.sh)")
-            row.addWidget(self.play_tiger, 1)
-            b = QPushButton("Browse...")
-            b.clicked.connect(self.choose_tiger)
-            row.addWidget(b)
-            left.addLayout(row)
-            self.play_tiger_ok = QLabel("")
-            left.addWidget(self.play_tiger_ok)
         self.key_box = QWidget()
         kv = QVBoxLayout(self.key_box)
         kv.setContentsMargins(0, 6, 0, 0)
@@ -3923,13 +3704,12 @@ class Launcher(QMainWindow):
         grid.setVerticalSpacing(8)
         steps = [
             ("tools", "System tools", "curl, openssl and a few more small programs.", self.act_tools),
-            ("folders", "Folders", "Your game folder and the Project Tiger folder." if NATIVE else "Your game folder.", self.act_folders),
+            ("folders", "Folders", "Your game folder.", self.act_folders),
             ("build", "Build the servers", "Compiles the servers and relay with Rust. Takes a while, once.", self.act_build),
             ("prepare", "Prepare the game files", "Makes the files the game needs from your dump.", self.act_prepare),
             ("network", "Network", "Local address and hosts entries. Needed again after each restart.", self.act_network),
-            (("native", "Build d1native", "Compiles the native game program (gcc and make; under a minute). Again after d1native changes.", self.act_native)
-             if NATIVE else ("config", "Emulator settings", "Writes the emulator's own configuration (backs it up first).", self.act_config)),
-            ("caps", "Ports 80 and 443", "Lets ordinary programs use ports 80 and 443 (until restart). Only for clients without their own network.", self.act_caps),
+            ("config", "Emulator settings", "Writes the emulator's own configuration (backs it up first).", self.act_config),
+            ("caps", "Ports 80 and 443", "Lets ordinary programs use ports 80 and 443 (until restart). Only for emulators without their own network.", self.act_caps),
             ("key", "Tester key", "Needed for the project's servers.", self.act_key),
         ]
         for i, (key, title, tip, fn) in enumerate(steps):
@@ -4005,92 +3785,51 @@ class Launcher(QMainWindow):
             form = QFormLayout()
             form.setVerticalSpacing(14)
             form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            self.nf = {}
-            if NATIVE:
-                self.nf["fps"] = PillChoice([(str(n), str(n)) for n in (30, 60, 72, 120, 144, 240)] + [("Max", "0")])
-                label_row(form, "Frame rate", self.nf["fps"], "72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.")
-                self.nf["fullscreen"] = PillChoice([("Default", ""), ("Windowed", "0"), ("Fullscreen", "1")])
-                label_row(form, "Window", self.nf["fullscreen"], "F11 switches for this session. F10 saves the window mode.")
-                self.nf["stats"] = PillChoice([("Off", "0"), ("Frame rate", "1"), ("Full", "2")])
-                label_row(form, "Stats overlay", self.nf["stats"])
-                self.nf["fsr_sharpness"] = QLineEdit()
-                self.nf["fsr_sharpness"].setPlaceholderText("0.25")
-                self.nf["fsr_sharpness"].setMaximumWidth(120)
-                label_row(form, "FSR sharpening", self.nf["fsr_sharpness"], "0 is the sharpest, 2 the softest. Empty uses 0.25.")
-                self.nf["fov"] = QLineEdit()
-                self.nf["fov"].setPlaceholderText("game's own")
-                self.nf["fov"].setMaximumWidth(120)
-                label_row(form, "Field of view", self.nf["fov"], "50 to 120 degrees. Empty keeps the game's own.")
-                self.nf["volume"] = QLineEdit()
-                self.nf["volume"].setPlaceholderText("100")
-                self.nf["volume"].setMaximumWidth(120)
-                label_row(form, "Volume", self.nf["volume"], "0 to 100.")
-                cl.addLayout(form)
-                self.nf["fps_guard"] = Switch()
-                cl.addWidget(toggle_row("Lower the frame rate when the game can't keep real time",
-                                        "Keeps the game at real speed in heavy scenes (recommended).", self.nf["fps_guard"]))
-                self.nf["fsr"] = Switch()
-                cl.addWidget(toggle_row("FSR 1 upscaling", "The game draws at 1080p; FSR scales it up to a larger window or screen.", self.nf["fsr"]))
-            else:
-                self.size_choice = PillChoice([("1920 × 1080 (console)", "1920x1080"), ("2560 × 1440", "2560x1440"), ("3840 × 2160 (4K)", "3840x2160")])
-                label_row(form, "Render size", self.size_choice)
-                self.f["D1_FULLSCREEN"] = PillChoice([("Emulator default", ""), ("Windowed", "off"), ("Borderless", "borderless"), ("Exclusive", "exclusive")])
-                label_row(form, "Window mode", self.f["D1_FULLSCREEN"])
-                self.f["D1_FPS"] = PillChoice([("Default", "")] + [(str(n), str(n)) for n in (30, 60, 90, 100, 120, 144, 165, 240)] + [("Uncapped", "0")])
-                label_row(form, "Frame rate target", self.f["D1_FPS"])
-                self.f["D1_FPS_FAST_GUARD"] = PillChoice([("Off", ""), ("Quick guard", "1"), ("Keep game speed", "2")])
-                self.f["D1_FPS_FAST_GUARD"].changed.connect(self.guard_changed)
-                label_row(form, "Keep game speed", self.f["D1_FPS_FAST_GUARD"])
-                self.f["D1_FPS_FLOOR"] = QLineEdit()
-                self.f["D1_FPS_FLOOR"].setMaximumWidth(120)
-                self.f["D1_FPS_FLOOR"].setPlaceholderText("30")
-                label_row(form, "Lowest frame rate", self.f["D1_FPS_FLOOR"], "10 to 60. Empty uses 30. Used with a guard.")
-                cl.addLayout(form)
-                self.f["D1_OVERLAY"] = Switch()
-                cl.addWidget(toggle_row("Show the frame rate", "A counter in the corner of the game", self.f["D1_OVERLAY"]))
-                self.f["D1_LAUNCHER_FPS60"] = Switch()
-                self.f["D1_LAUNCHER_FPS60"].setToolTip("Uses the 60 Hz engine clock patch. Off by default: above 30 the first mission's Breach to Divide "
-                                              "transition can crash (project issue 662).")
-                cl.addWidget(toggle_row("Frame rate above 30 (experimental)", "Uses the 60 Hz game clock so the in-game frame-rate setting can go above 30. "
-                                        "Known issue: a crash in the first mission between the Breach and the Divide (#662).", self.f["D1_LAUNCHER_FPS60"]))
+            self.size_choice = PillChoice([("1920 × 1080 (console)", "1920x1080"), ("2560 × 1440", "2560x1440"), ("3840 × 2160 (4K)", "3840x2160")])
+            label_row(form, "Render size", self.size_choice)
+            self.f["D1_FULLSCREEN"] = PillChoice([("Emulator default", ""), ("Windowed", "off"), ("Borderless", "borderless"), ("Exclusive", "exclusive")])
+            label_row(form, "Window mode", self.f["D1_FULLSCREEN"])
+            self.f["D1_FPS"] = PillChoice([("Default", ""), ("Match my monitor", "monitor")] + [(str(n), str(n)) for n in (30, 60, 90, 100, 120, 144, 165, 240)] + [("Uncapped", "0")])
+            label_row(form, "Frame rate target", self.f["D1_FPS"])
+            self.f["D1_FPS_FAST_GUARD"] = PillChoice([("Off", ""), ("Quick guard", "1"), ("Keep game speed", "2")])
+            self.f["D1_FPS_FAST_GUARD"].changed.connect(self.guard_changed)
+            label_row(form, "Keep game speed", self.f["D1_FPS_FAST_GUARD"])
+            self.f["D1_FPS_FLOOR"] = QLineEdit()
+            self.f["D1_FPS_FLOOR"].setMaximumWidth(120)
+            self.f["D1_FPS_FLOOR"].setPlaceholderText("30")
+            label_row(form, "Lowest frame rate", self.f["D1_FPS_FLOOR"], "10 to 60. Empty uses 30. Used with a guard.")
+            cl.addLayout(form)
+            self.f["D1_OVERLAY"] = Switch()
+            cl.addWidget(toggle_row("Show the frame rate", "A counter in the corner of the game", self.f["D1_OVERLAY"]))
+            self.f["D1_LAUNCHER_FPS60"] = Switch()
+            self.f["D1_LAUNCHER_FPS60"].setToolTip("Uses the 60 Hz engine clock patch. Off by default: above 30 the first mission's Breach to Divide "
+                                          "transition can crash (project issue 662).")
+            cl.addWidget(toggle_row("Frame rate above 30 (experimental)", "Uses the 60 Hz game clock so the in-game frame-rate setting can go above 30. "
+                                    "Known issue: a crash in the first mission between the Breach and the Divide (#662).", self.f["D1_LAUNCHER_FPS60"]))
             self.f["D1_LAUNCHER_TOWER_NPCS"] = Switch()
             cl.addWidget(toggle_row("Tower characters", "On This PC, an Orbit session places the characters of all three Tower areas (the Cryptarch, "
                                     "the Postmaster, the Gunsmith...), not only Tower North's. On by default.", self.f["D1_LAUNCHER_TOWER_NPCS"]))
+            self.f["D1_LAUNCHER_DISCORD"] = Switch()
+            cl.addWidget(toggle_row("Show what I'm playing in Discord", "Discord rich presence: \"Playing Project Tiger\" with where you are "
+                                    "(In orbit, The Tower, a mission). Discord's own activity sharing must be on too. On by default.",
+                                    self.f["D1_LAUNCHER_DISCORD"]))
             self.f["D1_LAUNCHER_START_ITEMS"] = Switch()
-            cl.addWidget(toggle_row("Start the item manager with the launcher", "On This PC, starts the item manager when the launcher starts "
-                                    "(it ends when the launcher closes). Off by default.", self.f["D1_LAUNCHER_START_ITEMS"]))
-            if NATIVE:
-                cl.addWidget(hint_label("These are d1native's own settings, the same as the in-game F10 panel (Video, Audio, Overlay): a change in either "
-                                        "place is saved for both. While the game runs, change them in F10; the game keeps its own copy until it closes. "
-                                        "F1 is the test teleport (F10 > Tester)."))
-            else:
-                self.f["D1_TELEPORT"] = Switch()
-                cl.addWidget(toggle_row("F10 test teleport (Test server only)", "Adds a Teleport forward button to the in-game F10 panel, for getting past "
-                                        "stuck doors and checking load zones. Testing only.", self.f["D1_TELEPORT"]))
-                cl.addWidget(hint_label("The game was made for 30 fps. A higher target uses the emulator's engine clock: \"Quick guard\" is recommended if the game "
-                                        "runs in slow motion below your target, and \"Keep game speed\" keeps game time at real time. 1920 × 1080 is "
-                                        "recommended; higher render sizes can misalign the Director UI. Everything applies at the next start."))
+            cl.addWidget(toggle_row("Start the item manager with the launcher", "With a Test server Play on This PC, starts the item manager too "
+                                    "(in this older window without the web screen: when the launcher starts). It ends when the launcher closes. Off by default.", self.f["D1_LAUNCHER_START_ITEMS"]))
+            if native_folder(read_env()) is not None:
+                self.f["D1_LAUNCHER_NATIVE"] = Switch()
+                cl.addWidget(toggle_row("Run without the emulator (experimental)", "Plays with d1native, built from this source's native folder on the "
+                                        "first start that uses it (about a minute; needs gcc, make and the Vulkan development files). Our servers and "
+                                        "the Test server only; This PC always uses the emulator. Uses the 60 Hz game clock. Off by default.",
+                                        self.f["D1_LAUNCHER_NATIVE"]))
+            self.f["D1_TELEPORT"] = Switch()
+            cl.addWidget(toggle_row("F10 test teleport (Test server only)", "Adds a Teleport forward button to the in-game F10 panel, for getting past "
+                                    "stuck doors and checking load zones. Testing only.", self.f["D1_TELEPORT"]))
+            cl.addWidget(hint_label("The game was made for 30 fps. A higher target uses the emulator's engine clock: \"Quick guard\" is recommended if the game "
+                                    "runs in slow motion below your target, and \"Keep game speed\" keeps game time at real time. 1920 × 1080 is "
+                                    "recommended; higher render sizes can misalign the Director UI. Everything applies at the next start."))
 
         def controls(cl):
-            if NATIVE:
-                self.nf["mouse"] = Switch()
-                cl.addWidget(toggle_row("Mouse", "Mouse look, the mouse buttons and the menu cursor", self.nf["mouse"]))
-                self.nf["invert_y"] = Switch()
-                cl.addWidget(toggle_row("Invert vertical look", "", self.nf["invert_y"]))
-                form = QFormLayout()
-                form.setVerticalSpacing(12)
-                for key, title, ph, hint in (("look_sensitivity", "Look sensitivity", "1.0", "0.1 to 5."),
-                                             ("ads_multiplier", "While aiming", "0.75", "Times the look sensitivity, 0.1 to 2."),
-                                             ("cursor_speed", "Menu cursor speed", "1.0", "0.2 to 4.")):
-                    e = QLineEdit()
-                    e.setPlaceholderText(ph)
-                    e.setMaximumWidth(120)
-                    self.nf[key] = e
-                    label_row(form, title, e, hint)
-                cl.addLayout(form)
-                cl.addWidget(hint_label("Keys follow Destiny 2's PC layout (WASD, Space, Shift, Ctrl, R, Q, F, C, 1-3, I, Tab). Change them in the game: "
-                                        "F10 > Controls. A controller works alongside the keyboard and mouse."))
-                return
             self.f["D1_PC_LAYOUT"] = Switch()
             cl.addWidget(toggle_row("The PC layout", "Keys, mouse look and the mouse in menus", self.f["D1_PC_LAYOUT"]))
             self.f["D1_KBM_PROMPTS"] = Switch()
@@ -4163,14 +3902,6 @@ class Launcher(QMainWindow):
             b.clicked.connect(self.on_rename)
             gl.addWidget(b)
             label_row(form, "Guardian", gh)
-            sh = QWidget()
-            sl = QHBoxLayout(sh)
-            sl.setContentsMargins(0, 0, 0, 0)
-            b = QPushButton("Start over as a new Guardian...")
-            b.clicked.connect(self.on_start_over)
-            sl.addWidget(b)
-            sl.addStretch()
-            label_row(form, "First story", sh, "The next Play on This PC starts A Guardian Rises again.")
             lh = QWidget()
             ll = QHBoxLayout(lh)
             ll.setContentsMargins(0, 0, 0, 0)
@@ -4211,20 +3942,6 @@ class Launcher(QMainWindow):
             form.setVerticalSpacing(12)
             path_row(form, "D1_GAME", "Game folder (the dump with eboot.bin)")
             path_row(form, "D1_UPDATE", "Update folder (blank for one merged dump)")
-            if NATIVE:
-                path_row(form, "D1N_TIGER", "Project Tiger folder (release or source)")
-                self.tiger_edit = self.f.pop("D1N_TIGER")     # native.env, not linux.env
-                b = QPushButton("Find the newest Project Tiger release for me")
-                b.clicked.connect(lambda: self.autodetect_tiger(False))
-                form.addRow("", b)
-                cl.addLayout(form)
-                cl.addWidget(hint_label(f"d1native: {D1N_HOME}. The servers, the relay, the patches and updates come from the Project Tiger folder; "
-                                        "the game itself runs in d1native."))
-                self.noupd_toggle = Switch()
-                self.f["D1_NO_UPDATE_CHECK"] = self.noupd_toggle
-                cl.addWidget(toggle_row("Don't look for Project Tiger updates at start",
-                                        "The launcher asks the project's server once at start whether a newer release is out", self.noupd_toggle))
-                return
             cl.addLayout(form)
             # the source and emulator are inside a release zip; only a developer or an old-style setup needs these
             self.dev_toggle = Switch()
@@ -4245,9 +3962,9 @@ class Launcher(QMainWindow):
             b = QPushButton("Find the source and emulator folders for me")
             b.clicked.connect(self.autodetect)
             form.addRow("", b)
-            self.f["D1_LINUX_NET"] = QComboBox()
-            self.f["D1_LINUX_NET"].addItems(["", "contained", "lab"])
-            label_row(form, "Network", self.f["D1_LINUX_NET"], "Blank = automatic (the emulator's own network, or the lab network on This PC).")
+            self.f[NET_KEY] = QComboBox()
+            self.f[NET_KEY].addItems(["", "contained", "lab"])
+            label_row(form, "Network", self.f[NET_KEY], "Blank = automatic (the emulator's own network, or the lab network on This PC).")
             cl.addWidget(self.dev_box)
             self.dev_row.setVisible(REL is not None)
             self.dev_toggle.toggled.connect(self.on_dev_toggle)
@@ -4466,58 +4183,14 @@ class Launcher(QMainWindow):
                 w.setCurrentText(val)
             elif isinstance(w, QCheckBox):
                 w.setChecked(val != "0" if k in ("D1_PC_LAYOUT", "D1_LAUNCHER_TOWER_NPCS") else val == "1")
-        if NATIVE:
-            self.load_native_settings()
-            self.tiger_edit.setText(str(tiger_dir() or read_native().get("D1N_TIGER", "")))
-        else:
-            self.size_choice.set_value(f"{env.get('D1_LAUNCHER_WIDTH') or '1920'}x{env.get('D1_LAUNCHER_HEIGHT') or '1080'}")
-            self.guard_changed()
-            if not REL and (not self.f["D1_SRC"].text() or not self.f["D1_EMU"].text()):
-                self.autodetect(quiet=True)
-            self.on_dev_toggle()
+        self.size_choice.set_value(f"{env.get('D1_LAUNCHER_WIDTH') or '1920'}x{env.get('D1_LAUNCHER_HEIGHT') or '1080'}")
+        self.guard_changed()
+        if not REL and (not self.f["D1_SRC"].text() or not self.f["D1_EMU"].text()):
+            self.autodetect(quiet=True)
+        self.on_dev_toggle()
+        self.f["D1_LAUNCHER_DISCORD"].setChecked(discord_on(env))
         self.validate_paths()
         self.update_key_state()
-
-    def load_native_settings(self):
-        ini = read_ini()
-        defaults = {"fps": "60", "stats": "0", "fps_guard": "1", "fsr": "1", "mouse": "1", "invert_y": "0"}
-        for k, w in self.nf.items():
-            val = ini.get(k, defaults.get(k, ""))
-            if k == "fullscreen" and not val:
-                val = read_native().get("D1N_FULLSCREEN", "")
-            if isinstance(w, PillChoice):
-                w.set_value(val)
-            elif isinstance(w, QCheckBox):
-                w.setChecked(val not in ("", "0"))
-            elif isinstance(w, QLineEdit):
-                if k == "fov" and val in ("0", "0.0"):
-                    val = ""
-                if k in ("look_sensitivity", "ads_multiplier", "cursor_speed", "fsr_sharpness"):
-                    try:
-                        val = f"{float(val):g}"
-                    except ValueError:
-                        pass
-                w.setText(val)
-        self.loaded_native = self.native_values()
-
-    def native_values(self):
-        values = {}
-        for k, w in self.nf.items():
-            if isinstance(w, PillChoice):
-                values[k] = w.value()
-            elif isinstance(w, QCheckBox):
-                values[k] = "1" if w.isChecked() else "0"
-            else:
-                values[k] = w.text().strip()
-        return values
-
-    def autodetect_tiger(self, quiet=False):
-        found = find_tiger()
-        if found:
-            self.tiger_edit.setText(str(found))
-        if not quiet:
-            QMessageBox.information(self, "Find Project Tiger", f"Found {found}. Press Save to use it." if found else
-                                    "No Project Tiger folder was found. Use Browse: the folder of the Linux release (with Play-Linux.sh).")
 
     def autodetect(self, quiet=False):
         found = []
@@ -4547,26 +4220,6 @@ class Launcher(QMainWindow):
                                     if found else "Nothing new was found. Use the Browse buttons.")
 
     def validate_paths(self):
-        if NATIVE:
-            game, upd = (self.f[k].text().strip() for k in ("D1_GAME", "D1_UPDATE"))
-            tiger = self.tiger_edit.text().strip()
-            results = {"D1_GAME": (check_game(game), "OK" if check_game(game) else "no eboot.bin here"),
-                       "D1_UPDATE": (check_update(upd, game), "OK" if upd else "(none)") if check_update(upd, game) else (False, "not found"),
-                       "D1N_TIGER": (is_tiger(tiger), ("release " + version_text(tiger_version(tiger)) if is_release(tiger) else "source")
-                                     if is_tiger(tiger) else "not a Project Tiger folder")}
-            self.play_game.setText(game)
-            self.play_game_ok.setText(("✔ OK" if check_game(game) else ("✘ no eboot.bin here" if game else "")))
-            self.play_game_ok.setStyleSheet("color: %s" % ("#1f7a3a" if check_game(game) else "#b3261e"))
-            saved = tiger_dir()
-            self.play_tiger.setText(str(saved) if saved else "")
-            self.play_tiger_ok.setText(("✔ " + ("release " + version_text(tiger_version(saved)) if is_release(saved) else "source checkout")) if saved
-                                       else "✘ not chosen yet")
-            self.play_tiger_ok.setStyleSheet("color: %s" % ("#1f7a3a" if saved else "#b3261e"))
-            for k, (ok, text) in results.items():
-                lab = self.f_ok[k]
-                lab.setText(("✔ " if ok else "✘ ") + text)
-                lab.setStyleSheet("color: %s" % ("#1f7a3a" if ok else "#b3261e"))
-            return
         game, upd, src, emu = (self.f[k].text().strip() for k in ("D1_GAME", "D1_UPDATE", "D1_SRC", "D1_EMU"))
         emu_bin = self.f["D1_EMU_BIN"].text().strip()
         results = {"D1_GAME": (check_game(game), "OK" if check_game(game) else "no eboot.bin here"),
@@ -4584,8 +4237,6 @@ class Launcher(QMainWindow):
 
     def folders_ok(self):
         env = read_env()
-        if NATIVE:
-            return check_game(env.get("D1_GAME", "")) and tiger_dir() is not None and check_update(env.get("D1_UPDATE", ""), env.get("D1_GAME", ""))
         return check_game(env.get("D1_GAME", "")) and check_src(env.get("D1_SRC", "")) and \
             check_emu(env.get("D1_EMU", ""), env.get("D1_EMU_BIN", "")) and check_update(env.get("D1_UPDATE", ""), env.get("D1_GAME", ""))
 
@@ -4604,56 +4255,11 @@ class Launcher(QMainWindow):
                     upd[k] = "" if w.isChecked() else "0"
                 else:
                     upd[k] = "1" if w.isChecked() else ""
-        if NATIVE:
-            # Preserve changes made in F10 while this page was open.
-            nupd = {k: v for k, v in self.native_values().items() if v != self.loaded_native[k]}
-            limits = {"fsr_sharpness": (0, 2, "FSR sharpening"), "fov": (50, 120, "The field of view"), "volume": (0, 100, "The volume"),
-                      "look_sensitivity": (0.1, 5, "The look sensitivity"), "ads_multiplier": (0.1, 2, "The aiming multiplier"),
-                      "cursor_speed": (0.2, 4, "The menu cursor speed")}
-            for k, (lo, hi, name) in limits.items():
-                if k not in nupd:
-                    continue
-                v = nupd[k]
-                if not v:
-                    nupd[k] = "0" if k == "fov" else ""
-                    continue
-                try:
-                    f = float(v)
-                except ValueError:
-                    f = None
-                if f is None or not lo <= f <= hi:
-                    QMessageBox.warning(self, "Settings", f"{name} is a number from {lo:g} to {hi:g} (or empty).")
-                    return
-                nupd[k] = str(int(round(f))) if k in ("fov", "volume") else f"{f:g}"
-            tiger = self.tiger_edit.text().strip()
-            if tiger and not is_tiger(tiger):
-                QMessageBox.warning(self, "Settings", "That is not a Project Tiger folder: pick the Linux release folder (the one with Play-Linux.sh "
-                                    "and bin/linux) or a project-tiger-source checkout.")
-                return
-            try:
-                if nupd:
-                    write_ini(nupd)
-            except OSError as e:
-                QMessageBox.warning(self, "Settings", f"d1native's settings could not be saved ({e.strerror}).")
-                return
-            native = {"D1N_TIGER": str(Path(tiger).resolve()) if tiger else ""}
-            if "fullscreen" in nupd:
-                native["D1N_FULLSCREEN"] = ""  # retire the old launcher-only choice
-            write_native(native)
-            refresh_rel()
-            write_env(upd)
-            self.load_what_works()
-            self.say(f"settings saved to {CONF}")
-            self.set_banner("Settings saved.", "ok")
-            self.refresh_all()
-            self.ensure_script()
-            self.release_pill.setText(self.release_text())
-            self.go(0)
-            return
         if REL and upd.get("D1_USE_OWN") != "1":
             # the bundled source and emulator are found by themselves: keep old paths out of linux.env
             for k in ("D1_SRC", "D1_EMU", "D1_EMU_BIN", "D1_SERVER_BIN"):
                 upd[k] = ""
+        upd.update(discord_lines(self.f["D1_LAUNCHER_DISCORD"].isChecked(), old))
         width, _x, height = self.size_choice.value().partition("x")
         upd["D1_LAUNCHER_WIDTH"], upd["D1_LAUNCHER_HEIGHT"] = ("", "") if (width, height) == ("1920", "1080") else (width, height)   # 1920x1080 is the default: no line
         if not upd["D1_FPS_FAST_GUARD"]:
@@ -4700,38 +4306,19 @@ class Launcher(QMainWindow):
         self.set_banner("Game folder saved.", "ok")
         self.refresh_all()
 
-    def choose_tiger(self):
-        cur = str(tiger_dir() or find_tiger() or Path.home())
-        d = QFileDialog.getExistingDirectory(self, "Your Project Tiger folder (the Linux release, with Play-Linux.sh)", cur)
-        if not d:
-            return
-        if not is_tiger(d):
-            QMessageBox.warning(self, "Project Tiger folder", "That is not a Project Tiger folder. Pick the folder of the Linux release "
-                                "(it holds Play-Linux.sh, linux/ and bin/linux/), or a project-tiger-source checkout.")
-            return
-        write_native({"D1N_TIGER": str(Path(d).resolve())})
-        self.tiger_edit.setText(str(Path(d).resolve()))
-        self.ensure_script()
-        self.release_pill.setText(self.release_text())
-        self.load_what_works()
-        self.set_banner("Project Tiger folder saved." if self.script else self.script_problem, "ok" if self.script else "bad")
-        self.refresh_all()
-
     def save_key(self, edit=None):
         edit = edit if isinstance(edit, QLineEdit) else self.key_edit
-        key = valid_key_text(edit.text())
-        if not key:
-            QMessageBox.warning(self, "Tester key", "That is not a tester key: d1t_ followed by 32 characters "
-                                "(0-9 and A-Z without I, L, O, U). Copy it again from Discord.")
+        why = store_key(edit.text())
+        if why:
+            QMessageBox.warning(self, "Tester key", why)
             return
-        CONF_DIR.mkdir(parents=True, exist_ok=True)
-        fd = os.open(KEYFILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(key + "\n")
-        os.chmod(KEYFILE, 0o600)
+        self.key_changed()
+
+    def key_changed(self):
         self.key_edit.clear()
         self.play_key.clear()
         self.update_key_state()
+        self.update_guardian_label()
         self.refresh_all()
         self.set_banner("Tester key saved.", "ok")
 
@@ -4769,12 +4356,9 @@ class Launcher(QMainWindow):
         out = {}
         miss = missing_tools("run", self.lite())
         out["tools"] = ("ok", "all present") if not miss else ("todo", "missing: " + ", ".join(miss))
-        out["folders"] = ("ok", "all set") if self.folders_ok() else \
-            ("todo", ("choose your game folder on the Setup page" if (not NATIVE or tiger_dir()) else "choose the Project Tiger folder on the Setup page"))
+        out["folders"] = ("ok", "all set") if self.folders_ok() else ("todo", "choose your game folder on the Setup page")
         hosted = self.rb_hosted.isChecked()
-        if NATIVE and (not tiger_dir() or REL is not None):
-            out["build"] = ("na", "the release carries them" if REL is not None else "choose the Project Tiger folder first")
-        elif servers_built(src, hosted):
+        if servers_built(src, hosted):
             out["build"] = ("ok", "built")
         else:
             bm = missing_tools("build")
@@ -4784,18 +4368,10 @@ class Launcher(QMainWindow):
         peers = not hosted or peers_up()                      # the shared set's addresses, whatever network the emulator uses
         net = lab_up() and hosts_set() and peers
         if hosted and contained and peers:
-            out["network"] = ("na", "not needed: this client carries its own network")
+            out["network"] = ("na", "not needed: this emulator carries its own network")
         else:
             out["network"] = ("ok", "set up") if net else ("todo", "not set up (needed after each restart)")
-        if NATIVE:
-            nb, nmiss = native_built(), native_missing()
-            need = (" (needs " + ", ".join(n for n, _ in nmiss) + ")") if nmiss else ""
-            if nb == "ok" and not nmiss:
-                out["native"] = ("ok", "built")
-            else:
-                out["native"] = ("todo", {"ok": "built", "missing": "not built", "stale": "rebuild: the source changed"}[nb] + need)
-        else:
-            out["config"] = ("ok", "done") if config_done(env) else ("todo", "not done" if not read_state(env).get("config_done") else "render size changed")
+        out["config"] = ("ok", "done") if config_done(env) else ("todo", "not done" if not read_state(env).get("config_done") else "render size changed")
         if hosted and contained and low_ports:
             out["caps"] = ("na", "not needed: ports are moved above 1024")
         else:
@@ -4815,19 +4391,16 @@ class Launcher(QMainWindow):
             m, c = marks[s]
             icon.setText(f"<span style='color:{c};font-size:18px'>{m}</span>")
             detail.setText(d)
-            btn.setEnabled(not busy and (self.script is not None or (NATIVE and key in ("tools", "folders", "native", "key"))))
+            btn.setEnabled(not busy and self.script is not None)
             btn.setText("Redo" if s == "ok" else "Run")
         hosted = self.rb_hosted.isChecked()
         self.key_box.setVisible(hosted)
-        if NATIVE:
-            for w_ in self.build_row_widgets:
-                w_.setVisible(REL is None and tiger_dir() is not None)
-        elif REL and read_env().get("D1_USE_OWN") != "1":
+        if REL and read_env().get("D1_USE_OWN") != "1":
             for w_ in self.build_row_widgets:
                 w_.setVisible(False)
         todo = [k for k, (s, _) in st.items() if s == "todo" and (hosted or k not in ("caps", "key"))]
         names = {"tools": "system tools", "folders": "folders", "build": "build the servers", "prepare": "prepare the game files",
-                 "network": "network", "config": "emulator settings", "native": "build d1native", "caps": "relay permission", "key": "tester key"}
+                 "network": "network", "config": "emulator settings", "caps": "relay permission", "key": "tester key"}
         self.todo_label.setText("Still to do before Play: " + ", ".join(names[k] for k in todo) + "." if todo else "Everything is set up.")
         self.update_card()
         self.update_chrome(st, busy, todo)
@@ -4861,9 +4434,6 @@ class Launcher(QMainWindow):
 
     # ---------------------------------------------------------------- running things
     def enqueue(self, items, on_done=None):
-        if NATIVE and not self.ensure_script():
-            QMessageBox.warning(self, "Project Tiger", self.script_problem)
-            return
         if not self.script:
             QMessageBox.warning(self, SCRIPT_NAME, f"{SCRIPT_NAME} was not found next to this program.")
             return
@@ -4897,14 +4467,7 @@ class Launcher(QMainWindow):
         env.insert("SUDO_ASKPASS", self.helper)
         env.insert("D1_ASKPASS_SOCK", self.sock_path)
         env.remove("D1_PLAYER_NAME")          # a name of the tester's own shell never names the player
-        if NATIVE:
-            env.insert("D1_CLIENT", "d1native")
-            env.insert("D1N_HOME", str(D1N_HOME))
-            env.insert("D1_EMU_BIN", str(D1N_HOME / "d1native-emu.sh"))
-            win = read_native().get("D1N_FULLSCREEN", "")
-            if win in ("0", "1"):
-                env.insert("D1N_FULLSCREEN", win)
-        elif label.startswith("Play"):          # knobs the project's server serves (a shadPS4 fork switch): only those the tester did not set
+        if label.startswith("Play"):          # knobs the project's server serves (a client fix switch): only those the tester did not set
             for k, v in client_knobs_for_start(self.say).items():
                 env.insert(k, v)
         if self.test_relay and label.startswith("Play: project's servers"):    # the Test server choice: its own address, no request to the site
@@ -4918,6 +4481,9 @@ class Launcher(QMainWindow):
             self.hosted_run = ""                  # relay-items.txt of this start's run folder, once it says which one
             if self.hosted_items_port:
                 env.insert("D1_LAUNCHER_ITEMS_PORT", str(self.hosted_items_port))
+        env.remove("D1_LAUNCHER_MONITOR_HZ")
+        if self.screen() is not None:             # "Match my monitor": the monitor this window is on, read at each start
+            env.insert("D1_LAUNCHER_MONITOR_HZ", str(round(self.screen().refreshRate())))
         env.insert("PATH", f"{Path.home()}/.cargo/bin:" + env.value("PATH") + ":/usr/sbin:/sbin")
         p.setProcessEnvironment(env)
         p.setWorkingDirectory(str(self.script.parent))
@@ -4960,10 +4526,6 @@ class Launcher(QMainWindow):
                     self.play_run_folder = self.last_run_folder
                 if self.current_label.startswith("Play: project's servers"):
                     self.hosted_run = self.last_run_folder
-                if self.watch is not None and self.current_label.startswith("Play"):
-                    # a new run (a retry after "servers full" makes one): its own emulator log, read from the start
-                    self.watch.update(path=Path(self.last_run_folder) / "emulator.log", pos=0)
-                    self.watch["matcher"].reset()
                 self.refresh_runs()
             fm = friendly(line)
             if fm:
@@ -4979,10 +4541,6 @@ class Launcher(QMainWindow):
         self.on_output(final=True)
         self.say(f"--- finished (exit {code})")
         label = self.current_label
-        if label.startswith("Play"):
-            self.poll_first_story(ended=True)
-            if not self.queue or self.stopping:
-                self.watch = None
         self.proc = None
         if self.stopping:
             self.queue = []
@@ -5018,73 +4576,19 @@ class Launcher(QMainWindow):
             cb()
         self.next_step()
 
-    # ---------------------------------------------------------------- the first story, the Play card, the What works panel
+    # ---------------------------------------------------------------- the Play card, the What works panel
     def update_card(self):
-        if self.session.currentData() == "auto":
-            shared = play_session("auto", self.rb_hosted.isChecked(), self.ui_mode in bridge.TEST_MODES) == "together"
-            self.card_label.setText(CARD_AFTER if shared or first_done() else CARD_FIRST)
-            self.card_label.setVisible(True)
-        else:
-            self.card_label.setVisible(False)
+        self.card_label.setText(CARD_TEXT)
+        self.card_label.setVisible(self.session.currentData() == "auto")
 
     def load_what_works(self):
-        if NATIVE and (D1N_HOME / "launcher" / "what-works.txt").is_file():
-            sections = read_what_works(D1N_HOME / "launcher") if (D1N_HOME / "launcher" / "tools" / "launcher" / "what-works.txt").is_file() else []
-            if not sections:
-                try:
-                    lines = (D1N_HOME / "launcher" / "what-works.txt").read_text(errors="replace").splitlines()
-                    cur = None
-                    for raw in lines:
-                        s = raw.strip()
-                        if not s or s.startswith("#"):
-                            continue
-                        if s.startswith("[") and s.endswith("]"):
-                            cur = (s[1:-1], [])
-                            sections.append(cur)
-                        elif cur is not None:
-                            cur[1].append(s.lstrip("-•* "))
-                except OSError:
-                    sections = []
-        else:
-            sections = read_what_works(read_env().get("D1_SRC", ""))
+        sections = read_what_works(read_env().get("D1_SRC", ""))
         self.works_box.setVisible(bool(sections))
         mark = {"works": "✓", "experimental": "!"}
         self.works_view.setHtml("".join(
             f"<p style='color:#c7cede;margin:10px 0 4px 0'><b>{mark.get(h.strip().lower(), '•')}&nbsp; {html.escape(h.upper())}</b></p>"
             "<ul style='margin-top:0'>" + "".join(f"<li style='color:#c7cede;margin-bottom:6px'>{html.escape(t)}</li>" for t in items) + "</ul>"
             for h, items in sections))
-
-    def poll_first_story(self, ended=False):
-        w = self.watch
-        if w is None or w["path"] is None or w["written"]:
-            return
-        try:
-            size = w["path"].stat().st_size
-        except OSError:
-            return
-        if size < w["pos"]:                       # the log started again
-            w["matcher"].reset()
-            w["pos"] = 0
-        if size > w["pos"]:
-            try:
-                with open(w["path"], "rb") as f:
-                    f.seek(w["pos"])
-                    data = f.read(min(size - w["pos"], 16 << 20))
-            except OSError:
-                return
-            w["pos"] += len(data)
-            w["matcher"].feed(data)
-        if ended:
-            w["matcher"].finish()
-        if not w["matcher"].reached:
-            return
-        w["written"] = True
-        if w["start_over"]:
-            self.say("first story: the Tower was reached, but Start over was chosen during this session: the marker is not written")
-        elif not first_done():
-            write_first_marker()
-            self.say("first story: the client reached the Tower; Play goes to Orbit from now on")
-            self.update_card()
 
     # ---------------------------------------------------------------- the item manager (This PC servers)
     def items_running(self):
@@ -5154,7 +4658,7 @@ class Launcher(QMainWindow):
             if not quiet:
                 QMessageBox.warning(self, "Items", "Could not find where the game's data is. Set your game folder in Setup first.")
             else:
-                self.say("items: not started with the launcher (the game's data was not found; set the game folder in Setup)")
+                self.say("items: not started by itself (the game's data was not found; set the game folder in Setup)")
             return
         penv = QProcessEnvironment.systemEnvironment()
         for line in r.stdout.splitlines():
@@ -5200,7 +4704,7 @@ class Launcher(QMainWindow):
             return
         self.items_timer.stop()
         if getattr(self, "items_quiet", False):
-            self.say("items: the item manager is up (started with the launcher)")
+            self.say("items: the item manager is up (started by itself, Settings)")
             return
         QDesktopServices.openUrl(QUrl(self.items_url))
         self.set_banner("Item manager opened in your browser. It ends when this launcher closes.", "ok")
@@ -5236,7 +4740,13 @@ class Launcher(QMainWindow):
         self.set_banner("Checking your Guardian name...", "info")
         self.play_btn.setEnabled(False)
         th = AccountThread(self, "GET", key)
-        th.done.connect(lambda ans, s=session: self.on_account(ans, s))
+        def answered(ans):
+            if read_key() == key:
+                self.on_account(ans, session)
+                return
+            self.play_btn.setEnabled(self.proc is None and self.script is not None)       # another key was saved meanwhile
+            self.set_banner("Your tester key has changed. Press Play again.", "warn")
+        th.done.connect(answered)
         self.acct_thread = th
         th.start()
 
@@ -5257,7 +4767,7 @@ class Launcher(QMainWindow):
             self.set_banner("The servers did not accept your tester key.", "bad")
             QMessageBox.warning(self, "Your key was not accepted", KEY_REFUSED_TEXT)
             self.tabs.setCurrentIndex(1)
-        elif not first_done() and not read_account_cache():
+        elif not read_account_cache():
             # the first Play needs the name the servers have for you: no name, no game. Retry asks again.
             self.say("account not known on a first run: the Play stops here")
             box = QMessageBox(self)
@@ -5298,53 +4808,22 @@ class Launcher(QMainWindow):
             QMessageBox.warning(self, "Guardian name", failed_text(ans))
         self.set_banner("Ready.", "ok")
 
-    def on_start_over(self):
-        if QMessageBox.question(self, "Start over as a new Guardian?",
-                                "Play on This PC will start A Guardian Rises again. Your Guardian and progress on our servers are kept.") \
-                != QMessageBox.StandardButton.Yes:
-            return
-        clear_first_marker()
-        if self.watch is not None:
-            self.watch["start_over"] = True       # a first-story session that is running must not write the marker again
-        self.say("first story: marker cleared (Start over as a new Guardian)")
-        self.set_banner("The next Play on This PC starts A Guardian Rises again.", "ok")
-        self.update_card()
-
     def on_start_over_local(self):
-        """Put the This PC Guardian (the responder's player store) aside, so the next This PC run starts with no Guardian: the game offers its
-        character creation again. Nothing is deleted."""
-        if self.proc is not None or self.items_proc is not None:
-            QMessageBox.information(self, "Start over on This PC", "Stop the game and the item manager first.")
-            return
-        if self.script is None:
-            QMessageBox.information(self, "Start over on This PC", "The d1-linux.sh script was not found, so the This PC Guardian cannot be located.")
-            return
-        if local_session_running(self.script):
-            QMessageBox.information(self, "Start over on This PC", "A This PC session is running (the game or its servers, started here or from a terminal). Close it first.")
-            return
-        session = self.session.currentData()
-        if session == "auto":
-            session = "orbit" if first_done() else "mission1"
-        store = local_store_dir(self.script, session)
+        """The Settings window's button: the same steps as the Servers page (ui_start_over), with its question in a message box."""
+        title = "Start over on This PC"
+        store, why, bad = start_over_store(self)
         if store is None:
-            QMessageBox.warning(self, "Start over on This PC", "Could not find where This PC keeps the Guardian. Set your game and source folders in Setup first.")
+            (QMessageBox.warning if bad else QMessageBox.information)(self, title, why)
             return
-        if not store.is_dir() or not any(store.iterdir()):
-            QMessageBox.information(self, "Start over on This PC", "No Guardian has been saved on This PC yet, so there is nothing to put aside.")
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        if QMessageBox.question(self, title + "?", START_OVER_ASK, yes | no, no) != yes:          # Enter keeps the Guardian, as on the page
             return
-        aside = store.with_name(f"{store.name}.{time.strftime('%Y%m%d-%H%M%S')}")
-        if QMessageBox.question(self, "Start over on This PC?",
-                                "Your This PC Guardian (gear and progress) is put aside in the folder\n" + str(aside) + "\nand the next Play on This PC starts with no Guardian"
-                                + ": the game's character creation opens."
-                                + "\nNothing is deleted; move the folder back to return to that Guardian.") != QMessageBox.StandardButton.Yes:
+        done, why = put_guardian_aside(store)
+        if not done:
+            QMessageBox.warning(self, title, why)
             return
-        try:
-            store.rename(aside)
-        except OSError as e:
-            QMessageBox.warning(self, "Start over on This PC", f"The folder could not be moved: {e}")
-            return
-        self.say(f"This PC Guardian put aside: {aside.name}")
-        self.set_banner("Done. The next Play on This PC starts with no Guardian.", "ok")
+        self.say(f"This PC Guardian set aside: {done.name}")
+        self.set_banner(start_over_done(done), "ok")
 
     def retry_play(self, item):
         if self.proc is None and not self.stopping and self.full_retries and not self.queue:
@@ -5370,10 +4849,7 @@ class Launcher(QMainWindow):
 
     def act_folders(self):
         self.tabs.setCurrentIndex(1)
-        if NATIVE and not tiger_dir():
-            self.choose_tiger()
-        else:
-            self.choose_game()
+        self.choose_game()
 
     def act_key(self):
         self.tabs.setCurrentIndex(1)
@@ -5410,29 +4886,6 @@ class Launcher(QMainWindow):
     def act_config(self):
         self.enqueue([("Emulator settings", self.script_cmd("config"))])
 
-    def native_items(self):
-        """Install what d1native needs (asks for the password), then make."""
-        items = []
-        miss = native_missing()
-        if miss:
-            if not self.mgr:
-                return None, "Install these with your package manager first: " + ", ".join(n for n, _ in miss) + "."
-            pk = []
-            for _n, per in miss:
-                v = per.get(self.mgr)
-                if v and v not in pk:
-                    pk.append(v)
-            items.append(("Install what d1native needs", install_command(pk, self.mgr)))
-        items.append(("Build d1native", ["make", "-C", str(D1N_HOME), f"-j{max(1, min(os.cpu_count() or 2, 16))}"]))
-        return items, None
-
-    def act_native(self):
-        items, problem = self.native_items()
-        if problem:
-            QMessageBox.warning(self, "Build d1native", problem)
-            return
-        self.enqueue(items)
-
     def act_caps(self):
         self.enqueue([("Ports 80 and 443", self.script_cmd("net-up", "ports"))])
 
@@ -5456,11 +4909,7 @@ class Launcher(QMainWindow):
             items.append(("Network", self.script_cmd("net-up")))   # also opens the low ports; 'na' (contained emulator, project's servers) is skipped
         elif st["caps"][0] == "todo":
             items.append(("Ports 80 and 443", self.script_cmd("net-up", "ports")))
-        if NATIVE:
-            if st["native"][0] == "todo":
-                nitems, _problem = self.native_items()
-                items += nitems or []
-        elif st["config"][0] == "todo":
+        if st["config"][0] == "todo":
             items.append(("Emulator settings", self.script_cmd("config")))
         return items
 
@@ -5471,10 +4920,6 @@ class Launcher(QMainWindow):
             out.append("Choose your game folder (Setup page, Browse).")
         elif not check_update(env.get("D1_UPDATE", ""), env.get("D1_GAME", "")):
             out.append("The update folder on the Settings tab was not found. Fix it or leave it blank.")
-        elif NATIVE and not tiger_dir():
-            out.append("Choose the Project Tiger folder (Setup page, Browse): the Linux release with Play-Linux.sh.")
-        elif NATIVE and not self.ensure_script():
-            out.append(self.script_problem)
         elif not self.folders_ok():
             out.append("The source or emulator folder is wrong: see the Settings tab.")
         if hosted and not key_saved():
@@ -5503,7 +4948,7 @@ class Launcher(QMainWindow):
         self.qs.setValue("servers", "hosted" if hosted else "local")
         self.qs.setValue("play_start", session)
         if session == "auto":
-            session = "orbit" if first_done() else "mission1"
+            session = "orbit"          # where a new Guardian starts is up to the game and the servers
         if shared and hosted:
             session = shared
         bl = self.blockers(hosted)
@@ -5531,10 +4976,6 @@ class Launcher(QMainWindow):
                                     + "\n  ".join(l for l, _ in items) + "\n\nDo it now, then start the game? "
                                     "You may be asked for your password.") != QMessageBox.StandardButton.Yes:
                 return
-        # a Mission 1 start before the first story is done is watched for the Tower (the marker is written when the log shows it)
-        # (an activity from Missions & strikes does not touch the marker: the Windows launcher's rule)
-        self.watch = {"matcher": TowerMatcher(), "path": None, "pos": 0, "start_over": False, "written": False} \
-            if session == "mission1" and not first_done() and not activity else None
         if hosted and activity:
             items.append((f"Play: project's servers, {session} activity {activity}", self.script_cmd("hosted", session, str(activity))))
         elif hosted:
@@ -5579,7 +5020,7 @@ class Launcher(QMainWindow):
 
     # ---------------------------------------------------------------- updates and sending a report
     def updates_allowed(self):
-        return REL is not None and (NATIVE or read_env().get("D1_USE_OWN") != "1")
+        return REL is not None and read_env().get("D1_USE_OWN") != "1"
 
     def start_background_work(self):
         """At start: undo a cut-off update, remove old update leftovers, look for a newer release, send reports kept earlier."""
@@ -5672,11 +5113,10 @@ class Launcher(QMainWindow):
 
     def restart_launcher(self):
         script = str(HERE / "d1-launcher.py")
-        args = [script, "--native", "--d1n-home", str(D1N_HOME)] if NATIVE else [script]
         self.stop_items()
         self.qs.setValue("geometry", self.saveGeometry())
         self.qs.sync()
-        QProcess.startDetached(sys.executable, args, str(REL or HERE))
+        QProcess.startDetached(sys.executable, [script], str(REL))
         QApplication.quit()
 
     def retry_pending_reports(self):
@@ -5745,16 +5185,10 @@ class Launcher(QMainWindow):
     def add_desktop_entry(self):
         d = Path.home() / ".local" / "share" / "applications"
         d.mkdir(parents=True, exist_ok=True)
-        if NATIVE:
-            entry = d / "d1-reimagined-native.desktop"
-            entry.write_text("[Desktop Entry]\nType=Application\nName=Project Tiger: Native\nComment=Destiny 1 launcher (d1native)\n"
-                             f"Exec={shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --native --d1n-home {shlex.quote(str(D1N_HOME))}\n"
-                             "Icon=applications-games\nTerminal=false\nCategories=Game;\n")
-        else:
-            entry = d / "d1-reimagined.desktop"
-            entry.write_text("[Desktop Entry]\nType=Application\nName=Project Tiger\nComment=Destiny 1 launcher\n"
-                             f"Exec={shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))}\n"
-                             "Icon=applications-games\nTerminal=false\nCategories=Game;\n")
+        entry = d / "d1-reimagined.desktop"
+        entry.write_text("[Desktop Entry]\nType=Application\nName=Project Tiger\nComment=Destiny 1 launcher\n"
+                         f"Exec={shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))}\n"
+                         "Icon=applications-games\nTerminal=false\nCategories=Game;\n")
         QMessageBox.information(self, "Application menu", f"Added. It may take a moment to show up in the menu.\n{entry}")
 
     # ---------------------------------------------------------------- the sudo password dialog
@@ -5804,17 +5238,10 @@ class Launcher(QMainWindow):
 
 
 def main():
-    if NATIVE:
-        if not tiger_dir():                                 # the first start: the newest Project Tiger folder in the usual places
-            found = find_tiger()
-            if found:
-                write_native({"D1N_TIGER": str(found)})
-        refresh_rel()
     if apply_staged_at_start():                         # an update the last run downloaded: swapped in before the window, no prompt
-        if REL:
-            os.chdir(REL)
+        os.chdir(REL)
         os.execv(sys.executable, [sys.executable, str(HERE / "d1-launcher.py"), *sys.argv[1:]])
-    app = QApplication([sys.argv[0], *_QT_ARGS])
+    app = QApplication(sys.argv)
     w = Launcher()
     w.show()
     if os.environ.get("D1_LAUNCHER_SELFTEST") == "1":      # exit 0 on ui/ready, 1 if the page never gets there

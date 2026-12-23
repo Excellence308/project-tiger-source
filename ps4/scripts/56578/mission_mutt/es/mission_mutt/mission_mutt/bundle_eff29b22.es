@@ -62,6 +62,7 @@ squad tomb_wave3_infantry5_squad
 squad escape_initial01_squad
 squad escape_initial02_squad
 static_array<squad, 5> escape_inf_squad
+mission_mutt_interact mutt_tomb_start_destruct_placement
 mission_mutt_squadwait cw_0
 mission_mutt_squadwait cw_1
 mission_mutt_squadwait cw_2
@@ -330,6 +331,15 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+def arm_console():
+    mutt_tomb_start_destruct_placement.arm()
+
+def console_used():
+    return mutt_tomb_start_destruct_placement.used()
+
+def disarm_console():
+    mutt_tomb_start_destruct_placement.disarm()
 
 def arm_axes():
     axe_artifact_object.create()

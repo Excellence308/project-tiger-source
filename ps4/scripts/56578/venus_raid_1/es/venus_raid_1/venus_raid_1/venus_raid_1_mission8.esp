@@ -3,25 +3,26 @@
 #
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission8.esp
 #
-# Phase 8, throne_phase00: the jump across the chasm, in raid_throne (slice
-# set 144, reached at 2229.2 s in the capture). No darkness here. The phase's
-# monitor pm_chasm_end over tv_chasm_end is the far side. pm_throne01_encounter
-# (over tv_throne01_encounter) is not used: it is the party at the throne
-# room's door and the rows do not say what starts there. Which of the
-# throne's three phases is which encounter is inferred (README).
+# Phase 8, throne_phase00: the jump down the chasm to the Glass Throne's door, in
+# raid_throne. No hard wipe: who falls tries again. The throne room is furnished
+# behind its door. The phase ends when the whole party has landed on the far side
+# (pm_chasm_end). pm_throne01_encounter covers the landing and the throne room
+# both, and is not used.
 
-venus_raid_1_objective raid_phase07_objective
 trigger_volume tv_chasm_end
 player_monitor pm_chasm_end bind(tv_chasm_end)
 encounter_handle enc_raid_blocks
+encounter_handle enc_raid_throne
+int wait_seconds = 45      # open value: a party that leaves somebody behind goes on after this
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    raid_phase07_objective.announce()
+    # who died comes back at the chasm's near side
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(144, "throne_phase00")
+    enc_raid_throne.furnish()
     enc_raid_blocks.begin()
     sleep_until(pm_chasm_end.test_any_inside())
-    sleep_until(enc_raid_blocks.cleared())
-    raid_phase07_objective.finish()
+    sleep_until_timeout(pm_chasm_end.test_all_inside(), wait_seconds)

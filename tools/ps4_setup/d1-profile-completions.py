@@ -17,29 +17,17 @@ the mission, the Khvostov (flag 2503) and the post-game flag 2838 that CONTINUE'
 """
 import argparse
 import os
-import subprocess
 import sys
 import tempfile
 import json
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import d1paths  # sibling: local paths from D1_ROOT or paths.json
+from d1paths import oracle_path as oracle, run_oracle as run  # sibling: local paths from D1_ROOT or paths.json
 from d1_new_guardian import select_defaults
 
 TAG = '0x80801743'
 FIELD11, FIELD11_BYTES = 0x53C0, 2200
-
-
-def oracle():
-    return os.environ.get('D1_ORACLE') or str(d1paths.workspace() / 'd1-server' / 'target' / 'release' / 'd1-oracle.exe')
-
-
-def run(*args):
-    r = subprocess.run([oracle(), *args], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(f'd1-oracle {args[0]} failed: {r.stdout[-400:]} {r.stderr[-400:]}')
-    return r.stdout
 
 
 def subs(obj):

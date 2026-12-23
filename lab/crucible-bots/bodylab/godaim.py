@@ -18,6 +18,8 @@ horizontal distance, +0x48 write the eye point (1) or leave it (0), +0x4C eye on
 jumping bots shot the ground: the eye point Python wrote per brain step went stale mid-jump), +0x50 address of the target's own velocity
 (its rigid body +0x230, m/s; read every tick by the cave, instead of the Python velocity at +0x24, which lags
 an erratic target by up to 0.4 s). Slots are 0x60 apart. data+0: on, +4: slot count.
+A place that reads as no number (a target whose memory was just given back) leaves that bot's aim as it was for the
+tick; before, the number went into its action, and brain.py took the lock-on away from that bot for the rest of the run.
 10:50: with the eye point written exactly at the head (no forward offset) a still dummy took 0/12: the shot likely
 starts inside the shooter's own head. brain.py has always put it 0.5 m ahead, as player 0's camera sits.
 """
@@ -26,14 +28,14 @@ from ctypes import wintypes as wt
 import actions, goto, phantom
 
 CAVE = bytes.fromhex(
-    '575652514150415153415448bb3333333333333333803b010f8587010000448b6304488d73404585e40f8476010000833e010f85610100004c8b4608'
+    '575652514150415153415448bb3333333333333333803b010f8594010000448b6304488d73404585e40f8483010000833e010f856e0100004c8b4608'
     '4c8b4e10f3410f1001f3410f104904f3410f105108488b56504885d2741ff30f101af30f106204f30f106a08f30f115e24f30f116628f30f116e2ceb'
     '0ff30f105e24f30f106628f30f106e2cf30f107620f30f59def30f59e6f30f59eef30f58c3f30f58ccf30f58d5f30f58561cf3410f1018f3410f1060'
     '04f3410f106808f30f586e18f30f5cc3f30f5cccf30f10f0f30f59f0f30f10f9f30f59f9f30f58f7f30f51f6f3440f104640f3440f10cef3440f5f4e'
-    '44f3450f5ec1f3440f10d0f3450f59d0f3440f58d3f3440f10d9f3450f59d8f3440f58dcf30f5cd58b460469c0e0000000488d440720837e4c017440'
-    'f30f114e3cd9463cf30f11463cd9463cd9f3d95e3cf30f107e3cf30f11563cd9463cf30f11763cd9463cd9f3d9e0d95e3cf30f117808f30f10763cf3'
-    '0f11700c837e48017524f3440f1190a0000000f3440f1198a4000000f30f11a8a8000000c780ac0000000000803fff46344883c66041ffcce981feff'
-    'ff415c5b41594158595a5e5f48b81111111111111111ffe0')
+    '44f3450f5ec1f3440f10d0f3450f59d0f3440f58d3f3440f10d9f3450f59d8f3440f58dcf30f5cd58b460469c0e0000000488d440720837e4c01744d'
+    'f30f114e3cd9463cf30f11463cd9463cd9f3d95e3cf30f107e3cf30f11563cd9463cf30f11763cd9463cd9f3d9e0d95e3cf30f10763cf30f10dff30f'
+    '58de0f2edb7a37f30f117808f30f11700c837e48017524f3440f1190a0000000f3440f1198a4000000f30f11a8a8000000c780ac0000000000803fff'
+    '46344883c66041ffcce974feffff415c5b41594158595a5e5f48b81111111111111111ffe0')
 SLOTS = 16
 
 

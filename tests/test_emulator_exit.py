@@ -349,20 +349,32 @@ class WaitEndsWhenTheEmulatorEnds(unittest.TestCase):
                       "Add-Member -InputObject $servedProc -MemberType ScriptProperty -Name HasExited -Value { $this.Done }\n"
                       "Add-Member -InputObject $servedProc -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $this.Done = $true; $true }\n"
                       "$script:BootFolderSaid = $false\n" + funcs + '\n' + shape.replace('CALL', call) + "\n'returned'\n")
-            p = subprocess.Popen([PWSH, '-NoProfile', '-NonInteractive', '-Command', script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 stdin=subprocess.DEVNULL, text=True, env=dict(os.environ, H_STAGING=tmp))
-            started = time.time()
-            time.sleep(6)   # the wait is running by now: its first looks found only the started line
-            with exit_log.open('a') as f:
-                if torn:   # half a line first: it must not be read as a whole one
-                    f.write(AgrRunStopsAtOnce.EXITED[:-6])
-                    f.flush()
-                    time.sleep(8)
-                    f.write(AgrRunStopsAtOnce.EXITED[-6:] + '\n')
-                else:
-                    f.write(AgrRunStopsAtOnce.EXITED + '\n')
-            out, err = p.communicate(timeout=120)
-            return p.returncode, out, err, time.time() - started
+            # Each call to Start-Sleep is the boundary after one real poll. The fake
+            # boot writes the next part there, so a torn line is observed for one
+            # entire poll and no amount of host scheduling can skip that state.
+            hook = """
+$script:polls = 0
+function Get-Process {}
+function Get-NetTCPConnection {}
+function Start-Sleep {
+    $script:polls++
+    [IO.File]::AppendAllText($env:H_POLLS, 'p')
+    if ($script:polls -eq 1) {
+        [IO.File]::AppendAllText($env:H_EXIT_LOG, $env:H_FIRST)
+    } elseif ($script:polls -eq 2 -and $env:H_LAST) {
+        [IO.File]::AppendAllText($env:H_EXIT_LOG, $env:H_LAST)
+    } else { throw 'unexpected extra poll' }
+}
+"""
+            line = AgrRunStopsAtOnce.EXITED
+            polls = Path(tmp) / 'polls'
+            env = dict(os.environ, H_STAGING=tmp, H_EXIT_LOG=str(exit_log), H_POLLS=str(polls),
+                       H_FIRST=line[:-6] if torn else line + '\n', H_LAST=line[-6:] + '\n' if torn else '')
+            started = time.monotonic()
+            result = subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-Command', hook + script],
+                                    capture_output=True, stdin=subprocess.DEVNULL, text=True, env=env, timeout=60)
+            self.assertEqual(polls.read_text(), 'pp' if torn else 'p', result.stdout + result.stderr)
+            return result.returncode, result.stdout, result.stderr, time.monotonic() - started
 
     def test_waits_end_with_the_text_and_exit_2(self):
         for call in ("WaitFor \"Entering state 'bootflow:start'\" 600", "WaitFor \"Entering state 'activity:in_world'\" 600", 'WaitForHost 600'):

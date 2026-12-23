@@ -4,17 +4,44 @@
 # es\venus_raid_1\venus_raid_1_relic.esu
 #
 # The relic prefab the phase bundle carries twice (rows
-# bridge_phase03.venus_raid_relic_1.* for the Templar's Aegis and
-# throne_phase02.final_relic.* for the last relic): the relic object and the
-# filter beside it. The prefab's hostile objects (ho_wipe_well, ho_blast, ho_sfx,
-# ho_past, ho_present, ho_future, ho_shatter_artifact) are not written: what
-# each does is not in the rows. Our name for the class.
+# bridge_phase03.venus_raid_relic_1.* for the Templar's fight and
+# throne_phase02.final_relic.*): the relic object with a timer of its own and the
+# filter that names it. Dropped, it lies for a few seconds, its timer running,
+# and then is back where it was found. The prefab's hop-ons (ho_wipe_well,
+# ho_blast, ho_sfx, ho_past, ho_present, ho_future, ho_shatter_artifact) are not
+# written: what each does is not in the rows. Our name for the class.
 
 object o_relic
+objective_timer _relic_timer bind(o_relic)
 object_filter relic_filter
+int idle_seconds = 7      # open value: how long it lies before it goes back
 
 def raise():
+    relic_filter.clear()
+    relic_filter.add(o_relic)
+    o_relic.make_carryable()
     o_relic.create()
+    _relic_timer.reset(idle_seconds)
+    sc_idle.wake()
 
 def drop():
+    sc_idle.kill()
     o_relic.delete_object()
+
+def held():
+    return o_relic.is_held()
+
+script sc_idle():
+    while true:
+        sleep_until(o_relic.is_held(), 0.5)
+        while o_relic.is_held():
+            sleep(0.5)
+        _relic_timer.activate(idle_seconds)
+        _relic_timer.start()
+        sleep_until_timeout(o_relic.is_held(), idle_seconds)
+        _relic_timer.stop()
+        if not o_relic.is_held():
+            o_relic.delete_object()
+            sleep(1)
+            o_relic.create()
+            _relic_timer.reset(idle_seconds)

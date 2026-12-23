@@ -66,7 +66,7 @@ Order is `capture` except the first phase, which is inferred (above). The object
 | 3 | `phase_plains_base` | `plains` (144) | kill | `enc_plains_m01` | done once the plains' squads are dead (ours) |
 | 4 | `phase_checkpoint` | `plains` (144, then 24) | goto, console | `enc_checkpoint_m01` | the goto; the road squads behind their triggers and the console placement |
 | 5 | `phase_checkpoint_boss` | `cabal_checkpoint` (24) | loot | `enc_checkpoint_m01` | the boss part, done once the boss is dead (ours) |
-| 6 | `phase_valley` | `cabal_checkpoint` (24, then 208) | monitor | none | the overlook trigger and a wait (open value, ours), then a 3 s wait, `set_activity_complete()` and the lifetime's `end_game(30)` |
+| 6 | `phase_valley` | `cabal_checkpoint` (24, then 208) | monitor | none | the monitor's console used (180 s at most, ours), then a 3 s wait, `set_activity_complete()` and the lifetime's `end_game(30)` |
 
 Regions: a phase's region is the slice its first objective is served in in that run.
 
@@ -80,14 +80,14 @@ The test also checks that every declared member (81 of them) is a row of its bun
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
 - Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). No wait on a trigger, a health reading or the party is capped; the reference's are not. Not seen in game yet.
-- 10 s: the monitor objective: nothing in the rows or the capture says what completes it. Open value, placeholder of ours.
+- 180 s: how long the script waits for the use of the monitor's console `scp_placement_monitor` (bundle `866b68df`) before it goes on. Ours, so an unreported use never stops the mission.
 - 3 s: the wait before the activity completes. Open value, ours.
 - Which squads each objective counts, which trigger starts which group, and what the vent, control and console placements need are ours.
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives one run of the live capture never shows, failure and retry, checkpoints and rewards are in neither the rows nor the capture.
-Open: what completes the monitor; the loot; what the placements do in the world; the squads that run does not show change.
+Open: the loot; what the placements do in the world; the squads that run does not show change.
 Everything the scripts do about them is ours and labelled so above.
 
 ## Not written

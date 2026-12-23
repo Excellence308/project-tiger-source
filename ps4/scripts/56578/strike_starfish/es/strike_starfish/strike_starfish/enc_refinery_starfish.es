@@ -10,9 +10,10 @@
 # exists as an _althive variant (the same fight with the Hive standing in): which a run gets is
 # not in the rows, and the variants are not written. Authored from the row names; the order, and
 # which squads belong to which phase, are ours (the number in a name is the round). Written: the
-# Ghost scan console (sp_placement_array) and its cage objects. Not written: the laser webs, the
-# Hive objects and bone traps, the tendril clouds, the six seraph turrets, the doors (devices),
-# the ammo drops, the AI objectives and the squad groups (the rows list no children).
+# Ghost scan console (sp_placement_array) and its cage objects, and a task of the bundle's AI
+# objectives for each squad (lair_orders.mjs: which squad takes which is ours). Not written: the
+# laser webs, the Hive objects and bone traps, the tendril clouds, the six seraph turrets, the
+# doors (devices), the ammo drops and the squad groups (the rows list no children).
 
 @activity_bundle("enc_refinery_starfish")
 bool trash_done = false
@@ -23,18 +24,22 @@ squad sq_trash01_hive01
 squad sq_trash01_hive02
 squad sq_trash01_hive03
 squad sq_trash01_fallen01
+objective obj_trash
 squad sq_trash02_fallen01
 squad sq_trash02_fallen02
 squad sq_trash02_fallen03
+objective obj_refinery_trash
 squad sq_playfight_fallen01
 squad sq_playfight_fallen02
 squad sq_playfight_hive01
 squad sq_playfight_hive02
+objective obj_refinery_playfight
 squad sq_objective_fallen01a
 squad sq_objective_fallen01b
 squad sq_objective_fallen01c
 squad sq_objective_fallen01d
 squad sq_objective_fallen01e
+objective obj_refinery_objective
 squad sq_objective_fallen02a
 squad sq_objective_fallen02b
 squad sq_objective_fallen02c
@@ -344,8 +349,36 @@ def begin_trash():
     sc_trash.wake()
 
 script sc_trash():
-    fight([sq_trash01_hive01, sq_trash01_hive02, sq_trash01_hive03, sq_trash01_fallen01], [])
-    fight([sq_trash02_fallen01, sq_trash02_fallen02, sq_trash02_fallen03], [])
+    sq_trash01_hive01.set_objective(obj_trash)
+    sq_trash01_hive01.set_task("0xB4EF6164")
+    carry_mark(sq_trash01_hive01)
+    sq_trash01_hive01.place()
+    sq_trash01_hive02.set_objective(obj_trash)
+    sq_trash01_hive02.set_task("0xFE049731")
+    carry_mark(sq_trash01_hive02)
+    sq_trash01_hive02.place()
+    sq_trash01_hive03.set_objective(obj_trash)
+    sq_trash01_hive03.set_task("0xAB7A7F89")
+    carry_mark(sq_trash01_hive03)
+    sq_trash01_hive03.place()
+    sq_trash01_fallen01.set_objective(obj_trash)
+    sq_trash01_fallen01.set_task("0x7B0A0B67")
+    carry_mark(sq_trash01_fallen01)
+    sq_trash01_fallen01.place()
+    sleep_until(squads_dead([sq_trash01_hive01, sq_trash01_hive02, sq_trash01_hive03, sq_trash01_fallen01], []))
+    sq_trash02_fallen01.set_objective(obj_refinery_trash)
+    sq_trash02_fallen01.set_task("0x86F5772D")
+    carry_mark(sq_trash02_fallen01)
+    sq_trash02_fallen01.place()
+    sq_trash02_fallen02.set_objective(obj_refinery_trash)
+    sq_trash02_fallen02.set_task("0xC8966C13")
+    carry_mark(sq_trash02_fallen02)
+    sq_trash02_fallen02.place()
+    sq_trash02_fallen03.set_objective(obj_refinery_trash)
+    sq_trash02_fallen03.set_task("0xC8966C10")
+    carry_mark(sq_trash02_fallen03)
+    sq_trash02_fallen03.place()
+    sleep_until(squads_dead([sq_trash02_fallen01, sq_trash02_fallen02, sq_trash02_fallen03], []))
     trash_done = true
 
 def trash_cleared():
@@ -355,7 +388,23 @@ def begin_playfight():
     sc_playfight.wake()
 
 script sc_playfight():
-    fight([sq_playfight_fallen01, sq_playfight_fallen02, sq_playfight_hive01, sq_playfight_hive02], [])
+    sq_playfight_fallen01.set_objective(obj_refinery_playfight)
+    sq_playfight_fallen01.set_task("ground_fallen")
+    carry_mark(sq_playfight_fallen01)
+    sq_playfight_fallen01.place()
+    sq_playfight_fallen02.set_objective(obj_refinery_playfight)
+    sq_playfight_fallen02.set_task("snipers")
+    carry_mark(sq_playfight_fallen02)
+    sq_playfight_fallen02.place()
+    sq_playfight_hive01.set_objective(obj_refinery_playfight)
+    sq_playfight_hive01.set_task("hive01")
+    carry_mark(sq_playfight_hive01)
+    sq_playfight_hive01.place()
+    sq_playfight_hive02.set_objective(obj_refinery_playfight)
+    sq_playfight_hive02.set_task("hive02")
+    carry_mark(sq_playfight_hive02)
+    sq_playfight_hive02.place()
+    sleep_until(squads_dead([sq_playfight_fallen01, sq_playfight_fallen02, sq_playfight_hive01, sq_playfight_hive02], []))
     playfight_done = true
 
 def playfight_cleared():
@@ -366,12 +415,99 @@ def begin_objective():
 
 # Three Fallen rounds (the captain major is in the last); then the Hive and the suppressors.
 script sc_objective():
-    fight([sq_objective_fallen01a, sq_objective_fallen01b, sq_objective_fallen01c, sq_objective_fallen01d, sq_objective_fallen01e], [])
-    fight([sq_objective_fallen02a, sq_objective_fallen02b, sq_objective_fallen02c, sq_objective_fallen02d, sq_objective_fallen02e], [])
-    place_squads([sq_objective_fallen03a, sq_objective_fallen03b, sq_objective_fallen03c], [])
+    sq_objective_fallen01a.set_objective(obj_refinery_objective)
+    sq_objective_fallen01a.set_task("0x10F523DB")
+    carry_mark(sq_objective_fallen01a)
+    sq_objective_fallen01a.place()
+    sq_objective_fallen01b.set_objective(obj_refinery_objective)
+    sq_objective_fallen01b.set_task("0x10F523DC")
+    carry_mark(sq_objective_fallen01b)
+    sq_objective_fallen01b.place()
+    sq_objective_fallen01c.set_objective(obj_refinery_objective)
+    sq_objective_fallen01c.set_task("0x10F523D8")
+    carry_mark(sq_objective_fallen01c)
+    sq_objective_fallen01c.place()
+    sq_objective_fallen01d.set_objective(obj_refinery_objective)
+    sq_objective_fallen01d.set_task("wave01d")
+    carry_mark(sq_objective_fallen01d)
+    sq_objective_fallen01d.place()
+    sq_objective_fallen01e.set_objective(obj_refinery_objective)
+    sq_objective_fallen01e.set_task("wave01e")
+    carry_mark(sq_objective_fallen01e)
+    sq_objective_fallen01e.place()
+    sleep_until(squads_dead([sq_objective_fallen01a, sq_objective_fallen01b, sq_objective_fallen01c, sq_objective_fallen01d, sq_objective_fallen01e], []))
+    sq_objective_fallen02a.set_objective(obj_refinery_objective)
+    sq_objective_fallen02a.set_task("wave02a")
+    carry_mark(sq_objective_fallen02a)
+    sq_objective_fallen02a.place()
+    sq_objective_fallen02b.set_objective(obj_refinery_objective)
+    sq_objective_fallen02b.set_task("0x54B63915")
+    carry_mark(sq_objective_fallen02b)
+    sq_objective_fallen02b.place()
+    sq_objective_fallen02c.set_objective(obj_refinery_objective)
+    sq_objective_fallen02c.set_task("wave02a")
+    carry_mark(sq_objective_fallen02c)
+    sq_objective_fallen02c.place()
+    sq_objective_fallen02d.set_objective(obj_refinery_objective)
+    sq_objective_fallen02d.set_task("wave02_rush")
+    carry_mark(sq_objective_fallen02d)
+    sq_objective_fallen02d.place()
+    sq_objective_fallen02e.set_objective(obj_refinery_objective)
+    sq_objective_fallen02e.set_task("0xE85AA53A")
+    carry_mark(sq_objective_fallen02e)
+    sq_objective_fallen02e.place()
+    sleep_until(squads_dead([sq_objective_fallen02a, sq_objective_fallen02b, sq_objective_fallen02c, sq_objective_fallen02d, sq_objective_fallen02e], []))
+    sq_objective_fallen03a.set_objective(obj_refinery_objective)
+    sq_objective_fallen03a.set_task("0xC50F8E40")
+    carry_mark(sq_objective_fallen03a)
+    sq_objective_fallen03a.place()
+    sq_objective_fallen03b.set_objective(obj_refinery_objective)
+    sq_objective_fallen03b.set_task("0x0EF520F2")
+    carry_mark(sq_objective_fallen03b)
+    sq_objective_fallen03b.place()
+    sq_objective_fallen03c.set_objective(obj_refinery_objective)
+    sq_objective_fallen03c.set_task("wave03c")
+    carry_mark(sq_objective_fallen03c)
+    sq_objective_fallen03c.place()
     wait_fall(sq_objective_fallen03c__captain_major)
     sleep_until(squads_dead([sq_objective_fallen03a, sq_objective_fallen03b, sq_objective_fallen03c], []))
-    fight([sq_objective_hive01, sq_objective_hive02, sq_objective_hive03, sq_objective_hive04, sq_objective_suppressors01, sq_objective_suppressors02, sq_objective_suppressors03, sq_objective_suppressors04, sq_objective_suppressors05], [])
+    sq_objective_hive01.set_objective(obj_refinery_objective)
+    sq_objective_hive01.set_task("0x0EF520F0")
+    carry_mark(sq_objective_hive01)
+    sq_objective_hive01.place()
+    sq_objective_hive02.set_objective(obj_refinery_objective)
+    sq_objective_hive02.set_task("0x8BF42CC3")
+    carry_mark(sq_objective_hive02)
+    sq_objective_hive02.place()
+    sq_objective_hive03.set_objective(obj_refinery_objective)
+    sq_objective_hive03.set_task("0x8BF42CC0")
+    carry_mark(sq_objective_hive03)
+    sq_objective_hive03.place()
+    sq_objective_hive04.set_objective(obj_refinery_objective)
+    sq_objective_hive04.set_task("0x8BF42CC1")
+    carry_mark(sq_objective_hive04)
+    sq_objective_hive04.place()
+    sq_objective_suppressors01.set_objective(obj_refinery_objective)
+    sq_objective_suppressors01.set_task("0x8BF42CC6")
+    carry_mark(sq_objective_suppressors01)
+    sq_objective_suppressors01.place()
+    sq_objective_suppressors02.set_objective(obj_refinery_objective)
+    sq_objective_suppressors02.set_task("0xCFA272AD")
+    carry_mark(sq_objective_suppressors02)
+    sq_objective_suppressors02.place()
+    sq_objective_suppressors03.set_objective(obj_refinery_objective)
+    sq_objective_suppressors03.set_task("suppression")
+    carry_mark(sq_objective_suppressors03)
+    sq_objective_suppressors03.place()
+    sq_objective_suppressors04.set_objective(obj_refinery_objective)
+    sq_objective_suppressors04.set_task("0xCFA272A9")
+    carry_mark(sq_objective_suppressors04)
+    sq_objective_suppressors04.place()
+    sq_objective_suppressors05.set_objective(obj_refinery_objective)
+    sq_objective_suppressors05.set_task("0xCFA272AC")
+    carry_mark(sq_objective_suppressors05)
+    sq_objective_suppressors05.place()
+    sleep_until(squads_dead([sq_objective_hive01, sq_objective_hive02, sq_objective_hive03, sq_objective_hive04, sq_objective_suppressors01, sq_objective_suppressors02, sq_objective_suppressors03, sq_objective_suppressors04, sq_objective_suppressors05], []))
     objective_done = true
 
 def objective_cleared():

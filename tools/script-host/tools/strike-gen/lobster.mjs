@@ -33,7 +33,7 @@ const spec = {
       areas: { engineering_bubble_objective: "engineering" },
       decls: [["location", "engineering"]],
       trigs: ["pt_engineering_entrance01"],
-      encs: [EN],
+      encs: [EN, DS],
       defs: SHOW,
       body: `${READY}
 engineering_bubble_objective.announce()
@@ -43,9 +43,9 @@ sleep_until(engineering_bubble_objective.reached())
 engineering_bubble_objective.finish()
 kill_squad_engineering.announce()
 ${EN}.begin_objective()
-sleep_until(${EN}.objective_cleared())
+sleep_until(${EN}.objective_cleared() or ${DS}.entered())  # a party already at the dig site is not held up by what it left alive
 kill_squad_engineering.finish()
-sleep_until(${EN}.floors_cleared())`,
+sleep_until(${EN}.floors_cleared() or ${DS}.entered())`,
     },
     {
       name: "engineering_trans_phase",
@@ -54,8 +54,9 @@ sleep_until(${EN}.floors_cleared())`,
       comment: `the walk from engineering to the dig site (the capture of the original world, applied by analogy). One objective without a volume (obj_generic_engineering), done when a player is in the phase's bubble monitor (pm_bubble_dig_site). The phase's location row is the dig site, the destination; the phase plays in engineering's slice. Its action point (ap_dig_site) is not written.`,
       objectives: ["obj_generic_engineering"],
       monitors: ["pm_bubble_dig_site"],
+      encs: [DS],
       body: `obj_generic_engineering.announce()
-sleep_until(pm_bubble_dig_site.test_any_inside())
+sleep_until(pm_bubble_dig_site.was_entered() or ${DS}.entered())
 obj_generic_engineering.finish()`,
     },
     {
@@ -64,7 +65,7 @@ obj_generic_engineering.finish()`,
       short: "the dig site: waves, the carry and the pad",
       comment: `the dig site. Three objectives in the order their names give: go to the dig site (done at its volume; the first strike squads fight on the way), carry (the dig site's carry prefab, pf_vex_carry_digsite: the party uses its interact object once) and the pad (the pad's counter squads fight and are to be dead). The suicide, hydra and music volumes of the encounter release the waves. The pad's altar, volume and monitor, the pad's action point and the door device are not written.`,
       objectives: ["trigger_volume_dig_site", "carry_objective", "pad_objective"],
-      encs: [DS],
+      encs: [DS, RU],
       body: `trigger_volume_dig_site.announce()
 ${DS}.begin_approach()
 sleep_until(trigger_volume_dig_site.reached())
@@ -77,7 +78,7 @@ pad_objective.announce()
 ${DS}.begin_pad()
 sleep_until(${DS}.pad_cleared())
 pad_objective.finish()
-sleep_until(${DS}.approach_cleared())`,
+sleep_until(${DS}.approach_cleared() or ${RU}.entered())`,
     },
     {
       name: "ruins_phase",
@@ -124,13 +125,18 @@ set_activity_complete()`,
         return `def begin_approach():
     sc_approach.wake()
 
-# The first waves, the suicide volume's, then the hydra volume's and the last ones.
+# The party is at the dig site: a tester's session (23 December 2026) reported this volume first, and not the suicide one.
+def entered():
+    return pt_dig_site_music.is_triggered()
+
+# The first waves, the suicide volume's, then the hydra volume's and the last ones. No group waits for another's deaths.
 script sc_approach():
-    ${e.F("sq_strike01", "sq_strike02", "sq_strike03", "sq_strike04")}
-    sleep_until(pt_dig_site_suicide.is_triggered())
-    ${e.F("sq_strike05a", "sq_strike05b", "sq_strike05c", "sq_strike06", "sq_strike07")}
+    ${e.P("sq_strike01", "sq_strike02", "sq_strike03", "sq_strike04")}
+    sleep_until(pt_dig_site_suicide.is_triggered() or pt_dig_site_hydra.is_triggered())
+    ${e.P("sq_strike05a", "sq_strike05b", "sq_strike05c", "sq_strike06", "sq_strike07")}
     sleep_until(pt_dig_site_hydra.is_triggered())
-    ${e.F("sq_strike08", "sq_strike09", "sq_strike10")}
+    ${e.P("sq_strike08", "sq_strike09", "sq_strike10")}
+    sleep_until(${e.D(/^sq_strike(0[1-9]|10)[abc]?$/)})
     approach_done = true
 
 def approach_cleared():
@@ -190,7 +196,11 @@ def objective_cleared():
         e.member("warpstorm01__storm");
         e.member("warpstorm02__storm");
         e.member("warpstorm03__storm");
-        return `def begin_ledge():
+        return `# The party is in the ruins.
+def entered():
+    return pt_ledge.is_triggered()
+
+def begin_ledge():
     sc_ledge.wake()
 
 script sc_ledge():

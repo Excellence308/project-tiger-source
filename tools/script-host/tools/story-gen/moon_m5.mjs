@@ -609,8 +609,9 @@ pf_obj_cine_trigger.finish()`,
       name: "phase_cinematic",
       region: "launchtubes",
       short: "the cinematic (inferred)",
-      comment: `the cinematic. Inferred: one run of the live capture shows the party in slice 25, a slice of the same region as 24 that holds the door device (o_door_device) changing and returns to 24; this phase row holds the door device and the cinematic (pf_cine_110a_mrt) and no objective, so it is placed here. The cinematic starts a pause into the phase (open value, from one capture run) and the phase ends when it is done (a player watching or skipping it). What the door device does is not written.`,
+      comment: `the cinematic. Inferred: one run of the live capture shows the party in slice 25, a slice of the same region as 24 that holds the door device (o_door_device) changing and returns to 24; this phase row holds the door device and the cinematic (pf_cine_110a_mrt) and no objective, so it is placed here. The cinematic starts a pause into the phase (open value, from one capture run) and the phase ends when it is done (a player watching or skipping it). What the door device does is not written. The gates of the launch tubes open here (ours), so they are open in the list the client gets when it comes back to 24: opened after the cinematic, in front of a party that already stood there, the temple's door stayed shut (a tester's session, 23 Dec), while The Wakening's same gates, opened before the party arrives, are open.`,
       objectives: [],
+      encs: [TUBES],
       decls: [["object", "o_door_device"]],
       instances: [[`${W}_cutscene`, "pf_cine_110a_mrt"]],
       body: `sleep(${OV.tubesLead})  # open value: from one capture run
@@ -745,7 +746,7 @@ export const spec = {
     {
       bundle: TUBES,
       id: 0x43f9e8c3,
-      header: `The launch tubes: the bundle 0x43f9e8c3 (slice set 24; no name found for it). Written: the eleven squads one run of the live capture shows activate in slice 24, in that order (the low and high court squads, the tube shuttle, front, rear and thralls, and the end squads). Not written: the other court, hold-point, gate and end squads, the triggers and the monitor, the squad groups (the rows list no children) and the ogre roar sequence: one run of the live capture does not show them change and what places them is not in the rows. The gate objects (o_gate_exit, o_gate_intro, o_gate_blocker) are opened by the generic stand-in when the first phase that lists the bundle starts its objective.`,
+      header: `The launch tubes: the bundle 0x43f9e8c3 (slice set 24; no name found for it). Written: the eleven squads one run of the live capture shows activate in slice 24, in that order (the low and high court squads, the tube shuttle, front, rear and thralls, and the end squads). Not written: the other court, hold-point, gate and end squads, the triggers and the monitor, the squad groups (the rows list no children) and the ogre roar sequence: one run of the live capture does not show them change and what places them is not in the rows. The gate objects (o_gate_exit, o_gate_intro, o_gate_blocker) are opened by the generic stand-in in the first phase that lists the bundle, the cinematic.`,
       body(e) {
         return `def place_tubes():
 ${TUBE_SQUADS.map((n) => `    ${e.P(n)}`).join("\n")}`;

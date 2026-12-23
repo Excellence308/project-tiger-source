@@ -175,6 +175,10 @@ if (-not $testServer) { foreach ($k in $testOnlyKnobs) { $knobs[$k] = '' } }
 # saves wrote D1_VIDEO=0 at that size. The lab profiles (lab-base.env) keep them off; this script's sessions are the launcher's.
 # The emulator takes D1_FPS over a frame rate saved in config.json, and the launcher writes the render size for the session.
 $knobs['D1_VIDEO'] = '1'
+# d1native's button prompts have a setting of their own (F10), so the switch being off must be said: nothing set means that one decides.
+if ($nativeRun -and -not $knobs['D1_KBM_PROMPTS']) { $knobs['D1_KBM_PROMPTS'] = '0' }
+# Its render size: the Settings one, under d1native's own name (the emulator reads it from config.json).
+if ($nativeRun -and -not $knobs['D1_RESOLUTION']) { $knobs['D1_RESOLUTION'] = if ($own['D1_LAUNCHER_WIDTH'] -and $own['D1_LAUNCHER_HEIGHT']) { "$($own['D1_LAUNCHER_WIDTH'])x$($own['D1_LAUNCHER_HEIGHT'])" } else { '1920x1080' } }
 # Discord rich presence ("Destiny 1 Reimagined", with the session as its state line): on unless the settings say
 # D1_DISCORD=0; a D1_DISCORD_STATE or D1_DISCORD_APP_ID there wins. An emulator build without these knobs ignores them.
 # The Settings switch "Show what I'm playing in Discord" is D1_LAUNCHER_DISCORD (0 = off; the launcher's own key, so it is in $own).
@@ -552,21 +556,15 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
     }
     if ($towerNpcs) {
         $list = 'sensor-clients-city_tower_all-areas.txt'
-        $planned += "would copy $(Join-Path $Fix 'mission') to $stageMission, run: python -I $npcTool --out $(Join-Path $stageMission $list) --fixtures $Fix"
-        $planned += "would swap, in $(Join-Path $stageMission 'world-table-cine-live.txt'), the two Tower rows' list sensor-clients-city_tower_default1-squads.txt for $list"
+        $tablePath = Join-Path $stageMission 'world-table-cine-live.txt'
+        $planned += "would copy $(Join-Path $Fix 'mission') to $stageMission, run: python -I $npcTool --out $(Join-Path $stageMission $list) --orbit-table $tablePath --fixtures $Fix"
         # On by default, so a failure here costs the extra characters, never the session.
         if (-not $DryRun) { try {
             if (Test-Path -LiteralPath $stageMission) { Remove-Item -LiteralPath $stageMission -Recurse -Force }
             New-Item -ItemType Directory -Force $stage | Out-Null
             Copy-Item -LiteralPath (Join-Path $Fix 'mission') -Destination $stageMission -Recurse
-            & $python -I $npcTool --out (Join-Path $stageMission $list) --fixtures $Fix
+            & $python -I $npcTool --out (Join-Path $stageMission $list) --orbit-table $tablePath --fixtures $Fix
             if ($LASTEXITCODE -ne 0) { throw "d1-tower-npcs.py failed (exit $LASTEXITCODE)" }
-            $tablePath = Join-Path $stageMission 'world-table-cine-live.txt'
-            $tt = [IO.File]::ReadAllText($tablePath)
-            $old = 'sensor-clients-city_tower_default1-squads.txt'
-            $count = ([regex]::Matches($tt, [regex]::Escape($old))).Count
-            if ($count -ne 2) { throw "Expected the Tower's list named twice in $tablePath, found $count (upstream's table changed?)" }
-            [IO.File]::WriteAllText($tablePath, $tt.Replace($old, $list))
         } catch {
             Write-Warning "Tower characters: $($_.Exception.Message) The Tower keeps only its first area's characters."
             $towerNpcs = $false
@@ -606,6 +604,18 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
         }
         & $pwsh @fullArgs
         $code = $LASTEXITCODE
+        # A Guardian Rises' post-game screens in an Orbit session on This PC. The store is on, so this is the store-aware
+        # watcher of the hosted sets, not d1-agr-postgame-watch.ps1 (its fixture profiles would replace a saved Guardian).
+        if ($code -eq 0 -and $Session -eq 'orbit' -and -not $Hosted) {
+            $run = Get-ChildItem -LiteralPath (Join-Path (Get-Loc Staging) 'full-game') -Directory -Filter "*-$Name" -ErrorAction SilentlyContinue |
+                Sort-Object Name | Select-Object -Last 1
+            if ($python -and $run) {
+                $watch = @('-I', (Join-Path $Setup 'd1-postgame-watch.py'), $run.FullName, (Join-Path $run.FullName 'boot'), (Get-Loc Fixtures), '0')
+                Start-Process -FilePath $python -WindowStyle Hidden -ArgumentList @($watch | ForEach-Object { ConvertTo-D1ProcessArg $_ }) `
+                    -RedirectStandardError (Join-Path $run.FullName 'postgame-watch.err.log') | Out-Null
+            }
+            else { Write-Warning 'The screens after A Guardian Rises will stay empty: no Python or no run folder for the post-game watch.' }
+        }
         # d1-full-game.ps1 returns once the boot is started: hosted, wait here for the relay's answer (ready, or the refusal) before the session is over.
         if ($code -eq 0) { Exit-Session 0 420 } else { Exit-Session $code }
     }

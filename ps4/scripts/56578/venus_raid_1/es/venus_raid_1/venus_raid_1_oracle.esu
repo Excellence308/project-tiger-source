@@ -3,23 +3,65 @@
 #
 # es\venus_raid_1\venus_raid_1_oracle.esu
 #
-# One Vex Oracle station. Every oracle row group of the raid has this shape
+# One Vex Oracle. Every Oracle of the raid is a group of rows of this shape
 # (vex_security_<note> in the Oracles' bundle, oracle[n] and oracle_h[n] at the
-# Templar, oracle_present_* and ultra_minotaur_oracle_*[n] at the Gatekeepers
-# and Atheon): the oracle to destroy, the hop-on that pairs with it and the
-# sound line. The tier hostile object and its filter are not written. Our name.
+# Templar, oracle_present_* and ultra_minotaur_oracle_*[n] in the Glass Throne):
+# the Oracle to destroy, with a timer of its own, its note, which sounds from
+# where it stands, and an object that comes in its place when nobody destroyed it
+# (_hop_on: the party is marked). The tier's
+# hop-on and its filter are not written. Our name for the class; the seconds are
+# open values.
 
 object _destruct
+objective_timer _destruct_timer bind(_destruct)
 object _hop_on
 sequence _sound
+int seconds = 15          # how long it sings before it marks the party
+bool standing = false     # it is up
+bool missed = false       # its last song was heard to the end
 
-def appear():
+# Shown and gone again (the Oracles' introduction).
+def sing():
     _destruct.create()
-    _hop_on.create()
-    _sound.start()
-
-def vanish():
+    _destruct_timer.reset(seconds)
+    sleep(0.5)
+    _sound.start(_destruct)
+    sleep(1)
+    _sound.stop()
     _destruct.delete_object()
 
-def destroyed():
-    return not _destruct.is_alive()
+def appear():
+    standing = true
+    missed = false
+    sc_song.restart()
+
+script sc_song():
+    _destruct.create()
+    _destruct_timer.reset(seconds)
+    sleep(0.5)
+    _sound.start(_destruct)
+    sleep(2)
+    _sound.stop()
+    if _destruct.is_alive():
+        _destruct_timer.activate(seconds)
+        _destruct_timer.start()
+        sleep_until_timeout(not _destruct.is_alive(), seconds)
+        missed = _destruct.is_alive()
+        _destruct_timer.stop()
+    _destruct.delete_object()
+    if missed:
+        _hop_on.create()
+    standing = false
+
+# Gone without a word, and any mark it left with it.
+def vanish():
+    sc_song.kill()
+    _sound.stop()
+    if standing:
+        _destruct.delete_object()
+    standing = false
+
+def unmark():
+    if missed:
+        _hop_on.delete_object()
+    missed = false

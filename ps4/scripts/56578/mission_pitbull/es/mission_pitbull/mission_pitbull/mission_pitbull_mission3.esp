@@ -4,12 +4,12 @@
 # es\mission_pitbull\mission_pitbull\mission_pitbull_mission3.esp
 #
 # Phase 3, pitbull_atrium_open_door_phase: the atrium door. Two objectives in the order of their
-# names (ours): pitbull_atrium_open_door_objective (no trigger of its own; the open-door placement
-# object is created with it; an open value of ours completes it) and
-# pitbull_atrium_drop_down_objective (a volume with its own trigger; done when it has fired,
-# inferred; in game this wait would stall if the trigger never fires). The atrium bundle
-# (bundle_e45dbdc3, slice 0) places the surprise squad and the top squad with the first and the
-# centre platform and door defence squads with the second (ours).
+# names (ours): pitbull_atrium_open_door_objective (no trigger of its own; its console,
+# pitbull_atrium_open_door_placement, is offered with it; done once a player has used it, or after
+# 180 s, ours) and pitbull_atrium_drop_down_objective (a volume with its own trigger; done when it
+# has fired, inferred; in game this wait would stall if the trigger never fires). The atrium
+# bundle (bundle_e45dbdc3, slice 0) places the surprise squad and the top squad with the first and
+# the centre platform and door defence squads with the second (ours).
 
 mission_pitbull_objective_nav pitbull_atrium_open_door_objective
 mission_pitbull_goto_nav pitbull_atrium_drop_down_objective
@@ -22,7 +22,9 @@ script complete(): pass
 script main():
     pitbull_atrium_open_door_objective.announce()
     bundle_e45dbdc3.begin_door()
-    sleep(10)  # open value: ours, nothing observed says what completes the opening of the door
+    bundle_e45dbdc3.arm_console()
+    sleep_until_timeout(bundle_e45dbdc3.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    bundle_e45dbdc3.disarm_console()
     pitbull_atrium_open_door_objective.finish()
     pitbull_atrium_drop_down_objective.announce()
     bundle_e45dbdc3.begin_platform()

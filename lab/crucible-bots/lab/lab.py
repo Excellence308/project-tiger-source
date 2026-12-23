@@ -199,9 +199,9 @@ class Game:
                         tag = p.u(c, 'I')
                         if p.u(c + 0x2C, 'I') != transform or r.object(p.u(c + 0x24, 'I')) != c:
                             continue
-                        v = struct.unpack('<3f', p.read(c + 0x1A0, 12))
-                        # a world position has no coordinate at exactly 0 (local parts and axis vectors do)
-                        if not all(1.0 < abs(x) < 1e5 for x in v):
+                        # by what the component is, not by what a place looks like (once a part that
+                        # read like one for a moment, 0x80ffa0dd, was learnt and hid every Vex from the bots)
+                        if self._component_class(tag) != BODY_CLASS:
                             continue
                         best = best or tag
                     if best is not None and best not in st_.BODY_TAGS | st_.TORSO_TAGS:
@@ -215,6 +215,12 @@ class Game:
                 except Exception:  # noqa: BLE001
                     continue
         return learnt
+
+    def _component_class(self, tag):
+        """The type of a component's definition: the word before the struct its +0x10 points at (56578, read live from the
+        bodies of the Goblin, the Praetorian and the Guardian: 0x80803090 each; no other part of theirs has it)."""
+        o = resident(self, tag)
+        return self.p.u(o + 0x10 + self.p.u(o + 0x10, 'q') - 4, 'I') if o else None
 
     def _ships(self):
         """squads that are drop ships (named *_cloud in the content export): scenery, never a target."""
@@ -246,12 +252,18 @@ class Game:
             pass
         # a target whose body position has a coordinate at exactly 0 is not a place (two learnt Vex tags read
         # (0,0,0) after reading a real position once); no bot is sent there
+        # (Confluxes: 0 targets with 11 Vex in the room): a tag learnt wrongly once (0x80ffa0dd, read
+        # (0,0,0) in every Vex) came before the real body and threw all of them out: the parts that are a place are kept
+        for t_ in s.get('targets', []):
+            t_['parts'] = [q_ for q_ in t_.get('parts') or [] if all(abs(v) > 1e-3 for v in q_['position'])]
         s['targets'] = [t_ for t_ in s.get('targets', [])
-                        if (t_.get('group'), t_.get('squad')) not in self._ships()
-                        and t_.get('parts') and all(abs(v) > 1e-3 for v in t_['parts'][0]['position'])]
+                        if (t_.get('group'), t_.get('squad')) not in self._ships() and t_.get('parts')]
+        if 'others' in s:                                  # bodies the reader does not know (squads_tolerant.elsewhere)
+            s['others'] = [t_ for t_ in s['others'] if (t_['group'], t_['squad']) not in self._ships()]
         return s
 
 
+BODY_CLASS = 0x80803090
 PKGS = {0xEC: 'race_set_all', 0xEE: 'race_set_all', 0xEF: 'race_set_all', 0xF0: 'race_set_all',
         0x25C: 'cosmo activities', 0x262: 'cosmo activities', 0x265: 'cosmo ambient', 0x268: 'cosmo ambient',
         0x26D: 'cosmo destination', 0x333: 'rusted lands activities', 0x341: 'rusted lands destination'}

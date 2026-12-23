@@ -101,7 +101,7 @@ typedef struct {
     int nflat_vsharp;
     uint16_t raw_user_mask;     // bit k (0..15): emitted SPIR-V may read initial push.user[k]
     uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
-    uint8_t emits_kill;         // PS: 1 if emitted SPIR-V contains SpvOpKill (disables Early-Z)
+    union { uint8_t emits_kill; uint8_t kills; }; // PS: 1 if emitted SPIR-V contains SpvOpKill (disables Early-Z)
     uint8_t is_structured;      // 1 if structured CFG (or straight-line) was used, 0 if OpSwitch fallback
     uint8_t has_loops;          // 1 if shader contains at least one loop
     uint16_t nblocks;           // number of CFG basic blocks

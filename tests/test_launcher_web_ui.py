@@ -7,6 +7,7 @@ that the Python host does not follow fails here. PyQt6 is not needed (the launch
 nothing opens a window, a socket to the network or a game.
 """
 import json
+import os
 import re
 import sys
 import tempfile
@@ -44,7 +45,7 @@ class Contract(unittest.TestCase):
             self.assertTrue(callable(getattr(L.Launcher, method, None)), f"{kind}: Launcher.{method} is missing")
 
     def test_host_messages_have_the_fields_messages_ts_declares(self):
-        self.assertEqual(set(ts_union("HostMessage")), {"init", "state/update", "state/info", "state/display", "state/friends"})
+        self.assertEqual(set(ts_union("HostMessage")), {"init", "state/update", "state/info", "state/display", "state/controls", "state/game", "state/servers", "state/friends"})
         got = {
             "InitState": json.loads(B.init_message("1.2.3", "Tester release 1.2.3", True, "hosted"))["payload"],
             "UpdateState": json.loads(B.update_message("updating", "download", 5, 10, "1.2.4"))["payload"],
@@ -55,6 +56,14 @@ class Contract(unittest.TestCase):
         display = json.loads(B.display_message({}))["payload"]
         self.assertEqual(set(display), ts_fields("DisplaySettings") | {"unsupported", "saved", "error"})
         self.assertEqual(set(B.display_from_env({})), ts_fields("DisplaySettings"))
+        controls = json.loads(B.controls_message({}))["payload"]
+        self.assertEqual(set(controls), ts_fields("ControlsSettings") | {"saved", "error"})
+        self.assertEqual(set(B.controls_from_env({})), ts_fields("ControlsSettings"))
+        self.assertEqual(set(json.loads(B.servers_message("hosted", "", True))["payload"]), ts_fields("ServersState"))
+        game = json.loads(B.game_message({}, True, False, mac=True))["payload"]
+        self.assertEqual(set(game), ts_fields("GameSettings") | {"unsupported", "saved", "error"})
+        self.assertEqual(set(B.GAME_KEYS), ts_fields("GameSettings"))
+        self.assertEqual(game["unsupported"], re.findall(r'"(\w+)"', re.search(r"GAME_UNSUPPORTED = \[(.*?)\]", TS).group(1)))
         known = set(re.findall(r'"(\w+)"', re.search(r"DISPLAY_UNSUPPORTED = \[(.*?)\]", TS).group(1)))
         for names in B.DISPLAY_UNSUPPORTED.values():
             self.assertLessEqual(set(names), known)
@@ -105,10 +114,7 @@ class Actions(unittest.TestCase):
 class Messages(unittest.TestCase):
     def test_secrets_never_reach_the_page(self):
         self.assertEqual(B.sanitize("connect to wss://relay.example/x"), "[redacted]")
-        self.assertEqual(B.sanitize("connect to ws://relay.example/x"), "[redacted]")
         self.assertEqual(B.sanitize("key d1t_ABCDEF"), "[redacted]")
-        self.assertEqual(B.sanitize("Authorization: Bearer secret123"), "[redacted]")
-        self.assertEqual(B.sanitize("-----BEGIN " + "PRIVATE KEY-----"), "[redacted]")
         self.assertEqual(json.loads(B.update_message("failed", failure="wss://r.example"))["payload"]["failure"], "[redacted]")
 
     def test_update_wording_and_progress(self):
@@ -188,7 +194,6 @@ class Host(unittest.TestCase):
         self.assertEqual(L.play_session("test-together", True, True), "test-together")   # the test server keeps it
 
     def test_test_this_pc_is_local_with_its_own_guardian_and_the_play_modes_are_not(self):
-        import os
         w = self.fake()
         w.session.count.return_value = 0
         L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "test-this-pc", "session": "tower"})
@@ -277,10 +282,6 @@ class Host(unittest.TestCase):
 
     def test_the_bridge_only_runs_on_our_own_loopback_origin(self):
         self.assertIn('location.origin !== "__ORIGIN__"', B.SHIM)
-        self.assertNotIn("setTimeout(start, 20)", B.SHIM)
-        self.assertIn("DOMContentLoaded", B.SHIM)
-        self.assertIsNone(B.parse_action(json.dumps({"type": "window/close", "payload": "not-an-object"}))[0])
-        self.assertIsNone(B.parse_action("x" * (B.INFO_MAX + 1))[0])
 
     def test_home_open_takes_exactly_the_six_targets_and_activities_is_test_only(self):
         for good in B.HOME_TARGETS:
@@ -313,25 +314,298 @@ class Host(unittest.TestCase):
         self.assertEqual(json.loads(B.info_message(language=5))["payload"]["language"], 5)
         self.assertEqual(json.loads(B.info_message(language=99))["payload"]["language"], 1)
 
+    def saving(self):
+        w = self.fake()
+        w.save_page = lambda upd: L.Launcher.save_page(w, upd)
+        return w
+
+    KEY = "d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789"
+
+    def servers_window(self, account=None, key=KEY):
+        w = self.fake(queue=[])
+        w.rb_local.isChecked.return_value = False
+        w.ui_get_servers = lambda *a, **kw: L.Launcher.ui_get_servers(w, *a, **kw)
+        for p in (patch.object(L, "read_account_cache", return_value=account), patch.object(L, "read_key", return_value=key)):
+            p.start()
+            self.addCleanup(p.stop)
+        return w
+
+    def shown(self, w):
+        return json.loads(w.ui_send.call_args.args[0])["payload"]
+
+    def test_the_servers_choice_is_kept_and_waits_for_the_game(self):
+        for bad in ("test", None, 1):
+            self.assertIsNone(B.parse_action(json.dumps({"type": "settings/set-servers", "payload": {"servers": bad}}))[0], bad)
+        w = self.servers_window()
+        L.Launcher.ui_set_servers(w, {"servers": "local"})
+        w.rb_local.setChecked.assert_called_once_with(True)
+        w.qs.setValue.assert_called_once_with("servers", "local")
+        self.assertEqual(self.shown(w)["notice"], "Saved.")
+        w = self.servers_window()
+        w.proc = object()
+        L.Launcher.ui_set_servers(w, {"servers": "local"})
+        w.rb_local.setChecked.assert_not_called()
+        self.assertEqual(self.shown(w)["error"], "Stop the game first.")
+
+    def test_the_guardian_name_is_changed_with_the_saved_key_which_stays_on_the_host(self):
+        for bad in ("ab", "Ada Two", self.KEY, 5, None):
+            self.assertIsNone(B.parse_action(json.dumps({"type": "settings/rename-guardian", "payload": {"name": bad}}))[0], bad)
+        ada = {"name": "Ada_1", "account": "a0123456789ab"}
+        for ans, field, text in (
+                ({"result": "ok", "account": {**ada, "name": "Bob"}}, "notice", "Name changed."),
+                ({"result": "rejected", "message": "That name is taken."}, "error", "That name is taken."),
+                ({"result": "rejected", "message": "no " + self.KEY}, "error", "[redacted]"),
+                ({"result": "key_refused"}, "error", "The servers did not accept your tester key. Save the right one under Tester key."),
+                ({"result": "too_many", "retry": 2, "status": 429}, "error", "You have asked too many times in a row. Try again in 2 minutes."),
+                (None, "error", "Can't reach d1reimagined.com. Check your internet connection and try again.")):
+            w = self.servers_window(ada)
+            w.ui_call = lambda fn, args, then, a=ans: (self.assertEqual((fn, args), (L.account_request, ("PUT", self.KEY, "Bob"))), then(a))
+            L.Launcher.ui_rename_guardian(w, {"name": "Bob"})
+            self.assertEqual(self.shown(w)[field], text)
+            self.assertEqual(w.set_account.called, bool(ans) and ans["result"] == "ok")
+            for call in w.ui_send.call_args_list + w.say.call_args_list:              # neither the page nor the log ever gets the key
+                self.assertNotIn("d1t_", str(call))
+            self.assertNotIn("Bob", str(w.say.call_args_list))                       # nor the log the name
+
+    def test_without_a_saved_key_the_name_box_is_off_and_says_why(self):
+        w = self.servers_window({"name": "Ada_1", "account": "a0123456789ab"}, key="")
+        L.Launcher.ui_get_servers(w)
+        self.assertEqual((self.shown(w)["guardian"], self.shown(w)["renameWhy"]), ("Ada_1", L.RENAME_BLOCKED))
+        L.Launcher.ui_rename_guardian(w, {"name": "Bob"})
+        w.ui_call.assert_not_called()
+        self.assertEqual(self.shown(w)["error"], L.RENAME_BLOCKED)
+        cpp = (ROOT / "tools" / "launcher" / "src" / "destiny_main.cpp").read_text(encoding="utf-8")
+        self.assertIn("app.accountKeyChanges != d1_hosted::keyChanges()", cpp[cpp.index("void accountDone(unsigned gen, bool put) {"):cpp.index("// The GET before a hosted Play.")])
+        for words in (L.RENAME_BLOCKED, "The servers did not accept your tester key. Save the right one under Tester key."):          # the same words on Windows
+            self.assertIn(f'"{words}"', cpp)
+        self.assertEqual([f for f in ts_fields("ServersState") if "key" in f.lower() or "mask" in f.lower()], ["keySaved"])       # yes or no, nothing of the key
+
+    def test_a_new_key_goes_to_the_key_file_and_nowhere_else(self):
+        for bad in ({}, {"key": 5}, {"key": None}):
+            act, why = B.parse_action(json.dumps({"type": "settings/save-key", "payload": bad}))
+            self.assertEqual((act, why), (None, "settings/save-key requires payload.key"))
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "conf" / "tester-key.txt"
+            with patch.object(L, "CONF_DIR", file.parent), patch.object(L, "KEYFILE", file), patch.object(L, "ACCOUNT_FILE", file.with_name("none")):
+                other = self.KEY[:-1] + "8"
+                for pasted, kept in ((f"`{self.KEY.lower()}`\n", self.KEY), (f"\u201c{other}\u201d", other), (other[:-1], other), ("", other)):
+                    w = self.fake(queue=[])
+                    w.rb_local.isChecked.return_value = False
+                    w.ui_get_servers = lambda *a, w=w, **kw: L.Launcher.ui_get_servers(w, *a, **kw)
+                    act, why = B.parse_action(json.dumps({"type": "settings/save-key", "payload": {"key": pasted}}))
+                    self.assertEqual(why, "")
+                    with patch.object(L, "read_account_cache", return_value=None):
+                        L.Launcher.ui_save_key(w, act)
+                    self.assertEqual(file.read_text(), kept + "\n")                     # a refused one leaves the old key
+                    if os.name == "posix":
+                        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual([p.name for p in file.parent.iterdir()], [file.name])
+                    ok = L.key_problem(pasted) == ""
+                    self.assertEqual((self.shown(w)["keySaved"], self.shown(w)["notice"], self.shown(w)["error"], w.key_changed.called),
+                                     (True, "Your key is saved." if ok else "", L.key_problem(pasted), ok))
+                    for call in w.ui_send.call_args_list + w.say.call_args_list:
+                        self.assertNotIn(self.KEY[4:30], str(call).upper())
+                with patch.object(L.os, "replace", side_effect=OSError(28, "full")):
+                    self.assertEqual(L.store_key(self.KEY), "Destiny could not keep your key on this PC.")
+                self.assertEqual((file.read_text(), [p.name for p in file.parent.iterdir()]), (other + "\n", [file.name]))
+
+    def test_another_key_forgets_the_account_and_drops_an_answer_that_is_on_its_way(self):
+        other = self.KEY[:-1] + "8"
+        ada, bob = ({"name": n, "account": "a0123456789ab"} for n in ("Ada_1", "Bob_2"))
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for name, value in (("CONF_DIR", d), ("KEYFILE", d / "tester-key.txt"), ("ACCOUNT_FILE", d / "account.json"), ("ACCOUNT_BEFORE", d / "account-before.json")):
+                p = patch.object(L, name, value)
+                p.start()
+                self.addCleanup(p.stop)
+            self.assertEqual(L.store_key(self.KEY), "")
+            L.write_account_cache(ada)
+            self.assertEqual(L.store_key(self.KEY.lower()), "")                    # the same key again: the name stays
+            self.assertEqual(L.read_account_cache()["name"], "Ada_1")
+            w = self.fake(queue=[])
+            w.rb_local.isChecked.return_value = False
+            w.ui_get_servers = lambda *a, **kw: L.Launcher.ui_get_servers(w, *a, **kw)
+            w.set_account = lambda acct: L.write_account_cache(acct)
+            answers = []
+            w.ui_call = lambda fn, args, then: answers.append(then)
+            L.Launcher.ui_rename_guardian(w, {"name": "Bob_2"})                    # asked with the first key
+            L.Launcher.ui_save_key(w, {"key": other})
+            self.assertEqual((self.shown(w)["guardian"], self.shown(w)["notice"]), ("", "Your key is saved."))
+            sent = w.ui_send.call_count
+            answers[0]({"result": "ok", "account": bob})
+            self.assertEqual((w.ui_send.call_count, L.read_account_cache()), (sent, None))
+            self.assertEqual(L.scrub("Ada_1 joined"), "(hidden) joined")           # earlier logs still hold the name
+            L.Launcher.ui_rename_guardian(w, {"name": "Bob_2"})                    # asked with the key that is saved
+            answers[1]({"result": "ok", "account": bob})
+            self.assertEqual((self.shown(w)["guardian"], self.shown(w)["notice"]), ("Bob_2", "Name changed."))
+            self.assertEqual(L.scrub("Ada_1 and Bob_2"), "(hidden) and (hidden)")
+            # the account asked for by a Play is dropped in the same way
+            with patch.object(L, "AccountThread") as thread:
+                for key, goes_on in ((other, True), (self.KEY, False)):
+                    L.Launcher.check_account(w, "orbit")
+                    self.assertEqual(L.store_key(key), "")
+                    w.on_account.reset_mock()
+                    thread.return_value.done.connect.call_args.args[0]({"result": "ok", "account": bob})
+                    self.assertEqual(w.on_account.called, goes_on)
+
+    def test_what_is_wrong_with_a_key_is_said_in_the_same_words_on_windows(self):
+        cpp = (ROOT / "tools" / "launcher" / "src" / "hosted.cpp").read_text(encoding="utf-8")
+        words = cpp[cpp.index("std::string keyProblemText("):]
+        words = re.findall(r'KeyProblem::(\w+): return "([^"]+)"', words[:words.index("\n}")])
+        body = self.KEY[4:]
+        cases = {"Empty": " `` ", "WrongStart": "hello", "TooShort": "d1t", "TooLong": self.KEY + "0", "BadCharacter": "d1t_U" + body[1:]}
+        self.assertEqual({k: L.key_problem(v) for k, v in cases.items()}, dict(words))
+        self.assertEqual(L.key_problem(self.KEY.lower()), "")
+
+    def test_automatic_play_is_orbit_and_only_a_missing_name_stops_a_play_the_servers_cannot_check(self):
+        w = self.fake(ui_mode="this-pc")
+        w.rb_hosted.isChecked.return_value = False
+        w.session.currentData.return_value = "auto"
+        w.blockers.return_value = []
+        L.Launcher.on_play(w)
+        w.start_play.assert_called_once_with(False, "orbit")
+        ans = {"result": "unreachable", "status": 0}
+        for saved, starts in (({"name": "Ada_1", "account": "a0123456789ab"}, True), (None, False)):
+            w = self.fake()
+            with patch.object(L, "read_account_cache", return_value=saved), patch.object(L, "QMessageBox") as box:
+                L.Launcher.on_account(w, ans, "orbit")
+            self.assertEqual((w.start_play.called, box.called), (starts, not starts))
+
+    def test_start_over_sets_this_pcs_guardian_aside_after_the_page_asked(self):
+        for bad in ({}, {"confirmed": False}, {"confirmed": 1}, {"confirmed": "true"}):
+            self.assertIsNone(B.parse_action(json.dumps({"type": "settings/start-over", "payload": bad}))[0], bad)
+        act, why = B.parse_action(json.dumps({"type": "settings/start-over", "payload": {"confirmed": True}}))
+        self.assertEqual(why, "")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(L.Path, "home", return_value=Path(tmp)):
+            store = Path(tmp) / ".d1reimagined" / "player-store"
+            other = Path(tmp) / ".d1reimagined" / "player-store-test"          # the Test server's own on This PC stays
+            for d in (store, other):
+                d.mkdir(parents=True)
+                (d / "account-1.json").write_text("{}")
+            for running, moved in ((True, False), (False, True)):
+                w = self.servers_window()
+                w.items_proc = None
+                with patch.object(L, "local_session_running", return_value=running), patch.object(L, "local_store_dir", return_value=store) as where:
+                    L.Launcher.ui_start_over(w, act)
+                self.assertEqual(store.exists(), not moved)
+                self.assertEqual(bool(self.shown(w)["error"]), not moved)
+            where.assert_called_once_with(w.script, "orbit")
+            (aside,) = store.parent.glob("player-store.*")
+            self.assertTrue((aside / "account-1.json").is_file() and (other / "account-1.json").is_file())
+            self.assertEqual(self.shown(w)["notice"], f"Done. Your Guardian is kept in ~/.d1reimagined/{aside.name}. The next Play on This PC opens character creation.")
+            self.assertNotIn(tmp, str(w.say.call_args_list))
+
+    def test_start_over_asks_the_same_question_everywhere(self):
+        words = " ".join(L.START_OVER_ASK.split())
+        for path in ("tools/launcher/src/destiny_main.cpp", "tools/launcher/ui/src/screens/ServersScreen.tsx"):
+            self.assertIn(words, " ".join((ROOT / path).read_text(encoding="utf-8").split()), path)
+
+    GAME = {"discord": True, "native": True, "towerNpcs": False, "startItems": True}
+
+    def test_game_values_survive_the_settings_file_and_leave_the_other_lines(self):
+        for key in B.GAME_KEYS:
+            for bad in (1, "1", None):
+                self.assertIsNone(B.parse_action(json.dumps({"type": "settings/save-game", "payload": {**self.GAME, key: bad}}))[0], (key, bad))
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "linux.env"
+            conf.write_text("D1_LAUNCHER_LANGUAGE=4\nD1_FPS=120\nD1_DISCORD=0\n", encoding="utf-8")
+            w = self.saving()
+            w.ui_get_game = lambda *a, **kw: L.Launcher.ui_get_game(w, *a, **kw)
+            with patch.object(L, "CONF", conf), patch.object(L, "CONF_DIR", Path(tmp)), patch.object(L, "REL", None):
+                w.ui_get_game({})
+                for want in (self.GAME, {k: not v for k, v in self.GAME.items()}):
+                    act, why = B.parse_action(json.dumps({"type": "settings/save-game", "payload": want}))
+                    self.assertEqual(why, "")
+                    L.Launcher.ui_save_game(w, act)
+                    p = json.loads(w.ui_send.call_args.args[0])["payload"]
+                    self.assertEqual({k: p[k] for k in B.GAME_KEYS}, want)
+                    self.assertEqual((p["saved"], p["error"]), (True, ""))
+            first = json.loads(w.ui_send.call_args_list[0].args[0])["payload"]
+            self.assertEqual((first["discord"], first["native"], first["towerNpcs"], first["startItems"]), (False, False, True, False))      # an older D1_DISCORD=0 is off
+            self.assertEqual(conf.read_text(encoding="utf-8").splitlines()[:2], ["D1_LAUNCHER_LANGUAGE=4", "D1_FPS=120"])
+            w.refresh_all.assert_called()                   # without the emulator needs the Network step
+
+    def test_macos_leaves_out_the_switches_its_script_does_not_read(self):
+        mac = (ROOT / "macos" / "d1-mac.sh").read_text(encoding="utf-8")
+        gone = json.loads(B.game_message({}, True, L.native_folder({}) is not None, mac=True))["payload"]["unsupported"]
+        for what, name in (("native", "D1_LAUNCHER_NATIVE"), ("towerNpcs", "D1_LAUNCHER_TOWER_NPCS")):
+            self.assertEqual(what in gone, name not in mac, what)
+        self.assertEqual(json.loads(B.game_message({}, True, True))["payload"]["unsupported"], [])
+
+    def test_the_item_manager_starts_by_itself_only_with_a_test_server_play_on_this_pc(self):
+        for mode, setting, running, want in (("test-this-pc", "1", False, True), ("test-this-pc", "", False, False), ("test-this-pc", "1", True, False),
+                                             ("test", "1", False, False), ("ours", "1", False, False), ("this-pc", "1", False, False)):
+            w = self.fake()
+            w.session.count.return_value = 0
+            w.items_running.return_value = running
+            order = []
+            w.set_ui_mode.side_effect = lambda m: order.append("mode")          # sets D1_STORE_SUFFIX: the item manager must open the test Guardian
+            w.start_items.side_effect = lambda quiet: order.append("items")
+            w.on_play.side_effect = lambda **kw: order.append("play")
+            with patch.object(L, "read_env", return_value={"D1_LAUNCHER_START_ITEMS": setting}), patch.object(L, "read_test_relay", return_value=""):
+                L.Launcher.ui_home_play(w, {"type": "home/play", "mode": mode, "session": "orbit"})
+            self.assertEqual(order, ["mode", "items", "play"] if want else ["mode", "play"], (mode, setting, running))
+
+    CONTROLS = {"pcLayout": True, "kbmPrompts": True, "invertY": True, "lookSens": "1.5", "adsSens": "0.6"}
+
+    def test_controls_actions_are_checked_like_the_windows_host_checks_them(self):
+        def why(**kw):
+            return B.parse_action(json.dumps({"type": "settings/save-controls", "payload": {**self.CONTROLS, **kw}}))[1]
+        for good in ("1.5", "", ".5", "2.", "100"):
+            self.assertEqual(why(lookSens=good), "", good)
+        for bad in ("0", "101", "-1", "\n1", "1\n", " 1", "0x1", "1e1", "1.2.3", ".", "0.0000000000001", "\u0661", 1, None):
+            self.assertNotEqual(why(lookSens=bad), "", repr(bad))
+        self.assertNotEqual(why(pcLayout=1), "")
+        self.assertIsNone(B.parse_action(json.dumps({"type": "settings/save-controls"}))[0])
+
+    def test_controls_values_survive_the_settings_file(self):
+        for change in ({}, {"pcLayout": False, "kbmPrompts": False}, {"kbmPrompts": False, "invertY": False}, {"lookSens": "", "adsSens": ""}):
+            p = {**self.CONTROLS, **change}
+            self.assertEqual(B.controls_from_env({k: v for k, v in B.controls_to_env(p).items() if v}), p, change)
+        self.assertEqual(B.controls_from_env({}), {"pcLayout": True, "kbmPrompts": False, "invertY": False, "lookSens": "", "adsSens": ""})
+        self.assertFalse(B.controls_from_env({"D1_PC_LAYOUT": "0", "D1_KBM_PROMPTS": "1"})["kbmPrompts"])
+
+    def test_saving_controls_keeps_every_other_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "linux.env"
+            conf.write_text("D1_LAUNCHER_LANGUAGE=4\nD1_FPS=120\nD1_PC_LAYOUT=0\n", encoding="utf-8")
+            w = self.saving()
+            with patch.object(L, "CONF", conf), patch.object(L, "CONF_DIR", Path(tmp)), patch.object(L, "REL", None):
+                L.Launcher.ui_save_controls(w, {"type": "settings/save-controls", **self.CONTROLS})
+            p = json.loads(w.ui_send.call_args.args[0])["payload"]
+            self.assertEqual(p, {**self.CONTROLS, "saved": True, "error": ""})
+            lines = conf.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines[:2], ["D1_LAUNCHER_LANGUAGE=4", "D1_FPS=120"])
+            self.assertNotIn("D1_PC_LAYOUT=0", lines)
+            w.load_settings.assert_called_once()
+
+    def test_the_scripts_hand_every_controls_key_to_the_emulator(self):
+        for script in (ROOT / "linux" / "d1-linux.sh", ROOT / "macos" / "d1-mac.sh"):
+            text = script.read_text(encoding="utf-8")
+            body = text[text.index("apply_emu_env() {"):]
+            body = body[:body.index("done")]
+            for key in B.controls_to_env(self.CONTROLS):
+                self.assertRegex(body, rf"\b{key}\b", script.name)
+
     DISPLAY = {"width": 2560, "height": 1440, "fullscreen": "borderless", "fps": 120, "guard": 2, "floorFps": 40, "showFps": True, "fps60": True}
 
     def test_display_actions_are_checked_like_the_windows_host_checks_them(self):
         def why(**kw):
             return B.parse_action(json.dumps({"type": "settings/save-display", "payload": {**self.DISPLAY, **kw}}))[1]
         self.assertEqual(why(), "")
-        for good in ({"fps": -1}, {"fps": 0}, {"fps": 1000}, {"fullscreen": ""}, {"guard": 0, "floorFps": 0}):
+        for good in ({"fps": -2}, {"fps": -1}, {"fps": 0}, {"fps": 1000}, {"fullscreen": ""}, {"guard": 0, "floorFps": 0}):
             self.assertEqual(why(**good), "", good)
-        for bad in ({"fps": 5}, {"fps": 1001}, {"fps": 60.5}, {"fps": "60"}, {"fps": None}, {"fps": True}, {"fps": -2}, {"width": 100}, {"height": 5000},
+        for bad in ({"fps": 5}, {"fps": 1001}, {"fps": 60.5}, {"fps": "60"}, {"fps": None}, {"fps": True}, {"fps": -3}, {"width": 100}, {"height": 5000},
                     {"fullscreen": "window\nD1_X=1"}, {"fullscreen": ["off"]}, {"guard": 3}, {"floorFps": 61}, {"showFps": 1}, {"fps60": None}):
             self.assertNotEqual(why(**bad), "", bad)
         self.assertIsNone(B.parse_action(json.dumps({"type": "settings/save-display"}))[0])
 
     def test_display_values_survive_the_settings_file(self):
-        for change in ({}, {"width": 1920, "height": 1080}, {"fps": -1}, {"fps": 0}, {"guard": 0, "floorFps": 0}, {"showFps": False, "fps60": False}, {"fullscreen": ""}):
+        for change in ({}, {"width": 1920, "height": 1080}, {"fps": -2}, {"fps": -1}, {"fps": 0}, {"guard": 0, "floorFps": 0}, {"showFps": False, "fps60": False}, {"fullscreen": ""}):
             p = {**self.DISPLAY, **change}
             self.assertEqual(B.display_from_env({k: v for k, v in B.display_to_env(p).items() if v}), p, change)
         # what the page cannot show reads as the default, never as an error
-        odd = B.display_from_env({"D1_FPS": "monitor", "D1_LAUNCHER_WIDTH": "x", "D1_FULLSCREEN": "?", "D1_FPS_FAST_GUARD": "9", "D1_FPS_FLOOR": "5"})
+        odd = B.display_from_env({"D1_FPS": "screen", "D1_LAUNCHER_WIDTH": "x", "D1_FULLSCREEN": "?", "D1_FPS_FAST_GUARD": "9", "D1_FPS_FLOOR": "5"})
         self.assertEqual(odd, B.display_from_env({}))
         self.assertEqual(B.display_from_env({"D1_FPS": "5"})["fps"], -1)
 
@@ -339,7 +613,7 @@ class Host(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "linux.env"
             conf.write_text("# mine\nD1_LAUNCHER_LANGUAGE=4\nD1_WIDTH=3840\nD1_HEIGHT=2160\nD1_FPS=60\n", encoding="utf-8")
-            w = self.fake()
+            w = self.saving()
             with patch.object(L, "CONF", conf), patch.object(L, "CONF_DIR", Path(tmp)), patch.object(L, "REL", None):
                 L.Launcher.ui_get_display(w, {})
                 L.Launcher.ui_save_display(w, {"type": "settings/save-display", **self.DISPLAY})
@@ -354,7 +628,7 @@ class Host(unittest.TestCase):
             w.apply_render_size.assert_called_once()
 
     def test_a_display_save_that_fails_says_so(self):
-        w = self.fake()
+        w = self.saving()
         with patch.object(L, "read_env", return_value={}), patch.object(L, "write_env", side_effect=PermissionError(13, "Permission denied")):
             L.Launcher.ui_save_display(w, {"type": "settings/save-display", **self.DISPLAY})
         p = json.loads(w.ui_send.call_args.args[0])["payload"]

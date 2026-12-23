@@ -21,3 +21,6 @@ training/
 *.pid
 # What the bots tell each other while they run (places to hold, positions).
 content/
+# Traces of a run (positions of everybody, what the game's memory held as it ended): yours, never in the repository.
+_private/
+*.gz

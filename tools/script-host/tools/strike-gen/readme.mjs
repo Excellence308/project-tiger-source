@@ -215,7 +215,7 @@ readme({
     "The `_althive` variants of the refinery and the blast furnace (including three ogres and their dropships at the blast furnace) and their objective rows (`obj_*_althive`).",
     "The laser webs, the Hive objects (95 in the refinery, 80 at the blast furnace), bone traps, tendril clouds, the seven seraph turrets and the interact turret, the ammo drops.",
     "The doors (devices) of the refinery and the hangar, the cheese-test monitors and volumes, the servitor's shield and invulnerability hop-ons, the soul effects, the boss teleport points, the kill volumes.",
-    "The squad groups (the rows list no children), the AI objectives, the firing areas, the phase's `ap_*` action points, the phase's dialogue triggers (`pt_play_s01_*`, `pt_s01_xx40`) and the dialogue lines `m02_x20` to `m02_x60`.",
+    "The squad groups (the rows list no children), the firing areas, the phase's `ap_*` action points, the phase's dialogue triggers (`pt_play_s01_*`, `pt_s01_xx40`) and the dialogue lines `m02_x20` to `m02_x60`.",
     "The countdown's encounter binding of `phase02` (row type 61).",
     "Which region the refinery and blast phases play in (above).",
   ],
@@ -247,7 +247,7 @@ readme({
   replay: "`phase00` begins at 0 s, `phase01` 88, `phase02` 305, `phase03` 508, `phase04` 633, `phase05` 798, `activity_complete` at about 801 s with 40 assists",
   openValues: "- `phase00_dark`: not played (above).\n- Which of the Hive set and the Fallen set (`_fallen` squads) of the upper citadel a run gets: the Hive set is placed, ours. The lower citadel's rows hold both factions with no suffix to tell them apart; all are placed.\n- The countdown (`pf_countdown_survive`): the rows give three rounds of squads, three announce lines and a countdown encounter binding (a timer); how long the countdown runs is not in the rows, so the phase runs the three rounds and waits for them to be dead.\n",
   notWritten: [
-    "`phase00_dark` (above), the launch tubes' encounter bundle (`0x43f9e8c3`: gate, court, tube and end squads and sixteen triggers; name not found) and the phase-00 dialogue triggers, the Hive door panel and the respiration points.",
+    "`phase00_dark` (above), the launch tubes' encounter bundle (`0x43f9e8c3`: gate, court, tube and end squads and sixteen triggers; name not found) and the phase-00 dialogue triggers, the Hive door panel (the door objective's console, `pf_i_door_placement`, is written: offered with the objective; not used, it counts as used 45 s after the door's trigger, ours) and the respiration points.",
     "The Fallen variant of the upper citadel (`_fallen` squads and the two `hive_fallen` mixes) and its objective rows.",
     "The seraph turrets with their destruction hop-ons, the bone traps, the tendril clouds, the ogre-roar, fly-by and room-b volumes, the cutter-platform objects and monitor, the grounded hop-on, the no-spawn and spawn-override volumes, the kill volumes, the ammo drops.",
     "The wormway's anti-camp squads and monitors, the stealth test squad, the damage hop-on and volumes, the phogoth proximity trigger, the boss room's quarantine volume, the dropship's enter and exit points.",

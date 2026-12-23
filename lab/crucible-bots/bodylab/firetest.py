@@ -11,7 +11,7 @@ The action's +4 flags become the unit control flags at unit record +0xB0 (0x9166
 Result: bodylab/fire-test.json
 """
 import json, math, os, struct, time
-import actions, goto, phantom
+import actions, bodyops, goto, phantom
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKIP = {1, 4, 20, 21, 22}
@@ -501,6 +501,10 @@ def body_of(game, idx):
 
 def drop(game, idx, dz=-200.0):
     """Move players[idx]'s body dz metres (default: under the map, where the kill volume gets it)."""
+    ops = bodyops.of(game)
+    if ops is not None:                       # by the game's own thread (bodyops.py)
+        ops.shift(idx, (0.0, 0.0, dz))
+        return
     p = game.p
     T, rb = body_of(game, idx)
     for a in (rb + 0x1C0, T + 0xC0, T + 0xE0):
@@ -615,6 +619,10 @@ def p0log(game, say, secs=30.0, every=0.05):
 
 def teleport(game, idx, pos):
     """Put players[idx]'s body at pos (x, y, z)."""
+    ops = bodyops.of(game)
+    if ops is not None:
+        ops.put(idx, pos)
+        return
     p = game.p
     T, rb = body_of(game, idx)
     here = goto._vec(p, rb + 0x1C0)
@@ -1414,6 +1422,95 @@ def body_team_slot(game, idx):
     return p.u(game.base + TEAM_ARRAY_PTR, 'Q') + i
 
 
+# (raid, every damage event read live: the bots' shots hurt each other and you, and did nothing to the Oracles):
+# a body keeps a third team, the one its damage goes out with. 0x511B50 finds a body's damage owner component by the type at
+# [eboot+0x19B3058]; the record at +0x84 in it is filled once, when the body wakes (0x512E30, then +0xB4 is 1), and its +0x25 is
+# the team byte the body had at that moment. Ours have none then (-1), and "no team" is nobody's friend and nobody's enemy
+# (0x1D9CE0 answers 2): friends are not spared (0x512300), enemies not meant (0x5122A0). set_damage_team() writes it once
+# for a new body, on the game's own thread between two frames, and only while the component is still that body's
+# (a write from outside, once a second, hit memory the game had just used again and closed the game).
+DAMAGE_OWNER_TYPE, DAMAGE_TEAM, DAMAGE_READY = 0x19B3058, 0x84 + 0x25, 0xB4
+
+
+def _component(game, entity, key):
+    """The component of one type of an entity (0x324870's lookup, as in the project's d1_squad_tracking.component_offsets)."""
+    import d1_squad_tracking as st_
+    p, r = game.p, game.tracker
+    t = r.base + st_.ENTITY_TABLE
+    root = r.resolve(p.u(p.u(t + 8, 'Q') + (entity & 0x1FFF) * p.u(t + 16, 'I') + 0x54, 'I'))
+    c = r.resolve(p.u(root + 8, 'I')) + p.u(root + 16, 'Q') + 0x38
+    size = p.u(c + 8, 'I')
+    if not 0 < size <= 4096 or size & (size - 1):
+        raise OSError('invalid component map')
+    h = ((key << 4) + (p.u(c, 'I') ^ key)) & 0xFFFFFFFF
+    h ^= h >> 10
+    h = (h * 0x81) & 0xFFFFFFFF
+    h ^= h >> 13
+    slot, slots, records = h & (size - 1), c + 0x20 + p.u(c + 0x10, 'q'), c + 0x30 + p.u(c + 0x20, 'q')
+    for _ in range(size):
+        found, start, flags = struct.unpack('<Ihh', p.read(slots + slot * 8, 8))
+        if found == key:
+            return root + p.u(records + start * 0x28 + 4, 'i')
+        if flags >= 0:
+            break
+        slot = (slot + 1) & (size - 1)
+    return None
+
+
+def damage_team(game, idx):
+    """(component, the body's entity handle, ready, team) of what a player's damage goes out with."""
+    p = game.p
+    h = p.u(_team_obj(game, idx) + 0x54, 'I')
+    if h == 0xFFFFFFFF:
+        raise OSError('no body')
+    try:
+        # ("no damage owner" for every body of one run. The word at the type is a tag's handle; what the map
+        # is searched by is the word at +8 in that tag's data: 0x30DFA0 resolves it first)
+        key = p.u(game.tracker.resolve(p.u(p.u(game.base + DAMAGE_OWNER_TYPE, 'Q'), 'I')) + 8, 'I')
+        c = _component(game, h, key)
+    except (struct.error, RuntimeError, ValueError) as exc:        # d1_squad_tracking.Unavailable is a RuntimeError
+        raise OSError(f'no damage owner ({exc})')
+    if not c or p.u(c + 0x2C, 'I') != h:
+        raise OSError('no damage owner')
+    return c, h, p.u(c + DAMAGE_READY, 'B') == 1, p.u(c + DAMAGE_TEAM, 'b')
+
+
+DAMAGE_PAGE = {}         # process -> the page our few lines stand on
+
+
+def set_damage_team(game, idx, team, say, call=None):
+    """One body, once: True when its damage goes out with `team` now. call(fn, rsi, edx): runs it in the game (actions.Actions.call, while
+    the brains' own hook is in); without one, phantom.call_live."""
+    c, h, ready, now_ = damage_team(game, idx)
+    if not ready:
+        return False                      # the game fills it when the body wakes, from the byte set_body_team wrote
+    if now_ == team:
+        return True
+    own = game.p.u(c + 0x24, 'I')
+    code = (b'\x81\x7e\x2c' + struct.pack('<I', h) + b'\x75\x1f'            # cmp [rsi+2c], entity; jne no
+            + b'\x81\x7e\x24' + struct.pack('<I', own) + b'\x75\x16'          # cmp [rsi+24], component; jne no
+            + b'\x80\xbe' + struct.pack('<IB', DAMAGE_READY, 1) + b'\x75\x0d'  # cmp byte [rsi+b4], 1; jne no
+            + b'\x88\x96' + struct.pack('<I', DAMAGE_TEAM)                      # mov [rsi+a9], dl
+            + b'\xb8\x01\x00\x00\x00\xc3' + b'\x90'                           # mov eax, 1; ret
+            + b'\x31\xc0\xc3')                                                # no: xor eax, eax; ret
+    import ctypes
+    from ctypes import wintypes as wt
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.VirtualAllocEx.restype = ctypes.c_void_p
+    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
+    fn = DAMAGE_PAGE.get(game.p.h) or k32.VirtualAllocEx(game.p.h, None, 0x1000, 0x3000, 0x40)
+    if not fn:
+        raise OSError('VirtualAllocEx failed')
+    DAMAGE_PAGE[game.p.h] = fn
+    game.p.write(fn, code)
+    got = call(fn, c, team & 0xFF) if call is not None else phantom.call_live(game, fn, 0, say, rsi=c, edx=team & 0xFF, absolute=True)
+    if got is None:
+        raise OSError('the game did not run it in time')
+    done = got == 1
+    say(f'  player {idx}: its damage goes out with team {team} (was {now_})' if done else f'  player {idx}: gone before its damage team was set')
+    return done
+
+
 def set_body_team(game, idx, team):
     a = body_team_slot(game, idx)
     if game.p.u(a, 'b') != team:
@@ -1442,6 +1539,9 @@ def refill(game, b, a=0, heavy=False):
         return 0
     w = held_weapon(game, b)
     res = game.p.u(w + RESERVE, 'i')
+    if 0 <= res < RESERVE_FLOOR and bodyops.of(game) is not None:
+        bodyops.of(game).reserve(b, RESERVE_FLOOR, RESERVE_FILL)
+        return 1
     if 0 <= res < RESERVE_FLOOR:
         game.p.write(w + RESERVE, struct.pack('<i', RESERVE_FILL))
         if game.p.u(w + MAGAZINE, 'i') == 0:

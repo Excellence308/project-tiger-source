@@ -66,7 +66,6 @@
 #include "notice.h"
 #include "bug_report.h"
 #include "event_log.h"
-#include "d1l/first_playthrough.h"
 #include "d1l/hosted.h"
 #include "destiny_settings.h"
 #include "diag_win.h"
@@ -188,17 +187,12 @@ struct App {
     std::atomic<unsigned> accountGen{0};  // which account request counts
     d1l::AccountAnswer accountAnswer;     // the answer of request accountAnswerGen (relayLock)
     unsigned accountAnswerGen = 0;
+    unsigned accountKeyChanges = 0;       // d1_hosted::keyChanges() when the request that counts was made
     bool keyDialog = false;        // the dialog on screen has "Enter key" as button 2
-    bool startOverAsked = false;   // the "Start over as a new Guardian" confirm is on screen (button 3 clears the marker)
+    bool pageRename = false;       // the PUT under way is the Servers page's: its answer goes there, not to the ImGui dialog
+    bool startOverAsked = false;   // the "Start over on This PC?" confirm is on screen (button 3 sets the Guardian aside)
     bool accountRetryOffered = false;  // the first-run "Can't check your Guardian name" dialog is on screen (button 4: Retry)
     bool retryPlayAsked = false;       // Retry was pressed: Play again (run after the frame)
-    // The first story's Tower, watched live in the emulator's log while the game runs (d1l::TowerMatcher; written to first-playthrough.txt at once).
-    d1l::TowerMatcher towerMatcher;
-    d1_report::LiveLogCursor towerCursor;    // how far of the live log was read, and which file
-    bool startOverChosen = false;            // "Start over" was confirmed during this session: it must not write the marker afterwards
-    ULONGLONG towerEmuCreated = 0;           // FILETIME of this session's emulator process whose log is read
-    ULONGLONG towerLastPoll = 0;             // GetTickCount64 of the last poll
-    bool firstStoryWritten = true;           // the marker is there (or this session does not play the first story): nothing to watch
     bool openKeyBox = false;       // that button was pressed: open Setup at the key box after the frame
     d1l::RetryKind retryKind = d1l::RetryKind::None;
     int retriesFull = 0, retriesKey = 0, waitSeconds = 0;
@@ -442,6 +436,10 @@ d1l::Command commandFor(d1l::Session s, bool dryRun) {
     return d1l::sessionCommand(s, narrow(app.pwsh.empty() ? L"pwsh.exe" : app.pwsh), narrow(app.root + kScriptRel), nowName(),
                                exists(settings) ? narrow(settings) : std::string(), dryRun, app.activity, termsInForce(), app.itemsPort, playTogetherNow(), app.testTogether);
 }
+
+// "Start over on This PC", after the player said yes: the player store of This PC's own Guardian (the responder's default folder; the Test server
+// on This PC has another one and keeps it) is renamed aside. Returns what to tell the player, or "" with `error` set and nothing changed.
+std::string startOverThisPc(std::string& error);
 
 struct ProcessEntry {
     DWORD id;
@@ -1596,13 +1594,7 @@ void start(d1l::Session s, int activity = 0) {
     facts.mode = app.testPlay ? (app.hosted ? "test server" : "test server on This PC") : app.hosted ? "our servers" : "This PC";
     facts.session = d1l::sessionWithActivity(s, app.activity);
     facts.lastOutcome = "the start was requested";
-    app.firstStoryWritten = d1l_settings::firstPlaythroughDone() || s != d1l::Session::Mission1 || activity != 0;  // watch the log only for the first story
-    app.towerMatcher.reset();
-    app.towerCursor = {};
-    app.startOverChosen = false;
     app.startOverAsked = false;
-    app.towerEmuCreated = 0;
-    app.towerLastPoll = 0;
     app.account = {};      // nor the account: this Play asks for it again (a failed answer leaves it empty: D1Guardian)
     app.accountStage = false;
     app.testerId.clear();  // a new Play: the id of an earlier one does not carry over
@@ -1725,6 +1717,7 @@ void accountRequest(bool put, std::string name, std::string start) {
         return;
     }
     const unsigned gen = ++app.accountGen;
+    app.accountKeyChanges = d1_hosted::keyChanges();
     HWND window = app.window;
     std::thread([gen, window, put, name = std::move(name), start = std::move(start), key = std::move(key)]() mutable {
         d1l::AccountAnswer answer = put ? d1_hosted::putAccount(key, name, start) : d1_hosted::fetchAccount(key);
@@ -1740,6 +1733,9 @@ void accountRequest(bool put, std::string name, std::string start) {
 }
 
 void requestAddress();
+#ifdef D1L_WEBVIEW_UI
+void postServersPage(const std::string& notice, const std::string& error);
+#endif
 
 // Before the address: who is this? On the hosted servers (Our servers and the Test server) the Play first asks for the account; a failed answer never blocks the Play.
 void requestAccount() {
@@ -1747,6 +1743,7 @@ void requestAccount() {
         requestAddress();
         return;
     }
+    app.pageRename = false;
     app.accountStage = true;
     app.phase = Phase::Checking;
     logEvent(L"account request started (our servers)");
@@ -1764,6 +1761,11 @@ void accountDone(unsigned gen, bool put) {
         app.accountAnswer = {};
     }
     if (gen != app.accountGen.load()) return;  // cancelled or replaced meanwhile
+    if (put && app.pageRename && app.accountKeyChanges != d1_hosted::keyChanges()) {  // another key was saved meanwhile: not about its account
+        app.pageRename = false;
+        logEvent(L"account change outcome: dropped, another tester key was saved meanwhile");
+        return;
+    }
     {
         // The outcome as a word and the HTTP status class only: never the name.
         using R = d1l::AccountResult;
@@ -1781,6 +1783,20 @@ void accountDone(unsigned gen, bool put) {
     d1l::RelayAnswer refused;  // the existing "Your key was not accepted" dialog
     refused.result = d1l::RelayResult::KeyRefused;
     refused.status = 401;
+#ifdef D1L_WEBVIEW_UI
+    if (put && app.pageRename) {  // the Servers page asked
+        app.pageRename = false;
+        switch (answer.result) {
+        case d1l::AccountResult::Ok:
+            setAccount(answer.account);
+            postServersPage("Name changed.", "");
+            return;
+        case d1l::AccountResult::Rejected: postServersPage("", answer.message); return;
+        case d1l::AccountResult::KeyRefused: postServersPage("", "The servers did not accept your tester key. Save the right one under Tester key."); return;
+        default: postServersPage("", d1l::accountFailedText(answer)); return;
+        }
+    }
+#endif
     if (put) {
         if (!d1l_account::isOpen()) return;
         switch (answer.result) {
@@ -1837,7 +1853,7 @@ void accountDone(unsigned gen, bool put) {
         return;
     }
     default:  // too many requests, paused, no connection, an answer not understood
-        if (!d1l_settings::firstPlaythroughDone()) {
+        if (d1l_settings::savedGuardianName().empty()) {
             // The first run needs the account name from the servers: no name known, no game. The message says why and Retry asks again.
             logEvent(L"account not known on a first run: the Play stops here, Retry offered");
             app.accountStage = false;
@@ -2030,45 +2046,33 @@ std::wstring lastLogLine() {
     return line;
 }
 
-// The first story reaches the Tower: (a) A Guardian Rises asked for, (b) the Tower asked for, (c) the next in_world, all in one emulator log
-// (d1l::TowerMatcher). Read from the live log every few seconds while the game runs, so the marker is written in the Tower itself, not when the game
-// closes (the launcher may be closed or the game may crash there). The live log is read only for an emulator process of this session that started at or
-// after the session did (its start time is the floor for the file's last write), so an earlier session's log is never taken for this one.
-void markFirstStory(const wchar_t* from) {
-    // Not when "Start over" was confirmed while this session ran: it would bring back what the player just cleared.
-    if (!d1l::mayWriteFirstStoryMarker(true, app.firstStoryWritten, app.startOverChosen)) {
-        if (app.startOverChosen) logEvent(L"first story: the Tower was reached, but Start over was confirmed during this session: the marker is not written");
-        app.firstStoryWritten = true;  // nothing more to watch for this session
-        return;
+std::string startOverThisPc(std::string& error) {
+    if (app.phase != Phase::Choose || d1items::isUp()) {
+        error = "Close the game first. If you opened the item manager, close Destiny and open it again.";
+        return {};
     }
-    d1l_settings::markFirstPlaythrough();
-    app.firstStoryWritten = true;
-    logEvent(std::wstring(L"first story: the client reached the Tower (") + from + L"); Play goes to Orbit from now on");
-}
-
-void pollFirstStory(const std::vector<DWORD>& emulators, bool ended) {
-    if (app.firstStoryWritten || app.session != d1l::Session::Mission1 || app.activity != 0) return;
-    const ULONGLONG now = GetTickCount64();
-    if (!ended && now - app.towerLastPoll < 3000) return;
-    app.towerLastPoll = now;
-    ULONGLONG created = 0;
-    for (const DWORD id : emulators) {
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
-        ProcInfo info;
-        if (h && queryProcess(h, info) && info.created >= app.startedFileTime && info.created > created) created = info.created;
-        if (h) CloseHandle(h);
+    for (const ProcessEntry& p : allProcesses()) {  // a session started elsewhere (a terminal, another copy) uses the same folder
+        for (const wchar_t* server : {L"d1-responder.exe", L"d1-activity-host.exe", L"shadnet-server.exe"}) {
+            if (_wcsicmp(p.name.c_str(), server) == 0) {
+                error = "A This PC session is running (the game or its servers). Close it first.";
+                return {};
+            }
+        }
     }
-    if (created != 0 && created != app.towerEmuCreated) {  // a (new) emulator of this session: its own log from the start
-        app.towerEmuCreated = created;
-        app.towerCursor = {};
-        app.towerMatcher.reset();
+    const std::wstring local = d1lw::envVar(L"LOCALAPPDATA");
+    if (local.empty()) {
+        error = "Could not find where This PC keeps the Guardian.";
+        return {};
     }
-    if (app.towerEmuCreated == 0) return;  // no emulator of this session seen yet
-    d1_report::LiveLogRead r = d1_report::readLiveEmulatorLog(app.root, app.towerCursor, app.towerEmuCreated);
-    if (r.restarted) app.towerMatcher.reset();
-    if (!r.bytes.empty()) app.towerMatcher.feed(r.bytes);
-    if (ended) app.towerMatcher.finish();
-    if (app.towerMatcher.reached()) markFirstStory(L"live log");
+    std::filesystem::path aside;
+    switch (d1l::setFolderAside(std::filesystem::path(local) / L"d1reimagined" / L"player-store", nowName().substr(5), aside)) {  // "play-<date>-<time>"
+    case d1l::SetAside::Nothing: error = "No Guardian has been saved on This PC yet, so there is nothing to set aside."; return {};
+    case d1l::SetAside::Failed: error = "The Guardian's folder could not be moved, so nothing was changed. Close every program that uses it and try again."; return {};
+    case d1l::SetAside::Done: break;
+    }
+    const std::string name = narrow(aside.filename().wstring());
+    logEvent(L"This PC Guardian set aside: " + aside.filename().wstring());
+    return "Done. Your Guardian is kept in %LOCALAPPDATA%\\d1reimagined\\" + name + ". The next Play on This PC opens character creation.";
 }
 
 void tick() {
@@ -2094,7 +2098,6 @@ void tick() {
         if (!app.watch.knows(id)) app.watch.note(id, 0, L"shadPS4.exe", nullptr);
     }
     app.watch.poll(false);
-    if (!emulators.empty()) pollFirstStory(emulators, false);
     if (scriptEnded && !app.scriptEndLogged) {
         DWORD ended = 0;
         GetExitCodeProcess(app.process, &ended);
@@ -2201,11 +2204,6 @@ void tick() {
         logEvent(L"game closed: the emulator ended, " + (haveCode ? widen(d1l::exitCodeText(emulatorCode)) : std::wstring(L"its exit code could not be read")) +
                  (lived >= 0 ? L", after " + std::to_wstring(static_cast<long long>(lived + 0.5)) + L" s" : std::wstring()));
         setOutcome(haveCode ? L"the game closed; the emulator ended with " + widen(d1l::exitCodeText(emulatorCode)) : std::wstring(L"the game closed"));
-        // The first story: the live poll normally wrote the marker already. A last read of the live log (the emulator has ended), then this run's own copy.
-        if (app.session == d1l::Session::Mission1 && app.activity == 0 && !app.firstStoryWritten) {
-            pollFirstStory({}, true);
-            if (!app.firstStoryWritten && d1_report::emulatorRunLogReachedTower(runFolder)) markFirstStory(L"the run folder's log");
-        }
     } else {
         logEvent(L"the start did not work: no game window appeared; start script " +
                  (scriptEnded ? widen(d1l::exitCodeText(code)) : std::wstring(L"had not ended")));
@@ -2493,12 +2491,38 @@ void postWebUiState() {
     }
 }
 
+// Why the Servers page cannot change the Guardian's name now ("" when it can).
+std::string renameBlocked() {
+    if (localServersActive()) return "Not available while you play on your own local servers.";
+    return d1_hosted::keyState().present ? "" : "Save your tester key first.";
+}
+
+void postServersPage(const std::string& notice, const std::string& error) {
+    if (!app.webUi) return;
+    d1l::ServersSnapshot s;
+    s.servers = d1_hosted::servers(d1l_wizard::testerMode());
+    s.thisPcWhy = d1l::thisPcBlockedReason(d1_hosted::underWine());
+    s.keySaved = d1_hosted::keyState().present;
+    s.guardian = d1l_settings::savedGuardianName();
+    s.renameWhy = renameBlocked();
+    s.notice = notice;
+    s.error = error;
+    app.webUi->postMessageJson(d1l::encodeServersMessage(s));
+}
+
 bool webHomeShown();
 void syncWebHome();
+void loadDiscordState();
+
+// The files "Run without the emulator" needs (chooseGameRunner looks for the same two).
+bool webHasNative() {
+    const std::wstring dir = app.root + L"\\bin\\native";
+    return exists(dir + L"\\shadPS4.exe") && exists(dir + L"\\SDL3.dll");
+}
 
 void webUiMessage(const std::string& json) {
     if (!app.webUi) return;
-    const d1l::BridgeAction action = d1l::parseClientAction(json);
+    d1l::BridgeAction action = d1l::parseClientAction(json);
     switch (action.type) {
     case d1l::ActionType::UiReady:
         app.webUi->markUiReady();
@@ -2535,6 +2559,86 @@ void webUiMessage(const std::string& json) {
         logEvent(ok ? L"settings: Display changed" : L"settings: could not save the Display settings");
         app.webUi->postMessageJson(d1l::encodeDisplayMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), ok,
                                                             ok ? "" : "The settings file could not be written."));
+        break;
+    }
+    case d1l::ActionType::GetControls:
+        app.webUi->postMessageJson(d1l::encodeControlsMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))), false, ""));
+        break;
+    case d1l::ActionType::SaveControls: {  // the Controls page: its own keys only
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        const d1l::LauncherSettings before = d1l::settingsFromKnobs(knobs);
+        const d1l::LauncherSettings& now = action.controls;
+        d1l::setControlsKnobs(knobs, now);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        std::string problem = ok ? "" : "The settings file could not be written.";
+        if (ok) {  // a value changed here beats the one the F10 panel kept for it, as on the ImGui screen
+            const std::string kept = readFile(panelFile().wstring());
+            const std::string left = d1l::withoutMouseKeys(kept, now.lookSens != before.lookSens, now.adsSens != before.adsSens, now.invertY != before.invertY);
+            if (!kept.empty() && left != kept && !d1l::writeDurable(panelFile(), left)) problem = "Saved, but the values kept from the game's F10 panel could not be updated.";
+        }
+        logEvent(ok ? L"settings: Controls changed" : L"settings: could not save the Controls settings");
+        app.webUi->postMessageJson(d1l::encodeControlsMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), ok, problem));
+        break;
+    }
+    case d1l::ActionType::GetGame:
+        app.webUi->postMessageJson(d1l::encodeGameMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))), webHasNative(), false, ""));
+        break;
+    case d1l::ActionType::SaveGame: {  // the Game page: its own keys only
+        const std::wstring file = settingsFile();
+        auto knobs = d1l::parseKnobs(readFile(file));
+        d1l::setGameKnobs(knobs, action.game);
+        std::error_code ec;
+        if (!file.empty()) std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+        const bool ok = !file.empty() && d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs));
+        logEvent(ok ? L"settings: Game changed" : L"settings: could not save the Game settings");
+        loadDiscordState();
+        app.webUi->postMessageJson(d1l::encodeGameMessage(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(file))), webHasNative(), ok,
+                                                         ok ? "" : "The settings file could not be written."));
+        break;
+    }
+    case d1l::ActionType::GetServers:
+        postServersPage("", "");
+        break;
+    case d1l::ActionType::SetServers: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        const std::string blocked = action.servers == d1l::Servers::Local ? d1l::thisPcBlockedReason(d1_hosted::underWine()) : "";
+        std::string error;
+        if (!blocked.empty()) error = blocked;
+        else if (d1_hosted::saveServers(action.servers, error)) d1l_wizard::reloadServers();
+        logEvent(error.empty() ? L"settings: servers changed" : L"settings: the servers choice was not changed");
+        postWebUiState();  // Setup's state and Missions & strikes follow the choice
+        postServersPage(error.empty() ? "Saved." : "", error);
+        break;
+    }
+    case d1l::ActionType::SaveKey: {  // checked and kept as Setup's key box does; neither the page nor the log gets it back
+        std::string why;
+        const bool busy = app.phase != Phase::Choose || !webHomeShown();
+        const bool ok = !busy && d1l_wizard::keepKey(action.key, why);
+        d1_hosted::wipe(action.key);
+        if (busy) break;
+        logEvent(ok ? L"settings: tester key saved" : L"settings: the tester key was not saved");
+        postWebUiState();  // Setup's state follows
+        postServersPage(ok ? "Your key is saved." : "", why);
+        break;
+    }
+    case d1l::ActionType::StartOver: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        std::string error;
+        const std::string done = startOverThisPc(error);
+        postServersPage(done, error);
+        break;
+    }
+    case d1l::ActionType::RenameGuardian: {
+        if (app.phase != Phase::Choose || !webHomeShown()) break;
+        if (const std::string why = renameBlocked(); !why.empty()) {
+            postServersPage("", why);
+            break;
+        }
+        app.pageRename = true;
+        accountRequest(true, action.name, {});
         break;
     }
     case d1l::ActionType::TestTool:
@@ -2687,10 +2791,10 @@ void loadDiscordState() {
 
 // The first-run flow on the home screen, in order: Setup (the next-step button, drawn by home_ui), then the terms, then the account name, then Play.
 // Terms: not a step here: the first Play with no answer shows the terms screen (start()), and either answer lets that Play go ahead.
-// The name is asked only before the first story, on our servers (where the name exists); it is the existing Create-your-Guardian dialog that Play opens
+// The name is asked only while none is saved, on our servers (where the name exists); it is the existing Create-your-Guardian dialog that Play opens
 // when the servers have no account for the key yet.
 d1ui::FirstRun firstRunStep(bool hosted) {
-    if (hosted && !d1l_settings::firstPlaythroughDone() && d1l_settings::savedGuardianName().empty()) return d1ui::FirstRun::Name;
+    if (hosted && d1l_settings::savedGuardianName().empty()) return d1ui::FirstRun::Name;
     return d1ui::FirstRun::None;
 }
 
@@ -2788,17 +2892,15 @@ void renderFrame() {
         model.tester = d1l_wizard::testerMode();
         {   // launcher.env is read at most once a second, not on every frame
             static ULONGLONG lastRead = 0;
-            static bool hosted = false, firstDone = false;
+            static bool hosted = false;
             static d1ui::FirstRun firstRun = d1ui::FirstRun::None;
             const ULONGLONG now = GetTickCount64();
             if (now - lastRead > 1000 || lastRead == 0) {
                 lastRead = now;
                 hosted = model.tester && d1_hosted::servers(true) == d1l::Servers::Hosted;
-                firstDone = d1l_settings::firstPlaythroughDone();
                 firstRun = firstRunStep(hosted);
             }
             model.hosted = model.tester && hosted;
-            model.firstTime = !firstDone;
             model.firstRun = firstRun;
         }
         model.releaseLabel = app.releaseLabel;
@@ -2842,10 +2944,11 @@ void renderFrame() {
     if (const int pressed = d1ui::modalDraw(size); pressed != 0) {
         if (pressed == 2 && app.crashOffered) app.openCrashReport = true;
         if (pressed == 2 && app.keyDialog) app.openKeyBox = true;
-        if (pressed == 3 && app.startOverAsked) {  // "Start over as a new Guardian" confirmed: the next Play is a first playthrough
-            d1l_settings::clearFirstPlaythrough();
-            app.startOverChosen = true;  // a first-story session that is running must not write the marker again
-            logEvent(L"first story: marker cleared (Start over as a new Guardian)");
+        if (pressed == 3 && app.startOverAsked) {  // "Start over on This PC?" confirmed
+            app.startOverAsked = false;
+            std::string error;
+            const std::string done = startOverThisPc(error);
+            d1ui::modalShow(error.empty() ? "Your Guardian is set aside" : "Start over on This PC", error.empty() ? done : error, {{"OK", 1, true}});
         }
         if (pressed == 3 && app.withdrawAsked) declineTerms(true);  // "Withdraw" confirmed: recording and automatic reports stop from the next Play
         if (pressed == 4 && app.accountRetryOffered) app.retryPlayAsked = true;
@@ -2939,6 +3042,7 @@ void runPending() {
         }
     }
     if (d1l_account::Submit sub; d1l_account::takeSubmit(sub)) {  // Create / Save name was pressed: the request is made off the UI thread
+        app.pageRename = false;
         accountRequest(true, sub.name, sub.start);
         invalidate();
     }
@@ -2946,11 +3050,11 @@ void runPending() {
         if (app.accountForPlay) cancelToHome();  // no Play
         invalidate();
     }
-    if (d1l_settings::takeStartOverRequest()) {  // Options > "Start over as a new Guardian": asks first, in plain words
+    if (d1l_settings::takeStartOverRequest()) {  // Options > Servers > "Start over on This PC": asks first, in plain words
         app.startOverAsked = true;
-        d1ui::modalShow("Start over as a new Guardian?",
-                        "Play will start A Guardian Rises again on this PC. Your Guardian and progress on our servers are kept.",
-                        {{"Cancel", 1, true}, {"Start over", 3, false}});
+        d1ui::modalShow("Start over on This PC?",
+                        "Your This PC Guardian (gear and progress) is set aside, and the next Play on This PC opens character creation. Nothing is deleted, and your Guardian on our servers stays as it is.",
+                        {{"Keep my Guardian", 1, true}, {"Start over", 3, false}});
         invalidate();
     }
     if (app.retryPlayAsked) {  // "Retry" on the first-run name dialog

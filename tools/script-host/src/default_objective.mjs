@@ -7,7 +7,8 @@
 // Scope is the squad row's own bundle, and only objectives that have tasks (an objective without tasks gives a squad nothing to do).
 // Rules, in order, first hit wins (src/default_task.mjs then gives the task; rule 0 names the task itself):
 //   task-name        an objective of the bundle has a task whose name is FNV-1 of the squad's stem (leading sq_ removed, a trailing
-//                    _squadNN stripped, then trailing digits / a trailing _<letter> stripped one step at a time); exactly one objective.
+//                    _squadNN stripped, then trailing digits / a trailing _<letter> stripped one step at a time) or, failing that, of
+//                    one of those in the plural; exactly one objective.
 //   prefab-prefix    the squad row's dotted prefix (sp_x.sq_y -> sp_x) is an objective's dotted prefix; exactly one objective.
 //   sole-objective   the bundle has exactly one top-level objective (no '.', not pf_*).
 //   own-token        among two or more top-level objectives, the ones whose own name tokens (tokens every top-level objective shares
@@ -72,17 +73,23 @@ export const isTop = (o) => !o.name.includes(".") && !o.name.startsWith("pf_");
 export function pickObjective({ objectives, rowName, fnv1, mode }) {
   if (objectives.length === 0) return { open: "none" };
   let several = false;
-  const cands = objectiveStemCandidates(stemOf(rowName));
-  const hashes = cands.map((c) => fnv1(c) >>> 0);
-  const named = objectives.filter((o) => o.tasks.some((t) => hashes.includes(t.name >>> 0)));
-  if (named.length === 1) {
-    const o = named[0];
-    for (const h of hashes) {
-      const at = o.tasks.findIndex((t) => (t.name >>> 0) === h);
-      if (at >= 0) return { label: cands[hashes.indexOf(h)], objective: o, rule: "task-name", task: at };
+  const stems = objectiveStemCandidates(stemOf(rowName));
+  // The exact names settle it when any objective has one; only then the plural, as pickNameTask.
+  for (const cands of [stems, stems.map((c) => `${c}s`)]) {
+    const hashes = cands.map((c) => fnv1(c) >>> 0);
+    const named = objectives.filter((o) => o.tasks.some((t) => hashes.includes(t.name >>> 0)));
+    if (named.length === 1) {
+      const o = named[0];
+      for (const h of hashes) {
+        const at = o.tasks.findIndex((t) => (t.name >>> 0) === h);
+        if (at >= 0) return { label: cands[hashes.indexOf(h)], objective: o, rule: "task-name", task: at };
+      }
+    }
+    if (named.length > 1) {
+      several = true;
+      break;
     }
   }
-  if (named.length > 1) several = true;
   const pf = prefixOf(rowName);
   if (pf) {
     const same = objectives.filter((o) => prefixOf(o.name) === pf);

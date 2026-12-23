@@ -84,7 +84,7 @@ run on your own machine with one command. It is for people who change the server
 5. **Check everything.** Setup lists the checks it ran (the list can differ between releases; each row says what it found), and
    the count includes your key. When all pass, Setup shows "Everything is ready. Taking you to Play..." and opens the home
    screen with **Play** selected.
-6. Press **Play** (the first time it starts A Guardian Rises, then the Tower; after that it signs in to Orbit). Destiny asks our servers for a place (**Cancel** goes back to the home
+6. Press **Play**: it signs in to Orbit. Destiny asks our servers for a place (**Cancel** goes back to the home
    screen), then starts the game. If the servers are full it says so and tries again every 30 seconds until you press
    **Cancel**. If your key is new, it waits up to three minutes for the servers to learn it, then asks you to check the key. If
    our servers refuse your key, are paused, or you are offline, a message says so in plain words. Leave the launcher open while
@@ -151,9 +151,9 @@ Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed
    **Set up everything** stops, or to choose a dump yourself. Choosing a supported dump saves your paths and runs
    the checks. **Games found** and **Show checks** switch the right-hand panel between the list of dumps and the
    checks.
-6. Press the large **Play** button. Your first time it starts A Guardian Rises, which goes on to the Tower; once the game has
-   reached the Tower, every Play goes to character select and Orbit, with the Director open (**Settings > Servers > Start over as a new Guardian**
-   makes the next Play the first one again; to replay A Guardian Rises create a new Guardian in an empty character slot, as in the original game). The **What works now** panel says what is played through and what is
+6. Press the large **Play** button. It goes to character select and Orbit, with the Director open; with no Guardian saved yet the game
+   opens its character creation (to replay A Guardian Rises create a new Guardian in an empty
+   character slot, as in the original game; on This PC, **Settings > Servers > Start over on This PC** also sets the saved Guardian aside and the next Play opens character creation). The **What works now** panel says what is played through and what is
    not yet. It starts the local servers, waits until the activity host is listening, and then starts
    the emulator for you, so the title screen never reaches a host that is not up yet. Leave the launcher open
    while you play. Close the game, then the launcher, when you are done.
@@ -515,3 +515,5 @@ second; write each command on its own line. With the knob off a `sandbox` line i
 A bad name or number changes nothing and logs one line (`sandbox: ...`) saying why. These checks run offline in
 `cargo test -p d1-activity-host` and `tools/script-host/test/sandbox.test.mjs`; what the client does with the
 rows is shown only by a lab run.
+
+Contributor walkthroughs: [turn footage into an enemy order](dev/video-to-enemy-order.md) and [add a native regression test](dev/native-regression-test.md).

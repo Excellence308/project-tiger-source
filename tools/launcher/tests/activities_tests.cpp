@@ -68,7 +68,7 @@ int main() {
         EXPECT(!activitiesOfKind(list, "story").empty() && !activitiesOfKind(list, "strike").empty() && !activitiesOfKind(list, "raid").empty());
         EXPECT(activitiesOfKind(list, "story").size() + activitiesOfKind(list, "strike").size() + activitiesOfKind(list, "raid").size() == list.size());
         for (const Activity& a : list) EXPECT((a.lab == "whole-assisted" || a.lab == "untested" || a.lab == "untested-stand-in-start") && !a.identifier.empty());
-        EXPECT(activitiesOfKind(list, "story").size() == 46);
+        EXPECT(activitiesOfKind(list, "story").size() == 51);
         EXPECT(findActivity(list, 164) && findActivity(list, 387) && findActivity(list, 168));
         EXPECT(std::string(kindHeading("story")) == "Story" && std::string(kindHeading("strike")) == "Strikes" && std::string(kindHeading("raid")) == "Raids");
     }

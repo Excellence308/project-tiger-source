@@ -5,14 +5,69 @@
 #
 # One of the Templar's Well's side Confluxes (rows venus_raid_defense_left.* and
 # venus_raid_defense_right.*): the block the party defends, its sound line and
-# the objective its defenders take. The weapon firing areas are not written.
-# Our name for the class; the centre one has an extra objective and is its own
-# class (venus_raid_1_conflux_center).
+# the objective the Vex march on. That objective has two tasks in the packages:
+# 0x44F6FE73, whose one firing area is the block itself, and 0xA422EB12, the
+# ground before it. The same class stands for the Glass Throne's final pillar.
+# Our name for the class; the centre one keeps the two tasks in an objective of
+# its own (venus_raid_1_conflux_center).
+#
+# The block's device says how the Conflux does: 0.1 while it is defended, a tenth
+# more with each Vex that gives itself up to it, 0.5 as it is saved. Which
+# position means what is our reading of what the rows do in play.
 
 object o_vex_block
 sequence _sound
 objective _ai_objective
+int sacrifices = 0
+int stood = 0                 # seconds a Vex has stood at the block
+bool occupied = false         # one stands there now (the encounter says so, each second)
+int sacrifice_seconds = 7     # open value: how long one stands there before it gives itself up
+int sacrifice_limit = 4       # community (Destinypedia, unverified): a Conflux that takes this many is lost
 
-def raise():
+def make():
     o_vex_block.create()
+    o_vex_block.set_device_position(0)
+
+def defend():
+    sacrifices = 0
+    stood = 0
+    occupied = false
+    if not o_vex_block.is_alive():
+        make()
+    o_vex_block.set_device_position(0.1)
+
+# A squad that marches on this Conflux: first to the ground before it, then to
+# the block.
+def approach(sq):
+    sq.set_objective(_ai_objective)
+    sq.set_task("0xA422EB12")
+
+def storm(sq):
+    sq.set_task("0x44F6FE73")
+
+# One that goes straight for the block.
+def march(sq):
+    sq.set_objective(_ai_objective)
+    sq.set_task("0x44F6FE73")
+
+# One second of the fight. A Vex that stood at the block long enough gives itself
+# up; true once the Conflux has taken all it can.
+def hold():
+    if not occupied:
+        stood = 0
+        return false
+    occupied = false
+    stood = stood + 1
+    if stood < sacrifice_seconds:
+        return false
+    stood = 0
+    sacrifices = sacrifices + 1
+    o_vex_block.set_device_position(0.1 + 0.1 * sacrifices)
     _sound.start()
+    return sacrifices >= sacrifice_limit
+
+def saved():
+    o_vex_block.set_device_position(0.5)
+
+def drop():
+    o_vex_block.delete_object()

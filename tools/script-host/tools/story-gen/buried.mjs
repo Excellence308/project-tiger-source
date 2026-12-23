@@ -1,19 +1,20 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
-import { INTERACT_CLASS, listenerBind } from "./common.mjs";
+import { INTERACT_CLASS, consoleEncounter, consoleWait, listenerBind } from "./common.mjs";
 import { PRELUDE, beats, lane } from "./beats.mjs";
 
 export const W = "act_mars_m03_penthouse";
 const AT = "enc_atrium_m03";
 const PH = "enc_penthouse_m03";
+const DT = "bundle_4b13d95c"; // the downtown bundle that holds the console (no name found for it)
 
 export const spec = {
   world: W,
   phaseBundle: W,
   start: ["plains", "phase_m03_downtown_goto"],
   pad: 32,
-  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the penthouse's close interaction.", { listener: true })]],
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the downtown console and the penthouse's close interaction.", { listener: true })]],
   encountersComment: `The encounters are the mission's own bundles, each in the file named for its bundle (the FNV-1 of the file name is the bundle's group id; the names were recovered by hashing candidates against the export's group ids, see the README).`,
   rootComment: `The Buried City (world ${W}; activity 198 and the activities that name the same world). The root starts nothing of its own: it declares the eight phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from the live capture (Xbox 360, build 51539) of this same world (provenance label capture); every phase row carries an objective in the capture's order, the last one (phase_m03_penthouse_close) ends the mission by our choice; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: plains is slice set 144, downtown 48, atrium 0, penthouse 136). The live capture (Xbox 360, build 51539; label capture) shows the party start in slice 144 (agreeing with the activity table) and move 144, 48, then slice 0 for the atrium and office stretch (the capture reads 0; that this is the atrium is inferred from the region name matching slice set 0 and the encounter bundle ${AT} being in it) and 136. A phase's region here is the slice its own name carries, the first phase the start slice. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -36,13 +37,14 @@ pf_objective_downtown_goto.finish()`,
       name: "phase_m03_downtown",
       region: "downtown",
       short: "trigger, interact",
-      comment: `downtown. Two objectives in the capture's order: trigger (a volume with its own trigger) and interact (the objective's phase-side object, row type 61, is not written and no interactable row is in the phase). What completes the interact objective is not observed: the 10 s wait is an open value, a placeholder of ours. The overlook trigger, volume and monitor (pt_downtown_overlook) are not written.`,
+      comment: `downtown. Two objectives in the capture's order: trigger (a volume with its own trigger) and interact. Its console is pf_placement_m03_button in the bundle ${DT}: the objective is done once a player has used it, or after 180 s (ours). The overlook trigger, volume and monitor (pt_downtown_overlook) are not written.`,
       objectives: ["pf_objective_downtown_trigger", "pf_objective_downtown_interact"],
+      encs: [DT],
       body: `pf_objective_downtown_trigger.announce()
 sleep_until(pf_objective_downtown_trigger.reached())
 pf_objective_downtown_trigger.finish()
 pf_objective_downtown_interact.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the interact objective
+${consoleWait(DT)}
 pf_objective_downtown_interact.finish()`,
     },
     {
@@ -119,7 +121,7 @@ pf_objective_penthouse_generic.finish()`,
       comment: `the close. One objective, interact (the placement's object with its filter, an interaction: an object with an interactable bound to it). The capture shows the close touch the rows o_penthouse_ai_dummy, o_ghost_bottom_cage, o_ghost_top_cage and the interaction's object: what that does is not written. The mission then ends, by our choice (nothing observed says how the close ends it): the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_objective_penthouse_interact"],
       instances: [[`${W}_interact`, "pf_placement_penthouse_interact"]],
-      userImport: [listenerBind(W, W, "phase_m03_penthouse_close", "pf_placement_penthouse_interact", "pf_objective_penthouse_interact")].filter(Boolean).map((b) => b.line),
+      userImport: [listenerBind(W, W, "phase_m03_penthouse_close", "pf_placement_penthouse_interact", "pf_objective_penthouse_interact")].map((b) => b.line),
       decls: [["object", "o_penthouse_ai_dummy"], ["object", "o_ghost_bottom_cage"], ["object", "o_ghost_top_cage"]],
       body: `o_penthouse_ai_dummy.create()
 pf_objective_penthouse_interact.announce()
@@ -149,6 +151,7 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    consoleEncounter(W, DT, 0x4b13d95c, "pf_placement_m03_button", `Downtown: the bundle 0x4b13d95c (slice set 48). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 180 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
     {
       bundle: AT,
       header: `The office and atrium: the encounter of phase_m03_atrium_goto and phase_m03_atrium, in the bundle ${AT} (slice set 0). Six office Cabal squads, the atrium's lower Cabal and Vex squads (with the Vex clouds and a minotaur) and its upper Cabal squads (with a centurion). Authored from the row names; the order, and which squads come at which volume, are ours (the rows say neither). Not written: the dummy doors (objects), the squad groups (the rows list no children), the third office volume (pt_office_third), the atrium's landing, balcony and up volumes and the encounter's AI objectives.`,

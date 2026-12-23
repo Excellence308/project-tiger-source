@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { HELPERS } from "../strike-gen/lib.mjs";
+import { bundleKit, slotMode } from "../strike-gen/carry.mjs";
+import { HELPERS, World, withKit } from "../strike-gen/lib.mjs";
 import { READY } from "../strike-gen/build.mjs";
 import { CUTSCENE_CLASS, NO_CAPTURE, buildBatch10, sections } from "./batch10_common.mjs";
 
@@ -11,6 +12,16 @@ const SET = "bundle_85519f31";
 
 const sq = (...names) => names.map((n) => ["squad", n]);
 const G = (...names) => `[${names.join(", ")}]`;
+
+// The phase's own squads that it waits on, through the shared wait of the encounters (carry.mjs): a dropship, whose only member is its
+// pilot, is not waited on, and a squad counts as dead only once the client has reported it alive.
+function waits(phase, ...refs) {
+  const rows = new Map(new World(W).bundle(W).rows.map((r) => [r.name, r]));
+  const slots = refs.map((ref) => ({ ref, ...slotMode({ ref, row: rows.get(`${phase}.${ref}`) }) }));
+  return { instances: slots.map((_, i) => [`${W}_squadwait`, `cw_${i}`]), defs: withKit(HELPERS, bundleKit(W, slots)) };
+}
+const CLEAR = ["sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", "sq_intro_stealth_3", "sq_intro_stealth_4", "sq_intro_stealth_5", "sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4"];
+const WORSHIP = ["sq_reinforce_intro", "sq_reinforce_intro_2", "sq_dropship_top_1", "sq_dropship_top_2", "sq_dropship_top_3", "sq_dropship_top_4", "sq_mountain_top_1", "sq_mountain_top_2"];
 
 export const spec = {
   world: W,
@@ -42,7 +53,7 @@ sleep_until(bookened_cine_220_lnd.done())`,
       objectives: ["obj_goto_gondola"],
       decls: sq("sq_intro_shanks", "sq_study_dreg01", "sq_study_dreg02", "sq_study_dreg03", "sq_study_dreg04", "sq_gondola_defense"),
       trigs: ["pt_gondola", "pt_intro", "pt_gondola_approach", "pt_gondola_broken", "pt_fallback", "pt_intro_dialog_030_10", "pt_intro_dialog_040_10"],
-      defs: HELPERS,
+      ...waits("phase_intro_to_gondola", "sq_gondola_defense"),
       body: `obj_goto_gondola.announce()
 place_group(${G("sq_intro_shanks", "sq_study_dreg01", "sq_study_dreg02", "sq_study_dreg03", "sq_study_dreg04")})
 sleep_until(pt_gondola_approach.is_triggered())
@@ -109,11 +120,11 @@ obj_ascend_mountain.finish()`,
       ),
       trigs: ["pt_mountain", "pt_ambush", "pt_post_ambush", "pt_top_fallen_start", "pt_mountain_sepiks_intro", "pt_sepiks_event", "pt_mountain_top_cleanup", "pt_top_060_20", "pt_top_070_10"],
       encs: [SET],
-      defs: HELPERS,
+      ...waits("phase_mountain_top", ...CLEAR, ...WORSHIP),
       body: `obj_mountain_clear.announce()
 place_group(${G("sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", "sq_intro_stealth_3", "sq_intro_stealth_4", "sq_intro_stealth_5")})
 place_group(${G("sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4")})
-sleep_until(group_dead(${G("sq_intro_stealth", "sq_intro_stealth_1", "sq_intro_stealth_2", "sq_intro_stealth_3", "sq_intro_stealth_4", "sq_intro_stealth_5", "sq_mountain_mid_1", "sq_mountain_mid_2", "sq_mountain_mid_3", "sq_mountain_mid_4")}))
+sleep_until(group_dead(${G(...CLEAR)}))
 obj_mountain_clear.finish()
 obj_sepiks_investigate.announce()
 sleep_until(obj_sepiks_investigate.reached())
@@ -123,7 +134,7 @@ place_group(${G("sq_reinforce_intro", "sq_reinforce_intro_2")})
 place_group(${G("sq_dropship_top_1", "sq_dropship_top_2", "sq_dropship_top_3", "sq_dropship_top_4")})
 place_group(${G("sq_mountain_top_1", "sq_mountain_top_2")})
 ${SET}.begin_worshippers()
-sleep_until(group_dead(${G("sq_reinforce_intro", "sq_reinforce_intro_2", "sq_dropship_top_1", "sq_dropship_top_2", "sq_dropship_top_3", "sq_dropship_top_4", "sq_mountain_top_1", "sq_mountain_top_2")}))
+sleep_until(group_dead(${G(...WORSHIP)}))
 sleep_until(${SET}.worshippers_cleared())
 obj_kill_worshippers.finish()
 obj_sepiks_kill.announce()

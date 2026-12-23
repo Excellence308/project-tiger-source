@@ -330,3 +330,16 @@ for (const strike of STRIKES) {
     });
   });
 }
+
+it("Shield Brothers' engine bay and hall squads are placed on the task that has their name", () => {
+  const w = "strike_overlord";
+  const text = readFileSync(join(SCRIPTS, w, "es", w, w, "enc_hold_overlord.es"), "utf8");
+  for (const [squad, task] of [
+    ["engine_bay_squad1", "0xFC32A23E"], ["engine_bay_squad2", "0xFC32A23D"], ["engine_bay_squad3", "0xFC32A23C"],
+    ["hall_high_squad1", "0xE3762D0D"], ["hall_low_squad1", "0x9F997041"], ["hall_low_squad2", "0x9F997042"],
+  ]) {
+    const order = text.indexOf(`${squad}.set_task("${task}")`);
+    assert.ok(order > 0 && text.includes(`${squad}.set_objective(objective_overlord_door_to_tank)`), `${squad} has its order`);
+    assert.ok(text.indexOf(squad, order + squad.length) > 0, `${squad} is used after its order`);
+  }
+});

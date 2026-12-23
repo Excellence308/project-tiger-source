@@ -537,6 +537,7 @@ int main() {
         const CheckResult hurt{"packages", false, "2 of 9 game package files are damaged: a, b", ""};
         const CheckResult none{"packages", false, "no .pkg files in x", ""};
         EXPECT(plainProblem(hurt).find("damaged") != std::string::npos && plainProblem(none) == plainProblem("packages"));
+        EXPECT(plainProblem({"packages", false, "a.pkg missing from the packages folder; x", ""}).find("files are missing") != std::string::npos);
         const std::vector<CheckResult> renameChecks = {{"game", true, "", ""}, rename};
         GuidedProgress gp;
         gp.checked = true;
@@ -750,7 +751,7 @@ int main() {
         // modules: a failed row sends the tester back to the dump; a missing sce_module folder or library fails it too
         EXPECT(fixActionFor("modules") == FixAction::ChooseFolder && plainProblem("modules").find("sce_module") != std::string::npos);
         EXPECT(nextStepFor({{"game", true, "d", ""}, {"modules", false, "x", "y"}}, true) == NextStep::FindGame);
-        for (const char* id : {"modules_other", "modules_unread"}) {
+        for (const char* id : {"modules_other", "modules_unread", "packages_missing"}) {
             const std::vector<CheckResult> mm = {{"game", true, "d", ""}, {id, false, "n", "f"}};
             EXPECT(isWarningCheckId(id) && hasWarning(mm) && blockingChecksText(mm).empty() && nextStepFor(mm, true) == NextStep::Play && allChecksPassed(mm, 0));
         }

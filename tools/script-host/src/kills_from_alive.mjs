@@ -50,10 +50,17 @@ export class KillsFromAlive {
     return s;
   }
 
+  // Both queues use the same session clock. An event on either side advances
+  // both windows, including alive reports which do not change the count.
+  pruneGate(now) {
+    this.tokens = this.tokens.filter((t) => now - t <= this.gate.before);
+    this.owed = this.owed.filter((o) => now - o.at <= this.gate.after);
+  }
+
   // A kill incident (the client reported a kill). `now` is seconds on the session clock.
   onKillIncident(now) {
     if (!this.gate) return 0;
-    this.owed = this.owed.filter((o) => now - o.at <= this.gate.after);
+    this.pruneGate(now);
     const o = this.owed[0];
     if (!o) {
       this.tokens.push(now);
@@ -91,6 +98,7 @@ export class KillsFromAlive {
 
   // A squad_alive report. Returns how many members it credited. `now` (seconds) is needed only with the gate.
   onAlive(key, count, now = 0) {
+    if (this.gate) this.pruneGate(now);
     const s = this.state(key);
     const previous = s.last;
     s.last = count;
@@ -102,7 +110,6 @@ export class KillsFromAlive {
     const lost = previous - count;
     const ident = this.identOf(key);
     if (this.gate) {
-      this.tokens = this.tokens.filter((t) => now - t <= this.gate.before);
       const n = Math.min(lost, this.tokens.length);
       this.tokens.splice(0, n);
       if (n > 0) this.credit(key, ident, n, "kill incident before the drop", previous, count);

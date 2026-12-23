@@ -52,6 +52,15 @@ export class Bundle {
     this.used.add(name);
     return name;
   }
+  // The script lines that give each squad the objective's task of the squad's own name; a squad without one throws.
+  orders(objective, squads) {
+    const row = this.byName.get(this.one(objective));
+    return squads.map((sq) => {
+      const hash = this.byName.get(sq).nameHash >>> 0;
+      if (!row.tasks.some((t) => t.name >>> 0 === hash)) throw new Error(`${objective} has no task named ${sq}`);
+      return `    ${sq}.set_objective(${objective})\n    ${sq}.set_task("0x${hash.toString(16).toUpperCase().padStart(8, "0")}")  # ours (the task has the squad's name)\n`;
+    }).join("");
+  }
   decls() {
     const lines = [];
     const arrays = new Set();
@@ -72,6 +81,7 @@ export class Bundle {
         lines.push(`trigger_volume ${tv}`, `player_trigger ${r.name} bind(${tv})`);
         continue;
       }
+      if (r.tasks) { lines.push(`objective ${r.name}`); continue; }
       if (!T[r.typeId]) throw new Error("type " + r.typeId + " " + r.name);
       lines.push(`${T[r.typeId]} ${r.name}`);
     }

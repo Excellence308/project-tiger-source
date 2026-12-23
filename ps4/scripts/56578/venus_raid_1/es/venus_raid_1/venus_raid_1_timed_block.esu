@@ -3,12 +3,24 @@
 #
 # es\venus_raid_1\venus_raid_1_timed_block.esu
 #
-# One platform of the jump (rows venus_raid_timed_block[n].o_block, _alt[n]
-# and the two _fake blocks). The community (Destinypedia, unverified) has the
-# next platform appear when a player stands on one; the rows have no monitor
-# for it, so the host raises them in order. Our name for the class.
+# One platform of the jump (rows venus_raid_timed_block[n].o_block, _alt[n] and
+# the two _fake blocks): it takes shape, carries for a few seconds and fades.
+# The rows have no monitor on a block, so the time decides, not who stands on it.
+# Our name for the class; the seconds are open values.
 
 object o_block
+int stands = 5             # how long it carries
 
-def raise():
+def raise(seconds):
+    stands = seconds
+    sc_block.restart()
+
+script sc_block():
     o_block.create()
+    o_block.set_device_position(0)
+    sleep(0.5)
+    o_block.set_device_position(1)
+    sleep(stands)
+    o_block.set_device_position(0)
+    sleep(3)
+    o_block.delete_object()

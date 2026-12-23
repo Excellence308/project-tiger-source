@@ -4,7 +4,8 @@
 # Phase 6, phase05_tank_commander: the tank. The first objective is the staging
 # squads; when the party crosses to the repair bay (pt_staging_repair_trans,
 # 1161 s in the capture) the second objective is the commander, an ultra
-# gladiator, with the resident squads and the reinforcements. The party's
+# gladiator, who is placed with the resident squads; the reinforcements follow and his
+# fall ends the objective. The party's
 # damage zones (the left and right hop-ons and objects) are not written.
 
 mars_portal_2_objective_nav pf_obj_tank_commander
@@ -21,7 +22,7 @@ script main():
     sleep_until(enc_tank_portal2.staging_cleared())
     pf_obj_tank_commander.finish()
     sleep_until(enc_tank_portal2.in_repair())
-    pf_obj_kill_commander.announce()
     enc_tank_portal2.begin_repair()
+    pf_obj_kill_commander.announce()
     sleep_until(enc_tank_portal2.repair_cleared())
     pf_obj_kill_commander.finish()

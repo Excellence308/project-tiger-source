@@ -3101,7 +3101,7 @@ static int is_branch(const GcnInst* in) {
 static int inst_exec_effect(const GcnInst* g) {
     const char* nm = gcn_op_name(g->enc, g->op);
     if (!nm) return 0;
-    if (strstr(nm, "saveexec") || !strncmp(nm, "v_cmpx", 6)) return 2;
+    if (strstr(nm, "saveexec") || !strncmp(nm, "v_cmpx", 6) || !strncmp(nm, "v_cmpsx", 7)) return 2;
     unsigned sd = ~0u, w = 1;
     switch (g->enc) {
     case GCN_SOP1:
@@ -3280,7 +3280,7 @@ static int exec_state_step(ExecState* st, const GcnInst* g) {
         return 0;
     case GCN_VOPC:
         ones_clear_range(st, 106, 2);
-        if (!strncmp(nm, "v_cmpx", 6)) {
+        if (!strncmp(nm, "v_cmpx", 6) || !strncmp(nm, "v_cmpsx", 7)) {
             st->exec_all_ones = st->exec_wqm_ones = 0;
             return 1;
         }
@@ -3289,7 +3289,7 @@ static int exec_state_step(ExecState* st, const GcnInst* g) {
         if (g->op < 256) {
             unsigned sd = g->w0 & 0xff;
             ones_clear_range(st, sd, 2);
-            if (!strncmp(nm, "v_cmpx", 6) || (sd <= 127 && sd + 2 > 126)) {
+            if (!strncmp(nm, "v_cmpx", 6) || !strncmp(nm, "v_cmpsx", 7) || (sd <= 127 && sd + 2 > 126)) {
                 st->exec_all_ones = st->exec_wqm_ones = 0;
                 return 1;
             }
@@ -3735,7 +3735,7 @@ static int collect(T* t) {
         }
     }
     analyze_cached(t);
-    t->emit_kill = t->ps && t->has_exp && t->exec_dynamic && (t->may_discard || !t->earlyz_opt);
+    t->emit_kill = t->ps && t->has_exp && (t->earlyz_opt ? t->may_discard : t->exec_dynamic);
     // Mark small pure out-of-line TERM_END epilogue blocks (e.g. shared `exp null; s_endpgm`)
     // so structured CFG can clone them inline as structured OpReturn exits from any depth.
     if (t->struct_ext && t->dispatch) {
@@ -3822,6 +3822,15 @@ static void analyze(T* t) {
         }
         // Final converged pass: check whether PS can discard any pixel.
         if (t->ps) {
+            int has_real_exp = 0;
+            for (int b = 0; b < t->nblocks && !has_real_exp; b++) {
+                if (!t->blk[b].reach || !t->blk[b].exec_vis) continue;
+                for (int i = t->blk[b].start; i < t->blk[b].end; i++) {
+                    if (i == t->blk[b].term_i) break;
+                    const GcnInst* g = &t->insts[i].in;
+                    if (g->enc == GCN_EXP && (((g->w0 >> 4) & 0x3f) <= 8)) { has_real_exp = 1; break; }
+                }
+            }
             for (int b = 0; b < t->nblocks; b++) {
                 if (!t->blk[b].reach || !t->blk[b].exec_vis) continue;
                 ExecState st = t->blk[b].exec_state_in;
@@ -3829,10 +3838,16 @@ static void analyze(T* t) {
                 for (int i = t->blk[b].start; i < t->blk[b].end; i++) {
                     if (i == t->blk[b].term_i) break;
                     const GcnInst* g = &t->insts[i].in;
+                    if (!t->insts[i].fetch && g->enc == GCN_SOP1 && g->op == 32) {
+                        // Indirect jump (s_setpc_b64) in PS: target is unknown, conservatively keep kill.
+                        t->may_discard = 1;
+                    }
                     if (g->enc == GCN_EXP) {
                         unsigned tgt = (g->w0 >> 4) & 0x3f;
-                        if (tgt == 9) t->may_discard = 1;
-                        else if (tgt <= 8) {
+                        if (tgt == 9) {
+                            if (t->exec_dynamic || has_real_exp || !st.exec_all_ones) t->may_discard = 1;
+                            else mexp = 1;
+                        } else if (tgt <= 8) {
                             if (!st.exec_all_ones) t->may_discard = 1;
                             else mexp = 1;
                         }
@@ -4445,10 +4460,11 @@ static int struct_check(const T* t, int lo, int hi, int exit_blk, LoopCtx loop,
 }
 
 static void emit_shader_return(T* t) {
-    if (t->ps && t->emit_kill && t->exported) {
+    if (t->ps && t->emit_kill) {
         // pixels that never exported with their exec bit set are discarded, as on the GPU
+        SpvId ex = reg_var(t, &t->exported, 0);
         SpvId kill = spv_id(&t->m), keep = spv_id(&t->m);
-        SpvId dead = emit(t, SpvOpIEqual, t->t_bool, 2, ld(t, t->exported), t->c0);
+        SpvId dead = emit(t, SpvOpIEqual, t->t_bool, 2, ld(t, ex), t->c0);
         emitv(t, SpvOpSelectionMerge, 2, keep, 0);
         emitv(t, SpvOpBranchConditional, 3, dead, kill, keep);
         emitv(t, SpvOpLabel, 1, kill);
@@ -5077,7 +5093,8 @@ GcnTranslation* gcn_translate_begin(const GcnShaderIn* in, GcnShaderOut* out) {
     t->out_sec = &t->body;
     t->spv_opt = getenv("D1_NO_SPV_OPT") == NULL;
     t->crop.reuse = t->spv_opt && in->crop_uv && !getenv("D1_NO_CROP_REUSE");
-    t->earlyz_opt = t->spv_opt && getenv("D1_NO_EARLYZ_OPT") == NULL;
+    const char* no_ez = getenv("D1_NO_EARLYZ_OPT");
+    t->earlyz_opt = t->spv_opt && !(no_ez && no_ez[0] && strcmp(no_ez, "0") != 0);
     t->struct_ext = t->spv_opt && getenv("D1_NO_STRUCT_EXT") == NULL;
     if (!t->insts || collect(t)) goto fail;
     if (t->ps && in->cascade_override && in->cascade) cascade_scan(t);
@@ -5090,7 +5107,8 @@ GcnTranslation* gcn_translate_begin(const GcnShaderIn* in, GcnShaderOut* out) {
         if (!t->fi) goto fail;
         prescan_flow(t, t->fi);
     }
-    if (t->dispatch && !getenv("D1_NO_STRUCTURED_CFG")) {
+    const char* ifs = getenv("D1_SHADER_IFS");
+    if (t->dispatch && !getenv("D1_NO_STRUCTURED_CFG") && !(ifs && !strcmp(ifs, "0"))) {
         int has_loops = 0;
         LoopCtx root_loop = {.hdr = -1, .exit0 = -1, .exit1 = -1};
         if (struct_check(t, 0, t->nblocks, t->nblocks, root_loop, 0, &has_loops)) {

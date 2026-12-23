@@ -17,6 +17,7 @@
 bool bay_done = false
 bool hall_done = false
 bool tank_done = false
+objective objective_overlord_door_to_tank
 squad engine_bay_squad1
 squad engine_bay_squad2
 squad engine_bay_squad3
@@ -236,6 +237,12 @@ def begin_bay():
     sc_bay.wake()
 
 script sc_bay():
+    engine_bay_squad1.set_objective(objective_overlord_door_to_tank)
+    engine_bay_squad1.set_task("0xFC32A23E")  # ours (the task has the squad's name)
+    engine_bay_squad2.set_objective(objective_overlord_door_to_tank)
+    engine_bay_squad2.set_task("0xFC32A23D")  # ours (the task has the squad's name)
+    engine_bay_squad3.set_objective(objective_overlord_door_to_tank)
+    engine_bay_squad3.set_task("0xFC32A23C")  # ours (the task has the squad's name)
     fight([engine_bay_squad1, engine_bay_squad2, engine_bay_squad3])
     bay_done = true
 
@@ -246,6 +253,12 @@ def begin_hall():
     sc_hall.wake()
 
 script sc_hall():
+    hall_high_squad1.set_objective(objective_overlord_door_to_tank)
+    hall_high_squad1.set_task("0xE3762D0D")  # ours (the task has the squad's name)
+    hall_low_squad1.set_objective(objective_overlord_door_to_tank)
+    hall_low_squad1.set_task("0x9F997041")  # ours (the task has the squad's name)
+    hall_low_squad2.set_objective(objective_overlord_door_to_tank)
+    hall_low_squad2.set_task("0x9F997042")  # ours (the task has the squad's name)
     fight([hall_high_squad1, hall_low_squad1, hall_low_squad2])
     fight([sq_firing_line1, sq_firing_line2, sq_firing_line3, sq_firing_line4])
     hall_done = true

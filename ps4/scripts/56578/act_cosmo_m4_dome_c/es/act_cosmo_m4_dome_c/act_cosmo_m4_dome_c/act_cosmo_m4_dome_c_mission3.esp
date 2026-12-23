@@ -4,25 +4,41 @@
 # es\act_cosmo_m4_dome_c\act_cosmo_m4_dome_c\act_cosmo_m4_dome_c_mission3.esp
 #
 # Phase 3, cosmo_m4_phase02_dome_c: the terminal and the Hive assault. One objective, obj_m4_o3a
-# (no trigger of its own): the satellite event objects and the terminal device
-# (o_hei_satellite_event_a01, o_hei_satellite_event_a02, o_terminal_invis_device) are created as
-# it starts, and the Hive assault squads of the encounter come in the three groups one run of the
-# live capture serves them; the objective is done once the third group is dead (ours: nothing
-# observed says what completes it). The second objective of the phase, obj_m4_o3b, is never seen
-# in that run and is not scripted (open). The phase's monitor pm_assault_start and volume
-# tv_assault_start are not used by the script (what they gate is not observed); the monitor is
-# declared.
+# (no trigger of its own): the terminal device (o_terminal_invis_device) is created as it starts
+# and the objective is announced 5 s later (the 56578 reference notes' gap), the two satellite
+# event objects turn, and the Hive assault squads of the encounter come in the three groups one
+# run of the live capture serves them; the objective is done once the third group is dead (ours:
+# nothing observed says what completes it). The second objective of the phase, obj_m4_o3b, is
+# never seen in that run and is not scripted (open). The Ghost's lines of this phase are called
+# here. The phase's monitor pm_assault_start and volume tv_assault_start are not used by the
+# script (what they gate is not observed); the monitor is declared.
 
 act_cosmo_m4_dome_c_objective obj_m4_o3a
 encounter_handle enc_dome_c_m4
+encounter_handle bundle_f9e600a7
 player_monitor pm_assault_start
 
 script init(): pass
 
 script complete(): pass
 
+# the Ghost's two lines of the assault: the party outside, then the third ship in (the 56578 reference notes' steps)
+script sc_assault_lines():
+    sleep_until(enc_dome_c_m4.party_at_exit())
+    bundle_f9e600a7.assault_line()
+    sleep_until(enc_dome_c_m4.third_ship_seen())
+    bundle_f9e600a7.ship_line()
+
 script main():
-    obj_m4_o3a.announce()
     enc_dome_c_m4.begin_assault()
+    bundle_f9e600a7.terminal_line()
+    sc_assault_lines.wake()
+    sleep(5)  # the 56578 reference notes' timing: the terminal appears, then the objective
+    obj_m4_o3a.announce()
+    bundle_f9e600a7.music(31)
     sleep_until(enc_dome_c_m4.assault_cleared())
+    bundle_f9e600a7.music(63)
+    sleep(2)  # the 56578 reference notes' timing
+    bundle_f9e600a7.defended_lines()
+    sleep(2)  # the 56578 reference notes' timing
     obj_m4_o3a.finish()

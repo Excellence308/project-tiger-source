@@ -381,8 +381,8 @@ class TesterRelease(unittest.TestCase):
             r = self.run_script("-DryRun")
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn(Path(bad).name, said(r))
-            git(self.repo, "rm", "-q", "-f", bad)
-            git(self.repo, "commit", "-q", "-m", "rm")
+            # The next add -A stages this deletion alongside the next case.
+            (self.repo / bad).unlink()
 
     def test_builds_a_commit_other_than_head(self):
         (self.repo / "later.txt").write_text("later")

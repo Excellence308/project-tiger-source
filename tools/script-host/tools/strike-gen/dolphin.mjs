@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "./build.mjs";
+import { INTERACT_CLASS, consoleAtPlace, consoleDefs } from "../story-gen/common.mjs";
 
 const W = "strike_dolphin_dlc03";
 const DC = "enc_dolphin_dome_c_dlc03";
@@ -10,6 +11,7 @@ const P = (n) => `obj_r1_s2_strike2_phase0${n}`;
 
 const spec = {
   world: W,
+  extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the Ghost's two scan consoles.", { disarm: true })]],
   phaseBundle: "strike_dolphin_dlc03",
   start: ["dry_sea", "phase00"],
   pad: 14,
@@ -31,7 +33,7 @@ ${P(0)}_m1.finish()`,
       name: "phase01",
       region: "dome_c",
       short: "the ground Fallen, upstairs, the central console",
-      comment: `dome C, the ground floor. The arrival volumes (pt_md_10_40, pt_cue3_start) are the party arriving; the Fallen squads of the ground floor come on the second of them (four rounds, ours). The objective is announced when the party is upstairs (pt_objective_start01) and the phase ends at the central console (pt_dome_c_central01). What the objective asks (a scan by the Ghost at the console) is our reading of its rows: an object import and a nav point. The Ghost prefab and the nav point are not written.`,
+      comment: `dome C, the ground floor. The arrival volumes (pt_md_10_40, pt_cue3_start) are the party arriving; the Fallen squads of the ground floor come on the second of them (four rounds, ours). The objective is announced when the party is upstairs (pt_objective_start01) and the objective ends with the Ghost's scan of the console pf_strike_ghost01, offered with the objective; a console not used counts as used 45 s after the party is at the central console (pt_dome_c_central01; ours). That the objective is this console's is read from the identifier they share. The Ghost prefab and the nav point are not written.`,
       objectives: [P(1) + "_m1"],
       trigs: ["pt_md_10_40", "pt_cue3_start", "pt_objective_start01", "pt_dome_c_central01"],
       encs: [DC],
@@ -41,7 +43,7 @@ ${DC}.begin_ground()
 sleep_until(${DC}.ground_cleared())
 sleep_until(pt_objective_start01.is_triggered())
 ${P(1)}_m1.announce()
-sleep_until(pt_dome_c_central01.is_triggered())
+${consoleAtPlace(DC, "pt_dome_c_central01.is_triggered()")}
 ${P(1)}_m1.finish()`,
     },
     {
@@ -97,17 +99,18 @@ sleep_until(${AR}.array_cleared())`,
       name: "phase04",
       region: "dome_c",
       short: "the last Fallen squad, the Hive trash, the way to the dome",
-      comment: `dome C, the end of its fights. The first objective is the last Fallen squad, with the Hive and Fallen trash that comes at the two trash volumes (pt_hivetrash01, pt_hivetrash02) and the Hive of the basement (ours: the rows hold the basement's Hive, base and ogre squads and no phase for them); the second sends the party on to the Hive dome (pt_strike2_phase04). The dialogue prefab (pf_md_020_30) is not used; the dialogue volume pt_dialog_30 releases the first objective. Whether this phase plays in dome C or already in the Hive dome is not in the rows.`,
+      comment: `dome C, the end of its fights. The first objective is the last Fallen squad, with the Hive and Fallen trash that comes at the two trash volumes (pt_hivetrash01, pt_hivetrash02) and the Hive of the basement (ours: the rows hold the basement's Hive, base and ogre squads and no phase for them); the second sends the party on to the Hive dome (pt_strike2_phase04), where it ends with the Ghost's scan of pf_strike_ghost02 (45 s at most after the place is reached, ours). The dialogue prefab (pf_md_020_30) is not used; the dialogue volume pt_dialog_30 releases the first objective. Whether this phase plays in dome C or already in the Hive dome is not in the rows.`,
       objectives: [P(4) + "_m1", P(4) + "_m2"],
       trigs: ["pt_dialog_30", "pt_strike2_phase04"],
       encs: [DC],
+      handles: [DH],
       body: `sleep_until(pt_dialog_30.is_triggered())
 ${P(4)}_m1.announce()
 ${DC}.begin_end()
 sleep_until(${DC}.end_cleared())
 ${P(4)}_m1.finish()
 ${P(4)}_m2.announce()
-sleep_until(pt_strike2_phase04.is_triggered())
+${consoleAtPlace(DH, "pt_strike2_phase04.is_triggered()")}
 ${P(4)}_m2.finish()`,
     },
     {
@@ -160,11 +163,14 @@ set_activity_complete()`,
     {
       bundle: DC,
       header: `Dome C: the encounter of phase01 to phase04, in the bundle ${DC} (slice set 72). Fallen squads on the ground floor (initials, captains, shanks, stealth and snipers), the phase-two squads and the two majors, the three Fallen dropships and their drop squads, the Hive of the array (initial, trickle, boomers, drops, melee, shriekers, the final drops and fodder, the ship) with the Fallen initial squads, the last squad, the Hive and Fallen trash that come at the two trash volumes and the Hive of the basement (ogres, base and anchor squads). Authored from the row names; which squad belongs to which phase, and the order inside a phase, are ours (the rows say neither), set by analogy with the cosmo_portal_2 script of this project. Not written: the dropships' flight (their pilots, enter and exit paths), the lasers' and blocking grids' behaviour and their nutblocks, the shrieker spawn objects, the pheromone and tendril clouds, the heavy and special ammo drops, the Ghost prefab, the squad groups (the rows list no children), the AI objectives, the firing areas, the kill volume and the upstairs volume.`,
+      extraDecls: [`${W}_interact pf_strike_ghost01`],
       body(e) {
         e.bools.push("ground_done = false", "majors_done = false", "array_done = false", "end_done = false");
         e.obj("o_basement_door01");
         e.trig("pt_hivetrash01", "pt_hivetrash02", "pt_hive_array");
-        return `def begin_ground():
+        return `${consoleDefs("pf_strike_ghost01")}
+
+def begin_ground():
     sc_ground.wake()
 
 # Four rounds: the initial squads, then the captains, then the stealth squads and
@@ -253,6 +259,7 @@ def array_cleared():
     {
       bundle: DH,
       header: `The Hive dome: the encounter of phase05 and phase06, in the bundle ${DH} (slice set 80). Ground Hive (three squads and their reinforcements), the hillside (Hive, wizards, six exploder thralls, a boomer, cleavers), the Fallen of the hill (four initial squads, four hall ambushes, the ledge, four skirmish squads, two ogres, two Hive squads and a skiff with its pilot), the witch (sq_bossbattle_boss01, her member wizard01) with five doppelgangers (boss02 to boss06) and the squads that come with each round, the three waves of adds (with their anchors), the thralls and exploder thralls, and the last boss (sq_finalboss). Authored from the row names (a wizard member and members named doppleganger); which squads come with which round, and the order, are ours. Not written: the skiff's four commands, the reinforcement timer, the pheromone and tendril clouds, the Hive lock and arena door controller objects, the boss's heavy and special ammo drops, the invincibility and debuff-removal hop-ons, the Ghost prefab, the boss room's volume, the teleport, the AI objectives (the witch intro, battle and doppelganger objectives, the hill's, the adds' and the boss's), the debuff filter, the squad groups (the rows list no children).`,
+      extraDecls: [`${W}_interact pf_strike_ghost02`],
       body(e) {
         e.bools.push("hillside_done = false", "boss_done = false");
         e.trig("pt_fallen_hill_spawn", "pt_fallen_hill_start_skirmish", "pt_fallen_hill_skiff_drop", "pt_spawn_boss_init", "pt_spawn_boss_attack01", "pt_hill01", "pt_final_hillside", "pt_spawn_boss_attack02", "pt_boss_fight");
@@ -271,7 +278,9 @@ def array_cleared():
     ${e.P(`sq_bossbattle_boss0${r.boss}`)}
     wait_fall(sq_bossbattle_boss0${r.boss}__doppleganger)
     sleep_until(${e.D(...r.sq)})`;
-        return `def begin_ground():
+        return `${consoleDefs("pf_strike_ghost02")}
+
+def begin_ground():
     sc_ground.wake()
 
 script sc_ground():

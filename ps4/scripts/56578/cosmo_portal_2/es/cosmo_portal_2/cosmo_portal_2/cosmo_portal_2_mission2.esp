@@ -10,6 +10,8 @@
 # console (pt_dome_c_central01, the capture has it 0.5 s later). What the
 # objective asks (a scan by the Ghost at the console) is our reading of its
 # rows: an object and a nav point.
+# STAND-IN (ours): the objective ends with the Ghost's scan of its console (rows pf_strike_ghost01, the identifier the
+# objective's own object carries), offered as the objective is; a console not used counts as used 45 s after the place.
 
 cosmo_portal_2_objective_nav obj_r1_s2_strike2_phase01_m1
 encounter_handle enc_dome_c_portal2
@@ -36,6 +38,9 @@ script main():
     pt_objective_start01.reset()
     sleep_until(pt_objective_start01.is_triggered())
     obj_r1_s2_strike2_phase01_m1.announce()
+    enc_dome_c_portal2.arm_console()
     pt_dome_c_central01.reset()
-    sleep_until(pt_dome_c_central01.is_triggered())
+    sleep_until(enc_dome_c_portal2.console_used() or pt_dome_c_central01.is_triggered())
+    sleep_until_timeout(enc_dome_c_portal2.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
+    enc_dome_c_portal2.disarm_console()
     obj_r1_s2_strike2_phase01_m1.finish()

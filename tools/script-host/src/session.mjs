@@ -18,6 +18,8 @@ import { keepEarlyTriggers } from "./early_triggers.mjs";
 import { loadSandboxApi, runSandbox } from "./sandbox.mjs";
 import { bindSquadReports, installNatives56578, missingNativeOf } from "./natives56578.mjs";
 import { NamedMembers } from "./named_members.mjs";
+import { Carriers, carriersOn, dropsRunOn } from "./carriers.mjs";
+import { RowReports, installRowReportVerbs, rowsOn } from "./row_reports.mjs";
 import { aliasContent, annotateContent, parseBundles, standInBundles } from "./scripts.mjs";
 import {
   lifetimeWirePhase,
@@ -66,6 +68,21 @@ const namedSquads = () => process.env.D1_AH_SCRIPTS_NAMED_SQUADS === "1";
 const squadCounts = () => process.env.D1_AH_SCRIPTS_SQUAD_COUNTS === "1";
 // OPT-IN: Prison of Elders' timed twist objects, their disarms and the follow counters (src/arena_assist.mjs).
 const arenaAssist = () => process.env.D1_AH_SCRIPTS_ARENA_ASSIST === "1";
+// D1_AH_SCRIPTS_SQUAD_CELLS: a squad of several cells goes out with its bodies split over them as the content has them, not
+// as a sum, which the activity host sends as bodies of the first cell (row_reports.mjs, overCells).
+const splitSquads = () => process.env.D1_AH_SCRIPTS_SQUAD_CELLS === "1";
+
+// A thread that another one kills in the same tick: BullShcript's scheduler goes through a copy of its list
+// (LuaScheduler.tick), so the killed one still ran once more when its own wait ended in that very tick (a squad came back
+// in the tick that took it away for good). Off the list, a thread waits for ever.
+export function stopKilledThreads(scheduler) {
+  if (typeof scheduler?.remove !== "function") return;
+  const remove = scheduler.remove.bind(scheduler);
+  scheduler.remove = (script) => {
+    remove(script);
+    if (script.state !== "done" && script.state !== "failed") script.gate = { describe: () => "killed", isReady: () => false };
+  };
+}
 
 export class ActivitySession {
   // options: { bs, scripts, incidents, activity, bundles?, extraBundles?,
@@ -86,6 +103,7 @@ export class ActivitySession {
     this.emit = options.emit;
     this.types = types56578(this.api.ActivityBundleItemType);
     this.stubs = installNatives56578(bs, (line) => this.log(line));
+    if (rowsOn()) installRowReportVerbs(bs);
     this.activity =
       scripts.activity(options.activity) ??
       (options.stub && options.bundles ? scripts.stubActivity(options.activity) : undefined);
@@ -181,13 +199,15 @@ export class ActivitySession {
     // OPT-IN (D1_SCRIPTS_DEFAULT_TASK): a default task for placed squads that have an objective and no task; undefined (nothing changes) unless asked for.
     // OPT-IN (D1_SCRIPTS_DEFAULT_OBJECTIVE = "1" | "base"): the same hook also gives a placed squad with no objective one (and so a task, whether or not the task knob is on).
     // OPT-IN (D1_SCRIPTS_NEAREST_ORDERS): precomputed nearest-area orders (tools/nearest-orders.mjs), through the same hook.
-    this.defaultTask = (options.defaultTask || options.defaultObjective || options.nearestOrders) && !this.standIn
+    // OPT-IN (D1_SCRIPTS_KNOWN_ORDERS): the orders squads are known to be placed with, ahead of every rule above, through the same hook.
+    this.defaultTask = (options.defaultTask || options.defaultObjective || options.nearestOrders || options.knownOrders) && !this.standIn
       ? new DefaultTask({
           bundles: this.bundles,
           first: false, // rule "first" is our guess and sent squads to the wrong room (src/default_task.mjs)
           fnv1: this.api.fnv1,
           log: (line) => this.log(line),
           objectiveMode: options.defaultObjective || undefined,
+          known: options.knownOrders,
           orders: options.nearestOrders,
           tasks: Boolean(options.defaultTask),
           types: this.types,
@@ -225,8 +245,10 @@ export class ActivitySession {
         this.out.push({ active, hash: hash >>> 0, type: "activity_flag" }),
       onItemChange: (change) => {
         if (change.kind === "passenger" && memberStates()) change = this.passengerChange(change);
+        change = this.rowReports?.outgoing(change) ?? change;
         this.changes.push(this.defaultTask ? this.defaultTask.apply(change) : change);
         this.kills?.onChange(change, this.types.Squad);
+        this.rowReports?.changed(change);
         if (change.kind === "squad" && squadCounts() && change.state?.placedAt != null) {
           const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
           if (this.sincePlaced.get(key)?.placedAt !== change.state.placedAt) {
@@ -260,6 +282,7 @@ export class ActivitySession {
       },
       onItemsCleared: (items) => {
         for (const row of items) {
+          this.rowReports?.forget(row);
           if (row.typeId === this.types.Actor) this.actorCommands.delete(this.api.itemKey(row.bundle, row.typeIndex));
           if (row.typeId === this.types.Squad) {
             this.squadReports.delete(this.api.itemKey(row.bundle, row.typeIndex));
@@ -287,9 +310,24 @@ export class ActivitySession {
       tickSeconds: 1 / this.tickHz,
       types: this.types,
     });
+    if (carriersOn()) dropsRunOn(this.runtime);
     bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
       down: this.squadDown, entered: this.entered, flow: this.reportFlow, stateOnly: this.stateOnly,
     });
+    // Only in the activities of D1_AH_SCRIPTS_ROWS_ACTIVITIES: what the client reports of a row beyond what BullShcript keeps,
+    // a killed thread that runs no more, and a player who lives again (lives()).
+    if (rowsOn()) {
+      stopKilledThreads(this.runtime.scheduler);
+      this.rowReports = new RowReports(this.runtime, this.types, this.api.itemKey, this.namedMembers, splitSquads() ? this.squadCells() : undefined);
+      // A member placed anew with its squad: what was reported of the one before says nothing of it.
+      if (this.namedMembers) this.namedMembers.onPlaced = (bundle, typeIndex) => this.rowReports.members.delete(this.api.itemKey(bundle, typeIndex));
+    }
+    // OPT-IN (D1_AH_SCRIPTS_CARRIERS): what a carrier drops is carried until the client says that the drop is done.
+    this.carriers = carriersOn() && this.namedMembers
+      ? new Carriers(this.types, this.namedMembers, { reset: (row) => this.runtime.reportActorDropAck(row, 0, false) })
+      : undefined;
+    if (this.carriers) this.rowReports.onPlacing = (row, verb) => this.carriers.placed(row, verb);
+    this.letGo = [];
     // OPT-IN (D1_SCRIPTS_EARLY_TRIGGERS): unset, nothing is installed.
     this.earlyTriggers = options.earlyTriggers ? keepEarlyTriggers(this.runtime, (line) => this.log(line)) : undefined;
     // LAB ONLY (D1_AH_SCRIPTS_ASSIST): unset, nothing is installed.
@@ -525,6 +563,16 @@ export class ActivitySession {
     };
   }
 
+  // A carrier let these go: the scripts' own state of the squads no longer has them carried either.
+  land(changes) {
+    const { state } = this.runtime.context ?? {};
+    for (const { item, kind } of changes) {
+      const held = kind === "squad" ? state?.squad(item) : undefined;
+      if (held?.carried) state.setSquad(item, { ...held, carried: false });
+    }
+    this.letGo.push(...changes);
+  }
+
   // Item changes become one `rows` message; then the derived signals.
   collect() {
     // Track cinematic playback and lifetime state before synchronising hold transitions.
@@ -571,11 +619,14 @@ export class ActivitySession {
         this.syncRuntimeLifetime(RUNTIME_LIFETIME_CINEMATIC_HOLD);
       }
     }
-    if (this.changes.length > 0) {
+    if (this.namedMembers) this.changes.push(...this.namedMembers.due(this.runtime.now));
+    if (this.carriers) this.land(this.carriers.overdue(this.now / this.tickHz));
+    if (this.changes.length > 0 || this.letGo.length > 0) {
       this.arena?.apply(this.changes);
       if (this.namedMembers) {
-        for (const line of this.namedMembers.apply(this.changes)) this.log(line);
+        for (const line of this.namedMembers.apply(this.changes, this.runtime.now)) this.log(line);
       }
+      if (this.carriers) this.changes = [...this.letGo.splice(0), ...this.carriers.apply(this.changes, this.now / this.tickHz)];
       const changes = this.changes.map((change) => {
         if (change.kind === "playerObjective" && change.state.progress && progressCounters()) {
           const { progress: { min, max }, ...state } = change.state;
@@ -624,6 +675,17 @@ export class ActivitySession {
       this.endedSent = true;
       this.out.push({ type: "ended" });
     }
+  }
+
+  // The squads of more than one cell: the bodies each cell has in the content.
+  squadCells() {
+    const cells = new Map();
+    for (const tag of this.bundles) {
+      for (const row of tag.rows ?? []) {
+        if (row.typeId === this.types.Squad && row.cells?.length > 1) cells.set(this.api.itemKey(tag.bundle, row.typeIndex), row.cells.map(Number));
+      }
+    }
+    return cells;
   }
 
   // Runs one host message; returns the messages it produced, in order.
@@ -789,6 +851,13 @@ export class ActivitySession {
       case "object_alive":
         r.reportObjectAlive(item(msg), Boolean(msg.alive));
         break;
+      case "squad_at_area":
+      case "squad_engaged":
+      case "hop_on":
+      case "object_held":
+      case "monitor_all":
+        this.rowReports?.take(msg, item(msg));
+        break;
       case "player_monitor":
         r.reportPlayerMonitor(item(msg), Number(msg.count));
         if (Number(msg.count) > 0) this.entered.add(this.api.itemKey(item(msg).bundle, item(msg).typeIndex));
@@ -806,7 +875,9 @@ export class ActivitySession {
         r.reportActorHealth(item(msg), Number(msg.fraction));
         break;
       case "actor_drop_ack":
+        if (this.carriers) msg.drop_id = this.carriers.scriptsDrop(item(msg), msg.drop_id);
         r.reportActorDropAck(item(msg), msg.drop_id, Boolean(msg.in_progress));
+        if (this.carriers) this.land(this.carriers.ack(item(msg), msg.drop_id, Boolean(msg.in_progress)));
         break;
       case "actor_standing":
         r.reportActorStanding(item(msg), msg.epoch, Boolean(msg.standing));
@@ -820,11 +891,15 @@ export class ActivitySession {
         break;
       case "actor_state": {
         const row = item(msg);
+        if (this.namedMembers) msg.generation = this.namedMembers.scriptsOwn(row, msg.generation);
         // A named member's own report is also its bound state for is_bound(), which reads only actor_bound, a
         // report the host does not send: failed set = no unit (flag7), not set = bound (flag8). The client set
         // failed when Devil's Lair's captain and each of its shanks died (56578, emulator bec4647), and only then.
         if (memberStates() && typeof msg.failed === "boolean" && Number.isInteger(msg.generation) && msg.generation > 0) {
           r.reportActorBound(row, msg.failed, !msg.failed);
+        }
+        if (memberStates() && typeof msg.failed === "boolean" && Number.isInteger(msg.generation) && msg.generation > 0) {
+          this.rowReports?.member(row, !msg.failed);
         }
         if (this.namedMembers && typeof msg.failed === "boolean") {
           const again = this.namedMembers.reportMember(row, Number.isInteger(msg.generation) && msg.generation > 0 && !msg.failed);
@@ -839,8 +914,11 @@ export class ActivitySession {
             && msg.failed === false && Number.isInteger(msg.pc) && msg.pc >= 0 && msg.pc <= command.length
             && msg.pc >= (command.reportedPc ?? 0)) {
           command.reportedPc = msg.pc;
-          // The report has no heartbeat field. Leave the runtime's existing value as it was.
-          r.reportActorCommandScript(row, { cookieRunning: command.cookie, pcReached: msg.pc });
+          // The heartbeat goes up while an atom runs: without it BullShcript takes a script that stays 6 s on its first
+          // atom (a long flight, a cast) for one that never started, and starts it over. A host that sends none leaves
+          // the runtime's existing value as it was.
+          const heartbeat = Number.isInteger(msg.heartbeat) ? msg.heartbeat : undefined;
+          r.reportActorCommandScript(row, { cookieRunning: command.cookie, heartbeat, pcReached: msg.pc });
         }
         break;
       }
@@ -899,6 +977,7 @@ export class ActivitySession {
         this.stateOnly.clear();
         this.reportFlow.on = false;
         this.entered.clear();
+        this.namedMembers?.wiped();
         this.earlyTriggers?.wiped();
         r.resetCurrentPhase();
         this.kills?.reset();
@@ -956,6 +1035,17 @@ export class ActivitySession {
       this.soloKey = key ?? "0";
     }
     this.runtime.reportPlayerSpawned();
+    this.lives(key);
+  }
+
+  // Who spawns is not dead any more. The host sends a respawn as `player_spawned` too, never as `player_respawned`;
+  // without this a player's first death counts for the rest of the run, and a second one is never seen. It changes when
+  // `all_dead` is said, so it is kept to the activities it was seen in (rowsOn).
+  lives(key) {
+    if (!this.rowReports) return;
+    for (const k of key === undefined ? this.playerList().map((p) => p.characterKey) : [key]) {
+      this.runtime.reportPlayerRespawned(k);
+    }
   }
 
   // A skip request ends the cinematic once every player present asked (one
@@ -984,6 +1074,11 @@ export class ActivitySession {
       case "player_spawned":
         this.spawned(msg.key === undefined ? undefined : String(msg.key));
         return;
+      case "player_resurrected":
+      case "self_resurrection":
+        // the report names nobody: with one player it can only be that one
+        if (this.playerList().length === 1) this.lives(msg.key === undefined ? undefined : String(msg.key));
+        break;
       case "cinematic_finished":
         if (msg.bundle !== undefined) {
           this.runtime.reportCinematicFinished(item(msg));

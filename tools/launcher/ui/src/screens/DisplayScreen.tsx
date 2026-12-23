@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
 import type { ClientAction, DisplaySettings, DisplayState, DisplayUnsupported } from "@/bridge/messages";
+import { Choices, SaveRow, SettingsFrame, Toggle, type Option, type SettingsNav } from "./settingsParts";
 
 interface DisplayScreenProps {
   state: DisplayState | null;  // null until the host answers settings/get-display
   onAction: (action: ClientAction) => void;
-  onBack: () => void;
-  onOther: () => void;         // the launcher's own Settings screen, for the groups that have no page here yet
+  nav: SettingsNav;
 }
-
-type Option<T> = { value: T; label: string };
 
 const SIZES: Option<string>[] = [
   { value: "1920x1080", label: "1920 × 1080 (console)" },
@@ -41,49 +38,19 @@ function withSaved<T>(options: Option<T>[], saved: T, label: string): Option<T>[
   return options.some((o) => o.value === saved) ? options : [...options, { value: saved, label }];
 }
 
-function Choices<T extends string | number>({ title, options, value, onChange }: { title: string; options: Option<T>[]; value: T; onChange: (value: T) => void }) {
-  return (
-    <fieldset className="mb-5">
-      <legend className="mb-2 text-sm font-semibold">{title}</legend>
-      <div className="flex flex-wrap gap-2">
-        {options.map((o) => (
-          <label key={String(o.value)} className="cursor-pointer">
-            <input type="radio" name={title} checked={o.value === value} onChange={() => onChange(o.value)} className="peer sr-only" />
-            <span className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm text-foreground hover:bg-white/5 peer-checked:border-accent peer-checked:bg-accent peer-checked:text-[#17130b] peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background">
-              {o.label}
-            </span>
-          </label>
-        ))}
-      </div>
-    </fieldset>
-  );
-}
-
-function Toggle({ title, hint, checked, onChange }: { title: string; hint: string; checked: boolean; onChange: (value: boolean) => void }) {
-  return (
-    <label className="mb-4 flex cursor-pointer items-start gap-3">
-      <input type="checkbox" aria-label={title} checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-[#d7b56d]" />
-      <span>
-        <span className="block text-sm font-semibold">{title}</span>
-        <span className="block text-xs text-muted">{hint}</span>
-      </span>
-    </label>
-  );
-}
-
 function settingsOf(s: DisplaySettings): DisplaySettings {
   return { width: s.width, height: s.height, fullscreen: s.fullscreen, fps: s.fps, guard: s.guard, floorFps: s.floorFps, showFps: s.showFps, fps60: s.fps60 };
 }
 
-export function DisplayScreen({ state, onAction, onBack, onOther }: DisplayScreenProps) {
+export function DisplayScreen({ state, onAction, nav }: DisplayScreenProps) {
   const [draft, setDraft] = useState<DisplaySettings | null>(state && settingsOf(state));
   const [floor, setFloor] = useState(state && state.floorFps > 0 ? String(state.floorFps) : "");
   // What the host has replaces what is shown, except after a save that failed: the choices stay, to try again.
-  useEffect(() => {
-    if (!state || state.error) return;
-    setDraft(settingsOf(state));
-    setFloor(state.floorFps > 0 ? String(state.floorFps) : "");
-  }, [state]);
+  const reset = () => {
+    setDraft(state && settingsOf(state));
+    setFloor(state && state.floorFps > 0 ? String(state.floorFps) : "");
+  };
+  useEffect(() => { if (state && !state.error) reset(); }, [state]);
 
   const change = (part: Partial<DisplaySettings>) => setDraft((old) => old && { ...old, ...part });
   const floorFps = draft && draft.guard !== 0 && floor !== "" ? Number(floor) : 0;
@@ -92,15 +59,11 @@ export function DisplayScreen({ state, onAction, onBack, onOther }: DisplayScree
   const dirty = state !== null && next !== null && JSON.stringify(next) !== JSON.stringify(settingsOf(state));
   const can = (what: DisplayUnsupported) => !state?.unsupported?.includes(what);
 
+  const save = () => { if (next && dirty && !floorBad) onAction({ type: "settings/save-display", payload: next }); };
   return (
-    <main className="min-h-screen bg-background p-6 text-foreground">
-      <h1 className="text-xl font-semibold">Display settings</h1>
-      <p className="mb-6 mt-1 text-sm text-muted">They apply the next time you start the game.</p>
-      {state && draft && next ? (
-        <form
-          className="max-w-3xl rounded-lg border border-border bg-card p-5"
-          onSubmit={(e) => { e.preventDefault(); if (dirty && !floorBad) onAction({ type: "settings/save-display", payload: next }); }}
-        >
+    <SettingsFrame tab="display" dirty={dirty} ready={state !== null && draft !== null} nav={nav} onSave={save}>
+      {state && draft ? (
+        <>
           {can("size") ? (
             <Choices
               title="Render size"
@@ -112,7 +75,7 @@ export function DisplayScreen({ state, onAction, onBack, onOther }: DisplayScree
           <Choices title="Window mode" options={MODES} value={draft.fullscreen} onChange={(fullscreen) => change({ fullscreen })} />
           <Choices
             title="Frame rate target"
-            options={withSaved(can("fpsMonitor") ? RATES : RATES.filter((r) => r.value !== -2), state.fps, String(state.fps))}
+            options={withSaved(RATES, state.fps, String(state.fps))}
             value={draft.fps}
             onChange={(fps) => change({ fps })}
           />
@@ -148,19 +111,9 @@ export function DisplayScreen({ state, onAction, onBack, onOther }: DisplayScree
             below your target, and "Keep game speed" keeps game time at real time.
             {can("size") ? " 1920 × 1080 is recommended; higher render sizes can misalign the Director UI." : ""}
           </p>
-          <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" disabled={!dirty || floorBad}>Save</Button>
-            <Button variant="outline" onClick={onBack}>{dirty ? "Cancel" : "Back"}</Button>
-            <Button variant="outline" disabled={dirty} onClick={onOther}>Other settings</Button>
-            <p role="status" className="text-sm">{state.error || (state.saved && !dirty ? "Saved." : "")}</p>
-          </div>
-        </form>
-      ) : (
-        <div className="flex flex-wrap items-center gap-3">
-          <p role="status" className="text-sm text-muted">Reading your settings...</p>
-          <Button variant="outline" onClick={onBack}>Back</Button>
-        </div>
-      )}
-    </main>
+          <SaveRow dirty={dirty} valid={!floorBad} state={state} onCancel={reset} onBack={nav.onBack} />
+        </>
+      ) : null}
+    </SettingsFrame>
   );
 }

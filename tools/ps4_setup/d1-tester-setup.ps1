@@ -31,6 +31,8 @@ has one. The same row also fails when there is no sce_module folder, or when lib
 without them). Only files the emulator certainly
 loads from the game folder (the IsGame entries of its sysmodule table) can fail the row; a bad header in any other module file is the warning row modules_other,
 and files that could not be read are the warning row modules_unread.
+One more row, packages_missing (ok false, a warning that never blocks a start), appears only for build 56578 when the three start files are there but
+other packages of ps4\fixtures\56578\package-generations.txt are in neither packages folder.
 One more row, sku_config, appears (ok false, a warning that never blocks a start) only when the dump's sku_config.txt looks changed by a
 text-mode FTP copy: at most 64 KB, at least one LF byte, every LF byte directly after a CR byte.
 Nothing on the system is changed, except by -MakeManifest, which writes the manifest file and the ELF, and by
@@ -328,13 +330,31 @@ if ($allPkgs.Count -gt 0 -and $pkgTool -and (Test-Path -LiteralPath $pkgTool -Pa
     }
 }
 elseif ($allPkgs.Count -gt 0) { $pkgNote = '; contents not checked (d1-pkg not found)' }
+# The three packages build 56578 names in its own program and opens first; without one it closes with "could not open the file" (-84).
+$startNames = @($allPkgs | ForEach-Object Name)
+$startMissing = @('client_bootstrap', 'ui_startup', 'ui_bootflow' | ForEach-Object { "ps4_${_}_unp4_0.pkg" } | Where-Object { $startNames -notcontains $_ })
 if ($pkgDamaged.Count -gt 0) {
     Add-Check 'packages' $false "$($pkgDamaged.Count) of $($allPkgs.Count) game package files are damaged: $((@($pkgDamaged | Select-Object -First 3)) -join ', ')$(if ($pkgDamaged.Count -gt 3) { '...' })" `
         'Copy or dump the game again: these files do not match their own checksums.'
 }
+elseif ($allPkgs.Count -gt 0 -and $startMissing.Count -gt 0) {
+    Add-Check 'packages' $false "$($startMissing -join ', ') missing from the packages folder; the game would close a few seconds after starting." `
+        'These files belong to the game''s update. Copy the missing files from your own copy of the game, or copy it again; the number of files must match.'
+}
 else {
 Add-Check 'packages' (($pkgs.Count + $updPkgs.Count) -gt 0) "$(if ($updPkgDir -and ($pkgs.Count -or $updPkgs.Count)) { "$($pkgs.Count) in base + $($updPkgs.Count) in update (split dump; $pkgDir$(if ($updPkgs.Count) { " and $updPkgDir" }))" } elseif ($pkgs.Count) { "$($pkgs.Count) package file(s) in $pkgDir" } elseif ($pkgDir) { "no .pkg files in $pkgDir" } else { 'no D1_GAME folder' })$pkgNote" `
     'The dump must include its packages folder (the game''s .pkg content files) beside eboot.bin.'
+# A copy that stopped partway still has the three start files. A warning only; the table is build 56578's.
+$genTable = Join-Path $script:D1RepoRoot 'ps4/fixtures/56578/package-generations.txt'
+if ($allPkgs.Count -gt 0 -and $entry -and $entry.build_label -like '56578.*' -and @($results | Where-Object { $_.check -eq 'eboot_pin' -and $_.ok }).Count -and (Test-Path -LiteralPath $genTable -PathType Leaf)) {
+    $have = @{}
+    foreach ($n in $startNames) { if ($n -match '_([0-9a-f]{4})_(\d+)\.pkg$') { $have["$($Matches[1])_$($Matches[2])"] = $true } }
+    $want = @(foreach ($line in Get-Content -LiteralPath $genTable) {
+        if ($line -match '^([0-9a-f]{4}) (\d+)$') { $id = $Matches[1]; foreach ($g in $Matches[2].ToCharArray()) { "${id}_$g" } }
+    })
+    $gone = @($want | Where-Object { -not $have.ContainsKey($_) }).Count
+    if ($gone) { Add-Check 'packages_missing' $false "$gone of the game's package files are missing. The copy probably stopped partway: copy the packages folders of the game and its update again from your own copy." }
+}
 }
 
 # -- modules ------------------------------------------------------------------------------------------
@@ -593,12 +613,12 @@ elseif ($Hosted) { 'servers: hosted (the checks of the hosted servers)' }
 foreach ($r in $results) {
     if ($Json) { $r | ConvertTo-Json -Compress }
     else {
-        '{0,-4} {1,-10} {2}' -f $(if ($r.ok) { 'ok' } elseif ($r.check -eq 'sku_config' -or $r.check -eq 'old_network' -or $r.check -eq 'modules_other' -or $r.check -eq 'modules_unread') { 'WARN' } else { 'FAIL' }), $r.check, $r.detail
+        '{0,-4} {1,-10} {2}' -f $(if ($r.ok) { 'ok' } elseif ($r.check -eq 'sku_config' -or $r.check -eq 'old_network' -or $r.check -eq 'modules_other' -or $r.check -eq 'modules_unread' -or $r.check -eq 'packages_missing') { 'WARN' } else { 'FAIL' }), $r.check, $r.detail
         if ($r.fix) { '     fix: ' + $r.fix }
     }
 }
 # -MakeManifest's exit code is its own job's (it only reaches here with the ELF and manifest written and
 # pinned; refusals exit 2 and missing prerequisites exit 1 above): the summary may still show other failing
 # checks (the network, say), which the Prepare step is not about.
-# sku_config, old_network, modules_other and modules_unread are warnings (a damaged-looking file can be valid by chance; the old redirects are only in the way), so they alone never make the exit code 1.
-exit $(if ($MakeManifest) { 0 } elseif (@($results | Where-Object { -not $_.ok -and $_.check -ne 'sku_config' -and $_.check -ne 'old_network' -and $_.check -ne 'modules_other' -and $_.check -ne 'modules_unread' }).Count) { 1 } else { 0 })
+# sku_config, old_network, modules_other, modules_unread and packages_missing are warnings (a damaged-looking file can be valid by chance; the old redirects are only in the way), so they alone never make the exit code 1.
+exit $(if ($MakeManifest) { 0 } elseif (@($results | Where-Object { -not $_.ok -and $_.check -ne 'sku_config' -and $_.check -ne 'old_network' -and $_.check -ne 'modules_other' -and $_.check -ne 'modules_unread' -and $_.check -ne 'packages_missing' }).Count) { 1 } else { 0 })

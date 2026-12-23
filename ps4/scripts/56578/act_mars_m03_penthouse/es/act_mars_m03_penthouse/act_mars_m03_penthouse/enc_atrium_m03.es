@@ -335,6 +335,7 @@ script lane_atrium_up():
     sleep_until(pt_atrium_up.is_triggered())
     sleep(1)
     sq_atrium_up_cabal_anchor1.set_task("0x96EC5FC0")
+    carry_mark(sq_atrium_up_cabal_anchor1)
     sq_atrium_up_cabal_anchor1__centurion.place()
     placed_sq_atrium_up_cabal_anchor1 = true
     sleep_until(placed_sq_atrium_up_cabal_anchor1 and squads_dead([sq_atrium_up_cabal_anchor1], []))

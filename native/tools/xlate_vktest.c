@@ -3,7 +3,7 @@
 // Hand-assembled GCN vertex and pixel shaders (no game code) are translated, drawn into a 4x4
 // float target, and the pixels compared with what the GCN programs compute. Exercises: VALU
 // math, vertex index, s_load through a guest pointer, s_buffer_load through a V#, interpolation,
-// lane masks with s_and_saveexec + s_cbranch_execz (the block dispatcher), exports.
+// lane masks with s_and_saveexec + s_cbranch_execz (ifs, or the block dispatcher with D1_SHADER_IFS=0), exports.
 // Runs on any Vulkan 1.2 device; in a headless box use lavapipe (mesa-vulkan-drivers).
 #include <math.h>
 #include <stdio.h>
@@ -118,9 +118,16 @@ static void build(void) {
     VOP2(8, 4, 8, 4);            // v_mul_f32 v4, s8, v4
     VOPC(4, F1, 2);              // v_cmp_gt_f32 vcc, 1.0, v2   (pixel x < 1: splits every 2x2 quad)
     SOP1(36, 12, VCC);           // s_and_saveexec_b64 s[12:13], vcc
-    SOPP(8, 1);                  // s_cbranch_execz +1
+    SOPP(8, 6);                  // s_cbranch_execz +6
     VOP1(1, 5, F4);              // v_mov_b32 v5, 4.0
+    VOPC(4, F1, 3);              // v_cmp_gt_f32 vcc, 1.0, v3   (pixel y < 1)
+    SOP1(36, 16, VCC);           // s_and_saveexec_b64 s[16:17], vcc
+    SOPP(8, 1);                  // s_cbranch_execz +1          (an if inside the if)
+    VOP1(1, 5, F2);              // v_mov_b32 v5, 2.0
+    SOP1(4, EXEC, 16);           // s_mov_b64 exec, s[16:17]
     SOP1(4, EXEC, 12);           // s_mov_b64 exec, s[12:13]
+    SOPP(8, 1);                  // s_cbranch_execz +1          (and one after it, never taken)
+    VOP1(1, 9, F4);              // v_mov_b32 v9, 4.0
     // alpha test as Destiny compiles it: rows 2 and 3 are killed, an export to mrt1 runs in whole
     // quad mode first, and only the final export's exec decides which pixels survive
     SOP1(4, 14, EXEC);           // s_mov_b64 s[14:15], exec
@@ -388,7 +395,7 @@ int main(int argc, char** argv) {
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
             float* p = px + (y * 4 + x) * 4;
-            float want[4] = {0.5f, x < 1 ? 4.0f : 0.5f, 1.0f, y % 2 ? -1.0f : 1.0f};
+            float want[4] = {0.5f, x >= 1 ? 0.5f : y < 1 ? 2.0f : 4.0f, 1.0f, y % 2 ? -1.0f : 1.0f};
             if (export_fmt) {
                 want[0] = want[2] = export_fmt == 4 ? 0.5f :
                     export_fmt == 5 ? 32768.0f / 65535.0f : 16384.0f / 32767.0f;

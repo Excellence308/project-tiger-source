@@ -1,6 +1,6 @@
 # d1native
 
-A standalone loader (Linux, and Windows in progress) for the Destiny 1 PS4 executable (`eboot.bin`, v1.33). It's a
+A standalone loader for Linux and Windows for the Destiny 1 PS4 executable (`eboot.bin`, v1.33). It's a
 personal research tool and the first step of a native port. No emulator is involved, and
 nothing from the game is included: it runs your own copy of the game.
 
@@ -23,31 +23,68 @@ Tiger's servers, Our servers or This PC) through its own Vulkan renderer: the ga
 shaders are translated to SPIR-V, textures are untiled and uploaded, and the picture can be
 upscaled with FSR 1. Sound plays through SDL3. The game runs at 30 or 60 Hz (with fixes for
 recoil, jumping and the ground probes at 60), keyboard and mouse work alongside a controller, and
-F10 opens a settings panel. Known problems: native 1440p (use FSR instead), some squares in
-the picture, and the minimap / some HUD textures.
+F10 opens a settings panel. Interpolated rendering (simulate at 30 Hz, draw faster) is there but off
+by default. F10 > Video raises the render size to 1440p or 4K (4K is not tried yet).
 
-On Windows (21 Dec): it builds with MinGW-w64 (`build-win.ps1`), renders the title screen through
-Vulkan, and reaches Orbit on Our servers through the relay. The Windows launcher runs it with Settings >
+On Windows it builds with MinGW-w64 (`build-win.ps1`) and plays story missions on the Test server (22 Dec). The Windows launcher runs it with Settings >
 "Run without the emulator (experimental)", from the release's `bin/native/` (d1native under the emulator's file name, with `SDL3.dll`,
 `libssl-3.dll` and `libcrypto-3.dll`); it takes the emulator's `-p PATCH -g eboot.bin` command line and logs to `user/log/shad_log.txt`.
-The Linux launcher (`linux/d1-launcher.py`) has no such toggle yet: `native/Play-Native.sh` is the Linux route.
+The Linux launcher (`linux/d1-launcher.py`) has the same toggle when the source has this `native/` folder: Settings >
+"Run without the emulator (experimental)" (`D1_LAUNCHER_NATIVE=1`). On Our servers and the Test server, Play then builds d1native
+(`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/D1Reimagined/d1native-build.log`)
+and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
+`tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
+This PC always uses the emulator. `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
 `D1_PLAYER_NAME` is now also the Guardian name for direct runs (after `D1_USER_NAME`), on Linux too.
 
+## CPU-only synthetic draw measurement
+
+From this directory on Linux, with GCC and no game data:
+
+```sh
+cc -O2 -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o /tmp/draw_frontend_bench tools/draw_frontend_bench.c src/gcn.c src/gcn_translate.c src/spirv.c -pthread -lm
+/tmp/draw_frontend_bench
+```
+
+The first measurement drives the real two-stage draw front end with invented registers and
+translated programs, ending at a recording stub. The reported signature is order dependent.
+The remaining numbers are separate probes, **not** an additive frame breakdown. Address decode
+is not PM4 packet processing. The inline descriptor probe is not descriptor-set allocation.
+No upload, Vulkan command recording, real driver latency, render result or mission FPS is measured.
+Use the same compiler, flags and machine for comparisons. `shader_reuse_test.c` builds with the
+same command after substituting the test's name for the benchmark's in both places.
+
+**Ordering boundary:** Parallel preparation must not reorder a target's writes relative to reads
+or a pass boundary; image layout transitions, DMA and writebacks must stay ordered with accesses
+they make visible. A label must follow its preceding work, and a flip cannot publish until that
+work completes. Pools, descriptors, uploaded buffers and views cannot be reused or destroyed
+before their last submission completes. The synthetic sink exercises none of these lifetime
+constraints. Its order signature is not permission to parallelize command recording.
+
+## Profile-guided builds
+
+The renderer's recording thread is CPU-bound, and a build optimised from a profile of real play helps it. Set
+`D1_PGO_DIR` to a folder outside the repository, then:
+
+1. `.\build-win.ps1 -Pgo gen` (Linux: `make PGO=gen`), and play the scenes that matter. The profile is written every
+   `D1_PGO_FLUSH_SECS` seconds (default 20, `0` only at a normal exit), so ending the game from outside loses at most
+   that much. Expect this build to be slower.
+2. `.\build-win.ps1 -Pgo use` (Linux: `make PGO=use`). Gather again after the sources change; `gen` and `use` must run in the same checkout (the profile files are named after the
+   object paths).
+
+A build without the switch is a plain `-O3` build with link-time optimisation (`-NoLto` / `make LTO=` turns that off).
 ## Tested on, and what it needs
 
-- **Windows (bring-up, `windows-port` branch):** `build-win.ps1` builds `d1native.exe` with MinGW-w64 gcc. It maps
-  the eboot and both PRX modules, patches the TLS reads (the thread block comes from a Win32 TLS slot, since `gs` is the
-  TEB there), binds the HLE and runs the game's init with the renderer, window/input, network and shadNet stubbed
-  (`src/win_stubs.c`). Run it with `D1_GPU=null D1_NO_WINDOW=1`; `D1_STOP_AFTER_INIT=1` stops after both `module_start`
-  calls. Decrypted SELF files (`eboot.bin`, `*.prx` from your own copy) load directly on both systems.
-- **Linux only.** d1native is a Linux program, not a portable emulator: it maps the eboot at
-  fixed addresses with `mmap`, keeps `fs` for glibc and moves the game's TLS to `gs`, and uses
-  `/proc`, dma-buf and Linux signals. It does not build or run on Windows (and WSL is untested).
-- **Tested only on:** one PC: Fedora, KDE Plasma (Wayland), AMD RX 6650 XT with Mesa RADV,
-  32 GB RAM. Nothing else has been tried.
+- **Windows:** `build-win.ps1` builds `d1native.exe` with MinGW-w64 gcc. The game's thread block comes from a Win32 TLS
+  slot there, since `gs` is the TEB. `D1_GPU=null D1_NO_WINDOW=1` runs it without a picture; `D1_STOP_AFTER_INIT=1` stops
+  after both `module_start` calls. Decrypted SELF files (`eboot.bin`, `*.prx` from your own copy) load directly on both systems.
+- **Linux:** it maps the eboot at fixed addresses with `mmap`, keeps `fs` for glibc and moves the game's TLS to `gs`, and
+  uses `/proc`, dma-buf and Linux signals. WSL is untested.
+- **Tested on:** Fedora with KDE Plasma (Wayland) and an AMD RX 6650 XT (Mesa RADV), and Windows 11 with an NVIDIA RTX 2060
+  SUPER. macOS is not supported.
 - **CPU:** x86-64 with AVX, BMI1 and F16C (what the PS4's Jaguar has; the game's own code runs
   directly on your CPU). The eboot doesn't appear to use the AMD-only SSE4a instructions, so
   Intel CPUs should be fine, but that's untested.
@@ -69,10 +106,14 @@ supported, so a PC where another program (often the system's HTTP service) holds
 3. Point the script at d1native instead of shadPS4, in `~/.config/d1reimagined/linux.env`:
 
    ```
-   D1_EMU_BIN=/path/to/d1native/d1native-emu.sh
+   D1_EMU_BIN=/path/to/project-tiger-source/native/d1native-emu.sh
    D1_PLAYER_NAME=YourGuardian
    D1_LAUNCHER_ITEMS_PORT=8778      # optional: the item manager on Our servers (F10 > Tester)
    ```
+
+   If you run the Linux release ZIP rather than the source checkout, set `D1_USE_OWN=1`
+   in the same file. This also keeps your own `D1_SRC`, `D1_EMU` and `D1_SERVER_BIN`;
+   configure those for your build instead of relying on the ZIP defaults.
 
 4. Start as usual: `linux/d1-linux.sh hosted orbit` (Our servers) or `linux/d1-linux.sh run`
    (This PC). The log is the run folder's `emulator.log`.
@@ -155,16 +196,32 @@ Useful environment variables:
 | `D1_TIMEOUT=60` | stop after 60 s and print the summary (useful when the game just waits) |
 | `D1_VERBOSE=2` | log every call to every stub, not just the first |
 | `D1_VERBOSE=0` | quieter: no file or thread logging |
+| `SDL_VIDEODRIVER=x11\|wayland` | Linux: the window system SDL uses (`SDL_VIDEO_DRIVER` works too). The Linux launcher's default is native Wayland in a Wayland session, and X11 (XWayland) with the NVIDIA driver |
+| `D1_GPU_CORE=0` | Windows: let the drawing thread share its core. By default, with at least 8 fast cores on one cache, it has one to itself and the rest of the program uses the others (measured in one run, switching every 20 s: about 67 instead of 64 fps) |
 | `D1_TIMER_RES=0` | Windows: leave the system timer at 15.6 ms (default raises it to 0.5 ms and opts out of power throttling) |
 | `D1_WAIT_STATS=1` | log blocked time per HLE wait site and thread with the other stats (`[waitsite]`, `[waitthread]`); on Windows `[cpu]` lists per-thread CPU too |
+| `D1_NO_EARLYZ_OPT=1` | pixel shaders that change EXEC and export can discard again, so no early depth test for them (for A/B; not exactly the old behaviour: which shaders change EXEC is still worked out the new way) |
+| `D1_GPU_WINDOW=0` | keep per-draw data and the address table in system memory, instead of the part of the GPU's memory the CPU can write |
+| `D1_GEO_CACHE=<MB>` | Windows: how much of the GPU's memory keeps the pages draws read vertices and constants from, instead of fetching them from system memory every draw (default a fifth of it, at most 1024; `0`: off). Index buffers are bound from it too (`D1_GEO_INDEX=0`: from system memory). `[geo]` in the log every 10 s |
+| `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher) |
+| `D1_PROF=1` | (Windows) sample what the recording thread runs (`d1 GPU draws`; `d1 GPU` with `D1_DRAW_SPLIT=0`) and log the busiest places (`[prof]`); `2` also writes every sample to `prof.txt` in the data folder: `python tools/prof_report.py prof.txt d1native.exe` sums them per function, `--lines` per source line, `--last N` for the last N windows of 10 s |
+| `D1_FRAME_TIMELINE=1` | log a per-frame timeline every 5 s (`[timeline]`): median and p95 of the game's flip calls, GPU-thread busy and idle time, queue submit to GPU done, present, and the stage that limits the frame interval |
+| `D1_DRAW_SPLIT=0` | one thread instead of two between the game's command buffers and Vulkan. By default `d1 GPU` reads the command buffers, tables and shaders, `d1 GPU draws` records, submits and signals, in the same order. That helps when this work limits the frame rate (`[timeline]` names the GPU thread), not the graphics card. `[split]` in the log every 10 s says how often the first had to wait for the second |
+| `D1_DRAW_SPLIT_AB=1` | turn the second thread on and off every 20 s in one run, to compare: `[split]` logs the frame rate of each stretch, and `[timeline]` lines say `split on`, `split off` or `split changed` |
+| `D1_DRAW_SPLIT_CHECK=1` | with both threads: read every draw a second time the way it is read without the split, and count the ones that differ (`[split] compared ...`). Slow |
+| `D1_PRESENT=immediate\|fifo\|mailbox` | choose the present mode (default mailbox, else immediate, else FIFO) |
+| `D1_PROMPTS_DEBUG=1` | show each button icon in the game's prompts as its code, e.g. `[E002]`, to find out which button it is |
 | `D1_USER_NAME=...` | the PSN name the game sees (default "Guardian") |
+| `D1_GAMEMODE=0` | Linux: `d1native-emu.sh` starts the game without `gamemoderun` (by default it asks for [GameMode](https://github.com/FeralInteractive/gamemode) when `gamemoderun` is installed) |
 
 ## Window and controls
 
 d1native opens a window through SDL3, loaded at runtime, and shows the game's picture in it
 (`D1_GPU=null` shows the old info screen instead: live status, the controller state as the game
 sees it, and the last 40 log lines). It takes keyboard and mouse input. A
-gamepad is picked up automatically (hot-plug works) and doesn't need window focus.
+gamepad is picked up automatically and doesn't need window focus. By default only the first
+gamepad SDL lists is tried. Set `D1_PAD_TRY_ALL=1` to try the others in order if it cannot be
+opened. This changes discovery only; it is not a fix for a freeze when a controller is plugged in.
 `D1_NO_WINDOW=1` runs without a window.
 
 Keyboard and mouse follow Destiny 2's PC defaults wherever D1 has the same action (the layout
@@ -188,19 +245,32 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 | R3 | middle mouse button | R3 |
 | character screen | I, or Esc in play (Esc is back in menus) | Options |
 | Ghost / Director | Tab, M | touchpad |
+| L2 and R2 in menus | Z and X, or the keys set for Aim and Fire | L2, R2 |
+| triangle with no key on either weapon action | V (it can be held, unlike the wheel) | triangle |
 | emotes | arrow keys | d-pad |
 
 **F10** opens the settings panel (keys and mouse go to the panel while it is open):
-- **Video**: frame rate (30 / 60 / 72 / 120 / 144 / 240 / Max), the frame-rate guard, FSR 1 and
+- **Video**: render size (from the next start; the launcher's, when it gives one), frame rate (30 / 60 / 72 / 120 / 144, applied at once; with interpolation also 240 and
+  Max), the frame-rate guard, "Interpolated rendering" (from the next launch), FSR 1 and
   its sharpening, fullscreen, a custom field of view (50-120 degrees; scope zoom is kept).
 - **Mouse**: look sensitivity, the multiplier while aiming, menu cursor speed, invert vertical look,
   and mouse play on or off.
 - **Audio**: volume.
 - **Controls**: every action's two keys: click one and press the new key (Esc cancels), right-click
   clears it, "Restore default keys" puts the layout back. A key already on another action moves.
+  **Buttons in the game's prompts** (above the keys): pictures of your keys and of the mouse, such as
+  "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Last used* follows
+  whichever you touched last; prompts in menus change at once, ones in the world the next time they
+  appear. The other two keep to the keyboard and mouse or to the controller.
+  Icons with no key of their own keep the controller's picture.
+  The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
+  d1native: off is the controller's buttons, on is the choice made here (*Last used* if that was the
+  controller). `D1_KBM_PROMPTS=0` or `1` does the same by hand.
 - **Overlay**: a stats box in the top-right corner: FPS, or FPS, frame times, 1% low, the game's
-  ticks per second, game speed and the frame rate cap. Ticks per second and game speed
-  use a rolling three-second average, updated twice a second.
+  ticks per second, game speed, the frame rate cap and a graph of the last 240 frame times
+  (0 to 50 ms, with a line at the set rate). Ticks per second and game speed use a rolling
+  three-second average, updated twice a second. `D1_OVERLAY=1` turns the full box on: the Windows
+  launcher and the emulator's Linux launcher set it with "Show the frame rate".
 - **Tester**: the Guardian's position; **Teleport forward** (1 to 30 m along the facing, also on
   **F1**; for testing, it moves the physics body and both transform positions together); **Open
   item manager** opens this session's item manager in the browser, once something answers there:
@@ -222,7 +292,7 @@ With interpolation, Max (`fps = 0`) uncaps presentation and keeps the simulation
 The Linux adapter drops the shared shadPS4 profile's `D1_FPS` so the saved cap survives relaunch.
 When running d1native directly, environment variables (`D1_FPS`, `D1_FSR`, `D1_FSR_SHARPNESS`, `D1_FPS_GUARD`, `D1_MOUSE_LOOK_SENS`,
 `D1_MOUSE_ADS_SENS`, `D1_MOUSE_INVERT_Y`, `D1_MOUSE=0`) still win over the file when set. Text uses
-the system's sans-serif font (fontconfig).
+the system's sans-serif font (fontconfig; Segoe UI on Windows).
 
 The mouse reaches the game where its own code reads it (Project Tiger's findings): the menu cursor
 update (eboot+0x985d00) moves the cursor by the mouse, and the look update (eboot+0x91c7dc) adds the
@@ -246,12 +316,13 @@ To use the This PC servers, let `d1-linux.sh` start them and run d1native in pla
 emulator:
 
 ```
-D1_EMU_BIN=$HOME/Projects/Destiny1Native/d1native/d1native-emu.sh  path/to/project-tiger-source/linux/d1-linux.sh run
+# From the root of the source checkout, after configuring linux.env as above:
+./linux/d1-linux.sh run
 ```
 
 `d1native-emu.sh` takes the client patch (`-p`) and the game folder (`-g`) that d1-linux.sh
-passes. It runs d1native on `<game>-UPDATE`, or on `D1_UPDATE` if you set it, with the base
-game as `D1_BASE`. The output goes to the run folder's `emulator.log`.
+passes. It runs d1native on `<game>-UPDATE` (or `<game>-patch`), or on `D1_UPDATE` if you set it, with
+the base game as `D1_BASE`. The output goes to the run folder's `emulator.log`.
 
 `D1_PATCHES=a.xml:b.xml` applies game patches in the shadPS4 XML format. `D1_PATCH_SKIP=60 Hz,outer cadence,elapsed-time`
 leaves out the patches whose names contain any of those texts. The lab-orbit patch
@@ -573,7 +644,7 @@ Settings (environment variables):
 - `D1_NO_TEX=1`: don't read textures from game memory (everything uses the stand-in, as before).
 - `D1_HLE_TRACE=1`: every X press writes a `[trace]` report to the log 6 s later, listing the system functions the game started calling after the press (for finding what a menu action waits on). Costs some frame rate.
 
-- `D1_CAPTURE_ALL_TEX=1`: a frame capture (F12) saves every texture the frame samples (up to 1 GB), not just a few of each kind. Captures stay on your machine.
+- `D1_CAPTURE_ALL_TEX=1`: a frame capture (F12) saves every texture the frame samples (up to 1 GB), not just the icons (up to 256x256) and a few of each other kind. Captures stay on your machine.
 - Vulkan validation: with `vulkan-validation-layers` installed, `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` makes the driver report misuse in the log (slow; for diagnosis only).
 - `D1_TEX_BUDGET_MB=n`: GPU memory for textures before the least recently used are dropped (default: about three quarters of the GPU's memory after leaving 1.5 GB free, between 1 and 6 GB).
 
@@ -602,6 +673,7 @@ to capture frame N. Captures go to `~/.local/share/d1native/captures/<time>-f<fr
   and gaps in write tracking still require full copies. The `[draw] target copies`
   line counts refreshes skipped or narrowed and estimates the copy payload saved.
 - `D1_CAPTURE_COUNT=N` (up to 16): F12 records N frames in a row, one folder each
+- `D1_SHOT_EVERY=N`: every N seconds the picture in the window is saved as `shot-001.ppm` and so on in the user folder
 - `D1_NO_WRITEBACK=1`: don't copy linear render targets back into game memory
 - `D1_NO_HUGEPAGES=1`: don't ask for 2 MiB pages for GPU memory (each GPU submission then costs
   the graphics driver several milliseconds of page checks)
@@ -767,10 +839,13 @@ to capture frame N. Captures go to `~/.local/share/d1native/captures/<time>-f<fr
   profiler, which measures from the top of the pipeline and requests executable
   statistics when supported. This can cause pipeline cache misses. Both modes
   take precedence over `D1_SHADOW_PROF`.
-- `D1_RESOLUTION=1440p` (or `4k`): the game renders at 2560x1440 (3840x2160) instead of 1920x1080.
+- Render size (F10 > Video, or the launchers' render size, which reaches d1native as `D1_RESOLUTION` and
+  then wins over F10): the game renders at 2560x1440 (`D1_RESOLUTION=1440p`) or 3840x2160 (`4k`) instead of 1920x1080.
   The game sizes its display buffers, full-screen targets and memory pools from a few constants
   in the eboot (the places the Project Tiger shadPS4 fork changes); each is checked for the
   shipped value first, and with any mismatch nothing changes. Applies from the start of the game.
+  Above 1080p the interface keeps its 1080p layout and the Director's nodes are placed for the new
+  size (both found and first fixed in that fork).
   4K needs more GPU memory and is the less tested of the two.
 - `D1_CRASH_GUARDS=0`: leave out the null-pointer guards in the entity-bucket update loop (eboot+0x4cd7ea, a mid-mission crash with fault address 0x8) and the two handle-slot lookups that share its pattern (eboot+0x336b67, eboot+0xd2348). With them on, a null entry is skipped the way the game skips an empty one; the log says `[guard] ... caught a null pointer` when one fires.
 - Queued render jobs in 56578 check the resolved object's full handle before
@@ -840,8 +915,9 @@ How it works:
   back to where it came from (user data, then a chain of loads) and reports that trace. This
   includes descriptors the compiler spilled into VGPR lanes. The renderer will bind the
   descriptor found at that location.
-- Straight-line shaders become straight-line SPIR-V. Shaders with branches run as a block
-  dispatcher (a loop around a switch), which handles any control flow.
+- Straight-line shaders become straight-line SPIR-V. Branches that only skip some code (what the game's compiler makes of
+  an `if`) become ifs; `D1_SHADER_IFS=0` turns that off. Shaders with other branches run as a block dispatcher (a loop
+  around a switch), which handles any control flow.
 - The fetch shader is inlined at its `s_swappc`.
 
 Tools:

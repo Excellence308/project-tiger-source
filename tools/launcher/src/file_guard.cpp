@@ -103,6 +103,22 @@ bool writeDurable(const std::filesystem::path& path, std::string_view bytes) {
     return true;
 }
 
+SetAside setFolderAside(const std::filesystem::path& folder, const std::string& stamp, std::filesystem::path& aside) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec) || ec) return SetAside::Nothing;
+    const bool empty = fs::is_empty(folder, ec);
+    if (ec) return SetAside::Failed;
+    if (empty) return SetAside::Nothing;
+    fs::path to = folder;
+    to += "." + stamp;
+    if (fs::exists(to, ec) || ec) return SetAside::Failed;  // never onto an older one
+    fs::rename(folder, to, ec);
+    if (ec) return SetAside::Failed;
+    aside = to;
+    return SetAside::Done;
+}
+
 std::uint64_t fnv1a(std::string_view bytes) {
     std::uint64_t h = 0xcbf29ce484222325ull;
     for (const char c : bytes) h = (h ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;

@@ -13,14 +13,21 @@
 # first thrall squads with a heavy, then thrall[0] with troopers 02a and b and a heavy, then
 # thrall[1] with troopers 03a to c and a heavy) and the finish placement
 # (obj_placement_m4_finish). Which objective each belongs to is ours; the group order is capture.
-# The auto door (o_auto_door02) is created open (device position 1) as the mission starts (the
-# value is the reference's, the place ours), the two satellite objects go to 0 and then 1 (3 s
-# apart) and the o2 console to 0.28 once used, all the 56578 reference notes' values and order;
-# the console's flicker is not written. Not written: the other thrall elements (thrall[2] to [4]),
-# the other troopers and heavies, the second thrall and landing squads
-# (sq_hive_assault_thrall_first3, sq_t2_*, sq_ds_*), the sniper squad, the other spawn monitors
-# (pm_*), the wave announce sequence and action points, the squad groups and what places any of
-# them (trigger firing is never on the wire).
+# The Fallen skiff (sq_ds_fallen_landing01) comes in as the corridors start and leaves after the
+# landing squad is placed; two Hive ships (sq_ds_hive_assault02, 03) cross the dome and a third
+# (01) comes and goes with each wave. Their paths, abilities, order and gaps are the 56578
+# reference notes'; they fly through the shared ship helpers, which leave out the flag and facing
+# steps. They are scenery: the drop from a ship is not sent yet (the activity host has no encoding
+# for it), so nothing is lowered and every squad is placed and appears at its own spawn points.
+# The auto door (o_auto_door02) is created open (device position 1) and the two satellite objects
+# at 0 as the mission starts (the values are the reference's, the place of the door ours); the
+# satellites go to 1 (3 s apart) once the terminal is made and the o2 console to 0.28 once used;
+# the console's and terminal's flicker is not written. Not written, since neither the rows nor the
+# reference notes say what places them: the other thrall elements (thrall[2] to [4]),
+# sq_hive_assault_thrall_first3, the other troopers and heavies (02c, 03d, heavy01b, 02b, 03b),
+# the sq_t2_* squads, the sniper squad (sq_fallen_sniper01), corridor01c2, the other spawn and
+# pressure monitors (pm_spawn_guards01, pm_hive_anchors_*), the action points, the kill volume and
+# the squad groups (trigger firing is never on the wire).
 
 @activity_bundle("enc_dome_c_m4")
 object o_auto_door02
@@ -71,6 +78,23 @@ squad sq_hive_assault_heavy02b
 squad sq_hive_assault_heavy03a
 squad sq_hive_assault_heavy03b
 static_array<squad, 5> sq_hive_assault_thrall
+squad sq_ds_fallen_landing01
+squad sq_ds_hive_assault01
+squad sq_ds_hive_assault02
+squad sq_ds_hive_assault03
+squad_member sq_ds_fallen_landing01__dropship
+squad_member sq_ds_hive_assault01__dropship
+squad_member sq_ds_hive_assault02__dropship
+squad_member sq_ds_hive_assault03__dropship
+control_point_set cps_ds_fallen_landing01_enter
+control_point_set cps_ds_fallen_landing01
+control_point_set cps_ds_hive_assault01_enter
+control_point_set cps_ds_hive_assault01_exit
+control_point_set cps_ds_hive_assault02
+control_point_set cps_ds_hive_assault03
+control_point_set cps_ds_hive_assault03_enter
+control_point_set cps_ds_hive_assault03_exit
+c_command_script __cs
 act_cosmo_m4_dome_c_interact obj_placement_m4_o2
 act_cosmo_m4_dome_c_interact obj_placement_m4_finish
 act_cosmo_m4_dome_c_squadwait cw_0
@@ -188,13 +212,16 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 # Each side's squads are pointed at their own AI objective as the mission starts and tasked before they are placed or moved on; without a task a
-# placed squad stands where it spawned. The control level is two scripts, one per phase, that walk the tables in the generator. Not written: the
-# Fallen skiff and the Hive ships (command scripts), so a squad the reference drops from a ship is placed at that moment instead.
+# placed squad stands where it spawned. The control level is two scripts, one per phase, that walk the tables in the generator. The ships are
+# scenery: the drop from a ship is not sent yet, so every squad is placed and appears at its own spawn points.
 # The auto door opens as the mission starts, with nothing to wait for: the value 1 is the 56578 reference notes', the place is ours (the
 # reference does it at the bundle's startup, and the party meets this door before the control level's phase).
 def open_auto_door():
     o_auto_door02.create()
     o_auto_door02.set_device_position(1)
+    for satellite in [o_hei_satellite_event_a01, o_hei_satellite_event_a02]:
+        satellite.create()
+        satellite.set_device_position(0)
     for sq in [sq_fallen_corridor01a, sq_fallen_corridor01b, sq_fallen_corridor01c1, sq_fallen_corridor01c2, sq_fallen_corridor01d, sq_fallen_corridor02a, sq_fallen_corridor02b, sq_fallen_landing01, sq_fallen_flank01, sq_fallen_raised01, sq_fallen_controlentrance01, sq_fallen_controlentrance_shanks, sq_fallen_controlentrance_guards, sq_fallen_ctrlambush01, sq_fallen_ctrlambush02, sq_fallen_ctrlambush03]:
         sq.set_objective(obj_dome_c_m4_fallen)
     for sq in [sq_hive_assault_thrall[0], sq_hive_assault_thrall[1], sq_hive_assault_thrall_first1, sq_hive_assault_thrall_first2, sq_hive_assault_thrall_first3, sq_hive_assault_trooper02a, sq_hive_assault_trooper02b, sq_hive_assault_trooper02c, sq_hive_assault_trooper03a, sq_hive_assault_trooper03b, sq_hive_assault_trooper03c, sq_hive_assault_trooper03d, sq_hive_assault_heavy01a, sq_hive_assault_heavy01b, sq_hive_assault_heavy02a, sq_hive_assault_heavy02b, sq_hive_assault_heavy03a, sq_hive_assault_heavy03b]:
@@ -208,12 +235,48 @@ def open_auto_door():
     sq_fallen_corridor02a.place()
     sq_fallen_corridor02b.place()
 
+def ship_in(pilot, path, ability, hops, doors):
+    __cs.clear()
+    __cs.snap_to(path, 0)
+    __cs.ability("dropship", ability)
+    for hop in range(1, hops):
+        __cs.move_to(path, hop, false)
+    if hops > 0:
+        __cs.move_to(path, hops, true)
+    if doors:
+        __cs.set_channel_scalar("doors", 1)
+    pilot.place()
+    pilot.execute(__cs)
+
+def ship_out(pilot, path, ability, doors):
+    __cs.clear()
+    if doors:
+        __cs.set_channel_scalar("doors", 0)
+    __cs.move_to(path, 0, false)
+    __cs.ability("dropship", ability)
+    pilot.execute(__cs)
+
+# A ship has gone once the client has reported its squad alive and the count then reads 0 (ours: a ship's squad is a transport squad, which the
+# shared wait on squads does not hold, and a count of 0 before the first report is not a departure).
+def ship_gone(ship):
+    return ship.was_reported_alive() and ship.alive_count() == 0
+
+# the skiff leaves over the two points of the landing's path (the 56578 reference notes' steps)
+def skiff_out(pilot, path):
+    __cs.clear()
+    __cs.move_to(path, 0, false)
+    __cs.move_to(path, 1, false)
+    __cs.ability("dropship", "exit_25")
+    pilot.execute(__cs)
+
 def begin_corridors():
     run_corridors.wake()
 
-# The Fallen of the corridors, the landing, the guards and the ambush. The landing squad is placed where the skiff would set it down.
+# The Fallen of the corridors, the landing, the guards and the ambush. The landing squad is placed as the skiff is over the landing (the skiff does not carry it: drops are not sent yet).
 script run_corridors():
-    sleep(6)
+    sleep(3)
+    ship_in(sq_ds_fallen_landing01__dropship, cps_ds_fallen_landing01_enter, "enter_90", 0, true)
+    sleep(3)
     sq_fallen_corridor01a.set_task("0x2B7C851F")
     sleep_until(pm_refresh_corridor01.was_entered() or pm_corridor01d_spawn.was_entered() or pm_refresh_corridor02.was_entered() or pm_refresh_outdoor_enc01.was_entered() or pm_outdoor_enc_start.was_entered())
     sq_fallen_corridor01a.set_task("0x3063824D")
@@ -240,7 +303,8 @@ script run_corridors():
     sq_fallen_raised01.place()
     sq_fallen_landing01.place()
     sleep(5)
-    sleep_until(sq_fallen_flank01.was_reported_alive() and sq_fallen_flank01.alive_count() <= 1)
+    skiff_out(sq_ds_fallen_landing01__dropship, cps_ds_fallen_landing01)
+    sleep_until((sq_fallen_flank01.was_reported_alive() and sq_fallen_flank01.alive_count() <= 1) or squad_gone(sq_fallen_flank01))
     sq_fallen_landing01.set_task("0xA37293E5")
     sq_fallen_flank01.set_task("0xA37293E5")
     sleep_until(squads_dead([sq_fallen_flank01], []))
@@ -283,26 +347,27 @@ script sc_o2_console_state():
     obj_placement_m4_o2._object.set_device_position(0.28)
 
 def begin_assault():
-    o_hei_satellite_event_a01.create()
-    o_hei_satellite_event_a02.create()
     o_terminal_invis_device.create()
     sc_satellites.wake()
     run_hive_waves.wake()
 
-# the two satellite objects: device position 0 as they appear, then 1 and, 3 s later, 1 (the 56578 reference notes' values and
-# 3 s; the reference writes the first 1 once the terminal device exists, which is here)
+# the two satellite objects: 1 and, 3 s later, 1, once the terminal device exists (the 56578 reference notes' values and 3 s)
 script sc_satellites():
-    o_hei_satellite_event_a01.set_device_position(0)
-    o_hei_satellite_event_a02.set_device_position(0)
     o_hei_satellite_event_a01.set_device_position(1)
     sleep(3)  # the 56578 reference notes' timing
     o_hei_satellite_event_a02.set_device_position(1)
 
-# The three Hive waves, each squad placed where its ship would drop it, with the reference's gaps and tasks. The first step is the party's arrival at
-# the second monitor; the later waits are on squads that have been reported alive and have fallen.
+# The three Hive waves with the reference's gaps and tasks. Its ships fly as scenery on their timing (two cross the dome, a third comes and goes
+# with each wave); the drop from a ship is not sent yet, so every squad is placed and appears at its own spawn points. The first step is the party's arrival at the second monitor; the later waits are on squads that have been reported alive and
+# have fallen.
 script run_hive_waves():
     sleep_until(pm_outdoor_enc_wave02.test_any_inside())
-    sleep(14)
+    ship_in(sq_ds_hive_assault02__dropship, cps_ds_hive_assault02, "0xE06C034F", 1, false)
+    sleep(1)
+    ship_in(sq_ds_hive_assault03__dropship, cps_ds_hive_assault03, "0xE06C034F", 1, false)
+    sleep(1)
+    ship_in(sq_ds_hive_assault01__dropship, cps_ds_hive_assault01_enter, "0xE06C034F", 0, false)
+    sleep(12)
     sq_hive_assault_thrall_first1.set_task("0x35D0A469")
     sq_hive_assault_thrall_first2.set_task("0x35D0A469")
     sq_hive_assault_thrall_first1.place()
@@ -313,8 +378,11 @@ script run_hive_waves():
     sq_hive_assault_heavy01a.set_task("0x56D7ABC2")
     sq_hive_assault_heavy01a.place()
     sleep(3)
+    ship_out(sq_ds_hive_assault01__dropship, cps_ds_hive_assault01_exit, "exit_1", false)
     sleep_until(squads_dead([sq_hive_assault_thrall_first2], []))
-    sleep(21)
+    sleep(13)
+    ship_in(sq_ds_hive_assault01__dropship, cps_ds_hive_assault01_enter, "0xE06C034F", 0, false)
+    sleep(8)
     sq_hive_assault_thrall[0].set_task("0x35D0A469")
     sq_hive_assault_thrall[0].place()
     sleep(5)
@@ -329,7 +397,9 @@ script run_hive_waves():
     sq_hive_assault_heavy02a.set_task("0x2B7C851C")
     sq_hive_assault_heavy02a.place()
     sleep(3)
+    ship_out(sq_ds_hive_assault01__dropship, cps_ds_hive_assault01_exit, "exit_1", false)
     sleep_until(squads_dead([sq_hive_assault_trooper02a, sq_hive_assault_trooper02b], []))
+    ship_in(sq_ds_hive_assault01__dropship, cps_ds_hive_assault03_enter, "0xE06C034F", 0, false)
     sleep(1)
     sq_hive_assault_thrall[1].set_task("0x35D0A469")
     sq_hive_assault_thrall[1].place()
@@ -352,10 +422,19 @@ script run_hive_waves():
     sq_hive_assault_heavy03a.set_task("0x2B7C851D")
     carry_mark(sq_hive_assault_heavy03a)
     sq_hive_assault_heavy03a.place()
-    sleep(14)
+    sleep(3)
+    ship_out(sq_ds_hive_assault01__dropship, cps_ds_hive_assault03_exit, "exit_1", false)
+    sleep(11)
     sq_hive_assault_trooper03a.set_task("0x2B7C851F")
     sq_hive_assault_trooper03b.set_task("0x2B7C851F")
     sq_hive_assault_trooper03c.set_task("0x2B7C851F")
+
+# what the Ghost's lines of the assault wait for
+def party_at_exit():
+    return pm_outdoor_enc_start.test_any_inside()
+
+def third_ship_seen():
+    return sq_ds_hive_assault03.alive_count() > 0
 
 # the phase ends once the last wave (the Knight included) has been reported and has fallen
 def assault_cleared():

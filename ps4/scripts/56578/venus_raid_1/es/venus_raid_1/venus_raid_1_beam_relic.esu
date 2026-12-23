@@ -3,22 +3,72 @@
 #
 # es\venus_raid_1\venus_raid_1_beam_relic.esu
 #
-# A relic with a light beam. Atheon's two (rows relic_instance_past.* and
-# relic_instance_future.*) and the Gatekeepers' three (past_relic.*,
-# present_relic.* and future_relic.*) have the same rows: the relic, its light
-# beam, the filter, and the volume and monitor that say a player carries it
-# back. The relics' hostile objects and safe zones are not written. Our name
-# for the class.
+# A relic of the Glass Throne: the Gatekeepers' two (rows past_relic.* and
+# future_relic.*) and Atheon's two (relic_instance_past.* and
+# relic_instance_future.*). The relic has a timer of its own, a filter that names
+# it, a zone in which it is counted (the present, for the Gatekeepers') and one
+# effect for each time. Dropped, it lies for a few seconds, its timer running,
+# and then is back where it was found. The light beam, the monitor over the same
+# volume, ho_blast and ho_present are not written. Our name for the class.
 
 object o_relic
-object _light_beam
+objective_timer _relic_timer bind(o_relic)
 object_filter relic_filter
 trigger_volume _volume
-player_monitor pm_volume bind(_volume)
+safe_zone relic_monitor bind(_volume)
+hop_on ho_past
+hop_on ho_future
+hop_on ho_sfx
+int idle_seconds = 7       # open value: how long it lies before it goes back
+bool taken = false         # somebody has picked it up
 
-def raise():
+# side: 0 the past's, 1 the future's.
+def raise(side):
+    taken = false
+    relic_filter.clear()
+    relic_filter.add(o_relic)
+    relic_monitor.set_filter(relic_filter)
+    o_relic.make_carryable()
     o_relic.create()
-    _light_beam.create()
+    _relic_timer.reset(idle_seconds)
+    if side == 0:
+        ho_past.set_filter(relic_filter)
+    else:
+        ho_future.set_filter(relic_filter)
+    sc_idle.restart()
 
-def returned():
-    return pm_volume.test_any_inside()
+def drop():
+    sc_idle.kill()
+    ho_sfx.clear_filter()
+    o_relic.delete_object()
+
+# It has come where it belongs: from now on it stays where it is put down.
+def settle():
+    sc_idle.kill()
+    _relic_timer.stop()
+    ho_sfx.clear_filter()
+
+def held():
+    return o_relic.is_held()
+
+def home():
+    return relic_monitor.any_objects_are_inside()
+
+script sc_idle():
+    while true:
+        sleep_until(o_relic.is_held(), 0.5)
+        taken = true
+        ho_sfx.clear_filter()
+        while o_relic.is_held():
+            sleep(0.5)
+        _relic_timer.activate(idle_seconds)
+        _relic_timer.start()
+        ho_sfx.set_all_players()
+        sleep_until_timeout(o_relic.is_held(), idle_seconds)
+        _relic_timer.stop()
+        if not o_relic.is_held():
+            ho_sfx.clear_filter()
+            o_relic.delete_object()
+            sleep(1)
+            o_relic.create()
+            _relic_timer.reset(idle_seconds)

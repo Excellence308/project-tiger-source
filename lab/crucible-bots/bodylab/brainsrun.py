@@ -176,6 +176,10 @@ if brain.FOLLOW:   # 06:00 strike mode: only the bots that have a body now (old 
             BOTS = _live_now
     else:
         BOTS = [i for i in BOTS if _has_body(i)]
+# brains started again mid-raid: the bots named here are the team, one that is dead at that moment too
+for a_ in sys.argv[2:]:
+    if a_.startswith('bots='):
+        BOTS = [int(v) for v in a_[5:].split(',')]
 # a bot with YOUR identity shooting you is the local player
 # shooting himself, which the game likely ignores; and your identity is why their medals/supers are yours.
 #   nolocal     no bot gets your identity
@@ -189,4 +193,15 @@ for i in BOTS:
     firetest.localize(g, i, say)
 say(f'bots {BOTS}, your identity given to: {LOCAL_MODE}')
 say(f'bots {BOTS}')
+# CB_AIMLOG=1, with enemies of the game's own: what every bot's aim did with them is written down (_private/tmp/aimlog-*.csv.gz)
+if os.environ.get('CB_AIMLOG') == '1' and ('pveonly' in sys.argv[2:] or brain.PVE):
+    try:
+        import gzip
+        _al = os.path.join(os.path.dirname(HERE), '_private', 'tmp', time.strftime('aimlog-%m%d-%H%M%S.csv.gz'))
+        os.makedirs(os.path.dirname(_al), exist_ok=True)
+        brain.AIMLOG[0] = gzip.open(_al, 'wt', compresslevel=1, encoding='ascii', errors='replace', newline='')
+        brain.AIMLOG[0].write('t,bot,enemy,squad,m,off_side,off_up,held,mag,gun,state,x,y,z,shots\n')
+        say(f'aim trace: {os.path.basename(_al)}')
+    except OSError as _e:
+        say(f'no aim trace: {_e}')
 brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)

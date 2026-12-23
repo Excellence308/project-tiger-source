@@ -158,15 +158,34 @@ impl Forge {
         }
     }
 
-    pub fn save(&mut self, p: PathBuf) {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        match std::fs::write(&p, self.loadout.to_json()) {
+    fn save(&mut self, as_new: bool) {
+        use std::io::Write;
+        // A plain Save may replace only a file the editor has already opened or saved.
+        let create = as_new || self.loadout_path.is_none();
+        let p = if create {
+            self.suggested_filename()
+        } else {
+            self.loadout_path.clone().expect("existing Save has a path")
+        };
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let text = self.loadout.to_json();
+            if create {
+                std::fs::OpenOptions::new().write(true).create_new(true).open(&p)?.write_all(text.as_bytes())
+            } else {
+                std::fs::write(&p, text)
+            }
+        };
+        match write() {
             Ok(()) => {
                 self.status = format!("saved {}", p.display());
                 self.loadout_path = Some(p);
                 self.rescan_loadouts();
+            }
+            Err(e) if create && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.status = "A loadout with that filename already exists. Change the loadout name to save a new file.".into();
             }
             Err(e) => self.status = format!("could not save: {e}"),
         }
@@ -571,7 +590,7 @@ impl Forge {
                 .on_hover_text(format!("Write {}", save_target.display()))
                 .clicked()
             {
-                self.save(save_target);
+                self.save(false);
             }
             let as_new = self.suggested_filename();
             if ui
@@ -579,7 +598,7 @@ impl Forge {
                 .on_hover_text(format!("Write {}", as_new.display()))
                 .clicked()
             {
-                self.save(as_new);
+                self.save(true);
             }
             if ui.button("Rescan").on_hover_text("Re-read the loadouts directory").clicked() {
                 self.rescan_loadouts();
@@ -930,6 +949,33 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable as _;
     use egui_kittest::Harness;
+
+    #[test]
+    fn a_new_save_never_overwrites_a_colliding_loadout() {
+        let dir = std::env::temp_dir().join(format!("d1-forge-save-test-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut f = Forge::new(Ok(Catalogue::default()), dir.clone(), String::new(), Vec::new());
+        f.loadout.name = "My Kit".into();
+        let occupied = f.suggested_filename();
+        std::fs::write(&occupied, b"keep me").unwrap();
+        f.save(false); // the first ordinary Save is also a new-file operation
+        assert!(f.loadout_path.is_none());
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"keep me");
+        f.loadout.name = "fresh".into();
+        f.save(true);
+        let active = f.loadout_path.clone().unwrap();
+        f.loadout.name = "my-kit".into(); // distinct display name, same normalized filename
+        f.save(true);
+        assert_eq!(f.loadout_path.as_ref(), Some(&active));
+        assert!(f.status.contains("already exists"));
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"keep me");
+        f.save(false); // ordinary Save still updates that active file
+        assert_eq!(std::fs::read_to_string(&active).unwrap(), f.loadout.to_json());
+        std::fs::remove_file(&active).unwrap();
+        std::fs::remove_file(&occupied).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     fn repo_root() -> PathBuf {
         // crates/d1-forge -> crates -> d1-server -> repo root

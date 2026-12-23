@@ -42,12 +42,12 @@ static const char* k_names[NGUARDS] = {"entity bucket (eboot+0x4cd7ea)", "handle
 // no longer holds the count, so rejoin at its reload, not at the increment.
 static int guard_render_object(u64* count) {
     static const u8 compare[] = {
-        0x42, 0x8B, 0x8C, 0xB3, 0x8C, 1, 0, 0, // mov ecx,[rbx+r14*4+0x18C]
-        0x39, 0x48, 0x24                         // cmp [rax+0x24],ecx
+        0x42, 0x8B, 0x8C, 0xB3, 0x8C, 1, 0, 0,  // mov ecx,[rbx+r14*4+0x18C]
+        0x39, 0x48, 0x24                        // cmp [rax+0x24],ecx
     };
-    static const u8 next[] = {0x48, 0x8D, 0x0D}; // lea rcx,[rip+...]
-    static const u8 resolve[] = {0x48, 0x01, 0xC8, 0x48, 0x29, 0xD0}; // add rax,rcx; sub rax,rdx
-    static const u8 load[] = {0xC5, 0xF8, 0x28, 0x80, 0x80, 0, 0, 0}; // vmovaps xmm0,[rax+0x80]
+    static const u8 next[] = {0x48, 0x8D, 0x0D};  // lea rcx,[rip+...]
+    static const u8 resolve[] = {0x48, 0x01, 0xC8, 0x48, 0x29, 0xD0};  // add rax,rcx; sub rax,rdx
+    static const u8 load[] = {0xC5, 0xF8, 0x28, 0x80, 0x80, 0, 0, 0};  // vmovaps xmm0,[rax+0x80]
     static const u8 tail[] = {
         0x8B, 0x83, 0x88, 0x01, 0, 0,           // mov eax,[rbx+0x188]
         0x49, 0xFF, 0xC6, 0x41, 0x39, 0xC6,     // inc r14; cmp r14d,eax

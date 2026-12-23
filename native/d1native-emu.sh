@@ -26,6 +26,7 @@ while [[ $# -gt 0 ]]; do
 done
 base="$(dirname "$game")"
 upd="${D1_UPDATE:-$base-UPDATE}"
+[[ -n "${D1_UPDATE:-}" || -f "$upd/eboot.bin" ]] || upd="$base-patch"
 [[ -f "$upd/eboot.bin" ]] || upd="$base"
 export D1_BASE="$base" D1_PATCHES="${D1_NATIVE_PATCHES:-$patch}"
 # The Guardian name: the servers key the account on it, so use the one the launcher gives the emulator.

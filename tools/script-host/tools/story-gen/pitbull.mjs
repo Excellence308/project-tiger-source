@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { HDR, comment } from "../strike-gen/lib.mjs";
 import { READY } from "../strike-gen/build.mjs";
+import { INTERACT_CLASS, consoleDefs, consoleWait } from "./common.mjs";
 import { NO_CAPTURE, buildBatch10, sections } from "./batch10_common.mjs";
 
 export const W = "mission_pitbull";
@@ -34,7 +35,7 @@ export const spec = {
   start: [COURT_REGION, "pitbull_penthouse_goto_phase"],
   pad: 34,
   binds: { 0: [["dialog_030_010_start_trigger", "dialog_030_010_start_volume"]] },
-  extraClasses: [[`${W}_placement`, PLACEMENT]],
+  extraClasses: [[`${W}_placement`, PLACEMENT], [`${W}_interact`, INTERACT_CLASS(W, "Used by the penthouse terminal and the atrium door's console.", { disarm: true })]],
   encountersComment: `The encounters are the mission's own bundles (each served in one slice set only); none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours (inferred from the row names and the slice sets the bundles are served in; see the README). The other slice bundles are shared with other worlds or public and are not written. The bundle of the mission's dialogue and music sequences (0x3c1908b9) is not written.`,
   rootComment: `Download Complete (world ${W}; activities 393 and 394 and the activities that name the same world). The root starts nothing of its own: it declares the six phase rows of its bundle (0xaf720cf5, no name found for it) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export. ${NO_CAPTURE("each phase's name says where it is and what it asks (the penthouse: go there, interact; the atrium: open the door, get the data, defend it; then the end), and the mission's own bundles are served in one slice set each")}. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the name equals the region hash: penthouse is slice set 136; the names of slice sets 40 and 0 were not found, so a phase there is in the region's hash: 0x1fe2db2a and 0x92a9921f). The first phase starts at the courtyard (slice 40) because its objective walks to the penthouse and the courtyard bundle is the mission's only other bundle before it (inferred); the atrium phases are in slice 0, where the atrium bundle is served. The world's table has other slice sets whose bundles are public or shared with other worlds; they are not part of the script.`,
@@ -58,7 +59,7 @@ pitbull_penthouse_goto_objective.finish()`,
       name: "pitbull_penthouse_interact_phase",
       region: "penthouse",
       short: "the interactable, the terminal",
-      comment: `the penthouse. Two objectives in the order of their names (ours): pitbull_penthouse_interactable_objective and pitbull_penthouse_terminal_objective (neither has a trigger of its own). The penthouse bundle (${PENTHOUSE}, slice 136) places the interactable's placement object and the breadcrumb, upper chokepoint, middle and courtyard squads with the first, and the terminal's placement object and the lower squads with the second (ours: inferred from the names). What completes each is not known: each wait is an open value of ours.`,
+      comment: `the penthouse. Two objectives in the order of their names (ours): pitbull_penthouse_interactable_objective and pitbull_penthouse_terminal_objective (neither has a trigger of its own). The penthouse bundle (${PENTHOUSE}, slice 136) places the interactable's placement object and the breadcrumb, upper chokepoint, middle and courtyard squads with the first, and the terminal's placement object and the lower squads with the second (ours: inferred from the names). What completes the first is not known (an open value of ours); the second is done once a player has used its console, pitbull_penthouse_terminal_placement, or after 180 s (ours).`,
       objectives: ["pitbull_penthouse_interactable_objective", "pitbull_penthouse_terminal_objective"],
       encs: [PENTHOUSE],
       body: `pitbull_penthouse_interactable_objective.announce()
@@ -67,19 +68,19 @@ sleep(10)  # open value: ours, nothing observed says what completes the interact
 pitbull_penthouse_interactable_objective.finish()
 pitbull_penthouse_terminal_objective.announce()
 ${PENTHOUSE}.begin_lower()
-sleep(10)  # open value: ours, nothing observed says what completes the terminal
+${consoleWait(PENTHOUSE)}
 pitbull_penthouse_terminal_objective.finish()`,
     },
     {
       name: "pitbull_atrium_open_door_phase",
       region: ATRIUM_REGION,
       short: "open the door, drop down",
-      comment: `the atrium door. Two objectives in the order of their names (ours): pitbull_atrium_open_door_objective (no trigger of its own; the open-door placement object is created with it; an open value of ours completes it) and pitbull_atrium_drop_down_objective (a volume with its own trigger; done when it has fired, inferred; in game this wait would stall if the trigger never fires). The atrium bundle (${ATRIUM}, slice 0) places the surprise squad and the top squad with the first and the centre platform and door defence squads with the second (ours).`,
+      comment: `the atrium door. Two objectives in the order of their names (ours): pitbull_atrium_open_door_objective (no trigger of its own; its console, pitbull_atrium_open_door_placement, is offered with it; done once a player has used it, or after 180 s, ours) and pitbull_atrium_drop_down_objective (a volume with its own trigger; done when it has fired, inferred; in game this wait would stall if the trigger never fires). The atrium bundle (${ATRIUM}, slice 0) places the surprise squad and the top squad with the first and the centre platform and door defence squads with the second (ours).`,
       objectives: ["pitbull_atrium_open_door_objective", "pitbull_atrium_drop_down_objective"],
       encs: [ATRIUM],
       body: `pitbull_atrium_open_door_objective.announce()
 ${ATRIUM}.begin_door()
-sleep(10)  # open value: ours, nothing observed says what completes the opening of the door
+${consoleWait(ATRIUM)}
 pitbull_atrium_open_door_objective.finish()
 pitbull_atrium_drop_down_objective.announce()
 ${ATRIUM}.begin_platform()
@@ -145,7 +146,7 @@ set_activity_complete()`,
       bundle: PENTHOUSE,
       id: 0x88fb49f0,
       header: `The penthouse: the bundle 0x88fb49f0 (slice set 136; no name found for it). Written: its 15 squads (the breadcrumb squads, the upper chokepoint squads, the middle anchor, the courtyard dummy and the lower anchor, front and window squads) and the two placements (pitbull_penthouse_interactable_placement and pitbull_penthouse_terminal_placement). The split into upper and lower is inferred from the names (ours). Not written: the dummy door, door interactable and control-panel objects, the spawn trigger and the five fallback volumes, the two objectives.`,
-      extraDecls: [`${W}_placement pitbull_penthouse_interactable_placement`, `${W}_placement pitbull_penthouse_terminal_placement`],
+      extraDecls: [`${W}_placement pitbull_penthouse_interactable_placement`, `${W}_interact pitbull_penthouse_terminal_placement`],
       body(e) {
         const sec = sections(e, {
           upper_squads: [
@@ -161,20 +162,22 @@ def begin_upper():
     begin_upper_squads()
 
 def begin_lower():
-    pitbull_penthouse_terminal_placement.place()
-    begin_lower_squads()`;
+    begin_lower_squads()
+
+${consoleDefs("pitbull_penthouse_terminal_placement")}`;
       },
     },
     {
       bundle: ATRIUM,
       id: 0xe45dbdc3,
       header: `The atrium: the bundle 0xe45dbdc3 (slice set 0; no name found for it). Written: its 16 squads (the surprise squad, the top, centre platform and door defence squads and the engineering squads, in the order of the names) and the two placements (pitbull_atrium_open_door_placement and pitbull_atrium_get_data_placement). The split into the phases' steps is inferred from the names (ours). Not written: the elevator door devices, the three screens, the alert trigger and the fallback and quarantine volumes, the two objectives.`,
-      extraDecls: [`${W}_placement pitbull_atrium_open_door_placement`, `${W}_placement pitbull_atrium_get_data_placement`],
+      extraDecls: [`${W}_interact pitbull_atrium_open_door_placement`, `${W}_placement pitbull_atrium_get_data_placement`],
       body(e) {
         e.bools.push("clear_done = false", "waves_done = false");
         const st = (list) => list.map((s) => `    ${e.P(...s)}\n    sleep_until(${e.D(...s)})`).join("\n");
-        return `def begin_door():
-    pitbull_atrium_open_door_placement.place()
+        return `${consoleDefs("pitbull_atrium_open_door_placement")}
+
+def begin_door():
     sc_door.wake()
 
 script sc_door():

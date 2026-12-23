@@ -27,6 +27,13 @@ def announce():
     _player_objective.nav_point_activate(_nav_point)
     _player_objective.set_active()
 
+# The objective's counter ("N of total").
+def count_from_zero(total):
+    _player_objective.progress_activate(0, total)
+
+def count(n):
+    _player_objective.progress_update(n)
+
 # The objective is marked complete first; it is hidden once the completion line
 # has played (or the placeholder limit runs out).
 def finish():

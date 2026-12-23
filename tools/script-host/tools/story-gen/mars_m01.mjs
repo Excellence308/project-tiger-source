@@ -3,7 +3,7 @@
 import { READY, build } from "../strike-gen/build.mjs";
 import { CUTSCENE_CLASS } from "./batch4_common.mjs";
 import { HDR, comment } from "../strike-gen/lib.mjs";
-import { INTERACT_CLASS } from "./common.mjs";
+import { INTERACT_CLASS, consoleDefs, consoleWait } from "./common.mjs";
 import { PRELUDE, beats, lane } from "./beats.mjs";
 
 export const W = "act_mars_m01_valley";
@@ -44,7 +44,7 @@ export const spec = {
   start: ["plains", "phase_plains_cinematic"],
   pad: 28,
   extraClasses: [
-    [`${W}_interact`, INTERACT_CLASS(W, "Used by the vent, control and console placements.", { disarm: true })],
+    [`${W}_interact`, INTERACT_CLASS(W, "Used by the vent, control, console and monitor placements.", { disarm: true })],
     [`${W}_specopsgate`, GATE_PROP],
     [`${W}_overload`, CABLE_PROP],
     [`${W}_cutscene`, CUTSCENE_CLASS(W).replace("es${world}${world}_cutscene.esu", "es\\" + W + "\\" + W + "_cutscene.esu")], // the shared class text names its own file with an unexpanded template; written out here
@@ -136,11 +136,12 @@ sleep(3)  # the 56578 reference notes' wait after the loot`,
       region: "cabal_checkpoint",
       short: "the monitor (the end)",
       outro: true,
-      comment: `the valley and the end of the mission. One objective, the monitor (no trigger of its own): one run of the live capture shows it served in slices 24 and then 208, after which the activity completes. The phase's own trigger (pt_overlook_near, volume tv_overlook_near) is the party near the overlook (ours, read from the names); the objective ends 75 s after it begins and the activity completes 15 s after that (the 56578 reference notes' values; the trigger is not waited on). Our wait is the reference's, not the party's use of the monitor. The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
+      comment: `the valley and the end of the mission. One objective, the monitor (no trigger of its own): one run of the live capture shows it served in slices 24 and then 208, after which the activity completes. The objective's console is scp_placement_monitor in the valley's bundle ${VG}: it is done once a player has used it, or after 180 s (ours; in place of the reference's 75 s), and the activity completes 15 s later. The phase's own trigger (pt_overlook_near, volume tv_overlook_near) is the party near the overlook (ours, read from the names; not waited on). The lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["sp_objective_monitor"],
       trigs: ["pt_overlook_near"],
+      encs: [VG],
       body: `sp_objective_monitor.announce()
-sleep(75)  # the 56578 reference notes' value: the monitor objective ends 75 s after it begins
+${consoleWait(VG)}
 sp_objective_monitor.finish()
 sleep(15)  # the reference's 4 s, 1 s and 10 s waits after it
 set_activity_complete()`,
@@ -290,8 +291,8 @@ def boss_cleared():
     {
       bundle: VG,
       id: 0x866b68df,
-      header: `The valley's props: the bundle ${VG} (group id 0x866b68df, slice set 208; no name found for it; it is shared by the mars valley worlds). Written: the props the 56578 reference notes put out as the bundle loads (the patrol beacons, the large gate teleport, the Taken haze, and the sunken gate and the cable at rest, device position 0), so the gate and the cable are in the world's first list. Not written: the Vex gate's defenders and the gate's wake (this mission does not use them), the Cabal patterns, the Taken base, the monitor and the other objects of the bundle.`,
-      extraDecls: [`${W}_specopsgate scp_specops_gate`, `${W}_overload scp_specops_overload`],
+      header: `The valley's props: the bundle ${VG} (group id 0x866b68df, slice set 208; no name found for it; it is shared by the mars valley worlds). Written: the props the 56578 reference notes put out as the bundle loads (the patrol beacons, the large gate teleport, the Taken haze, and the sunken gate and the cable at rest, device position 0), so the gate and the cable are in the world's first list. Also written: the monitor's console (scp_placement_monitor, offered by the last phase). Not written: the Vex gate's defenders and the gate's wake (this mission does not use them), the Cabal patterns, the Taken base and the other objects of the bundle.`,
+      extraDecls: [`${W}_specopsgate scp_specops_gate`, `${W}_overload scp_specops_overload`, `${W}_interact scp_placement_monitor`],
       body(e) {
         e.obj("o_gate_teleport_large_start", "o_valley_taken_fx", "patrol_beacons");
         return `@startup()
@@ -299,7 +300,9 @@ script sc_valley_rest():
     for prop in [patrol_beacons[0], patrol_beacons[1], patrol_beacons[2], o_gate_teleport_large_start, o_valley_taken_fx]:
         prop.create()
     scp_specops_gate.stand()
-    scp_specops_overload.stand()`;
+    scp_specops_overload.stand()
+
+${consoleDefs("scp_placement_monitor")}`;
       },
     },
   ],

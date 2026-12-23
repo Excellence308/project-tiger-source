@@ -95,3 +95,13 @@ node --test test/strikes_redux_com01.test.mjs     # in tools/script-host; the re
 `D1_BUNDLES_DIR` is the content export folder holding `mars_portal_2_com01.json`. In the lab,
 `D1_SCRIPTS_DIR_FOR=mars_portal_2_com01=<this folder>` (one world per run, in the profile's `[sidecar]` section) and
 `D1_AH_SCRIPTS_ASSIST=15` run the strike's own scripts for activity 76.
+
+## The consoles and the waits (ours)
+
+The mesa garage's console (rows `pf_obj_mesa_garage_placement`, bundle `77e0c26a`) is offered as phase00 begins; its use
+opens the gatehouse door and starts the cave (our reading: the export links no squad and no door to it). Stand-ins (ours), so that a console is no
+dead end: it starts by itself 45 s after the party is at the garage, or 180 s after the announce if the garage's monitor
+never reports; the outpost console and the loot pickup are waited on for 180 s. No wait on a squad or a boss has a limit,
+and the waits on the player walking somewhere have none either. Whether the gatehouse door is the cave's entrance or exit
+is not in the data. The 180 s also runs out while a working monitor has not seen anyone yet, so the cave can start before
+a slow party arrives.

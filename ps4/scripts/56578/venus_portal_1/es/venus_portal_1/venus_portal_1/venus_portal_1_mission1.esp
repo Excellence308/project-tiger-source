@@ -6,10 +6,10 @@
 # Phase 1, engineering_phase: engineering. Once the party is ready the activity goes live. The
 # bubble objective (done at its trigger, bound to the phase's location) with the floors' Fallen,
 # released at the entrance volume or after 60 s (ours); then kill the engineering squads, after
-# which the portal's end door is opened (when they are dead or after 120 s, ours). The door is
-# also opened if the location is not reached within 120 s (ours). The doors door_a_object and
-# door_b_object are not written: their bundle (0xdf991594) is only in slice set 16, off this
-# strike's route as far as we know.
+# which the portal's end door is opened (when they are dead). The door is also opened if the
+# location is not reached within 120 s (ours). The doors door_a_object and door_b_object are not
+# written: their bundle (0xdf991594) is only in slice set 16, off this strike's route as far as we
+# know.
 
 venus_portal_1_goto_area_nav engineering_bubble_objective
 venus_portal_1_objective_nav kill_squad_engineering
@@ -35,6 +35,14 @@ squad sq_objective05
 squad sq_objective06
 squad sq_objective07
 squad sq_objective08
+venus_portal_1_squadwait cw_0
+venus_portal_1_squadwait cw_1
+venus_portal_1_squadwait cw_2
+venus_portal_1_squadwait cw_3
+venus_portal_1_squadwait cw_4
+venus_portal_1_squadwait cw_5
+venus_portal_1_squadwait cw_6
+venus_portal_1_squadwait cw_7
 encounter_handle enc_engineering_strike1
 trigger_volume tv_engineering_entrance01
 player_trigger pt_engineering_entrance01 bind(tv_engineering_entrance01)
@@ -46,21 +54,81 @@ script complete(): pass
 def user_import():
     engineering_bubble_objective.bind_area(engineering)
 
+# The wait on a squad (ours, see venus_portal_1_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_objective01:
+        cw_0.mark()
+    if sq == sq_objective02:
+        cw_1.mark()
+    if sq == sq_objective03:
+        cw_2.mark()
+    if sq == sq_objective04:
+        cw_3.mark()
+    if sq == sq_objective05:
+        cw_4.mark()
+    if sq == sq_objective06:
+        cw_5.mark()
+    if sq == sq_objective07:
+        cw_6.mark()
+    if sq == sq_objective08:
+        cw_7.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_objective01:
+        return cw_0.gone(sq_objective01, "sq_objective01", false, "")
+    if sq == sq_objective02:
+        return cw_1.gone(sq_objective02, "sq_objective02", false, "")
+    if sq == sq_objective03:
+        return cw_2.gone(sq_objective03, "sq_objective03", false, "")
+    if sq == sq_objective04:
+        return cw_3.gone(sq_objective04, "sq_objective04", false, "")
+    if sq == sq_objective05:
+        return cw_4.gone(sq_objective05, "sq_objective05", false, "")
+    if sq == sq_objective06:
+        return cw_5.gone(sq_objective06, "sq_objective06", false, "")
+    if sq == sq_objective07:
+        return cw_6.gone(sq_objective07, "sq_objective07", false, "")
+    if sq == sq_objective08:
+        return cw_7.gone(sq_objective08, "sq_objective08", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_objective01, "sq_objective01", false, "") or held
+        held = cw_1.observe(sq_objective02, "sq_objective02", false, "") or held
+        held = cw_2.observe(sq_objective03, "sq_objective03", false, "") or held
+        held = cw_3.observe(sq_objective04, "sq_objective04", false, "") or held
+        held = cw_4.observe(sq_objective05, "sq_objective05", false, "") or held
+        held = cw_5.observe(sq_objective06, "sq_objective06", false, "") or held
+        held = cw_6.observe(sq_objective07, "sq_objective07", false, "") or held
+        held = cw_7.observe(sq_objective08, "sq_objective08", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("venus_portal_1: no squad report from the game yet in this world: waits hold")
+
 def place_all(squads):
     for sq in squads:
         sq.set_objective(obj_engineering_strike_phase)
+        carry_mark(sq)
         sq.place()
 
 def all_dead(squads):
     for sq in squads:
-        if sq.alive_count() > 0:
+        if not squad_gone(sq):
             return false
     return true
 
 def fight(squads):
     place_all(squads)
     sleep(8)
-    sleep_until_timeout(all_dead(squads), 120)  # open value: ours
+    sleep_until(all_dead(squads))
 
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())

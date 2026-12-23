@@ -27,7 +27,7 @@ if(MSVC)
 endif()
 
 # Portable core (unit tested): JSON, settings knobs, session commands, key bindings, first-run setup.
-add_library(d1l_core STATIC src/json.cpp src/session.cpp src/session_track.cpp src/bindings.cpp src/file_guard.cpp src/setup.cpp src/report.cpp src/upload.cpp src/hosted.cpp src/diag.cpp src/tester_id.cpp src/update.cpp src/remote_knobs.cpp src/account.cpp src/ui_bridge.cpp src/activities.cpp src/mission_status.cpp src/notice.cpp src/ingame_report.cpp src/what_works.cpp src/first_playthrough.cpp src/deflate.cpp src/terms.cpp src/preflight.cpp)
+add_library(d1l_core STATIC src/json.cpp src/session.cpp src/session_track.cpp src/bindings.cpp src/file_guard.cpp src/setup.cpp src/report.cpp src/upload.cpp src/hosted.cpp src/diag.cpp src/tester_id.cpp src/update.cpp src/remote_knobs.cpp src/account.cpp src/ui_bridge.cpp src/activities.cpp src/mission_status.cpp src/notice.cpp src/ingame_report.cpp src/what_works.cpp src/deflate.cpp src/terms.cpp src/preflight.cpp)
 target_include_directories(d1l_core PUBLIC include)
 target_link_libraries(d1l_core PRIVATE d1l_options)
 
@@ -115,9 +115,6 @@ if(D1L_BUILD_TESTS)
     target_link_libraries(terms_tests PRIVATE d1l_core d1l_options)
     target_compile_definitions(terms_tests PRIVATE D1L_TERMS_TXT="${CMAKE_CURRENT_SOURCE_DIR}/terms.txt")
     add_test(NAME terms_tests COMMAND terms_tests)
-    add_executable(first_playthrough_tests tests/first_playthrough_tests.cpp)
-    target_link_libraries(first_playthrough_tests PRIVATE d1l_core d1l_options)
-    add_test(NAME first_playthrough_tests COMMAND first_playthrough_tests)
     add_executable(deflate_tests tests/deflate_tests.cpp)
     target_link_libraries(deflate_tests PRIVATE d1l_core d1l_options)
     add_test(NAME deflate_tests COMMAND deflate_tests)

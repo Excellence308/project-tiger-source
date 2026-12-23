@@ -352,7 +352,7 @@ class HostedServerTests(ServerCase):
             pass
         for name in bad:
             code, r = self.call("POST", "/api/guardians/restore", {"file": name})
-            self.assertIn(code, (200, 500), name)
+            self.assertEqual(code, 200 if isinstance(name, str) else 400, name)
             self.assertIs(r.get("ok", False), False, (name, r))
             self.assertFalse((self.store / "guardian-swap.json").exists(), name)
         code, r = self.call("POST", "/api/guardians/restore", {"file": "1700000000-before-swap.json"})

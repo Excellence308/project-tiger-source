@@ -5,7 +5,7 @@
 // How each squad a mission script places gets its top-level task (D1_SCRIPTS_DEFAULT_TASK, src/default_task.mjs). Every world folder
 // under ps4/scripts/56578 is run offline on its content export the way the replay tests run it (from phase 0, the lab assist
 // releasing the player-only waits, synthetic), with the default task on, and reported as one row: the distinct squads placed, how
-// many got their task from the script (set_task), from each default rule (name, nearest, first), none, or had no objective at
+// many got their task from the script (set_task), the known orders, each default rule (name, nearest, first), none, or had no objective at
 // all (the script or generator never called set_objective: listed). With --objective 1|base (D1_SCRIPTS_DEFAULT_OBJECTIVE, src/default_objective.mjs)
 // a second table counts, per world, the squads whose objective came from the script, from each default rule (task-name, prefab-prefix,
 // sole-objective, own-token, and base-objective with "base") and those left open (several candidates / none). Offline, synthetic: nothing
@@ -20,7 +20,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadBullshcript } from "../src/bullshcript.mjs";
-import { NEAREST_ORDERS_TABLE, readOrders } from "../src/default_task.mjs";
+import { KNOWN_ORDERS_TABLE, NEAREST_ORDERS_TABLE, readOrders } from "../src/default_task.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
@@ -37,7 +37,7 @@ export function worldFolders(root = SCRIPTS_ROOT) {
 }
 
 // One world, offline. Returns { error } or { messages, logs, summary, session }.
-export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, defaultTask = true, defaultObjective, nearestOrders, seconds = 3600, assistSeconds = 20, incidents }) {
+export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, defaultTask = true, defaultObjective, nearestOrders, knownOrders, seconds = 3600, assistSeconds = 20, incidents }) {
   const path = bundlesPathFor(world, { D1_BUNDLES_DIR: bundlesDir });
   if (!path) return { error: "no content export" };
   let scripts;
@@ -56,6 +56,7 @@ export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, def
       defaultObjective,
       defaultTask,
       nearestOrders,
+      knownOrders,
       emit: () => undefined,
       incidents: incidents ?? IncidentTable.load(),
       phaseIndex: 0,
@@ -79,21 +80,21 @@ export async function runWorld({ bs, world, bundlesDir, root = SCRIPTS_ROOT, def
 
 export function table(rows) {
   const lines = [
-    "| world | squads placed | task from script | default: name | default: nearest | default: first | none | no objective |",
-    "|---|---:|---:|---:|---:|---:|---:|---:|",
+    "| world | squads placed | task from script | known order | default: name | default: nearest | default: first | none | no objective |",
+    "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
   ];
-  const sum = { first: 0, name: 0, nearest: 0, none: 0, noObjective: 0, placed: 0, script: 0 };
+  const sum = { first: 0, known: 0, name: 0, nearest: 0, none: 0, noObjective: 0, placed: 0, script: 0 };
   for (const r of rows) {
     if (r.error) {
       lines.push(`| ${r.world} | not run: ${r.error.replaceAll("|", "/")} | | | | | | |`);
       continue;
     }
     const s = r.summary;
-    lines.push(`| ${r.world} | ${s.placed} | ${s.script} | ${s.name} | ${s.nearest} | ${s.first} | ${s.none} | ${s.noObjective.length} |`);
-    for (const k of ["first", "name", "nearest", "none", "placed", "script"]) sum[k] += s[k];
+    lines.push(`| ${r.world} | ${s.placed} | ${s.script} | ${s.known} | ${s.name} | ${s.nearest} | ${s.first} | ${s.none} | ${s.noObjective.length} |`);
+    for (const k of ["first", "known", "name", "nearest", "none", "placed", "script"]) sum[k] += s[k];
     sum.noObjective += s.noObjective.length;
   }
-  lines.push(`| total | ${sum.placed} | ${sum.script} | ${sum.name} | ${sum.nearest} | ${sum.first} | ${sum.none} | ${sum.noObjective} |`);
+  lines.push(`| total | ${sum.placed} | ${sum.script} | ${sum.known} | ${sum.name} | ${sum.nearest} | ${sum.first} | ${sum.none} | ${sum.noObjective} |`);
   return lines.join("\n") + "\n";
 }
 
@@ -126,20 +127,21 @@ if (self && import.meta.url.endsWith(self.slice(self.lastIndexOf("/")))) {
   const opt = (k, d) => (argv.indexOf(k) < 0 ? d : argv[argv.indexOf(k) + 1]);
   const bundlesDir = process.env.D1_BUNDLES_DIR;
   if (!bundlesDir) {
-    console.error("usage: D1_BUNDLES_DIR=<exports> task-report.mjs [--scripts DIR] [--seconds N] [--assist N] [--only a,b] [--lines] [--objective 1|base] [--nearest-orders]");
+    console.error("usage: D1_BUNDLES_DIR=<exports> task-report.mjs [--scripts DIR] [--seconds N] [--assist N] [--only a,b] [--lines] [--objective 1|base] [--nearest-orders] [--known-orders]");
     process.exit(2);
   }
   const root = opt("--scripts", SCRIPTS_ROOT);
   const only = opt("--only")?.split(",");
   const defaultObjective = opt("--objective");
   const nearestOrders = argv.includes("--nearest-orders") ? readOrders(NEAREST_ORDERS_TABLE) : undefined;
+  const knownOrders = argv.includes("--known-orders") ? readOrders(KNOWN_ORDERS_TABLE) : undefined;
   const bs = await loadBullshcript();
   const incidents = IncidentTable.load();
   const rows = [];
   const detail = [];
   for (const world of worldFolders(root)) {
     if (only && !only.includes(world)) continue;
-    const r = await runWorld({ assistSeconds: Number(opt("--assist", 20)), bs, bundlesDir, defaultObjective, incidents, nearestOrders, root, seconds: Number(opt("--seconds", 3600)), world });
+    const r = await runWorld({ assistSeconds: Number(opt("--assist", 20)), bs, bundlesDir, defaultObjective, incidents, knownOrders, nearestOrders, root, seconds: Number(opt("--seconds", 3600)), world });
     rows.push({ world, ...r });
     console.error(`${world}: ${r.error ?? JSON.stringify({ ...r.summary, noObjective: r.summary.noObjective.length })}`);
     if (!r.error) {

@@ -3,6 +3,8 @@
 #include "../src/hle_net.c"
 #include <assert.h>
 
+void d1_log(const char* fmt, ...) {}
+
 int main(void) {
     u8 id[36], other[36];
     const char* player = "UGxheWVyQGExLnVzLm5wLnBsYXlzdGF0aW9uLm5ldA==";
@@ -17,6 +19,10 @@ int main(void) {
     assert(sceNpCmpNpId((char*)other, "abcdefghijklmnoq"));
     assert(sceNpCmpOnlineId(NULL, "Player"));
     assert(sceNpWebApiUtilityParseNpId("abcdefghijklmnopq", other));
+    for (int i = 0; i < 36; ++i) assert(!other[i]);
+    memcpy(other, id, sizeof other);
+    assert(sceNpWebApiUtilityParseNpId("", other));
+    for (int i = 0; i < 36; ++i) assert(!other[i]);
     assert(sceNpWebApiUtilityParseNpId("QQBCQGExLnVzLm5wLnBsYXlzdGF0aW9uLm5ldA==", other));
     assert(sceNpWebApiUtilityParseNpId("UGxheWVyQGExLnVzLm5wLnBsYXlzdGF0aW9uLm5ldA===junk", other));
     assert(sceNpWebApiUtilityParseNpId("UGxheWVyQG5vdC50aGUuc2VydmljZQ==", other));

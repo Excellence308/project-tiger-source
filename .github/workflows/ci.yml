@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -119,6 +119,8 @@ jobs:
   # Left out: d1-activity-host (needs private game inputs), d1-pkg (covered above),
   # and d1-live live-process tests (a fixture process and ptrace debug registers).
   rust-workspace:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_rust != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -147,6 +149,8 @@ jobs:
 
   # Keep the existing required Linux 'rust-workspace' check context unchanged.
   rust-workspace-windows:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_rust != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -193,6 +197,8 @@ jobs:
   # skips instead of failing every pull request. Run the tests locally against your own copy:
   # D1_TIGER_DIR=<your tiger checkout> node --test (in tools/script-host).
   script-host:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_scripts != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -225,6 +231,8 @@ jobs:
         run: node --test
 
   launcher-ui:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_launcher != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -245,6 +253,10 @@ jobs:
   # No game files, firmware, keys or large binaries. After reviewing an exception, a maintainer labels
   # the PR "inputs-reviewed" and re-runs this job.
   inputs:
+    outputs:
+      skip_rust: ${{ steps.scope.outputs.skip_rust }}
+      skip_scripts: ${{ steps.scope.outputs.skip_scripts }}
+      skip_launcher: ${{ steps.scope.outputs.skip_launcher }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -253,6 +265,15 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+      # Jobs this pull request cannot affect are skipped. No output means that everything runs. The script comes
+      # from the base commit: this job never runs code from the pull request.
+      - name: Find the jobs these files cannot affect
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          if git show HEAD^1:.github/scripts/ci_scope.py > "$RUNNER_TEMP/ci_scope.py"; then
+            python3 -I "$RUNNER_TEMP/ci_scope.py" | tee -a "$GITHUB_OUTPUT"
+          fi
       - if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'inputs-reviewed')
         name: Reject game files, keys and large binaries
         env:
@@ -316,6 +337,8 @@ jobs:
   # that is NOT in the list fails the build. Remove a name once its last finding is fixed; do not add one without
   # saying why in the pull request. A newer stable clippy can add lints: that fails here by design.
   clippy:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_rust != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -364,6 +387,8 @@ jobs:
   # also compiles the opt-in WebView2 host and runs webview_host_tests, which opens a WebView2 window: if
   # a runner cannot, exclude that test by name here with the reason, do not make the step optional.
   launcher-cpp:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_launcher != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:

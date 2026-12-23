@@ -14,7 +14,7 @@
 # rows list no children), the placement's filter and the shared strike prefab.
 
 @activity_bundle("enc_gatehouse_outer_portal2_com01")
-mars_portal_2_com01_placement pf_obj_gatehouse_outer_outpost_placement
+mars_portal_2_com01_interact pf_obj_gatehouse_outer_outpost_placement
 bool outpost_done = false
 bool drop_done = false
 bool push_done = false
@@ -120,6 +120,9 @@ def outpost_cleared():
 
 def arm_placement():
     pf_obj_gatehouse_outer_outpost_placement.arm()
+
+def disarm_placement():
+    pf_obj_gatehouse_outer_outpost_placement.disarm()
 
 def placement_used():
     return pf_obj_gatehouse_outer_outpost_placement.used()

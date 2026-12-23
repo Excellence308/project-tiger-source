@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The script language of the 56578 mission scripts (.es / .esp / .esu), as the project's own scripts write it:
-a small indentation-based language with typed declarations, `def` functions, `script` threads, decorators,
-if/elif/else, while, for-in, return, and/or/not, comparisons, arithmetic, list literals, calls and attributes.
+a small indentation-based language with typed declarations, `def` functions, `script` threads, `command_script` orders,
+decorators, if/elif/else, while, for-in, return, and/or/not, comparisons, arithmetic, list and dictionary literals, calls
+and attributes.
 
 Our own implementation (no BullShcript code): the grammar is read from the project's GPL scripts
 (ps4/scripts/56578). parse(text, path) -> Module."""
@@ -105,6 +106,11 @@ class ListLit(Node):
 
 
 @dataclass
+class DictLit(Node):
+    items: list = field(default_factory=list)   # [(key, value)]
+
+
+@dataclass
 class Attr(Node):
     obj: Node = None
     name: str = ''
@@ -197,7 +203,7 @@ class Decl(Node):
 
 @dataclass
 class Func(Node):
-    kind: str = 'def'           # def | script
+    kind: str = 'def'           # def | script | command_script (a member's orders)
     name: str = ''
     params: list = field(default_factory=list)
     body: list = field(default_factory=list)
@@ -342,6 +348,16 @@ class P:
                     self.next()
             self.expect('op', ']')
             return ListLit(self.line, items)
+        if t.kind == 'op' and t.value == '{':
+            items = []
+            while not self.is_('op', '}'):
+                k = self.expr()
+                self.expect('op', ':')
+                items.append((k, self.expr()))
+                if self.is_('op', ','):
+                    self.next()
+            self.expect('op', '}')
+            return DictLit(self.line, items)
         raise ParseError(f'line {self.line}: unexpected {t.value!r}')
 
 
@@ -462,7 +478,8 @@ def parse(text, path='<script>'):
             pending.append(decorator(p))
             i += 1
             continue
-        if t.kind == 'kw' and t.value in ('def', 'script'):
+        if t.kind == 'kw' and t.value in ('def', 'script') or \
+                t.kind == 'name' and t.value == 'command_script' and p.is_('name', None, 1) and p.is_('op', '(', 2):
             kind = p.next().value
             name = p.expect('name').value
             params = []

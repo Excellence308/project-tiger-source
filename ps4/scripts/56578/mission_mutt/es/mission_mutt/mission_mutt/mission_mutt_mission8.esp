@@ -4,10 +4,11 @@
 # es\mission_mutt\mission_mutt\mission_mutt_mission8.esp
 #
 # Phase 8, mission_mutt_tomb_escape_phase: the escape. Two objectives in the order of their names
-# (ours): mutt_tomb_start_destruct_objective (what completes it is not known: an open value of
-# ours) and mutt_tomb_escape_objective (done once the escape squads, the two initial squads and
-# the five escape infantry squads, are dead; ours). The tomb bundle places them as the second
-# starts. The phase's door-close and tomb-escape monitors and volumes are not written.
+# (ours): mutt_tomb_start_destruct_objective (done once a player has used its console,
+# mutt_tomb_start_destruct_placement, or after 180 s, ours) and mutt_tomb_escape_objective (done
+# once the escape squads, the two initial squads and the five escape infantry squads, are dead;
+# ours). The tomb bundle places them as the second starts. The phase's door-close and tomb-escape
+# monitors and volumes are not written.
 
 mission_mutt_objective_nav mutt_tomb_start_destruct_objective
 mission_mutt_objective mutt_tomb_escape_objective
@@ -19,7 +20,9 @@ script complete(): pass
 
 script main():
     mutt_tomb_start_destruct_objective.announce()
-    sleep(10)  # open value: ours, nothing observed says what completes the destruct start
+    bundle_eff29b22.arm_console()
+    sleep_until_timeout(bundle_eff29b22.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    bundle_eff29b22.disarm_console()
     mutt_tomb_start_destruct_objective.finish()
     mutt_tomb_escape_objective.announce()
     bundle_eff29b22.begin_escape()

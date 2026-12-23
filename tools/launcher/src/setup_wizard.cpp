@@ -352,23 +352,11 @@ void takeSignInKey() {
 
 // The pasted or typed text is taken: refused at once (nothing is sent anywhere) or kept. Returns true when the key was saved.
 bool takeKeyText(const std::string& text) {
-    const d1l::KeyParse p = d1l::parseTesterKey(text);
-    if (!p.ok) {
-        setStatus(widen(d1l::keyProblemText(p.problem)));
+    std::string why;
+    if (!keepKey(text, why)) {
+        setStatus(widen(why));
         return false;
     }
-    std::string key = p.key, error;
-    const bool saved = d1_hosted::saveKey(key, error);
-    d1_hosted::wipe(key);
-    if (!saved) {
-        setStatus(widen(error));
-        return false;
-    }
-    wipeKeyBox();
-    w.keySaved = true;
-    w.keyEditing = false;
-    w.keyMasked = d1_hosted::keyState().masked;
-    g_keyOk = true;
     setStatus(L"Your key is saved.");
     if (d1l::allChecksPassed(w.checks, 0)) {
         if (d1l::hasWarning(w.checks)) {
@@ -974,6 +962,23 @@ d1l::NextStep takeFirstRunStep() {
 }
 
 void reloadServers() { refreshHosted(); }
+
+bool keepKey(const std::string& text, std::string& why) {
+    d1l::KeyParse p = d1l::parseTesterKey(text);
+    if (!p.ok) {
+        why = d1l::keyProblemText(p.problem);
+        return false;
+    }
+    const bool saved = d1_hosted::saveKey(p.key, why);
+    d1_hosted::wipe(p.key);
+    if (!saved) return false;
+    wipeKeyBox();
+    w.keySaved = true;
+    w.keyEditing = false;
+    w.keyMasked = d1_hosted::keyState().masked;
+    g_keyOk = true;
+    return true;
+}
 
 void setReleaseLabel(const std::string& label) { releaseLabelText = label; }
 

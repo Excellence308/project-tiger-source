@@ -409,6 +409,18 @@ pub fn kill_credit(image: &[u8]) -> Option<[u8; 8]> {
     (len * 8 >= 627 + 64).then(|| body_bits(image, 627, 64)).flatten().filter(|id| *id != 0).map(u64::to_be_bytes)
 }
 
+/// The 32-bit serial a kill report starts with (body bits 0..31): the key of the loot the client draws
+/// where that enemy died. Source: seen as the key of source-kind-5 records in captured live sessions of
+/// build 51539; 56578 kill reports have it at the same place (table: notes/ps4-56578-blockers-2026-10-26.md).
+pub fn incident_serial(image: &[u8]) -> Option<u32> {
+    body_bits(image, 0, 32).map(|v| v as u32)
+}
+
+/// The player key of the client that sent the report (the u64 at body bit 35).
+pub fn incident_sender(image: &[u8]) -> Option<[u8; 8]> {
+    body_bits(image, 35, 64).map(u64::to_be_bytes)
+}
+
 /// The client's `interaction` incident (56578 index 3569, name hash `0xE882D22F`).
 pub const INCIDENT_INTERACTION: u32 = 3569;
 
@@ -1272,6 +1284,7 @@ impl ActivityInstance {
         if let Some(killer) = kill_credit(image).filter(|_| kills != 0) {
             if killer == player {
                 self.credit_step_kills(kills);
+                self.drop_step_kill(image);
             } else if let Some(group) = &self.group {
                 group.report_step_kills(killer, kills);
             }
@@ -1294,6 +1307,17 @@ impl ActivityInstance {
         }
         if self.mission_t0.is_some() {
             self.step_score.kills = self.step_score.kills.saturating_add(kills);
+        }
+    }
+
+    /// `D1_ENEMY_DROPS`: the instance's own player's own kill, as this connection reported it.
+    fn drop_step_kill(&self, image: &[u8]) {
+        let Some(id) = self.joined_identity().filter(|_| self.step_kills) else { return };
+        let who = crate::rewards::CharacterRef { identity: id.to_vec() };
+        if let Some(cfg) = &self.script_config {
+            crate::script_bridge::drop_for_kill(&cfg.rewards, &who, image);
+        } else if let Some(forwarder) = &self.step_forwarder {
+            crate::script_bridge::drop_for_kill(forwarder, &who, image);
         }
     }
 
@@ -3252,22 +3276,28 @@ impl ActivityInstance {
         }
         // D1_AH_SCRIPTS hook (script_bridge.rs): squad senses of the current epoch.
         if let Some(b) = self.script_bridge.as_mut().filter(|_| update.epoch == self.squad_live.epoch()) {
+            b.on_squad_tallies(&update.tallies);
             b.on_sense(&update.counts, &update.squads);
             b.on_row_states(&update.rows);
         } else if self.public_sense && self.script_bridge.is_none() && update.epoch == self.squad_live.epoch() {
-            self.forward_sense(&update.counts, &update.squads);
+            self.forward_sense(&update.counts, &update.squads, &update.tallies);
         }
         self.squad_live.apply(update);
     }
 
     /// `D1_AH_SCRIPTS_PUBLIC_SENSE`: a public instance's squad and player-monitor counts go to the
     /// mission bridge its join named (process-wide link), which takes them as its own connection's.
-    fn forward_sense(&mut self, counts: &[crate::sense::SquadCount], squads: &[crate::script_bridge::SquadSense]) {
-        if counts.is_empty() && squads.is_empty() {
+    fn forward_sense(
+        &mut self,
+        counts: &[crate::sense::SquadCount],
+        squads: &[crate::script_bridge::SquadSense],
+        tallies: &[crate::sense::SquadTally],
+    ) {
+        if counts.is_empty() && squads.is_empty() && tallies.is_empty() {
             return;
         }
         let Some(mh) = self.public.as_ref().and_then(|p| p.mission_host()) else { return };
-        if !crate::script_bridge::interaction_links().deliver_senses(mh, counts, squads) && !self.sense_drop_logged {
+        if !crate::script_bridge::interaction_links().deliver_senses(mh, counts, squads, tallies) && !self.sense_drop_logged {
             self.sense_drop_logged = true;
             tracing::warn!(
                 "public instance {:#x}: udt 6 counts not passed on: no mission bridge is registered for mission host {mh:#x}",
@@ -3927,7 +3957,7 @@ mod tests {
     #[test]
     fn step_kills_pay_the_instances_own_player_only_with_the_knob() {
         use crate::pvp_driver::incidents;
-        struct Rec(std::sync::Arc<std::sync::Mutex<Vec<(Vec<u8>, u32)>>>);
+        struct Rec(std::sync::Arc<std::sync::Mutex<Vec<(Vec<u8>, u32)>>>, std::sync::Arc<std::sync::Mutex<Vec<(u32, u64)>>>);
         impl crate::rewards::ActivityRewards for Rec {
             fn grant_activity_rewards(&mut self, _: &crate::rewards::CharacterRef, _: u32, _: &crate::rewards::ActivityOutcome) -> Result<(), String> {
                 Ok(())
@@ -3936,11 +3966,16 @@ mod tests {
                 self.0.lock().unwrap().push((c.identity.clone(), n));
                 Ok(())
             }
+            fn enemy_drop(&mut self, _: &crate::rewards::CharacterRef, serial: u32, id: u64) -> Result<(), String> {
+                self.1.lock().unwrap().push((serial, id));
+                Ok(())
+            }
         }
         let cat = crate::incident_catalog::IncidentCatalog::built_in().expect("catalogue");
         const OWN: u64 = 0x0707_0707_0707_0707; // the joined identity below
         let chain = |names: &[u32], killer: u64| {
             let mut body = [0u8; 100];
+            body[..4].copy_from_slice(&0x8000_002Au32.to_be_bytes()); // the report's serial
             for k in (0..64).filter(|k| killer >> (63 - k) & 1 == 1) {
                 body[(627 + k) / 8] |= 0x80 >> ((627 + k) % 8);
             }
@@ -3953,7 +3988,8 @@ mod tests {
             img
         };
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut cfg = crate::script_bridge::tests::test_config(std::sync::Arc::new(std::sync::Mutex::new(Rec(log.clone()))));
+        let drops = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut cfg = crate::script_bridge::tests::test_config(std::sync::Arc::new(std::sync::Mutex::new(Rec(log.clone(), drops.clone()))));
         cfg.incidents = cat.clone();
         let now = Instant::now();
         let mut i = ActivityInstance::new(0xD1A0_0000_0089_0001, "d1ah-stepkills", now);
@@ -3974,6 +4010,7 @@ mod tests {
         i.step_reports(&chain(&[incidents::KILL], OWN + 1), 1);
         i.step_reports(&chain(&[incidents::KILL], 0), 1);
         assert_eq!(*log.lock().unwrap(), vec![(id.clone(), 1)], "a death chain, another player's kill and nobody's kill pay nothing");
+        assert_eq!(*drops.lock().unwrap(), vec![(0x8000_002A, OWN)], "one drop offer, for the own kill, with its report's serial");
         // The live path, from the wire message: only with the knob on and on an activity with mission steps (a
         // Crucible match has none, and no script-bridge run either).
         let kill = ClientMessage::Other { user_defined_type: 18, struct_image: chain(&[incidents::KILL], OWN) };
@@ -5136,7 +5173,7 @@ mod tests {
         assert!(i.advance_mission(now));
         let squad = |index, live| SquadCount { group: 0x062D_D95D, kind: 1, index, live };
         let report = |i: &mut ActivityInstance, counts: Vec<_>| {
-            i.on_sense_update(SenseUpdate { epoch: i.squad_epoch(), generation: 1, counts, squads: vec![], player_rows: vec![], rows: vec![] });
+            i.on_sense_update(SenseUpdate { epoch: i.squad_epoch(), generation: 1, counts, squads: vec![], player_rows: vec![], rows: vec![], tallies: vec![] });
             i.set_sense_ready(true);
         };
         report(&mut i, vec![squad(5,1)]);

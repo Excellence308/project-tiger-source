@@ -67,6 +67,18 @@ END='# <<< D1 local redirects'
 CONF_DIR="$HOME/.config/d1reimagined"
 CONF="$CONF_DIR/mac.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
+# "Match my monitor" (D1_FPS=monitor, the Windows launcher's word): the cap is the monitor's refresh rate minus 3, 30 to 1000, so the present queue
+# stays empty (monitorFpsCap in tools/launcher/src/session.cpp). The launcher gives the rate for each start (D1_LAUNCHER_MONITOR_HZ); without a
+# known one (this script run by hand, or 0 or 1) there is no cap and the session's default stays. The emulator only ever sees a number.
+resolve_monitor_fps() {
+    [[ "${D1_FPS:-}" == monitor ]] || return 0
+    local hz="${D1_LAUNCHER_MONITOR_HZ:-}" cap
+    unset D1_FPS
+    [[ "$hz" =~ ^[1-9][0-9]{0,4}$ ]] && (( hz > 1 )) || return 0
+    cap=$(( hz - 3 )); (( cap >= 30 )) || cap=30; (( cap <= 1000 )) || cap=1000
+    export D1_FPS="$cap"
+}
+resolve_monitor_fps
 D1_DATA="${D1_DATA:-$HOME/Library/Application Support/D1Reimagined}"
 D1_GAME="${D1_GAME:-}"; [[ "$D1_GAME" == /*[^/]/ ]] && D1_GAME="${D1_GAME%/}"
 if [[ -z "${D1_UPDATE:-}" && ! -d "${D1_GAME:-}-UPDATE" && -d "${D1_GAME:-}-patch" ]]; then D1_UPDATE="$D1_GAME-patch"; fi
@@ -280,7 +292,7 @@ PY
     say "backups: $EMU_USER/*.d1-backup-$stamp"
 }
 
-# The profile's emulator knobs ($1). The launcher's Settings are already in the environment and win over them (an empty one is skipped).
+# The profile's emulator knobs ($1), then the Discord ones: every start of the game goes through here. The launcher's Settings are already in the environment and win over them (an empty one is skipped).
 apply_emu_env() {
     local n kv k v chosen=()
     for n in D1_FPS D1_FULLSCREEN D1_OVERLAY D1_FPS_FAST_GUARD D1_FPS_FLOOR D1_MOUSE_LOOK_SENS D1_MOUSE_ADS_SENS \
@@ -294,11 +306,13 @@ apply_emu_env() {
     for kv in ${chosen[@]+"${chosen[@]}"}; do export "$kv"; done
     # The PC layout off takes its mouse layers with it, as on Windows (the profile turns them on).
     [[ "${D1_PC_LAYOUT:-}" != 0 ]] || unset D1_MOUSE_CURSOR D1_MOUSE_BUTTONS D1_MOUSE_LOOK D1_PAD_KEEP_KEYBOARD D1_KBM_PROMPTS
+    export_discord_knobs
 }
 
 cmd_run() {
     need D1_GAME; need D1_SRC; need D1_EMU
     local bin; bin="$(bin_dir)"
+    local want="${1:-orbit}"      # the session, for export_discord_knobs (the relay loop below reuses $1)
     for f in "$ELF" "$MANIFEST" "$PATCH"; do [[ -f "$f" ]] || die "missing $f: run d1-mac.sh prepare"; done
     for s in shadnet-server d1-responder; do [[ -x "$bin/$s" ]] || die "missing $bin/$s: cargo build --release"; done
     has_lab || die "$LAB_IP is not on lo0: run d1-mac.sh net-up"
@@ -357,7 +371,7 @@ EOF
 
     # The launch profile (d1-full-game.ps1's format), as Destiny.exe's Orbit session serves it, plus the
     # activity host's own knobs (Start-D1ContainedBoot.ps1 -ActivityHost). The profile's lines win.
-    local profile="${1:-orbit}"
+    local profile="${1:-orbit}" want="${1:-orbit}"
     case "$profile" in
         orbit) profile="$D1_SRC/tools/launcher/session-base.env" ;;   # the launcher's Orbit tile
         mission1) profile="$HERE/mission1.env" ;;                       # the launcher's Mission 1 tile
@@ -376,6 +390,14 @@ EOF
         [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
         if [[ -z "$v" ]]; then unset "$k"; else export "$k=$v"; fi
     done < "$out/profile/server.env"
+    # What a perk costs is read from the game's packages through the oracle (and kept in the content cache), as d1-linux.sh sets both
+    [[ -z "${D1_ORACLE:-}" ]] && export D1_ORACLE="$bin/d1-oracle"
+    if [[ -z "${D1_PKGDIR:-}" ]]; then
+        if [[ -d "$D1_UPDATE/packages" ]]; then export D1_PKGDIR="$D1_UPDATE/packages"
+        elif [[ -n "${D1_GAME:-}" && -d "$D1_GAME/packages" ]]; then export D1_PKGDIR="$D1_GAME/packages"; fi
+    fi
+    # D1_STORE_SUFFIX (the launcher's "Test server on This PC"): a Guardian of its own, in the store folder with the suffix added (as d1-linux.sh)
+    [[ -n "${D1_STORE_SUFFIX:-}" ]] && export D1_STORE_DIR="${D1_STORE_DIR:-$HOME/.d1reimagined/player-store}$D1_STORE_SUFFIX"
     # D1_CREATE_GUARDIAN=1: the game's own character creation at sign-in, until a Guardian has been created, instead of the ready-made
     # Titan (the same opt-in as linux/d1-linux.sh; the responder's D1_CREATE_IF_NEW; after the profile, so its lines cannot turn it off)
     if [[ "${D1_CREATE_GUARDIAN:-}" == 1 ]]; then
@@ -416,6 +438,7 @@ EOF
     done; done
     local ah_args=(serve --bind "$LAB_IP:4110"); [[ -n "$ACTIVITY" ]] && ah_args+=(--activity "$ACTIVITY")
     "$bin/d1-activity-host" "${ah_args[@]}" </dev/null >"$out/activity-host.log" 2>"$out/activity-host.err.log" & pids+=($!)
+    local ah_pid=$!
     say "waiting for the servers and the activity host (up to 30 minutes: a mission schedule is encoded first; a progress line every 10 s)..."
     local ok=0 t=0 seen443=""
     while (( t < 1800 )); do
@@ -442,6 +465,11 @@ EOF
         die "servers not reachable after ${t}s; send the lines above and: tail -n 20 \"$out/responder.log\""
     fi
     say "servers up after ${t}s."
+    # A Guardian Rises' post-game screens in an Orbit session, as on Our servers. It ends with the activity host.
+    if [[ "$want" == orbit ]]; then
+        python3 -I "$D1_SRC/tools/ps4_setup/d1-postgame-watch.py" "$out" "$out" "$D1_SRC/ps4/fixtures/56578" "$ah_pid" \
+            </dev/null >>"$out/postgame-watch.err.log" 2>&1 & pids+=($!)
+    fi
     # The game gets the CPU first when the activity host or the responders are busy at the same time.
     for p in "${pids[@]}"; do renice -n 10 -p "$p" >/dev/null 2>&1 || true; done
     say "servers up (shadNet, responders, activity host for ${ACTIVITY:-its default}). Starting the game; press X at the title."
@@ -764,6 +792,31 @@ os.replace(tmp, path)
 PY
 }
 
+# Discord rich presence (#474; the Windows launcher's Start-D1Session.ps1): the emulator shows "Project Tiger" with the session as its state
+# line. On unless the Settings switch "Show what I'm playing in Discord" (D1_LAUNCHER_DISCORD=0) is off; a D1_DISCORD, D1_DISCORD_STATE or
+# D1_DISCORD_APP_ID of the tester's own wins. An emulator build without these knobs ignores them. The state is named after the session
+# (orbit, Play together: "In orbit"; Mission 1: the picked activity's name from tools/launcher/activities.tsv, else "A Guardian Rises"; the Tower).
+discord_state() { # $1 = the session, $2 = the activity index (Mission 1 only); prints the state line, or nothing for a session that has none
+    local name=""
+    case "${1:-}" in
+        orbit|together|test-together) printf '%s\n' "In orbit" ;;
+        tower) printf '%s\n' "The Tower" ;;
+        mission1)
+            if [[ "${2:-}" =~ ^[0-9]+$ && -f "${D1_SRC:-}/tools/launcher/activities.tsv" ]]; then
+                name="$(awk -F'\t' -v i="$2" '$1 == i { sub(/\r$/, "", $3); print $3; exit }' "$D1_SRC/tools/launcher/activities.tsv" 2>/dev/null)"
+            fi
+            printf '%s\n' "${name:-A Guardian Rises}" ;;
+    esac
+}
+export_discord_knobs() { # the session and activity of the caller (cmd_hosted's $session and $activity, cmd_run's $want)
+    if [[ "${D1_LAUNCHER_DISCORD:-}" == 0 ]]; then export D1_DISCORD=0
+    elif [[ -z "${D1_DISCORD:-}" ]]; then export D1_DISCORD=1; fi
+    if [[ -z "${D1_DISCORD_STATE:-}" ]]; then
+        local state; state="$(discord_state "${session:-${want:-}}" "${activity:-}")"
+        [[ -z "$state" ]] || export D1_DISCORD_STATE="$state"
+    fi
+}
+
 start_emulator_hosted() {
     local run="$1" envfile="$2"
     set_npid
@@ -881,9 +934,39 @@ cmd_status() {
     done; done; true
 }
 
+# Where the This PC servers keep the Guardian: the session's profile D1_STORE_DIR (an empty one unsets it), else the environment's, else the
+# responder's default. The launcher's "Start over on This PC" (as d1-linux.sh store-dir).
+cmd_store_dir() {
+    need D1_SRC
+    local tmp dir="" found=0 kv profile
+    case "${1:-orbit}" in
+        orbit) profile="$D1_SRC/tools/launcher/session-base.env" ;; mission1) profile="$HERE/mission1.env" ;; *) die "store-dir: orbit or mission1" ;;
+    esac
+    tmp="$(mktemp -d)"
+    python3 -I "$HERE/d1-profile.py" "$profile" "$tmp/profile" REPO="$D1_SRC" FIXTURES="$D1_SRC/ps4/fixtures/56578" PROFILES="$D1_SRC/ps4/profiles" RUN="$tmp" \
+        BIN="$(bin_dir)" STAGING="$D1_DATA/staging" ROOT="$D1_DATA" TOOLS="$D1_DATA/tools" WORKSPACE="$D1_DATA" >/dev/null || { rm -rf "$tmp"; die "the profile could not be read"; }
+    while IFS= read -r kv; do
+        if [[ "${kv%%=*}" == D1_STORE_DIR ]]; then found=1; dir="${kv#*=}"; dir="${dir%$'\r'}"; fi
+    done < "$tmp/profile/server.env"
+    rm -rf "$tmp"
+    (( found )) || dir="${D1_STORE_DIR:-}"
+    printf '%s\n' "${dir:-$HOME/.d1reimagined/player-store}${D1_STORE_SUFFIX:-}"
+}
+
+# Exit 0 when a This PC session is running, from any source (its servers, or their ports taken by something), else 1.
+cmd_running() {
+    local a p
+    for p in d1-responder shadnet-server d1-activity-host; do if pgrep -x "$p" >/dev/null 2>&1; then exit 0; fi; done
+    for a in "$LAB_IP" 127.0.0.1; do for p in 31313 31315 32556 4110; do
+        if port_up "$a" "$p"; then exit 0; fi
+    done; done
+    exit 1
+}
+
 case "${1:-}" in
     prepare) cmd_prepare "${2:-}" ;; net-up) cmd_net_up ;; net-down) cmd_net_down ;;
     config) cmd_config ;; run) cmd_run "${2:-}" ;; hosted) cmd_hosted "${2:-orbit}" "${3:-}" ;; status) cmd_status ;;
     tune) cmd_tune "${2:-show}" "${3:-}" ;; perfcheck) cmd_perfcheck ;;
+    store-dir) cmd_store_dir "${2:-}" ;; running) cmd_running ;;
     *) sed -n '3,30p' "$0"; exit 2 ;;
 esac

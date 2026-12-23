@@ -5,16 +5,20 @@
 # activity goes live. The atrium's own trigger (pt_atrium, in the encounter's
 # bundle) and the phase's initialise volume are the party arriving (our reading of
 # the names); the objective points at the entrance and ends in its volume, then
-# the party goes on to the first door (pt_atrium_door_hack01), which ends the phase.
+# the phase ends in the atrium.
 #
 # The objective is announced as soon as the activity is live: every trigger of this
 # phase is listed only in slice set 0 (the atrium), the objective's own included, and
 # the party starts in slice set 48, so waiting for the initialise trigger before
 # announcing left the party with no objective. Waiting on the triggers one after
-# another would also lose one that fired earlier, so all three are armed before the
+# another would also lose one that fired earlier, so both are armed before the
 # announcement and awaited afterwards in the order they had before (a trigger that
 # fired earlier stays fired). That order and the early announcement are ours,
 # inferred from the rows.
+# SEEN (a tester's run of the first version of this strike): a shutter stood closed in this phase; the initialise, entrance and objective volumes were
+# reached and the first door's volume (pt_atrium_door_hack01) never was. So this phase does not wait on it. INFERRED:
+# the door's console, offered in phase01, is what the party needs next; which object the shutter is, is not known.
+# STAND-INS (ours): once the party is at the entrance, each of the two volumes is waited on 30 s at most.
 
 mars_portal_1_com01_goto_nav pf_tv_entrance
 
@@ -26,17 +30,13 @@ trigger_volume tv_atrium_initialize01
 player_trigger pt_atrium_initialize01 bind(tv_atrium_initialize01)
 trigger_volume tv_atrium_entrance01
 player_trigger pt_atrium_entrance01 bind(tv_atrium_entrance01)
-trigger_volume tv_atrium_door_hack01
-player_trigger pt_atrium_door_hack01 bind(tv_atrium_door_hack01)
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     pt_atrium_initialize01.reset()
     pt_atrium_entrance01.reset()
-    pt_atrium_door_hack01.reset()
     pf_tv_entrance.announce()
     sleep_until(pf_tv_entrance.reached())
     pf_tv_entrance.finish()
-    sleep_until(pt_atrium_initialize01.is_triggered())
-    sleep_until(pt_atrium_entrance01.is_triggered())
-    sleep_until(pt_atrium_door_hack01.is_triggered())
+    sleep_until_timeout(pt_atrium_initialize01.is_triggered(), 30)  # stand-in, ours: capped
+    sleep_until_timeout(pt_atrium_entrance01.is_triggered(), 30)  # stand-in, ours: capped

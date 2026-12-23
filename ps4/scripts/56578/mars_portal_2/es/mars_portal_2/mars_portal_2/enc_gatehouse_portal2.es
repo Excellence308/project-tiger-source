@@ -13,6 +13,7 @@
 
 @activity_bundle("enc_gatehouse_portal2")
 bool cave_done = false
+objective obj_gatehouse_cabal
 object o_mesa_gatehouse_door
 squad sq_cave_entry_left_anchor
 squad sq_cave_entry_left_support1
@@ -30,8 +31,39 @@ squad sq_cave_exit_support2
 squad sq_cave_exit_back_anchor
 squad sq_cave_exit_back_support1
 
+# The orders, given as a squad is placed (ours: the task's area is this squad's spawn or room).
+def order(sq):
+    if sq == sq_cave_entry_left_anchor:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0x132BA28C")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_entry_left_support1:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0x132BA28C")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_entry_center_support1:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0x54E9596A")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_entry_center_support2:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0x54E95969")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_platform_center_anchor:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0x2C21DC7D")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_platform_center_support1:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0x7FACCBC4")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_platform_left_anchor:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0xD2AE14B7")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_exit_center_anchor:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0xDA660830")  # ours: the task's area is this squad's spawn or room
+    if sq == sq_cave_exit_support2:
+        sq.set_objective(obj_gatehouse_cabal)
+        sq.set_task("0xF21F4CEC")  # ours: the task's area is this squad's spawn or room
+
 def place_group(squads):
     for sq in squads:
+        order(sq)
         sq.place()
 
 def group_dead(squads):
@@ -51,8 +83,10 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-def begin_cave():
+def close_door():
     o_mesa_gatehouse_door.create()
+
+def begin_cave():
     sc_cave.wake()
 
 script sc_cave():

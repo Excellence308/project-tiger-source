@@ -172,6 +172,7 @@ static_array<squad, 6> sq_boss_add_wave3
 static_array<squad, 3> sq_boss_anchor_wave3
 squad sq_bossbattle_boss06
 squad sq_finalboss
+strike_dolphin_dlc03_interact pf_strike_ghost02
 strike_dolphin_dlc03_squadwait cw_0
 strike_dolphin_dlc03_squadwait cw_1
 strike_dolphin_dlc03_squadwait cw_2
@@ -1057,6 +1058,15 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+def arm_console():
+    pf_strike_ghost02.arm()
+
+def console_used():
+    return pf_strike_ghost02.used()
+
+def disarm_console():
+    pf_strike_ghost02.disarm()
 
 def begin_ground():
     sc_ground.wake()

@@ -8,8 +8,9 @@
 # (neither has a trigger of its own). The penthouse bundle (bundle_88fb49f0, slice 136) places the
 # interactable's placement object and the breadcrumb, upper chokepoint, middle and courtyard
 # squads with the first, and the terminal's placement object and the lower squads with the second
-# (ours: inferred from the names). What completes each is not known: each wait is an open value of
-# ours.
+# (ours: inferred from the names). What completes the first is not known (an open value of ours);
+# the second is done once a player has used its console, pitbull_penthouse_terminal_placement, or
+# after 180 s (ours).
 
 mission_pitbull_objective_nav pitbull_penthouse_interactable_objective
 mission_pitbull_objective_nav pitbull_penthouse_terminal_objective
@@ -26,5 +27,7 @@ script main():
     pitbull_penthouse_interactable_objective.finish()
     pitbull_penthouse_terminal_objective.announce()
     bundle_88fb49f0.begin_lower()
-    sleep(10)  # open value: ours, nothing observed says what completes the terminal
+    bundle_88fb49f0.arm_console()
+    sleep_until_timeout(bundle_88fb49f0.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    bundle_88fb49f0.disarm_console()
     pitbull_penthouse_terminal_objective.finish()

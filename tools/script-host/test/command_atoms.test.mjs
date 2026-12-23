@@ -50,3 +50,21 @@ it("leaves changes without numbered atoms as they are", () => {
   const noScript = { ...actor([]), state: { placed: true } };
   assert.equal(namedCommandAtoms(noScript), noScript);
 });
+
+it("sends an ability by name only with D1_AH_SCRIPTS_ABILITIES", () => {
+  const atoms = [
+    { kind: 9, name: 1, argument: 2, slot: -1, index: 0, end: { kind: 0 } },
+    { kind: 9, name: 3, argument: 4, slot: -1, index: 5, point, end: { kind: 1 } },
+  ];
+  const before = process.env.D1_AH_SCRIPTS_ABILITIES;
+  try {
+    process.env.D1_AH_SCRIPTS_ABILITIES = "1";
+    assert.deepEqual(namedCommandAtoms(actor(atoms)).state.commandScript.atoms, [
+      { atom: "ability", name: 1, argument: 2, slot: -1, end: { kind: 0 } },
+      { atom: "ability", name: 3, argument: 4, point, marker: 5, slot: -1, end: { kind: 1 } },
+    ]);
+  } finally {
+    if (before === undefined) delete process.env.D1_AH_SCRIPTS_ABILITIES;
+    else process.env.D1_AH_SCRIPTS_ABILITIES = before;
+  }
+});

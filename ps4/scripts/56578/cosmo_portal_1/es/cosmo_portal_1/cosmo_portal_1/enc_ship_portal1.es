@@ -8,9 +8,10 @@
 # Fallen that join the fight in three waves while it stands: reinforcements 1, reinforcements 2,
 # then the drop squads and the sweeper, each with shanks. STAND-INS (ours): the waves come as the
 # one before dies (no health thresholds), the drop squads are placed directly
-# (sq_dropship_fallen01 and its paths are not written), and only the boss's death ends the fight.
+# (sq_dropship_fallen01 and its paths are not written), and only the boss's death ends the fight;
+# which squad takes which task of the bundle's AI objectives (tools/strike-gen/lair_orders.mjs).
 # Not written: the boss's teleports, shields, invulnerability and soul effects, o_sepix_stim, the
-# anti-cheese squads, the kill volumes, the squad groups, the AI objectives and the firing areas.
+# anti-cheese squads, the kill volumes, the squad groups and the firing areas.
 
 @activity_bundle("enc_ship_portal1")
 bool guards_done = false
@@ -22,7 +23,9 @@ squad sq_bossbattle_fallen01
 squad sq_bossbattle_fallen02
 squad sq_bossbattle_fallen03
 squad sq_bossbattle_fallen04
+objective obj_ship_trash
 squad sq_bossbattle_boss01
+objective obj_bossbattle_fallen
 squad sq_bossbattle_reinf01
 squad sq_bossbattle_shanks01
 squad sq_bossbattle_reinf02
@@ -41,11 +44,6 @@ cosmo_portal_1_squadwait cw_5
 cosmo_portal_1_squadwait cw_6
 cosmo_portal_1_squadwait cw_7
 cosmo_portal_1_squadwait cw_8
-cosmo_portal_1_squadwait cw_9
-cosmo_portal_1_squadwait cw_10
-cosmo_portal_1_squadwait cw_11
-cosmo_portal_1_squadwait cw_12
-cosmo_portal_1_squadwait cw_13
 
 def arm_squad(sq):
     pass
@@ -70,16 +68,6 @@ def carry_mark(sq):
         cw_7.mark()
     if sq == sq_bossbattle_shanks02:
         cw_8.mark()
-    if sq == sq_bossbattle_dropsquad01:
-        cw_9.mark()
-    if sq == sq_bossbattle_dropsquad02:
-        cw_10.mark()
-    if sq == sq_bossbattle_sweeper01:
-        cw_11.mark()
-    if sq == sq_bossbattle_shanks03:
-        cw_12.mark()
-    if sq == sq_bossbattle_shanks04:
-        cw_13.mark()
     pass
 
 def squad_gone(sq):
@@ -101,16 +89,6 @@ def squad_gone(sq):
         return cw_7.gone(sq_bossbattle_reinf02, "sq_bossbattle_reinf02", false, "")
     if sq == sq_bossbattle_shanks02:
         return cw_8.gone(sq_bossbattle_shanks02, "sq_bossbattle_shanks02", false, "")
-    if sq == sq_bossbattle_dropsquad01:
-        return cw_9.gone(sq_bossbattle_dropsquad01, "sq_bossbattle_dropsquad01", false, "")
-    if sq == sq_bossbattle_dropsquad02:
-        return cw_10.gone(sq_bossbattle_dropsquad02, "sq_bossbattle_dropsquad02", false, "")
-    if sq == sq_bossbattle_sweeper01:
-        return cw_11.gone(sq_bossbattle_sweeper01, "sq_bossbattle_sweeper01", false, "")
-    if sq == sq_bossbattle_shanks03:
-        return cw_12.gone(sq_bossbattle_shanks03, "sq_bossbattle_shanks03", false, "")
-    if sq == sq_bossbattle_shanks04:
-        return cw_13.gone(sq_bossbattle_shanks04, "sq_bossbattle_shanks04", false, "")
     return sq.alive_count() == 0
 
 @startup()
@@ -128,11 +106,6 @@ script carry_clock():
         held = cw_6.observe(sq_bossbattle_shanks01, "sq_bossbattle_shanks01", false, "") or held
         held = cw_7.observe(sq_bossbattle_reinf02, "sq_bossbattle_reinf02", false, "") or held
         held = cw_8.observe(sq_bossbattle_shanks02, "sq_bossbattle_shanks02", false, "") or held
-        held = cw_9.observe(sq_bossbattle_dropsquad01, "sq_bossbattle_dropsquad01", false, "") or held
-        held = cw_10.observe(sq_bossbattle_dropsquad02, "sq_bossbattle_dropsquad02", false, "") or held
-        held = cw_11.observe(sq_bossbattle_sweeper01, "sq_bossbattle_sweeper01", false, "") or held
-        held = cw_12.observe(sq_bossbattle_shanks03, "sq_bossbattle_shanks03", false, "") or held
-        held = cw_13.observe(sq_bossbattle_shanks04, "sq_bossbattle_shanks04", false, "") or held
         if held:
             n = n + 1
             if n >= 60:
@@ -196,7 +169,23 @@ def begin_guards():
 
 script sc_guards():
     sleep_until(pt_arenaentry01.is_triggered())
-    fight([sq_bossbattle_fallen01, sq_bossbattle_fallen02, sq_bossbattle_fallen03, sq_bossbattle_fallen04], [])
+    sq_bossbattle_fallen01.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen01.set_task("0x160337B3")
+    carry_mark(sq_bossbattle_fallen01)
+    sq_bossbattle_fallen01.place()
+    sq_bossbattle_fallen02.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen02.set_task("0x08B00B68")
+    carry_mark(sq_bossbattle_fallen02)
+    sq_bossbattle_fallen02.place()
+    sq_bossbattle_fallen03.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen03.set_task("0x08B00B6B")
+    carry_mark(sq_bossbattle_fallen03)
+    sq_bossbattle_fallen03.place()
+    sq_bossbattle_fallen04.set_objective(obj_ship_trash)
+    sq_bossbattle_fallen04.set_task("0xEB1A8062")
+    carry_mark(sq_bossbattle_fallen04)
+    sq_bossbattle_fallen04.place()
+    sleep_until_timeout(squads_dead([sq_bossbattle_fallen01, sq_bossbattle_fallen02, sq_bossbattle_fallen03, sq_bossbattle_fallen04], []), 240)  # stand-in, ours: capped
     guards_done = true
 
 def guards_cleared():
@@ -206,16 +195,52 @@ def begin_boss():
     sc_boss.wake()
 
 script sc_boss():
-    place_squads([sq_bossbattle_boss01], [])
+    sq_bossbattle_boss01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_boss01.set_task("0x0898CE74")
+    carry_mark(sq_bossbattle_boss01)
+    sq_bossbattle_boss01.place()
     sc_adds.wake()
     wait_fall(sq_bossbattle_boss01__servitor)
     sleep_until(squads_dead([sq_bossbattle_boss01], []))
     boss_done = true
 
+# no wave is placed once Sepiks is dead
 script sc_adds():
-    fight([sq_bossbattle_reinf01, sq_bossbattle_shanks01], [])
-    fight([sq_bossbattle_reinf02, sq_bossbattle_shanks02], [])
-    fight([sq_bossbattle_dropsquad01, sq_bossbattle_dropsquad02, sq_bossbattle_sweeper01, sq_bossbattle_shanks03, sq_bossbattle_shanks04], [])
+    sq_bossbattle_reinf01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_reinf01.set_task("0x0898CE72")
+    carry_mark(sq_bossbattle_reinf01)
+    sq_bossbattle_reinf01.place()
+    sq_bossbattle_shanks01.set_objective(obj_bossbattle_fallen)
+    sq_bossbattle_shanks01.set_task("0x05CFCE11")
+    carry_mark(sq_bossbattle_shanks01)
+    sq_bossbattle_shanks01.place()
+    sleep_until_timeout(boss_done or squads_dead([sq_bossbattle_reinf01, sq_bossbattle_shanks01], []), 240)  # stand-in, ours: capped
+    if not boss_done:
+        sq_bossbattle_reinf02.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_reinf02.set_task("0x0898CE73")
+        carry_mark(sq_bossbattle_reinf02)
+        sq_bossbattle_reinf02.place()
+        sq_bossbattle_shanks02.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_shanks02.set_task("0x05CFCE12")
+        carry_mark(sq_bossbattle_shanks02)
+        sq_bossbattle_shanks02.place()
+        sleep_until_timeout(boss_done or squads_dead([sq_bossbattle_reinf02, sq_bossbattle_shanks02], []), 240)  # stand-in, ours: capped
+    if not boss_done:
+        sq_bossbattle_dropsquad01.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_dropsquad01.set_task("dropsquad01")
+        sq_bossbattle_dropsquad01.place()
+        sq_bossbattle_dropsquad02.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_dropsquad02.set_task("dropsquad02")
+        sq_bossbattle_dropsquad02.place()
+        sq_bossbattle_sweeper01.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_sweeper01.set_task("shanks02")
+        sq_bossbattle_sweeper01.place()
+        sq_bossbattle_shanks03.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_shanks03.set_task("0xC2BCD7F6")
+        sq_bossbattle_shanks03.place()
+        sq_bossbattle_shanks04.set_objective(obj_bossbattle_fallen)
+        sq_bossbattle_shanks04.set_task("0x6D774F02")
+        sq_bossbattle_shanks04.place()
 
 def boss_cleared():
     return boss_done

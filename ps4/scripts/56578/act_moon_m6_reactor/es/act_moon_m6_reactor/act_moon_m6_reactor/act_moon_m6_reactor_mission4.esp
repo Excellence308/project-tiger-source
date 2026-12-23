@@ -6,7 +6,9 @@
 # Phase 4, phase_reactor: the reactor. Three objectives in the capture's order: goto (a volume
 # with its own trigger, active in slice 72), kill (no trigger rows) and the button (no trigger
 # rows; the button is the encounter's sp_placement_button, an object with an interactable bound to
-# it). The entry, foyer and storage squads are the kill (ours). The nav points and the button's
+# it). The chamber's troopers are the kill (ours; gameplay videos of the original show the party
+# fighting in the chamber before it deploys its Ghost there). The entry, foyer and storage squads
+# are on the way: a party that runs past them is not held up. The nav points and the button's
 # phase-side object (row type 61) are not written.
 
 act_moon_m6_reactor_goto_nav sp_objective_goto
@@ -24,6 +26,7 @@ script main():
     enc_reactor_m6.open_doors()  # stand-in (ours): opened when the area's objective starts
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()
+    enc_reactor_m6.reactor_reached()
     sp_objective_kill.announce()
     sleep_until(enc_reactor_m6.kill_cleared())
     sp_objective_kill.finish()

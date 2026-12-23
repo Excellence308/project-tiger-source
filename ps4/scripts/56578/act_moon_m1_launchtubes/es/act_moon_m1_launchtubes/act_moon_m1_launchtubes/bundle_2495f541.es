@@ -16,13 +16,13 @@
 # drops sq_drop_a and sq_drop_c (the wave is announced), five seconds on it leaves, fifteen on it
 # returns and, once a player has left the accelerator (pt_accel_exit), drops sq_drop_c again (the
 # reference does) and sq_drop_d. Once sq_drop_d has fallen the drop squads are retasked, nine
-# seconds on and after sq_drop_c is dead (plus seven) the lookouts and the pike squads are given
-# their tasks and nothing more (the reference only sets their tasks and places none of them). The
-# dropships fly command scripts through the shared ship helper (arrive at an entry path with the
-# doors open, depart by an exit path with them shut). The waits are the reference's own and have
-# no cap; the one wait on a dropship being seen has a safety net of ours (see the phase). Not
-# written: the music and the Ghost's lines (another bundle), the pike squad's task changes while
-# it fights.
+# seconds on and after sq_drop_c is dead (plus seven) the lookouts and the pike squads are placed
+# on their tasks (the reference only sets the tasks; gameplay videos of the original show them out
+# there as the defence ends). The dropships fly command scripts through the shared ship helper
+# (arrive at an entry path with the doors open, depart by an exit path with them shut). The waits
+# are the reference's own and have no cap; the one wait on a dropship being seen has a safety net
+# of ours (see the phase). Not written: the music and the Ghost's lines (another bundle), the pike
+# squad's task changes while it fights.
 
 @activity_bundle(0x2495f541)
 squad sq_interior_back
@@ -301,11 +301,18 @@ script patrol_handover():
     sleep_until(squads_dead([sq_drop_c], []))
     sleep(7)
     sq_north_dome.set_task("0xAA129FDF")
+    sq_north_dome.place()
     sq_north_ridge.set_task("0xF27BDC30")
+    sq_north_ridge.place()
     sq_east_left.set_task("0x095E0E9E")
+    sq_east_left.place()
     sq_east_right.set_task("0x095E0E9E")
+    sq_east_right.place()
     sq_pike.set_task("0x407B9797")
+    sq_pike.place()
     sq_pike_b.set_task("0xCFC8F72A")
+    sq_pike_b.place()
     sq_pike_a.set_task("0xCFC8F72A")
+    sq_pike_a.place()
     sleep(2)
     sq_pike_a.set_task("0x02BB4AA3")

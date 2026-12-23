@@ -11,7 +11,9 @@
 //!   node table in `rewards::tables`); the node index is the grid's node index;
 //! - the grid level from the element's XP (`+0x38`) through the grid's progression;
 //! - prerequisites and exclusive sets as `rewards::talent_grid::GridState` checks them;
-//! - the cost: `rewards::placeholders::node_cost` (labelled stand-in, one live 801).
+//! - the cost: the requirement set the node's step names in content (`perks::step_cost`), picked by
+//!   the element's variant byte (`+0x86`) where the step names four. Content that cannot be read
+//!   refuses the 801. Subclass grids have no costs and are not read.
 //!
 //! **Node-state bytes** (`+0x5A`, one per node): written as the client's readers read them
 //! (`0x284E10`, `0x285050`, `0x2827a0`): 0 = not active; a fixed node's byte counts its activated
@@ -31,12 +33,11 @@ use serde_json::{json, Value};
 
 use super::snapshot::{element as el, Snapshot};
 use super::{Refusal, Status};
-use crate::rewards::placeholders as ph;
+use crate::perks::{ContentCacheLoader, GridLoader};
 use crate::rewards::tables::{tables, GridDef, ItemDef};
 use crate::rewards::talent_grid::{level_for_xp, Blocked, GridState, NodeState};
 
 const SUBCLASS_BUCKET: u32 = 3_284_755_031;
-const WEAPON_BUCKETS: [u32; 3] = [1_498_876_634, 2_465_295_065, 953_998_645];
 
 pub(crate) fn item_def(content: u16) -> Option<&'static ItemDef> {
     tables().items.get(&crate::content::item_hash(content)?)
@@ -68,27 +69,17 @@ pub(crate) fn grid_state(e: &[u8], g: &GridDef) -> GridState {
     GridState { grid: g.hash, xp: el::u32_at(e, el::XP), nodes, bytes }
 }
 
-/// The 801 cost of a node on this item (labelled stand-in, `grid.node_cost`).
-pub fn node_cost(def: &ItemDef) -> Vec<(u32, u32)> {
-    use crate::rewards::currencies::{ARMOR_MATERIALS, GLIMMER, WEAPON_PARTS};
-    if def.bucket == SUBCLASS_BUCKET {
-        return Vec::new();
+/// Charge `costs` (item content indices) from the snapshot; refuse without changing anything if short.
+fn charge(s: &mut Snapshot, costs: &[(u16, u32)]) -> Result<(), Refusal> {
+    let mut total = std::collections::BTreeMap::new();
+    for &(c, n) in costs {
+        let t: &mut u32 = total.entry(c).or_default();
+        *t = t.saturating_add(n);
     }
-    let material = if WEAPON_BUCKETS.contains(&def.bucket) { WEAPON_PARTS } else { ARMOR_MATERIALS };
-    vec![(GLIMMER, ph::NODE_GLIMMER_COST), (material, ph::NODE_MATERIAL_COST)]
-}
-
-/// Charge `costs` (item hashes) from the snapshot; refuse without changing anything if short.
-pub(crate) fn charge(s: &mut Snapshot, costs: &[(u32, u32)]) -> Result<(), Refusal> {
-    let mut resolved = Vec::new();
-    for &(hash, n) in costs {
-        let c = crate::content::item_index(hash).ok_or_else(|| Refusal::new(Status::Invalid, format!("cost item {hash} has no 56578 content index")))?;
-        if s.quantity(c) < n {
-            return Err(Refusal::new(Status::NoFunds, format!("needs {n} of content {c}, has {}", s.quantity(c))));
-        }
-        resolved.push((c, n));
+    if let Some((&c, &n)) = total.iter().find(|&(&c, &n)| s.quantity(c) < n) {
+        return Err(Refusal::new(Status::NoFunds, format!("needs {n} of content {c}, has {}", s.quantity(c))));
     }
-    for (c, n) in resolved {
+    for &(c, n) in costs {
         s.take(c, n).map_err(|e| Refusal::new(Status::NoFunds, e))?;
     }
     Ok(())
@@ -114,6 +105,10 @@ fn target(s: &Snapshot, item: u64) -> Result<Target, Refusal> {
 
 /// 801: activate `node`.
 pub fn activate(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refusal> {
+    activate_with(s, item, node, &ContentCacheLoader)
+}
+
+fn activate_with(s: &mut Snapshot, item: u64, node: i8, content: &dyn GridLoader) -> Result<String, Refusal> {
     let t = target(s, item)?;
     let n = u16::try_from(node).ok().and_then(|i| t.grid.nodes.iter().find(|d| d.index == i))
         .ok_or_else(|| Refusal::new(Status::Invalid, format!("grid {} has no node {node}", t.grid.hash)))?;
@@ -138,13 +133,28 @@ pub fn activate(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refusal
         }
     }
     // A perk the item comes with is free (an unrepaired copy still shows it unlit).
-    let costs = if n.lit_from_start { Vec::new() } else { node_cost(t.def) };
+    let costs = if n.lit_from_start || t.def.bucket == SUBCLASS_BUCKET {
+        Vec::new()
+    } else {
+        // The content step about to be activated: a fixed node's byte counts those already taken, a
+        // multi-step roll takes the rolled one, an option node has one step.
+        let step = match n.roll {
+            Some(r) if r.option => 0,
+            _ if n.is_random => step_of(&g, n.index),
+            _ => u16::from(state),
+        };
+        let variant = t.element.get(el::VARIANT).copied().unwrap_or(0);
+        crate::content::grid_index(t.grid.hash)
+            .ok_or_else(|| anyhow::anyhow!("grid {} has no 56578 content row", t.grid.hash))
+            .and_then(|row| crate::perks::step_cost(content, row, n.index.into(), step.into(), variant))
+            .map_err(|e| Refusal::new(Status::NotAvailable, format!("refused: the cost of node {} of grid {} cannot be read from content: {e:#}", n.index, t.grid.hash)))?
+    };
     charge(s, &costs)?;
     let mut e = t.element;
     let byte = if n.is_random { n.state_byte(step_of(&g, n.index)) } else { state.saturating_add(1) };
     e[at] = byte;
     s.set_element(item, e);
-    Ok(format!("node {} of grid {} -> state {byte} (cost {costs:?}, grid.node_cost stand-in)", n.index, t.grid.hash))
+    Ok(format!("node {} of grid {} -> state {byte} (cost {costs:?})", n.index, t.grid.hash))
 }
 
 fn step_of(state: &GridState, index: u16) -> u16 {
@@ -208,7 +218,26 @@ pub fn change_step(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refu
 mod tests {
     use super::*;
     use crate::investment::snapshot::tests::{snapshot, with_instance};
+    use crate::perks::synthetic::{content, Entries};
     use crate::rewards::currencies::{GLIMMER, WEAPON_PARTS};
+
+    const WEAPON_BUCKETS: [u32; 3] = [1_498_876_634, 2_465_295_065, 953_998_645];
+
+    fn held(hash: u32) -> u16 {
+        crate::content::item_index(hash).unwrap()
+    }
+
+    /// Content where every step of every node of `content_index`'s grid names `sets`.
+    fn priced(content_index: u16, sets: &[u16], rows: &[&[(u16, u32)]]) -> Entries {
+        let grid = item_def(content_index).and_then(grid_of).unwrap();
+        content(crate::content::grid_index(grid.hash).unwrap(), &vec![vec![sets.to_vec(); 8]; 36], rows)
+    }
+
+    /// 801 against content where every node costs 500 Glimmer and 10 Weapon Parts.
+    fn activate(s: &mut Snapshot, item: u64, node: i8) -> Result<String, Refusal> {
+        let Some(index) = s.content_of(item) else { return super::activate(s, item, node) };
+        activate_with(s, item, node, &priced(index, &[0], &[&[(held(GLIMMER), 500), (held(WEAPON_PARTS), 10)]]))
+    }
 
     /// A weapon whose grid has a node available at grid level 0 and a pair of exclusive nodes.
     fn weapon() -> Option<(u16, &'static GridDef, u16, (u16, u16))> {
@@ -241,11 +270,10 @@ mod tests {
     }
 
     #[test]
-    fn an_801_charges_the_stand_in_and_sets_the_node() {
+    fn an_801_charges_what_content_says_and_sets_the_node() {
         let Some((content, _, node, _)) = weapon() else { panic!("no weapon with a free level-0 node in the tables") };
         let mut s = funded(content, 0x401);
-        let what = activate(&mut s, 0x401, node as i8).unwrap();
-        assert!(what.contains("stand-in"), "{what}");
+        activate(&mut s, 0x401, node as i8).unwrap();
         assert_eq!(s.quantity(869), 500, "500 Glimmer spent");
         assert_eq!(s.quantity(crate::content::item_index(WEAPON_PARTS).unwrap()), 15, "10 Weapon Parts spent");
         assert_eq!(s.elements[&0x401][el::NODE_STATES + node as usize], 1);
@@ -418,9 +446,78 @@ mod tests {
     }
 
     #[test]
-    fn subclass_nodes_are_free() {
+    fn a_glimmer_only_cost_charges_glimmer_only_and_a_free_step_nothing() {
+        let Some((content, _, node, _)) = weapon() else { panic!("no weapon") };
+        let mut s = funded(content, 0x401);
+        activate_with(&mut s, 0x401, node as i8, &priced(content, &[0], &[&[(held(GLIMMER), 50)]])).unwrap();
+        assert_eq!((s.quantity(869), s.quantity(held(WEAPON_PARTS))), (950, 25));
+        let mut s = funded(content, 0x401);
+        activate_with(&mut s, 0x401, node as i8, &priced(content, &[], &[])).unwrap();
+        assert_eq!(s.log, vec![super::super::snapshot::Touch::Item(0x401)], "nothing charged");
+    }
+
+    #[test]
+    fn several_materials_are_all_taken_or_none() {
+        let Some((content, _, node, _)) = weapon() else { panic!("no weapon") };
+        let spinmetal = held(2_882_093_969);
+        let c = priced(content, &[0], &[&[(held(GLIMMER), 400), (held(WEAPON_PARTS), 5), (spinmetal, 5)]]);
+        let mut s = funded(content, 0x401);
+        let before = s.clone();
+        assert_eq!(activate_with(&mut s, 0x401, node as i8, &c).unwrap_err().status, Status::NoFunds);
+        assert_eq!(s, before);
+        s.give(spinmetal, 7, 200).unwrap();
+        activate_with(&mut s, 0x401, node as i8, &c).unwrap();
+        assert_eq!((s.quantity(869), s.quantity(held(WEAPON_PARTS)), s.quantity(spinmetal)), (600, 20, 2));
+    }
+
+    #[test]
+    fn the_elements_variant_byte_picks_one_of_four_sets() {
+        let Some((content, _, node, _)) = weapon() else { panic!("no weapon") };
+        let rows: Vec<[(u16, u32); 1]> = (1..=4).map(|n| [(held(GLIMMER), n)]).collect();
+        let rows: Vec<&[(u16, u32)]> = rows.iter().map(|r| &r[..]).collect();
+        let c = priced(content, &[0, 1, 2, 3], &rows);
+        for variant in 0..=4u8 {
+            let mut s = funded(content, 0x401);
+            s.elements.get_mut(&0x401).unwrap()[el::VARIANT] = variant;
+            let before = s.clone();
+            let r = activate_with(&mut s, 0x401, node as i8, &c);
+            if variant < 4 {
+                r.unwrap();
+                assert_eq!(s.quantity(869), 999 - u32::from(variant));
+            } else {
+                assert_eq!(r.unwrap_err().status, Status::NotAvailable);
+                assert_eq!(s, before);
+            }
+        }
+    }
+
+    #[test]
+    fn content_that_cannot_be_read_refuses_the_801() {
+        let Some((content, _, node, _)) = weapon() else { panic!("no weapon") };
+        let mut s = funded(content, 0x401);
+        let before = s.clone();
+        let r = activate_with(&mut s, 0x401, node as i8, &Entries(Default::default())).unwrap_err();
+        assert!(r.why.contains("cannot be read from content"), "{}", r.why);
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn subclass_nodes_are_free_without_content() {
         let t = tables();
-        let d = t.items.values().find(|d| d.bucket == SUBCLASS_BUCKET && d.talent_grid != 0).unwrap();
-        assert!(node_cost(d).is_empty());
+        let (index, node) = t
+            .items
+            .values()
+            .filter(|d| d.bucket == SUBCLASS_BUCKET)
+            .filter_map(|d| {
+                let n = t.grids.get(&d.talent_grid)?.nodes.iter().find(|n| !n.is_random && n.grid_level == 0 && n.prerequisites.is_empty() && n.exclusive_with.is_empty() && n.index < 36)?;
+                Some((crate::content::item_index(d.hash)?, n.index))
+            })
+            .min()
+            .expect("a subclass with a level-0 node");
+        let mut s = snapshot();
+        with_instance(&mut s, index, 0x401, vec![0; el::BYTES]);
+        s.log.clear();
+        activate_with(&mut s, 0x401, node as i8, &Entries(Default::default())).unwrap();
+        assert_eq!(s.log, vec![super::super::snapshot::Touch::Item(0x401)], "nothing charged");
     }
 }

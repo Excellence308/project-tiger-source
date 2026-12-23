@@ -448,6 +448,16 @@ impl ScriptHandle {
         });
     }
 
+    /// See [`ScriptBridge::on_squad_tallies`]; the same member reports as for `on_sense`.
+    pub fn on_squad_tallies(&self, tallies: &[crate::sense::SquadTally]) {
+        let member = self.member;
+        self.with(|s| {
+            if s.senses_count(member) {
+                s.bridge.on_squad_tallies(tallies);
+            }
+        });
+    }
+
     /// See [`ScriptBridge::on_row_states`] (`D1_AH_SCRIPTS_MEMBER_STATES`); the same member reports as for `on_sense`.
     pub fn on_row_states(&self, rows: &[crate::sense::RowStateSense]) {
         let member = self.member;

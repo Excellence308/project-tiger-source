@@ -36,7 +36,7 @@ ${openDoors(GATES)}
 kill_bowl_generic_objective.announce()
 ${LT}.begin_gateway()
 ${LT}.begin_bowl()
-sleep_until(${LT}.bowl_cleared())
+sleep_until(${LT}.bowl_cleared() or ${LT}.exit_reached())  # a party that left the bowl is not held up by what it left alive
 kill_bowl_generic_objective.finish()
 sleep_until(${LT}.exit_reached())`,
     },

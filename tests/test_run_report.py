@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 TOOL = Path(__file__).parents[1] / 'tools/ps4_setup/d1-run-report.py'
 SPEC = importlib.util.spec_from_file_location('run_report', TOOL)
@@ -91,6 +92,34 @@ class RunReport(unittest.TestCase):
         self.assertEqual(set(tl[0]), {'t_utc', 't_since_launch_s', 'source', 'kind', 'detail'})
         ph = [e for e in tl if e['kind'] == 'phase']
         self.assertEqual([e['t_since_launch_s'] for e in ph], [10.0, 43.0])
+
+    def test_connection_classification(self):
+        records = ['AH connection from test:1 ended: EOF', 'AH connection from test:1 closed by the client',
+                   'AH connection from test:1 closed: oversized', 'client disconnected without sending a request',
+                   'client disconnected. session ledger:synthetic', 'CAPTURED AH connection from test:1',
+                   'AH connection from test:1 unexpected suffix', 'AH connection from test:1',
+                   'client connected peer=test:1 conn_id=7']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'synthetic.log'
+            for timeline, span in ((True, ''), (False, ''), (True, 'conn{s=0 p=?}: '), (False, 'conn{s=0 p=?}:turn{n=1}: ')):
+                with self.subTest(timeline=timeline, span=span):
+                    rep = M.Report(Path(tmp), SimpleNamespace(gap_s=30))
+                    path.write_text(''.join(f'2026-01-01T00:00:{i:02d}Z INFO {span}module: {r}\n'
+                                            for i, r in enumerate(records)))
+                    rep.server_log('synthetic', path, timeline=timeline)
+                    self.assertEqual([e[2] for e in rep.events], ['connection_close'] * 5 + ['connection_open'] * 2)
+                    self.assertEqual(rep.server['synthetic']['first_conn'].second, 7)
+
+    def test_no_readable_frames_removes_only_stale_sheet(self):
+        out, _ = self.go()
+        sibling = out / 'untouched.png'
+        sibling.write_bytes(b'unrelated')
+        for frame in (out.parent / 'boot').glob('frame-*.png'):
+            frame.write_bytes(b'invalid')
+        self.assertEqual(M.main([str(out.parent)]), 0)
+        self.assertFalse((out / 'contact-sheet.png').exists())
+        self.assertEqual(sibling.read_bytes(), b'unrelated')
+        self.assertIn('not written (no readable frames)', (out / 'report.md').read_text(encoding='utf-8'))
 
     def test_sections_and_counts(self):
         _out, md = self.go()

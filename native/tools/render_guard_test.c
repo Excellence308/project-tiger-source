@@ -7,7 +7,7 @@
 #include "../src/d1guard.c"
 #include <assert.h>
 
-void d1_mem_note_module(u64 base, u64 size) {}
+void d1_mem_note_module(u64 base, u64 size) { (void)base; (void)size; }
 
 // Supply the loop's frame, count, list, index, and scratch vector. Replace
 // the fallthrough with ret and the rendering call's target with a recorder.

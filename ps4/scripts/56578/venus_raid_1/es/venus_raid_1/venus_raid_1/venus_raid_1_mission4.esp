@@ -3,28 +3,33 @@
 #
 # es\venus_raid_1\venus_raid_1\venus_raid_1_mission4.esp
 #
-# Phase 4, bridge_phase02: the Oracles. The community (Destinypedia,
-# unverified) has seven fixed Oracle positions, each to be destroyed within
-# about fifteen seconds. pt_bridge02_encounter is the encounter's start: the
-# capture reports it at 397.7 s, 1.9 s after the Confluxes' pt_start and far
-# before the Oracles' hard-wipe window (996 s), so the trigger is latched early
-# and the encounter waits on it; why it fires there is not explained. Hard wipe
-# is armed here (the capture re-arms it at 996 s).
+# Phase 4, bridge_phase02: the Oracles (enc_raid_bridge_oracle). The party stands
+# in the Well already when the Confluxes are won, so the encounter starts with the
+# phase; after a wipe it starts again when they are back in the Well
+# (pt_bridge02_encounter is told once only: the client does not report it again
+# after a wipe).
 
 @hard_wipe()
 venus_raid_1_objective raid_phase02_objective
-trigger_volume tv_bridge02_encounter
-player_trigger pt_bridge02_encounter bind(tv_bridge02_encounter)
+hop_on ho_ammo
+encounter_handle enc_raid_bridge
 encounter_handle enc_raid_bridge_oracle
+int back_seconds = 20        # open value: it starts by then in any case
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    # who died comes back at the middle Conflux
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(128, "0x6BD11A08")
+    enc_raid_bridge.tries_oracles = enc_raid_bridge.tries_oracles + 1
+    if enc_raid_bridge.tries_oracles > 1:
+        sleep_until_timeout(enc_raid_bridge.party_is_here, back_seconds)
     raid_phase02_objective.announce()
-    pt_bridge02_encounter.reset()
-    sleep_until(pt_bridge02_encounter.is_triggered())
     enc_raid_bridge_oracle.begin()
     sleep_until(enc_raid_bridge_oracle.cleared())
     raid_phase02_objective.finish()
+    ho_ammo.set_all_players()
+    sleep(4)
+    ho_ammo.clear_filter()

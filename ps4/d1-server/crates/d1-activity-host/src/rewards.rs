@@ -213,6 +213,12 @@ pub trait ActivityRewards {
     fn enemy_killed(&mut self, _character: &CharacterRef, _count: u32) -> Result<(), String> {
         Ok(())
     }
+    /// One enemy the character killed and itself reported: the report's `serial`
+    /// ([`crate::state::incident_serial`]) and the killer's u64 `id` as the report has it. The store may
+    /// owe a drop (`D1_ENEMY_DROPS`). The default does nothing.
+    fn enemy_drop(&mut self, _character: &CharacterRef, _serial: u32, _id: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The rewards a host reports with until stream O's forwarder is plugged in: each grant is

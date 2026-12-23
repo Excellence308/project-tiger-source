@@ -3,10 +3,10 @@
 //
 // The project's own Vault of Glass script (ps4/scripts/56578/venus_raid_1): it
 // compiles on its own, its bundle names are the ones the content's group ids
-// are the FNV-1 of, and, against the private content export, it runs offline
-// from phase 0 to activity_complete with the lab assist releasing the
-// player-only waits. The compile test needs only BullShcript; the replay skips
-// without D1_BUNDLES_DIR (the content export), saying so.
+// are the FNV-1 of, and, against the private content export, a made-up client
+// and party play it offline from phase 0 to activity_complete. The compile test
+// needs only BullShcript; the replay skips without D1_BUNDLES_DIR (the content
+// export), saying so.
 //
 // The world's binder (the world group 0x4786c0e0) is not in the folder: the script
 // host writes it in memory from the content's rows (synthesiseLifetimeBinders).
@@ -58,7 +58,6 @@ const ENCOUNTERS = {
 // The slice sets' regions (FNV-1 of the name is the region hash of the export).
 const REGIONS = { baby_ruins: 16, raid_bridge: 128, raid_pit: 136, raid_throne: 144, warp_ruins: 224 };
 
-const ASSIST_SECONDS = 20; // the lab assist's usual delay (D1_AH_SCRIPTS_ASSIST), ours
 const LIMIT_SECONDS = 7200; // ours: a generous replay budget in script seconds
 
 const skipCompile = findBullshcript() ? false : "no built BullShcript checkout (set D1_BULLSHCRIPT_DIR)";
@@ -134,6 +133,7 @@ function declaredMembersProblems(bs, scripts, activity, content) {
   const expand = (path, prefix, rows, where) => {
     for (const m of scripts.schemaOf(path).members ?? []) {
       if (["method", "thread", "int", "bool", "real", "handle"].includes(m.kind)) continue;
+      if (/^(objective_timer|command_script|c_command_script|incident_listener)$/.test(m.type)) continue; // the scripts' own, no row
       const arr = /^static_array<\s*(\w+)\s*,\s*(\d+)\s*>$/.exec(m.type);
       const type = arr ? arr[1] : m.type;
       for (let i = 0; i < (arr ? Number(arr[2]) : 1); i++) {
@@ -181,132 +181,102 @@ describe("the Vault of Glass replay on the content export", { skip: skipReplay }
     assert.deepEqual(problems, []);
   });
 
-  it("runs from phase 0 to activity_complete through the ten phases in order, every assist logged", async () => {
+  it("binds to the content's rows, and only the world's group needs a binder", async () => {
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(bundlesFile);
     const hashOf = new Map((bundles.slices ?? []).map((s) => [s.region_hash >>> 0, s.slice_set]));
     for (const [name, set] of Object.entries(REGIONS)) {
       assert.equal(hashOf.get(bs.api.fnv1(name) >>> 0), set, `${name} is the region of slice set ${set}`);
     }
-    const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
-    assert.deepEqual(synth.notes, ["synthesised a lifetime binder for bundle 0x4786c0e0"], "only the world's group needs one");
-    const scripts = synth.scripts;
+    const { notes, scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
+    assert.deepEqual(notes, ["synthesised a lifetime binder for bundle 0x4786c0e0"]);
     const session = await ActivitySession.create({
-      activity: "venus_raid_1",
-      assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: ASSIST_SECONDS },
-      bs,
-      bundles,
-      emit: () => undefined,
-      incidents: IncidentTable.load(),
-      phaseIndex: 0,
-      scripts,
+      activity: "venus_raid_1", bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts,
     });
     const loaded = session.loaded();
     assert.equal(loaded.stand_in, false, "on the content's own rows");
     assert.deepEqual(loaded.compile_errors, []);
-
-    const messages = [];
-    const take = (out) => messages.push(...out);
-    take(session.handle({ type: "start" }));
-    take(session.handle({ key: "0", type: "player_spawned" }));
-    const ready = messages.find((m) => m.type === "ready");
-    assert.deepEqual(ready.unresolved, [], "every member binds to a row of the content");
-
-    // The assist releases a wait on a plate but cannot keep standing on it, so the plates are reported held.
-    const PLATES = [62, 63, 64];
-    const opening = 0x726e51de;
-    let altars = false;
-    let completeAt;
-    for (let tick = 1; tick <= LIMIT_SECONDS * session.tickHz; tick++) {
-      const out = session.handle({ now: tick, type: "tick" });
-      take(out);
-      if (!altars && out.some((m) => m.changes?.some((c) => c.item?.bundle === opening && c.item.typeIndex === 28))) {
-        altars = true;
-        for (const index of PLATES) take(session.handle({ bundle: opening, count: 1, type: "player_monitor", type_index: index }));
-      }
-      if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) {
-        completeAt = session.runtime.now;
-      }
-      if (messages.some((m) => m.type === "ended")) break;
-    }
-
-    assert.deepEqual(
-      messages.filter((m) => m.type === "phase").map((m) => m.name),
-      PHASES.map(([name]) => name),
-      "the ten phases, once each, in order"
-    );
-    assert.ok(completeAt !== undefined, "activity_complete");
-    assert.ok(completeAt <= LIMIT_SECONDS, `activity_complete within ${LIMIT_SECONDS} script seconds (at ${completeAt})`);
-    assert.ok(messages.some((m) => m.type === "ended"), "the lifetime ends the game");
-
-    const logs = messages.filter((m) => m.type === "log").map((m) => m.text);
-    assert.deepEqual(logs.filter((t) => /thread \S+ failed|is not a row/.test(t)), [], "no script thread failed and no member is an inert handle");
-    const assists = session.assistList();
-    assert.ok(assists.length > 0, "the lab assist released the player-only waits");
-    assert.equal(
-      logs.filter((t) => t.includes("ASSIST (lab, synthetic)")).length,
-      assists.length,
-      "every assist is logged"
-    );
+    const messages = [...session.handle({ type: "start" }), ...session.handle({ key: "0", type: "player_spawned" })];
+    assert.deepEqual(messages.find((m) => m.type === "ready").unresolved, [], "every member binds to a row of the content");
   });
 
-  it("fills the sync while the three plates are held, runs it back while one is lost, then fires and opens the gate", async () => {
-    const bs = await loadBullshcript();
-    const bundles = readBundlesFile(bundlesFile);
-    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
-    const session = await ActivitySession.create({
-      activity: "venus_raid_1", bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts,
+  // The lab assist cannot play it any more (somebody has to win a plate back, break a shield, carry a relic home), so a made-up client
+  // and party do (venus_raid_1_client.mjs, venus_raid_1_parties.mjs). The party is dead once in the Oracles.
+  it("is played to its end by a made-up party, through a wipe", async () => {
+    const { World } = await import("./venus_raid_1_client.mjs");
+    const P = await import("./venus_raid_1_parties.mjs");
+    const w = new World({ file: bundlesFile, seed: 1 });
+    const stats = {};
+    const parts = [
+      P.opening({ stats }), P.corridor(), P.conflux({ kps: 0.9 }), P.oracles(), P.templar(), P.gorgons({ how: "kill" }), P.jump(),
+      P.gatekeepers(), P.atheon({ miss: 0.05 }),
+    ];
+    const phases = [];
+    let since = 0;
+    let dead = false;
+    const party = (world) => {
+      if (world.phase !== phases.at(-1)) { phases.push(world.phase); since = world.now; }
+      if (!dead && world.phase === "bridge_phase02" && world.now - since === 600) dead = world.dead = true;
+      for (const part of parts) part(world);
+      world.openChests();
+    };
+    await w.start(0);
+    await w.run(LIMIT_SECONDS, party, (world) => world.complete || world.errors.length > 0 || world.wiped > 9);
+    assert.deepEqual(w.errors, [], "no script thread failed");
+    assert.ok(w.complete, `activity_complete (phase ${w.phase}, ${w.wiped} wipes, at ${w.now / 10} s)`);
+    assert.deepEqual(phases, PHASES.map(([name]) => name), "the ten phases, once each, in order");
+    assert.ok(w.wiped >= 1, "the wipe was played through");
+    assert.ok(stats.lost >= 1, "the Vex took a plate, and it was won back");
+    const line = (what, text) => w.lines.findIndex((l) => l.includes(` ${what} `) && l.includes(text));
+    const laser = line("venus_raid_warp_ruins_tower.o_laser", "DEV 1.00");
+    const gate = line("vex_infinity_portal_gate", "DEV 1.00");
+    assert.ok(laser >= 0 && laser < gate, `the laser first, then the gate opens (${laser}, ${gate})`);
+  });
+
+  // A lost Conflux is the party's death. Where no hard wipe follows (D1_AH_HARD_WIPE empty: the dead respawn by themselves) its fight must
+  // begin again, not stand still, and not go on as if it had been held.
+  for (const [who, phase, party, block] of [
+    ["a Conflux of the Well", "bridge_phase01", (P, stats) => P.conflux({ kps: 0.9, lose: true, stats }), "venus_raid_defense_center.o_vex_block"],
+    ["the Gatekeepers' Conflux", "throne_phase01", (P, stats) => P.gatekeepers({ lose: true, stats }), "final_pillar.o_vex_block"],
+  ]) {
+    it(`goes on after ${who} was lost and nothing wiped the party`, async () => {
+      const { World } = await import("./venus_raid_1_client.mjs");
+      const P = await import("./venus_raid_1_parties.mjs");
+      const w = new World({ file: bundlesFile, seed: 1 });
+      w.wipeOff = true;
+      const stats = {};
+      const part = party(P, stats);
+      let started;
+      await w.start(PHASES.findIndex(([name]) => name === phase));
+      const done = await w.run(1500, (world) => { if (world.phase === phase) started ??= world.now; part(world); }, (world) => (started !== undefined && world.phase !== phase) || world.errors.length > 0);
+      assert.deepEqual(w.errors, []);
+      assert.ok(done, `the fight was won in the end (phase ${w.phase}, at ${w.now / 10} s)`);
+      assert.deepEqual([w.wiped, stats.lost], [0, 1]);
+      const at = (what, text, from = 0) => w.lines.findIndex((l, i) => i >= from && l.includes(` ${what} `) && l.includes(text));
+      const blast = at("ho_blast", "every player");
+      assert.ok(blast > 0 && at(block, "DEV 0.10", blast) > blast, "the Conflux is to be held again after the blast");
     });
-    const opening = bundles.bundles.find((b) => b.bundle === 0x726e51de);
-    const row = (name, typeId) => opening.rows.find((r) => r.name === name && r.typeId === typeId).typeIndex;
-    const last = new Map();
-    const seen = [];
-    let now = 0;
-    const take = (out) => {
-      for (const c of out.flatMap((m) => m.changes ?? [])) {
-        if (c.kind !== "object" || c.item.bundle !== opening.bundle) continue;
-        last.set(c.item.typeIndex, c.state);
-        seen.push([now, c.item.typeIndex, c.state]);
-      }
-    };
-    take(session.handle({ type: "start" }));
-    take(session.handle({ key: "0", type: "player_spawned" }));
-    const stand = (plate, count) =>
-      take(session.handle({ bundle: opening.bundle, count, type: "player_monitor", type_index: row(`${plate}_switch_pillar.pm_volume`, 28) }));
-    const run = (seconds) => {
-      for (const end = now + seconds * session.tickHz; now < end; ) take(session.handle({ now: ++now, type: "tick" }));
-    };
-    const altar = row("left_switch_pillar.o_altar", 4);
-    const tower = row("venus_raid_warp_ruins_tower.o_tower", 4);
-    const laser = row("venus_raid_warp_ruins_tower.o_laser", 4);
-    const gate = row("vex_infinity_portal_gate", 4);
+  }
 
-    run(10);
-    assert.equal(last.get(tower).device?.position, 1, "the tower comes on");
-    assert.equal(last.get(altar).device, undefined, "no plate is lit");
-    stand("left", 1);
-    stand("right", 1);
-    run(5);
-    assert.ok(Math.abs(last.get(altar).device.position - 0.1) < 1e-6, "a plate lights when the party stands on it");
-    assert.equal(last.get(altar).objectTimer.running.rate, 7);
-    assert.equal(last.get(tower).objectTimer?.active ?? false, false, "two plates do not start the sync");
-    stand("center", 1);
-    run(40);
-    assert.equal(last.get(tower).objectTimer.running.rate, 1, "all three fill it");
-    stand("left", 0);
-    run(20);
-    assert.equal(last.get(tower).objectTimer.running.rate, -1, "one lost runs it back");
-    assert.equal(last.get(altar).device.position, 0, "the plate left is nobody's");
-    assert.ok(last.get(tower).objectTimer.running.seconds < 90, "from where it stood");
-    stand("left", 1);
-    run(15);
-    assert.equal(last.get(altar).objectTimer.running.rate, 1, "taking it back is slower");
-    assert.equal(last.get(tower).objectTimer.running.rate, 1);
-    assert.equal(last.has(gate), false, "the gate waits");
-    run(130);
-    assert.equal(last.get(laser).device?.position, 1, "the laser fires");
-    assert.equal(last.get(gate).present, true);
-    assert.equal(last.get(gate).device?.position, 1, "the gate is opened, not only made");
-    assert.ok(seen.findIndex(([, i, s]) => i === laser && s.device) < seen.findIndex(([, i]) => i === gate), "the laser first");
-  });
+  // A boss the game takes 45 s to put there: his row has no unit yet, and the fight must not go on as if he were beaten.
+  for (const [who, member, phase, party, after] of [
+    ["the Templar", "sq_ultra_hydra__boss", "bridge_phase03", (P) => P.templar({ need: 20 }), (w) => w.phase !== "bridge_phase03"],
+    ["the first Gatekeeper", "sq_present_hydra__hydra", "throne_phase01", (P) => P.gatekeepers(), (w) => (w.up("past_pillar.o_altar")?.dev ?? 0) > 0.05],
+    ["Atheon", "sq_ultra_minotaur__boss", "throne_phase02", (P) => P.atheon({ need: 20 }), (w) => w.complete],
+  ]) {
+    it(`does not take ${who} for dead when he is slow to appear`, async () => {
+      const { World } = await import("./venus_raid_1_client.mjs");
+      const P = await import("./venus_raid_1_parties.mjs");
+      const w = new World({ file: bundlesFile, seed: 1 });
+      w.late = { [member]: 45 };
+      const part = party(P);
+      let started;
+      await w.start(PHASES.findIndex(([name]) => name === phase));
+      const done = await w.run(1500, (world) => { if (world.phase === phase) started ??= world.now; part(world); }, (world) => (started !== undefined && after(world)) || world.errors.length > 0 || world.wiped > 2);
+      assert.deepEqual(w.errors, []);
+      assert.ok(done && after(w), `the fight went on (phase ${w.phase}, ${w.wiped} wipes, at ${w.now / 10} s)`);
+      const at = (text) => w.lines.findIndex((l) => l.includes(` ${member} `) && l.includes(text));
+      assert.ok(at("(appears)") > 0 && at("(dead)") > at("(appears)"), `only after he came and was killed (line ${at("(appears)")}, ${at("(dead)")})`);
+    });
+  }
 });

@@ -95,7 +95,7 @@ pub const OFF_NODE_STATES: usize = 0x5A;
 pub const NODE_STATE_SLOTS: usize = 36;
 /// `+0x7E` - 8 node STEP selections, consumed as `byte / 255.0` interpolants.
 pub const OFF_NODE_STEPS: usize = 0x7E;
-/// `+0x86` - `[U]`; we write `1`, as every fixture has.
+/// `+0x86` - which of a talent step's four requirement sets the client charges; we write `1`, as every fixture has.
 pub const OFF_FLAG_86: usize = 0x86;
 /// ⭐ `+0x88` - per-instance stat **indices**, 8 × u16, the key array paired with `+0x98`.
 pub const OFF_STAT_KEYS: usize = 0x88;
@@ -328,7 +328,7 @@ pub struct ItemSpec {
     pub stats: Vec<(u16, u32)>,
     /// `+0x10`, the 2-bit field. `[U]`; `1` reproduces every fixture.
     pub state_bits: u8,
-    /// `+0x86`. `[U]`; `1` reproduces every fixture.
+    /// `+0x86`, see [`OFF_FLAG_86`]; `1` reproduces every fixture.
     pub flag_86: u8,
     /// The bucket this item belongs in, by `d1-loadout`'s `Slot::display_name()`. Carried so the
     /// profile can place it, and so the staged filename and the placement cannot disagree.
