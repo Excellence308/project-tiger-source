@@ -24,6 +24,7 @@
 #include "render_int.h"
 #include "spirv.h"
 #include "vk_int.h"
+#include "tex_stage.h"
 #include "gcn_tile.h"
 #include <stdatomic.h>
 
@@ -40,10 +41,6 @@
 #define SHADOW_VA 0x7F8000000ull
 #define SHADOW_SIZE (128u << 20)
 #define SLOT_SHADOW (SHADOW_SIZE / NSLOT)
-// staging for texture uploads: parts a batch takes when it first uploads (few do)
-#define TEX_STAGE (192u << 20)
-#define NTSTAGE 4
-#define SLOT_TSTAGE (TEX_STAGE / NTSTAGE)
 
 typedef struct {
     u64 addr;
@@ -115,7 +112,7 @@ typedef struct {
     VkFence fence;
     VkDescriptorPool dpool;
     int pending;           // submitted, not yet known to be finished
-    int stage;             // 1 + the texture staging part it uses, 0: none
+    TexStageSlot tstage;   // texture staging ring watermark + spill pages owned by this batch
     VkQueryPool qp;        // GPU timestamps at the batch's start and end
     int timed;
     Garbage garbage[1024];  // released once this batch has finished
@@ -228,10 +225,7 @@ static struct {
     u64 cs_copies;
     char skip_reason[256];
     // textures read from game memory (see "textures" below)
-    VkBuffer ts_buf;
-    VkDeviceMemory ts_mem;
-    u8* ts_map;
-    u32 ts_off, ts_end, ts_next;
+    TexStagePool ts;
     int tex_on, bc_ok;
     VkFormat dfmt;  // depth targets: D32_SFLOAT_S8_UINT when the GPU has it
     int has_stencil;
@@ -552,17 +546,18 @@ static void slot_retire(Slot* sl) {
         vkFreeMemory(D.dev, sl->garbage[i].mem, NULL);
     }
     sl->ngarbage = 0;
-    sl->stage = 0;
+    tex_stage_retire(&D.ts, &sl->tstage, D.now ? D.now : now_ns());
     sl->pending = 0;
 }
-// The batch being recorded takes the next part of the texture staging memory, once the batch
-// that last used it has finished.
-static void stage_take(void) {
-    int part = (int)(D.ts_next++ % NTSTAGE);
-    for (int i = 0; i < NSLOT; i++) if (D.slot[i].stage == part + 1) slot_retire(&D.slot[i]);
-    D.slot[D.cur].stage = part + 1;
-    D.ts_off = (u32)part * SLOT_TSTAGE;
-    D.ts_end = D.ts_off + SLOT_TSTAGE;
+static void stage_reclaim_completed(void* ctx, u64 now) {
+    (void)ctx;
+    if (!D.tl) return;
+    u64 done = 0;
+    if (vkGetSemaphoreCounterValue(D.dev, D.tl, &done) != VK_SUCCESS) return;
+    for (int i = 0; i < NSLOT; i++) {
+        Slot* sl = &D.slot[i];
+        if (sl->pending && sl->tl && sl->tl <= done) tex_stage_retire(&D.ts, &sl->tstage, now);
+    }
 }
 static int any_pending(void) {
     for (int i = 0; i < NSLOT; i++) if (D.slot[i].pending) return 1;
@@ -570,7 +565,10 @@ static int any_pending(void) {
 }
 static void wait_idle_locked(void) {
     for (int i = 0; i < NSLOT; i++) slot_retire(&D.slot[(D.cur + i) % NSLOT]);
-    if (!D.recording) { D.ndma = 0; D.dma_lo = ~0ull; D.dma_hi = 0; memset(D.dma_bd, 0, sizeof D.dma_bd); memset(D.dma_ba, 0, sizeof D.dma_ba); D.dma_big = 0; }
+    if (!D.recording) {
+        D.ts.ts_read = D.ts.ts_write;
+        D.ndma = 0; D.dma_lo = ~0ull; D.dma_hi = 0; memset(D.dma_bd, 0, sizeof D.dma_bd); memset(D.dma_ba, 0, sizeof D.dma_ba); D.dma_big = 0;
+    }
 }
 
 static int g_dyn_ok;  // the dynamic-state cache below is valid for the command buffer
@@ -602,7 +600,6 @@ static void begin_batch(void) {
         P.end = P.off + SLOT_SHADOW;
         P.batch = D.flushes + 1;
     }
-    D.ts_off = D.ts_end = 0;
     pthread_mutex_lock(d1vk_lock());
     d1vk_sync_memory();
     pthread_mutex_unlock(d1vk_lock());
@@ -1023,6 +1020,7 @@ static void flush_locked_mode_(int wait) {
         memcpy(sl->garbage, D.garbage, D.ngarbage * sizeof D.garbage[0]);
         sl->ngarbage = D.ngarbage;
         D.ngarbage = 0;
+        sl->tstage.ts_end = D.ts.ts_write;
         u64 tv = D.tl_val + 1;
         VkCommandBuffer pre = NULL;
         if (D.tl) {
@@ -1053,6 +1051,7 @@ static void flush_locked_mode_(int wait) {
     D.nwr = 0;
     D.deferring = 0;
     if (wait) wait_idle_locked();
+    if (D.ts.spill_free && D.now) tex_stage_reap(&D.ts, D.now, STAGE_SPILL_IDLE_NS);
 }
 static void flush_locked(void) { flush_locked_mode(1); }
 
@@ -2184,6 +2183,7 @@ void d1_draw_unlock(void) { pthread_mutex_unlock(&D.m); }
 // call with the draw lock held
 int d1_draw_display_image(u64 addr, VkImage* img, VkImageView* view, u32* w, u32* h) {
     if (!D.ok) return -1;
+    if (D.ts.spill_free) tex_stage_reap(&D.ts, now_ns(), STAGE_SPILL_IDLE_NS);
     Target* t = find_target(addr);
     if (t && !t->depth && !t->fresh) { *img = t->img; *view = t->layers > 1 ? VK_NULL_HANDLE : t->view; *w = t->w; *h = t->h; return 0; }
     return -1;
@@ -2836,6 +2836,7 @@ typedef struct Tex {
     VkDeviceMemory mem;
     VkImageView view;
     u64 addr, size, sum, checked, used, bytes;
+    u64 defer_batch, defer_ts_read;  // batch/ring state when staging overflow deferred this texture
     u64 wr_tl;  // GPU batch (timeline value) that last wrote this memory
     int next, live;
     u8 dirty;  // written since its last upload: upload it whatever the checksum says
@@ -3131,15 +3132,17 @@ static int tex_upload(Tex* x, const u32 t[8], u32 type, const TexLayout* L, cons
     return r;
 }
 static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, const u8* src) {
-    // staging space in this batch: what doesn't fit waits for a later batch
+    // staging space in this batch: spill into pooled pages when the ring is full before deferring
     u64 need = 0;
     for (u32 l = 0; l < L->levels; l++) {
         u32 lw = L->w >> l ? L->w >> l : 1, lh = L->h >> l ? L->h >> l : 1;
-        need += (u64)((lw + L->blk - 1) / L->blk) * ((lh + L->blk - 1) / L->blk) * L->bpe * (L->vol ? L->dep[l] : L->slices) + 16;
+        u64 bytes = (u64)((lw + L->blk - 1) / L->blk) * ((lh + L->blk - 1) / L->blk) * L->bpe * (L->vol ? L->dep[l] : L->slices);
+        need += (bytes + 15) & ~15ull;
     }
-    if (need > SLOT_TSTAGE) return -1;
-    if (!D.ts_end) stage_take();
-    if (D.ts_off + need > D.ts_end) { D.tex_deferred++; D.tex_short = 1; return -2; }
+    if (!need || need > TEX_STAGE_MAX_ONE) return -1;
+    u64 start_off = 0;
+    TexStage* stage = tex_stage_space(&D.ts, &D.slot[D.cur].tstage, need, D.now, stage_reclaim_completed, NULL, &start_off);
+    if (!stage) { D.tex_deferred++; D.tex_short = 1; return -2; }
     if (!x->img) {
         tex_evict(need);
         VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, L->cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
@@ -3169,7 +3172,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
     end_rendering();  // copies can't happen inside a render pass; the draw starts a new one
     image_barrier(x->img, 0);
     VkBufferImageCopy rg[16];
-    u64 o = D.ts_off;
+    u64 o = start_off;
     // a picture that may be a pad button's is untiled here first and looked at: the staging memory is slow to read
     static u8 small[128 * 128 * 4];
     int look = type == 9 && L->bpe == 4 && L->blk == 1 && L->w == L->h && L->w >= 30 && L->w <= 128 && ((t[1] >> 20) & 0x3f) == 10;
@@ -3180,16 +3183,16 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         o = (o + 15) & ~15ull;
         if (L->vol) {
             rg[l] = (VkBufferImageCopy){o, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1}, {0, 0, 0}, {lw, lh, L->dep[l]}};
-            if (L->tile == 19) tex_untile_thick(D.ts_map + o, src + L->off[l], ew, eh, L->dep[l], L->pe[l], L->bpe);
+            if (L->tile == 19) tex_untile_thick(stage->map + o, src + L->off[l], ew, eh, L->dep[l], L->pe[l], L->bpe);
             else
                 for (u32 z = 0; z < L->dep[l]; z++)
-                    tex_untile(D.ts_map + o + (u64)z * ew * eh * L->bpe, src + L->off[l] + L->lsize[l] * z, ew, eh, L->pe[l], L->bpe, L->tile);
+                    tex_untile(stage->map + o + (u64)z * ew * eh * L->bpe, src + L->off[l] + L->lsize[l] * z, ew, eh, L->pe[l], L->bpe, L->tile);
             o += (u64)ew * eh * L->bpe * L->dep[l];
             continue;
         }
         rg[l] = (VkBufferImageCopy){o, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, L->slices}, {0, 0, 0}, {lw, lh, 1}};
         for (u32 s = 0; s < L->slices; s++) {
-            u8* dst = look && !l && !s ? small : D.ts_map + o;
+            u8* dst = look && !l && !s ? small : stage->map + o;
             if (L->tile == 8) tex_untile(dst, src + L->off[l] + L->lsize[l] * s, ew, eh, L->pe[l], L->bpe, L->tile);
             else {
                 static u32* scr; static u32 scr_n;
@@ -3203,15 +3206,16 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
             }
             if (dst == small) {
                 x->icon = (u8)(d1_prompts_classify(small, (int)ew) + 1);
-                memcpy(D.ts_map + o, small, (size_t)ew * eh * 4);
+                memcpy(stage->map + o, small, (size_t)ew * eh * 4);
             }
             o += (u64)ew * eh * L->bpe;
         }
     }
-    D.tex_upload_bytes += o - D.ts_off;
-    D.ts_off = (u32)o;
+    u64 used = (o - start_off + 15) & ~15ull;
+    tex_stage_commit(&D.ts, stage, start_off, used);
+    D.tex_upload_bytes += o - start_off;
     gp_copy(10);
-    vkCmdCopyBufferToImage(D.cb, D.ts_buf, x->img, VK_IMAGE_LAYOUT_GENERAL, L->levels, rg);
+    vkCmdCopyBufferToImage(D.cb, stage->buf, x->img, VK_IMAGE_LAYOUT_GENERAL, L->levels, rg);
     gp_mark(0);
     memory_barrier();
     return 0;
@@ -3249,6 +3253,8 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
     if (x) {
         if (!x->size) return VK_NULL_HANDLE;  // known unusable
         x->used = D.now;
+        if (x->defer_batch && x->defer_batch == D.flushes + 1 && x->defer_ts_read == D.ts.ts_read)
+            return x->img ? tex_shown(x) : VK_NULL_HANDLE;
         if (x->img && D.now - x->checked < TEX_CHECK_NS) return tex_shown(x);
     }
     TexLayout L;
@@ -3306,7 +3312,16 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
     int ur = tex_upload(x, t, type, &L, src);
     if (!ur && !had) sum = tex_sum(src, L.total);
     if (ur == -1 && !had) { x->size = 0; note_unsupported((t[1] >> 20) & 0x3f, (t[1] >> 26) & 0xf, 99, type); }
-    if (ur) return had ? tex_shown(x) : VK_NULL_HANDLE;
+    if (ur) {
+        if (ur == -2) {
+            x->checked = 0;
+            x->dirty = 1;
+            x->defer_batch = D.flushes + 1;
+            x->defer_ts_read = D.ts.ts_read;
+        }
+        return had ? tex_shown(x) : VK_NULL_HANDLE;
+    }
+    x->defer_batch = 0;
     x->sum = sum;
     x->dirty = 0;
     if (had) D.tex_reuploads++;
@@ -4600,16 +4615,7 @@ int d1_draw_init(void) {
     if (make_placeholders()) return -1;
     // texture staging
     {
-        VkBufferCreateInfo tbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, TEX_STAGE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
-        VkMemoryRequirements tmr;
-        if (vkCreateBuffer(D.dev, &tbi, NULL, &D.ts_buf) == VK_SUCCESS) {
-            vkGetBufferMemoryRequirements(D.dev, D.ts_buf, &tmr);
-            VkMemoryAllocateInfo tai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, tmr.size,
-                                        d1vk_find_mem(tmr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-            if (vkAllocateMemory(D.dev, &tai, NULL, &D.ts_mem) == VK_SUCCESS && vkBindBufferMemory(D.dev, D.ts_buf, D.ts_mem, 0) == VK_SUCCESS &&
-                vkMapMemory(D.dev, D.ts_mem, 0, TEX_STAGE, 0, (void**)&D.ts_map) == VK_SUCCESS)
-                D.tex_on = 1;
-        }
+        D.tex_on = tex_stage_init(&D.ts, D.dev, TEX_STAGE, TEX_STAGE / NSLOT, TEX_STAGE);
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(d1vk_physical(), VK_FORMAT_BC1_RGBA_UNORM_BLOCK, &fp);
         D.bc_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
@@ -4714,8 +4720,9 @@ void d1_draw_stats(void) {
         d1_log("[draw] flattened draws: %lu with loads left reading tables from memory; %lu buffers read from table-dump memory copied at draws, %lu dumps copied for user-data pointers",
                g_unflat_draws, P.dump_snaps, P.dump_copies);
     if (D.tex_on)
-        d1_log("[tex] %d textures, %lu MB on the GPU (GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled; not handled (dfmt/nfmt/tile/type, then why: f format, l tiling, s slices, z size, m memory): %s",
+        d1_log("[tex] %d textures, %lu MB on the GPU (GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled (%lu MB spilled, %lu MB spill pool, %lu spill allocs / %lu reuses); not handled (dfmt/nfmt/tile/type, then why: f format, l tiling, s slices, z size, m memory): %s",
                g_ntex, D.tex_bytes >> 20, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,
+               D.ts.spill_bytes >> 20, (D.ts.spill_capacity + D.ts.spill_pool_bytes) >> 20, D.ts.spill_allocs, D.ts.spill_reuses,
                D.tex_unsupported[0] ? D.tex_unsupported : "-");
     u64 t = now_ns(), span = t - D.t_last;
     if (span > 0) {

@@ -234,6 +234,7 @@ run-offline-settings_path_test: build/check/settings_path_test
 build/check/http_body_test: src/hle_net.c
 build/check/shader_lookup_test: src/render.c
 build/check/pad_select_test$(CHECK_SUFFIX): src/pad_select.h
+build/check/staging_spill_test$(CHECK_SUFFIX): src/tex_stage.h src/vk_int.h src/d1.h
 build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
 # Same-translation-unit tests retain only the offline functions they exercise.
 build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
