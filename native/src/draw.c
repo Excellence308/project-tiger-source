@@ -40,6 +40,16 @@
 #define SHADOW_VA 0x7F8000000ull
 #define SHADOW_SIZE (128u << 20)
 #define SLOT_SHADOW (SHADOW_SIZE / NSLOT)
+#define REC_SHADOW (512u << 10)  // recorder-side tail per split shadow region (re-resolved flat blocks)
+// Hybrid static vertex / index buffer DEVICE_LOCAL VRAM cache (Region A 64 KiB chunks + Region B exact spans),
+// mapped below SHADOW_VA in the GPU page table via d1vk_set_extra_map2().
+#define VRAM_CACHE_VA 0x790000000ull
+#define VRAM_CACHE_MAX_SIZE (1024ull << 20)
+_Static_assert(VRAM_CACHE_VA + VRAM_CACHE_MAX_SIZE <= SHADOW_VA, "VRAM cache overlaps shadow ring");
+#define VRAM_CHUNK_SHIFT 16
+#define VRAM_CHUNK_SIZE (1ull << VRAM_CHUNK_SHIFT)
+#define VRAM_CHUNK_MASK (VRAM_CHUNK_SIZE - 1)
+#define VRAM_ALIGN 256ull
 // staging for texture uploads: parts a batch takes when it first uploads (few do)
 #define TEX_STAGE (192u << 20)
 #define NTSTAGE 4
@@ -183,6 +193,8 @@ static struct {
     u8* sh_gpu;            // the GPU's own memory: each batch's part is copied there before it is submitted
     int sh_ok;
     _Alignas(128) u32 sh_from, sh_to;  // the part of it the batch being recorded still has to copy there
+    u32 sh_res_hi, sh_vram_inv_hi;     // split mode: highest resolved flat-block offset & invalidation watermark
+    u32 sh_rec_from, sh_rec_off, sh_rec_end;  // split mode: recorder-side tail slice in current shadow region
     u64 stencil_copies, writebacks, wb_early;
     // guest memory the command stream wrote during this batch
     struct { u64 a, b; } wr[MAX_WRITES];
@@ -195,7 +207,7 @@ static struct {
     u64 gpu_ns, wait_ns, rec_ns, t_last, bb_ns, tu_ns, fl_ns;
     u64 res_ns, emit_ns;  // D1_FRAME_TIMELINE: parts of rec_ns
     VkSemaphore tl;      // timeline semaphore: value n = the n-th batch submitted has finished
-    u64 tl_val, tl_waits;  // last value signalled by a submit
+    u64 tl_val, tl_waits, retired_tl;  // last value signalled by a submit; highest batch known finished
     // DMA_DATA copies and fills the GPU runs in a batch (in order); tl: the batch's timeline value
 #define MAX_DMA 8192
     struct { u64 a, b, src, tl; u32 val; int fill; } dma[MAX_DMA];
@@ -242,6 +254,22 @@ static struct {
     u64 tex_stale;
     u64 tex_uploads, tex_reuploads, tex_deferred, tex_evicted, tex_bytes, tex_budget, tex_upload_bytes;
     char tex_unsupported[256];
+    // cross-platform static VB/IB DEVICE_LOCAL VRAM cache
+    _Atomic u64 frame_id;
+    VkBuffer vram_slab;
+    VkDeviceMemory vram_mem;
+    u64 vram_dev, vram_slab_size;
+    u32 vram_chunk_cap;
+    int vram_ok;
+    int vram_wr_pend;  // 1 when a promotion copy to vram_slab still needs a transfer->shader/index barrier
+    _Atomic int vram_rechecks;
+    u64 vram_chunk_entries, vram_chunk_bytes;
+    u64 vram_entries, vram_bytes;
+    u64 vram_vb_hits, vram_vb_misses, vram_ib_hits, vram_ib_misses;
+    u64 vram_promotions, vram_prom_deferred, vram_evictions, vram_invalidations;
+    u64 vram_inv_cpu, vram_inv_overflow, vram_inv_gpu, vram_inv_verify;
+    u64 vram_cpu_writes, vram_cpu_ranges, vram_cpu_merged, vram_cpu_overflows;
+    u64 vram_large_ranges, vram_large_chunks;
 } D = {.m = PTHREAD_MUTEX_INITIALIZER};
 
 // What draws read from memory the game may write again soon is copied while the command stream is read (snap_vsharp,
@@ -340,6 +368,7 @@ static void memory_barrier(void) {
     vkCmdPipelineBarrier(D.cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     D.n_bar_mem++;
     D.bar_tail = 1;
+    D.vram_wr_pend = 0;
 }
 
 static int same_images(const VkDescriptorImageInfo* a, const VkDescriptorImageInfo* b, int n) {
@@ -554,6 +583,7 @@ static void slot_retire(Slot* sl) {
     sl->ngarbage = 0;
     sl->stage = 0;
     sl->pending = 0;
+    if (sl->tl > D.retired_tl) D.retired_tl = sl->tl;
 }
 // The batch being recorded takes the next part of the texture staging memory, once the batch
 // that last used it has finished.
@@ -586,6 +616,7 @@ static int bind_cache(void) {
 DrawQ* d1_split;
 static _Atomic u64 g_signals;  // goes up before anything the game may take as "that memory is free": a batch (labels), ...
 void d1_split_signal(void) { atomic_fetch_add(&g_signals, 1); }  // ... an interrupt, a flip, a label written by the CPU
+static void vram_drain_pending_promotions(void);
 static void begin_batch(void) {
     if (D.recording) return;
     u64 tb0 = now_ns();
@@ -593,6 +624,7 @@ static void begin_batch(void) {
     slot_retire(sl);
     D.cb = sl->cb; D.pool = sl->pool; D.fence = sl->fence; D.dpool = sl->dpool;
     D.bar_tail = 0;
+    D.vram_wr_pend = 0;
     D.last_set = VK_NULL_HANDLE;
     sl->first_draw = D.draws; sl->ndraw = 0; sl->big_n = 0;
     D.up_off = (u32)D.cur * SLOT_UPLOAD;
@@ -622,6 +654,7 @@ static void begin_batch(void) {
         if (g_gp.mode == 2) { vkCmdResetQueryPool(D.cb, g_gp.sqp[D.cur], 0, GP_PASSQ); g_gp.sn[D.cur] = 0; }
     }
     memory_barrier();  // after everything earlier on the queue, including batches still running
+    vram_drain_pending_promotions();
     D.bb_ns += now_ns() - tb0;
 }
 
@@ -1018,8 +1051,15 @@ static void flush_locked_mode_(int wait) {
         if (sl->timed) vkCmdWriteTimestamp(D.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, sl->qp, 1);
         vkEndCommandBuffer(D.cb);
         if (!d1_split) D.sh_to = P.off;
-        if (D.sh_gpu) memcpy(D.sh_gpu + D.sh_from, D.sh_map + D.sh_from, D.sh_to - D.sh_from);
+        if (D.sh_gpu) {
+            memcpy(D.sh_gpu + D.sh_from, D.sh_map + D.sh_from, D.sh_to - D.sh_from);
+            if (d1_split && D.sh_rec_off > D.sh_rec_from) {
+                memcpy(D.sh_gpu + D.sh_rec_from, D.sh_map + D.sh_rec_from, D.sh_rec_off - D.sh_rec_from);
+                D.sh_rec_from = D.sh_rec_off;
+            }
+        }
         D.sh_from = D.sh_to;
+        D.vram_wr_pend = 0;
         memcpy(sl->garbage, D.garbage, D.ngarbage * sizeof D.garbage[0]);
         sl->ngarbage = D.ngarbage;
         D.ngarbage = 0;
@@ -1746,7 +1786,7 @@ static void region_open(int r) {
     atomic_store(&g_region.free_at[r], ~0ull);
     g_region.at = r;
     P.off = (u32)r * SLOT_SHADOW;
-    P.end = P.off + SLOT_SHADOW;
+    P.end = P.off + SLOT_SHADOW - REC_SHADOW;
     new_copies();
 }
 static void region_next(void) {
@@ -1765,7 +1805,10 @@ static void region_next(void) {
 }
 void d1_draw_region(u32 r) {  // the recorder: no draw after this reads region r
     atomic_store(&g_region.free_at[r], D.tl_val);
-    D.sh_from = D.sh_to = (r + 1) % NSLOT * SLOT_SHADOW;
+    u32 base = (u32)((r + 1) % NSLOT) * SLOT_SHADOW;
+    D.sh_from = D.sh_to = D.sh_res_hi = D.sh_vram_inv_hi = base;
+    D.sh_rec_from = D.sh_rec_off = base + SLOT_SHADOW - REC_SHADOW;
+    D.sh_rec_end = base + SLOT_SHADOW;
 }
 // By the time a command buffer's memory comes back with new contents the game has been told it was free, so the
 // count has moved, and copies of the old contents are no longer used.
@@ -1784,7 +1827,9 @@ int d1_draw_split(DrawQ* q) {
     if (q) {
         for (int i = 0; i < NSLOT; i++) atomic_store(&g_region.free_at[i], 0);
         region_open(0);
-        D.sh_from = D.sh_to = 0;
+        D.sh_from = D.sh_to = D.sh_res_hi = D.sh_vram_inv_hi = 0;
+        D.sh_rec_from = D.sh_rec_off = SLOT_SHADOW - REC_SHADOW;
+        D.sh_rec_end = SLOT_SHADOW;
         pend_clear();
     }
     d1_split = q;
@@ -3325,38 +3370,2526 @@ static void tex_note_write(u64 a, u64 len) {
             g_tex[i].checked = 0; g_tex[i].wr_tl = D.tl_val + 1; g_tex[i].dirty = 1;
         }
 }
-// Game memory written by the CPU in a way we see (file reads): such textures are looked at again
-// at their next use instead of up to a quarter second later. Any thread may note; the GPU thread
-// takes the notes at each draw.
-#define CPUW_N 256
-typedef struct { u64 a, len; } CpuWrite;
-static CpuWrite g_cpuw[CPUW_N];
-static _Atomic int g_cpuw_n;  // notes waiting; more than CPUW_N: some were lost
-static pthread_mutex_t g_cpuw_m = PTHREAD_MUTEX_INITIALIZER;
-void d1_draw_note_cpu_write(u64 a, u64 len) {
-    if (len < 4096 || !D.tex_on) return;
-    pthread_mutex_lock(&g_cpuw_m);
-    int n = atomic_load(&g_cpuw_n);
-    if (n < CPUW_N) g_cpuw[n] = (CpuWrite){a, len};
-    if (n <= CPUW_N) atomic_store(&g_cpuw_n, n + 1);
-    pthread_mutex_unlock(&g_cpuw_m);
+// ------------------------------------------------------------------------------------------
+// Cross-platform Hybrid Static Vertex / Index Buffer DEVICE_LOCAL VRAM Cache
+// Mapped at VRAM_CACHE_VA via d1vk_set_extra_map2() and partitioned into two regions inside
+// D.vram_slab:
+//   Region A (25%, up to 256 MiB): fixed-size aligned 64 KiB chunks with O(1) free-slot stack
+//     (zero fragmentation, catches sub-mesh IBs down to 2 bytes and VBs >= 64 B fitting inside
+//     one 64 KiB chunk in a single O(1) hash probe).
+//   Region B (remainder): exact-span tier for buffers > 64 KiB, straddling a 64 KiB boundary,
+//     or static buffers isolated inside a cooled-down Region A chunk (64 B..16 MiB).
+// Cross-platform invalidation (no OS write-watch):
+//   - Explicit GPU / CP / DMA / CE / writeback drops via d1_geo_drop() -> d1_draw_note_gpu_write().
+//   - Explicit host file reads & map/unmap via d1_draw_note_cpu_write() / d1_geo_unmap() through a
+//     leaf-locked sorted-interval coalescing queue (fail-closed flush on disjoint overflow).
+//   - Staggered 500 ms (+ jitter) content-hash verification on hits (capped per frame) to catch
+//     any untracked direct CPU writes.
+#define VRAM_HT_BITS 15
+#define VRAM_HT_CAP (1u << VRAM_HT_BITS)
+#define VRAM_HT_MASK (VRAM_HT_CAP - 1)
+#define VRAM_PROM_CAP (VRAM_HT_CAP / 2)
+#define VRAM_CAND_BITS 13
+#define VRAM_CAND_SETS (1u << VRAM_CAND_BITS)
+#define VRAM_CAND_MASK (VRAM_CAND_SETS - 1)
+#define VRAM_CAND_CAP (VRAM_CAND_SETS * 2)
+#define VRAM_SCOOL_BITS 12
+#define VRAM_SCOOL_SETS (1u << VRAM_SCOOL_BITS)
+#define VRAM_SCOOL_MASK (VRAM_SCOOL_SETS - 1)
+#define VRAM_SCOOL_WAYS 4
+#define VRAM_SCOOL_DECAY_FRAMES 1800
+#define VRAM_PCOOL_SHIFT 14
+#define VRAM_PCOOL_BITS 13
+#define VRAM_PCOOL_SETS (1u << VRAM_PCOOL_BITS)
+#define VRAM_PCOOL_MASK (VRAM_PCOOL_SETS - 1)
+#define VRAM_PCOOL_WAYS 4
+#define VRAM_PCOOL_THRESHOLD 2
+#define VRAM_PCOOL_DECAY_FRAMES 60
+#define VRAM_PCOOL_MAX_PAGES 1024
+#define VRAM_RCOOL_CAP 32
+#define VRAM_EVICT_SAMPLE 256u
+#define VRAM_CHUNK_MAX_SLOTS 4096
+#define VRAM_CHUNK_HT_BITS 14
+#define VRAM_CHUNK_HT_CAP (1u << VRAM_CHUNK_HT_BITS)
+#define VRAM_CHUNK_HT_MASK (VRAM_CHUNK_HT_CAP - 1)
+#define VRAM_CHUNK_CAND_BITS 12
+#define VRAM_CHUNK_CAND_SETS (1u << VRAM_CHUNK_CAND_BITS)
+#define VRAM_CHUNK_CAND_MASK (VRAM_CHUNK_CAND_SETS - 1)
+#define VRAM_CHUNK_RETIRE_CAP 8192
+#define VRAM_CHUNK_COOLDOWN 120
+#define VRAM_SPAN_COOLDOWN 120
+#define VRAM_SPAN_MIN_BYTES 64ull
+#define VRAM_LARGE_RANGE_BYTES (256ull * VRAM_CHUNK_SIZE)
+#define VRAM_PEND_PROM_CAP 64
+#define VRAM_PROMOTE_PER_FRAME (32ull << 20)
+#define VRAM_HASH_OPS_PER_FRAME 64
+#define VRAM_CHUNK_HASH_OPS_PER_FRAME 32
+#define VRAM_HASH_BYTES_PER_FRAME (4ull << 20)
+#define VRAM_RECHECK_PER_FRAME 16
+#define VRAM_RETIRE_CAP VRAM_PROM_CAP
+#define VRAM_INV_CAP 512
+
+_Static_assert(VRAM_HT_CAP <= 65536u, "span HT index fits in u16");
+_Static_assert(VRAM_CHUNK_HT_CAP <= 65536u, "chunk HT index fits in u16");
+_Static_assert(VRAM_CHUNK_MAX_SLOTS <= 65536u, "chunk slot index fits in u16");
+_Static_assert(VRAM_CAND_SETS <= 65536u, "candidate set index fits in u16");
+_Static_assert(VRAM_CAND_CAP <= 65535u, "candidate index fits in u16");
+
+typedef struct VramSpan {
+    u64 off;
+    u64 size;
+    struct VramSpan* next;
+} VramSpan;
+
+// Region A: promoted 64 KiB chunk entry (O(1) hash table keyed by (chunk_id + 1)).
+typedef struct {
+    u64 key;        // 0 = empty, ~0ull = tombstone, else (chunk_id + 1)
+    u64 hash;       // vram_buf_hash over the 64 KiB chunk
+    u64 last_used;  // D.now timestamp (for LRU eviction)
+    u64 checked;    // D.now timestamp of last periodic verify
+    u64 last_tl;    // highest batch timeline value referencing this chunk
+    u32 prom_frame; // frame_id when promoted (for long-lived static strike decay)
+    u16 slot;       // Region A fixed slot index [0 .. D.vram_chunk_cap - 1]
+    u16 active_pos; // index into g_vram_cactive[] for O(1) swap-remove
+    u8 strikes;     // repeated invalidation count for exponential cooldown backoff
+    u8 pad[7];
+} VramChunk;
+
+// Region A candidate filter: O(1) 2-way set-associative.
+typedef struct {
+    u64 key;        // 0 = empty, else (chunk_id + 1)
+    u64 hash;
+    u64 last_frame;
+    u64 cool_until;
+    u16 seen_frames;
+    u16 hashed;
+    u8 strikes;     // repeated invalidation / mutation count (caps at 7 -> 120..7680 frames)
+    u8 pad[3];
+} VramChunkCand;
+
+// Region B Tier 1: promoted-only exact-span entries (<= VRAM_PROM_CAP live entries, <50% load).
+typedef struct {
+    u64 base;       // 0 = empty, ~0ull = tombstone
+    u64 bytes;
+    u64 slab_off;
+    u64 slab_size;
+    u64 hash;
+    u64 last_used;
+    u64 checked;
+    u64 last_tl;
+    u32 prom_frame; // frame_id when promoted (for long-lived static strike decay)
+    u8 strikes;     // repeated invalidation count for exponential cooldown backoff
+    u8 pad[3];
+} VramBuf;
+
+// Region B sorted interval index over promoted exact spans (augmented with prefix_max_end
+// for O(log N) IB sub-range containment and bounded invalidation scans).
+typedef struct {
+    u64 base;
+    u64 end;
+    u64 prefix_max_end;
+    u64 slab_off;
+    u32 ht_idx;
+} VramProm;
+
+// Region B Tier 2: O(1) 2-way set-associative candidate filter (never pollutes g_vram_ht or bloom).
+typedef struct {
+    u64 base;
+    u64 bytes;
+    u64 hash;
+    u64 last_frame;
+    u64 cool_until;
+    u16 seen_frames;
+    u16 warm_pos1;  // 0 = not warming, else (index + 1) in g_vram_cwarm[]
+    u8 hashed;
+    u8 strikes;     // repeated invalidation / mutation count (caps at 7 -> 120..7680 frames)
+    u8 pad[2];
+} VramCand;
+
+typedef struct {
+    u64 base;
+    u64 end;
+    u16 set;
+    u16 way;
+} VramCandWarm;
+
+typedef struct {
+    u64 base;       // chunk_id if is_chunk, else guest span base
+    u64 bytes;      // VRAM_CHUNK_SIZE if is_chunk, else span bytes
+    u64 hash;       // content hash observed when queued
+    u8 is_chunk;    // 1 = Region A chunk, 0 = Region B span
+    u8 strikes;     // strikes to preserve on the promoted entry
+} VramPendProm;
+
+typedef struct {
+    u64 base, end, slab_off;
+    u32 ht_idx;
+    u64 gen;
+} VramIbMru;
+
+typedef struct {
+    u64 off;
+    u64 size;
+} VramFreeSpan;
+
+// Dedicated 4-way exact-span cooldown table (isolated from g_vram_cand eviction).
+typedef struct {
+    u64 base;
+    u64 cool_until;
+    u64 last_frame;
+    u32 bytes;
+    u8 strikes;
+    u8 pad[3];
+} VramSpanCool;
+
+// Dedicated 4-way 16 KiB sub-page repeated-GPU-write tracker for dynamic pools/rings
+// (packed to 16 B so all 4 ways share a single 64 B cache line; 32,768 pages = 512 MiB).
+typedef struct {
+    u64 page_key;   // 0 = empty, else (page_id + 1)
+    u32 cool_until;
+    u32 last_frame; // last frame a GPU write struck/touched this page
+} VramPageCool;
+_Static_assert(sizeof(VramPageCool) == 16, "VramPageCool must pack 4 ways per 64B cache line");
+
+// Coarse range tracker for >= 16 MiB GPU writes.
+typedef struct {
+    u64 base;
+    u64 end;
+    u32 cool_until;
+    u32 last_frame;
+    u8 strikes;
+    u8 pad[7];
+} VramRangeCool;
+
+static u64 g_vram_gen = 1;
+
+// Region A state (fixed 64 KiB chunks)
+static VramChunk g_vram_cht[VRAM_CHUNK_HT_CAP];
+static u64 g_vram_slot_guest[VRAM_CHUNK_MAX_SLOTS];  // last guest base held by each chunk slot (for split-mode re-resolution)
+static struct { u64 slab_off, bytes, base; } g_vram_dropped_spans[256];
+static u32 g_vram_dropped_head;
+static u32 g_vram_cused, g_vram_ctombs;
+static u16 g_vram_cactive[VRAM_CHUNK_MAX_SLOTS];
+static u32 g_vram_ncactive;
+static u16 g_vram_cfree[VRAM_CHUNK_MAX_SLOTS];
+static u32 g_vram_ncfree;
+static struct { u16 slot; u64 tl; } g_vram_cretire[VRAM_CHUNK_RETIRE_CAP];
+static u32 g_vram_ncretire;
+static VramChunkCand g_vram_ccand[VRAM_CHUNK_CAND_SETS][2];
+static u64 g_vram_clo = ~0ull, g_vram_chi;
+static u64 g_vram_cbloom[1024];  // 64K bits over promoted Region A 64 KiB chunk IDs
+
+// Region B state (exact spans > 64 KiB, straddling a 64 KiB boundary, or isolated from cooled chunks)
+static VramBuf g_vram_ht[VRAM_HT_CAP];
+static u32 g_vram_used, g_vram_tombs;
+static VramProm g_vram_prom[VRAM_PROM_CAP];
+static u32 g_vram_nprom;
+static u32 g_vram_evict_cursor;
+static VramCand g_vram_cand[VRAM_CAND_SETS][2];
+static VramSpanCool g_vram_scool[VRAM_SCOOL_SETS][VRAM_SCOOL_WAYS];
+static _Alignas(64) VramPageCool g_vram_pcool[VRAM_PCOOL_SETS][VRAM_PCOOL_WAYS];
+static u8 g_vram_pcool_strikes[VRAM_PCOOL_SETS][VRAM_PCOOL_WAYS];
+static u64 g_vram_pcool_bloom[1024];  // 64K bits over cooled 16 KiB pages
+static u32 g_vram_pcool_active;
+static u32 g_vram_pcool_bloom_stale;
+static VramRangeCool g_vram_rcool[VRAM_RCOOL_CAP];
+static u32 g_vram_nrcool;
+static VramCandWarm g_vram_cwarm[VRAM_CAND_CAP];
+static u32 g_vram_ncwarm;
+static u64 g_vram_cwarm_lo = ~0ull, g_vram_cwarm_hi;
+static u64 g_vram_cwarm_bloom[1024];  // 64K bits over 64 KiB pages of warming Region B candidates
+static VramPendProm g_vram_pend[VRAM_PEND_PROM_CAP];
+static u32 g_vram_npend;
+static VramIbMru g_vram_ib_mru[4];
+static u32 g_vram_ib_mru_next;
+static u64 g_vram_budget_fid;
+static u64 g_vram_frame_promoted;
+static u32 g_vram_frame_hash_ops;
+static u32 g_vram_chunk_hash_ops;
+static u64 g_vram_frame_hash_bytes;
+static VramSpan* g_vram_free;
+static VramFreeSpan g_vram_bulk_free[VRAM_PROM_CAP];
+static struct { u64 off, size, tl; } g_vram_retire[VRAM_RETIRE_CAP];
+static u32 g_vram_nretire;
+static u64 g_vram_lo = ~0ull, g_vram_hi;
+static u64 g_vram_bloom[1024];  // 64K bits over 64 KiB pages of PROMOTED Region B spans only
+
+void d1_draw_frame(void) {
+    atomic_fetch_add_explicit(&D.frame_id, 1, memory_order_relaxed);
+    atomic_store_explicit(&D.vram_rechecks, 0, memory_order_relaxed);
 }
-static void cpuw_drain(void) {
-    if (!atomic_load(&g_cpuw_n)) return;  // the usual case: no lock
-    static CpuWrite w[CPUW_N];  // the draw lock is held
-    pthread_mutex_lock(&g_cpuw_m);
-    int n = atomic_exchange(&g_cpuw_n, 0);
-    if (n <= CPUW_N) memcpy(w, g_cpuw, (size_t)n * sizeof *w);
-    pthread_mutex_unlock(&g_cpuw_m);
-    if (n > CPUW_N) {  // notes were lost: look at every texture again
+
+static u64 dma_done_tl(void) {
+    u64 done = D.retired_tl;
+    if (D.tl) {
+        u64 sv = 0;
+        if (vkGetSemaphoreCounterValue(D.dev, D.tl, &sv) == VK_SUCCESS && sv > done) done = sv;
+    }
+    return done;
+}
+
+static void tex_note_host_range(u64 a, u64 b) {
+    if (!D.tex_on || a >= b) return;
+    if (a == 0 && b == UINT64_MAX) {
         for (int i = 0; i < g_ntex; i++) g_tex[i].checked = 0;
         return;
     }
-    for (int k = 0; k < n; k++)
-        for (int i = 0; i < g_ntex; i++)
-            if (g_tex[i].live && g_tex[i].img && g_tex[i].addr < w[k].a + w[k].len && w[k].a < g_tex[i].addr + g_tex[i].size) {
-                g_tex[i].checked = 0; g_tex[i].dirty = 1;
+    for (int i = 0; i < g_ntex; i++)
+        if (g_tex[i].live && g_tex[i].img && g_tex[i].addr < b && a < g_tex[i].addr + g_tex[i].size) {
+            g_tex[i].checked = 0;
+            g_tex[i].dirty = 1;
+        }
+}
+
+static inline int vram_fits_chunk(u64 base, u64 bytes) {
+    if (!bytes || base < VRAM_CHUNK_SIZE) return 0;
+    u64 end = base + bytes;
+    if (end < base) return 0;
+    return (base >> VRAM_CHUNK_SHIFT) == ((end - 1) >> VRAM_CHUNK_SHIFT);
+}
+
+static inline void vram_cbloom_add(u64 chunk_id) {
+    u32 bit = dma_bit(chunk_id);
+    g_vram_cbloom[bit >> 6] |= 1ull << (bit & 63);
+}
+
+static inline u32 vram_chunk_hash(u64 key) {
+    return (u32)((key * 0x9E3779B97F4A7C15ull) >> (64 - VRAM_CHUNK_HT_BITS)) & VRAM_CHUNK_HT_MASK;
+}
+
+static inline u32 vram_chunk_cand_set(u64 key) {
+    return (u32)((key * 0x9E3779B97F4A7C15ull) >> (64 - VRAM_CHUNK_CAND_BITS)) & VRAM_CHUNK_CAND_MASK;
+}
+
+// Guest cache entries have representable exclusive ends. Clip before queueing or
+// probing either bloom so an overflowing length cannot hide an overlapping span.
+static inline u64 vram_write_end(u64 addr, u64 len) {
+    return len > ~0ull - addr ? ~0ull : addr + len;
+}
+
+// Leaf-locked CPU & GPU invalidation queues (callable from any thread, including
+// hle_kernel.c and vk.c d1_geo_drop/d1_geo_unmap; NEVER acquires D.m or vk.lock).
+typedef struct { u64 a, b; } VramWrite;
+static pthread_mutex_t g_vram_inv_m = PTHREAD_MUTEX_INITIALIZER;
+static VramWrite g_vram_inv[VRAM_INV_CAP];
+static u32 g_vram_ninv;
+static int g_vram_inv_all;
+static u64 g_vram_cpu_qwrites;
+static VramWrite g_vram_ginv[VRAM_INV_CAP];
+static u32 g_vram_nginv;
+static int g_vram_ginv_all;
+static _Atomic u64 g_vram_inv_seq;
+static u64 g_vram_inv_seen;
+
+// Sorted, disjoint half-open intervals. Sequential reads normally just extend
+// the tail. Merge before testing capacity, and never bridge an unwritten gap.
+static void vram_queue_interval(VramWrite* arr, u32* pn, int* pall, u64 a, u64 b) {
+    if (*pall) return;
+    u32 n = *pn;
+    if (n && a >= arr[n - 1].a && a <= arr[n - 1].b) {
+        if (b > arr[n - 1].b) arr[n - 1].b = b;
+        return;
+    }
+    u32 first = 0, hi = n;
+    while (first < hi) {
+        u32 mid = (first + hi) >> 1;
+        if (arr[mid].b < a) first = mid + 1;
+        else hi = mid;
+    }
+    u32 next = first;
+    while (next < n && arr[next].a <= b) {
+        if (arr[next].a < a) a = arr[next].a;
+        if (arr[next].b > b) b = arr[next].b;
+        next++;
+    }
+    if (next == first && n == VRAM_INV_CAP) {
+        *pall = 1;
+        return;
+    }
+    if (next < n && next != first + 1)
+        memmove(&arr[first + 1], &arr[next], (n - next) * sizeof(VramWrite));
+    arr[first] = (VramWrite){a, b};
+    *pn = n - (next - first) + 1;
+}
+
+void d1_draw_note_cpu_write(u64 addr, u64 len) {
+    if (!len) return;
+    u64 end = vram_write_end(addr, len);
+    if (addr == end) return;
+    if (!__atomic_load_n(&D.vram_ok, __ATOMIC_RELAXED) &&
+        !__atomic_load_n(&D.tex_on, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&g_vram_inv_m);
+    vram_queue_interval(g_vram_inv, &g_vram_ninv, &g_vram_inv_all, addr, end);
+    g_vram_cpu_qwrites++;
+    u64 seq = atomic_load_explicit(&g_vram_inv_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_vram_inv_seq, seq + 1, memory_order_release);
+    pthread_mutex_unlock(&g_vram_inv_m);
+}
+
+void d1_draw_note_gpu_write(u64 addr, u64 len) {
+    if (!len || !__atomic_load_n(&D.vram_ok, __ATOMIC_RELAXED)) return;
+    u64 end = vram_write_end(addr, len);
+    if (addr == end) return;
+    pthread_mutex_lock(&g_vram_inv_m);
+    vram_queue_interval(g_vram_ginv, &g_vram_nginv, &g_vram_ginv_all, addr, end);
+    u64 seq = atomic_load_explicit(&g_vram_inv_seq, memory_order_relaxed);
+    atomic_store_explicit(&g_vram_inv_seq, seq + 1, memory_order_release);
+    pthread_mutex_unlock(&g_vram_inv_m);
+}
+
+static inline u32 vram_hash(u64 base, u64 bytes) {
+    u64 h = (base >> 2) * 0x9E3779B97F4A7C15ull ^ (bytes * 0xff51afd7ed558ccdull);
+    return (u32)(h >> (64 - VRAM_HT_BITS)) & VRAM_HT_MASK;
+}
+
+static inline u32 vram_cand_set(u64 base, u64 bytes) {
+    u64 h = (base >> 2) * 0x9E3779B97F4A7C15ull ^ (bytes * 0xff51afd7ed558ccdull);
+    return (u32)(h >> (64 - VRAM_CAND_BITS)) & VRAM_CAND_MASK;
+}
+
+static inline u32 vram_scool_set(u64 base, u64 bytes) {
+    u64 h = (base >> 2) * 0x9E3779B97F4A7C15ull ^ (bytes * 0xff51afd7ed558ccdull);
+    return (u32)(h >> (64 - VRAM_SCOOL_BITS)) & VRAM_SCOOL_MASK;
+}
+
+static inline u32 vram_pcool_set(u64 page_key) {
+    return (u32)((page_key * 0x9E3779B97F4A7C15ull) >> (64 - VRAM_PCOOL_BITS)) & VRAM_PCOOL_MASK;
+}
+
+// Fast content fingerprint for VB/IB mutation detection: full scan up to 16 KiB, and
+// head(16) + tail(8) + 64 evenly-spaced 8-byte samples (704 bytes, <150 ns) for larger buffers.
+static u64 vram_buf_hash(const u8* p, u64 n) {
+    u64 h = n * 0x9E3779B97F4A7C15ull;
+    if (n < 8) return h;
+    if (n <= (16u << 10)) {
+        u64 a = h, b = ~h, v;
+        for (u64 i = 0; i < n / 8; i++) {
+            memcpy(&v, p + i * 8, 8);
+            a = (a ^ v) * 0xff51afd7ed558ccdull;
+            b += v;
+        }
+        if (n & 7) {
+            memcpy(&v, p + n - 8, 8);
+            a = (a ^ v) * 0xff51afd7ed558ccdull;
+            b += v;
+        }
+        return a ^ (b * 0x9E3779B97F4A7C15ull);
+    }
+    u64 v;
+    for (int i = 0; i < 16; i++) {
+        memcpy(&v, p + (u64)i * 8, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull;
+        h ^= h >> 29;
+    }
+    for (int i = 0; i < 8; i++) {
+        memcpy(&v, p + n - 64 + (u64)i * 8, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull;
+        h ^= h >> 29;
+    }
+    for (int i = 0; i < 64; i++) {
+        u64 o = (n - 8) * (u64)i / 63;
+        memcpy(&v, p + o, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
+static void vram_bloom_add(u64 a, u64 b) {
+    if (a < g_vram_lo) g_vram_lo = a;
+    if (b > g_vram_hi) g_vram_hi = b;
+    for (u64 pg = a >> 16; pg <= (b - 1) >> 16; pg++) {
+        u32 bit = dma_bit(pg);
+        g_vram_bloom[bit >> 6] |= 1ull << (bit & 63);
+    }
+}
+
+static inline int vram_bloom_maybe(u64 a, u64 len) {
+    if (!g_vram_nprom || a >= g_vram_hi || a + len <= g_vram_lo) return 0;
+    if (len > (1u << 20)) return 1;
+    for (u64 pg = a >> 16; pg <= (a + len - 1) >> 16; pg++) {
+        u32 bit = dma_bit(pg);
+        if ((g_vram_bloom[bit >> 6] >> (bit & 63)) & 1) return 1;
+    }
+    return 0;
+}
+
+static void vram_prom_recompute_prefix(u32 start) {
+    u64 mx = start > 0 ? g_vram_prom[start - 1].prefix_max_end : 0;
+    for (u32 i = start; i < g_vram_nprom; i++) {
+        if (g_vram_prom[i].end > mx) mx = g_vram_prom[i].end;
+        if (g_vram_prom[i].prefix_max_end == mx) break;
+        g_vram_prom[i].prefix_max_end = mx;
+    }
+}
+
+static void vram_prom_insert(u64 base, u64 end, u64 slab_off, u32 ht_idx) {
+    if (g_vram_nprom >= VRAM_PROM_CAP) return;
+    u32 lo = 0, hi = g_vram_nprom;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (g_vram_prom[mid].base < base) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < g_vram_nprom)
+        memmove(&g_vram_prom[lo + 1], &g_vram_prom[lo], (size_t)(g_vram_nprom - lo) * sizeof g_vram_prom[0]);
+    g_vram_prom[lo] = (VramProm){base, end, 0, slab_off, ht_idx};
+    g_vram_nprom++;
+    vram_prom_recompute_prefix(lo);
+}
+
+static void vram_prom_remove_idx(u32 ht_idx, u64 base) {
+    u32 lo = 0, hi = g_vram_nprom;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (g_vram_prom[mid].base < base) lo = mid + 1;
+        else hi = mid;
+    }
+    for (u32 i = lo; i < g_vram_nprom && g_vram_prom[i].base == base; i++) {
+        if (g_vram_prom[i].ht_idx == ht_idx) {
+            if (i + 1 < g_vram_nprom)
+                memmove(&g_vram_prom[i], &g_vram_prom[i + 1], (size_t)(g_vram_nprom - i - 1) * sizeof g_vram_prom[0]);
+            g_vram_nprom--;
+            vram_prom_recompute_prefix(i);
+            return;
+        }
+    }
+}
+
+static void vram_slab_free_now(u64 off, u64 size) {
+    if (!size) return;
+    VramSpan* prev = NULL;
+    VramSpan* cur = g_vram_free;
+    while (cur && cur->off < off) { prev = cur; cur = cur->next; }
+    int mp = prev && (prev->off + prev->size == off);
+    int mn = cur && (off + size == cur->off);
+    if (mp && mn) {
+        prev->size += size + cur->size;
+        prev->next = cur->next;
+        free(cur);
+    } else if (mp) {
+        prev->size += size;
+    } else if (mn) {
+        cur->off = off;
+        cur->size += size;
+    } else {
+        VramSpan* sp = malloc(sizeof *sp);
+        if (sp) {
+            sp->off = off; sp->size = size; sp->next = cur;
+            if (prev) prev->next = sp;
+            else g_vram_free = sp;
+        }
+    }
+}
+
+static int vram_free_span_cmp(const void* a, const void* b) {
+    u64 oa = ((const VramFreeSpan*)a)->off;
+    u64 ob = ((const VramFreeSpan*)b)->off;
+    return oa < ob ? -1 : (oa > ob ? 1 : 0);
+}
+
+static void vram_slab_free_bulk(VramFreeSpan* spans, u32 n) {
+    if (!n) return;
+    if (n == 1) {
+        vram_slab_free_now(spans[0].off, spans[0].size);
+        return;
+    }
+    qsort(spans, n, sizeof spans[0], vram_free_span_cmp);
+    u32 m = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (!spans[i].size) continue;
+        if (m && spans[m - 1].off + spans[m - 1].size == spans[i].off) {
+            spans[m - 1].size += spans[i].size;
+        } else {
+            spans[m++] = spans[i];
+        }
+    }
+    VramSpan* prev = NULL;
+    VramSpan* cur = g_vram_free;
+    for (u32 i = 0; i < m; i++) {
+        u64 off = spans[i].off, size = spans[i].size;
+        while (cur && cur->off < off) { prev = cur; cur = cur->next; }
+        int mp = prev && (prev->off + prev->size == off);
+        int mn = cur && (off + size == cur->off);
+        if (mp && mn) {
+            prev->size += size + cur->size;
+            prev->next = cur->next;
+            free(cur);
+            cur = prev->next;
+        } else if (mp) {
+            prev->size += size;
+        } else if (mn) {
+            cur->off = off;
+            cur->size += size;
+        } else {
+            VramSpan* sp = malloc(sizeof *sp);
+            if (sp) {
+                sp->off = off; sp->size = size; sp->next = cur;
+                if (prev) prev->next = sp;
+                else g_vram_free = sp;
+                prev = sp;
             }
+        }
+    }
+}
+
+static void vram_slab_reclaim(u64 done) {
+    u32 n = 0;
+    for (u32 i = 0; i < g_vram_nretire; i++) {
+        if (g_vram_retire[i].tl <= done) {
+            vram_slab_free_now(g_vram_retire[i].off, g_vram_retire[i].size);
+        } else {
+            g_vram_retire[n++] = g_vram_retire[i];
+        }
+    }
+    g_vram_nretire = n;
+}
+
+static void vram_slab_retire(u64 off, u64 size, u64 tl, u64 done) {
+    if (!size) return;
+    if (tl > done && g_vram_nretire >= VRAM_RETIRE_CAP) {
+        done = dma_done_tl();
+        vram_slab_reclaim(done);
+    }
+    if (tl <= done) { vram_slab_free_now(off, size); return; }
+    if (g_vram_nretire < VRAM_RETIRE_CAP) {
+        g_vram_retire[g_vram_nretire++] = (typeof(g_vram_retire[0])){off, size, tl};
+    }
+}
+
+static int vram_slab_alloc(u64 bytes, u64* out_off, u64* out_size) {
+    u64 size = (bytes + VRAM_ALIGN - 1) & ~(VRAM_ALIGN - 1);
+    VramSpan *best_prev = NULL, *best = NULL;
+    u64 best_waste = ~0ull;
+    for (VramSpan *prev = NULL, *cur = g_vram_free; cur; prev = cur, cur = cur->next) {
+        if (cur->size >= size) {
+            u64 waste = cur->size - size;
+            if (waste < best_waste) {
+                best_prev = prev; best = cur; best_waste = waste;
+                if (waste == 0) break;
+            }
+        }
+    }
+    if (!best) return -1;
+    *out_off = best->off;
+    *out_size = size;
+    if (best->size == size) {
+        if (best_prev) best_prev->next = best->next;
+        else g_vram_free = best->next;
+        free(best);
+    } else {
+        best->off += size;
+        best->size -= size;
+    }
+    return 0;
+}
+
+static void vram_ht_rehash(void) {
+    static VramBuf tmp[VRAM_PROM_CAP];
+    for (u32 i = 0; i < g_vram_nprom; i++)
+        tmp[i] = g_vram_ht[g_vram_prom[i].ht_idx];
+    memset(g_vram_ht, 0, sizeof g_vram_ht);
+    g_vram_tombs = 0;
+    g_vram_lo = ~0ull; g_vram_hi = 0;
+    memset(g_vram_bloom, 0, sizeof g_vram_bloom);
+    g_vram_gen++;
+    for (u32 i = 0; i < g_vram_nprom; i++) {
+        u32 idx = vram_hash(tmp[i].base, tmp[i].bytes);
+        for (u32 step = 0; step < VRAM_HT_CAP; step++) {
+            u32 slot = (idx + step) & VRAM_HT_MASK;
+            VramBuf* e = &g_vram_ht[slot];
+            if (!e->base) {
+                *e = tmp[i];
+                vram_bloom_add(e->base, e->base + e->bytes);
+                g_vram_prom[i].ht_idx = slot;
+                break;
+            }
+        }
+    }
+}
+
+static void vram_cwarm_bloom_add(u64 a, u64 b) {
+    if (a < g_vram_cwarm_lo) g_vram_cwarm_lo = a;
+    if (b > g_vram_cwarm_hi) g_vram_cwarm_hi = b;
+    u64 p0 = a >> 16, p1 = (b - 1) >> 16;
+    if (p1 - p0 > 256) {
+        memset(g_vram_cwarm_bloom, 0xff, sizeof g_vram_cwarm_bloom);
+        return;
+    }
+    for (u64 pg = p0; pg <= p1; pg++) {
+        u32 bit = dma_bit(pg);
+        g_vram_cwarm_bloom[bit >> 6] |= 1ull << (bit & 63);
+    }
+}
+
+static inline int vram_cwarm_bloom_maybe(u64 a, u64 len) {
+    if (!g_vram_ncwarm || a >= g_vram_cwarm_hi || a + len <= g_vram_cwarm_lo) return 0;
+    if (len > (1u << 20)) return 1;
+    for (u64 pg = a >> 16; pg <= (a + len - 1) >> 16; pg++) {
+        u32 bit = dma_bit(pg);
+        if ((g_vram_cwarm_bloom[bit >> 6] >> (bit & 63)) & 1) return 1;
+    }
+    return 0;
+}
+
+static void vram_cwarm_rebuild_bloom(void) {
+    g_vram_cwarm_lo = ~0ull;
+    g_vram_cwarm_hi = 0;
+    memset(g_vram_cwarm_bloom, 0, sizeof g_vram_cwarm_bloom);
+    for (u32 i = 0; i < g_vram_ncwarm; i++)
+        vram_cwarm_bloom_add(g_vram_cwarm[i].base, g_vram_cwarm[i].end);
+}
+
+static void vram_cwarm_add(VramCand* c, u32 set, u32 way) {
+    if (!c->base || !c->bytes) return;
+    u64 end = c->base + c->bytes;
+    if (end <= c->base) return;
+    if (c->warm_pos1) {
+        u32 pos = (u32)c->warm_pos1 - 1;
+        g_vram_cwarm[pos] = (VramCandWarm){c->base, end, (u16)set, (u16)way};
+        vram_cwarm_bloom_add(c->base, end);
+        return;
+    }
+    if (g_vram_ncwarm >= VRAM_CAND_CAP) return;
+    u32 pos = g_vram_ncwarm++;
+    g_vram_cwarm[pos] = (VramCandWarm){c->base, end, (u16)set, (u16)way};
+    c->warm_pos1 = (u16)(pos + 1);
+    vram_cwarm_bloom_add(c->base, end);
+}
+
+static void vram_cwarm_remove(VramCand* c) {
+    if (!c->warm_pos1) return;
+    u32 pos = (u32)c->warm_pos1 - 1;
+    c->warm_pos1 = 0;
+    if (pos < g_vram_ncwarm) {
+        u32 last = --g_vram_ncwarm;
+        if (pos < last) {
+            VramCandWarm mv = g_vram_cwarm[last];
+            g_vram_cwarm[pos] = mv;
+            g_vram_cand[mv.set][mv.way].warm_pos1 = (u16)(pos + 1);
+        }
+    }
+    if (!g_vram_ncwarm) {
+        g_vram_cwarm_lo = ~0ull;
+        g_vram_cwarm_hi = 0;
+        memset(g_vram_cwarm_bloom, 0, sizeof g_vram_cwarm_bloom);
+    }
+}
+
+static void vram_cwarm_clear(void) {
+    g_vram_ncwarm = 0;
+    g_vram_cwarm_lo = ~0ull;
+    g_vram_cwarm_hi = 0;
+    memset(g_vram_cwarm_bloom, 0, sizeof g_vram_cwarm_bloom);
+}
+
+static void vram_cooldown_clear(void) {
+    memset(g_vram_scool, 0, sizeof g_vram_scool);
+    memset(g_vram_pcool, 0, sizeof g_vram_pcool);
+    memset(g_vram_pcool_strikes, 0, sizeof g_vram_pcool_strikes);
+    memset(g_vram_pcool_bloom, 0, sizeof g_vram_pcool_bloom);
+    g_vram_pcool_active = 0;
+    g_vram_pcool_bloom_stale = 0;
+    memset(g_vram_rcool, 0, sizeof g_vram_rcool);
+    g_vram_nrcool = 0;
+}
+
+static int vram_scool_check(u64 base, u64 bytes, u64 fid, u8* out_strikes) {
+    if (!base || !bytes || bytes > UINT32_MAX) return 0;
+    VramSpanCool* ways = g_vram_scool[vram_scool_set(base, bytes)];
+    u32 b32 = (u32)bytes;
+    for (u32 w = 0; w < VRAM_SCOOL_WAYS; w++) {
+        if (ways[w].base == base && ways[w].bytes == b32) {
+            if (fid < ways[w].cool_until) {
+                ways[w].last_frame = fid;
+                if (out_strikes && ways[w].strikes > *out_strikes) *out_strikes = ways[w].strikes;
+                return 1;
+            }
+            if (fid > ways[w].cool_until && fid - ways[w].cool_until > VRAM_SCOOL_DECAY_FRAMES) {
+                ways[w].strikes = 0;
+            } else if (out_strikes && ways[w].strikes > *out_strikes) {
+                *out_strikes = ways[w].strikes;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static u8 vram_scool_note(u64 base, u64 bytes, u64 fid, u8 prev_strikes, u64* out_cool_until) {
+    if (!base || base == ~0ull || !bytes || bytes > UINT32_MAX) {
+        if (out_cool_until) *out_cool_until = fid + VRAM_SPAN_COOLDOWN;
+        return prev_strikes < 7 ? (u8)(prev_strikes + 1) : 7;
+    }
+    VramSpanCool* ways = g_vram_scool[vram_scool_set(base, bytes)];
+    u32 b32 = (u32)bytes;
+    VramSpanCool* dst = NULL;
+    VramSpanCool* expired_victim = NULL;
+    VramSpanCool* active_victim = &ways[0];
+    for (u32 w = 0; w < VRAM_SCOOL_WAYS; w++) {
+        if (ways[w].base == base && ways[w].bytes == b32) { dst = &ways[w]; break; }
+        if (!ways[w].base) { if (!dst) dst = &ways[w]; continue; }
+        if (fid >= ways[w].cool_until) {
+            if (!expired_victim || ways[w].last_frame < expired_victim->last_frame)
+                expired_victim = &ways[w];
+        } else if (ways[w].last_frame < active_victim->last_frame) {
+            active_victim = &ways[w];
+        }
+    }
+    if (!dst) dst = expired_victim ? expired_victim : active_victim;
+    u8 strikes = prev_strikes;
+    if (dst->base == base && dst->bytes == b32) {
+        if (!(fid > dst->cool_until && fid - dst->cool_until > VRAM_SCOOL_DECAY_FRAMES) &&
+            dst->strikes > strikes)
+            strikes = dst->strikes;
+    }
+    if (strikes < 7) strikes++;
+    u64 cool = (u64)VRAM_SPAN_COOLDOWN << (strikes - 1);
+    *dst = (VramSpanCool){base, fid + cool, fid, b32, strikes, {0}};
+    if (out_cool_until) *out_cool_until = fid + cool;
+    return strikes;
+}
+
+static void vram_pcool_rebuild_bloom(u32 fid32) {
+    memset(g_vram_pcool_bloom, 0, sizeof g_vram_pcool_bloom);
+    u32 active = 0;
+    for (u32 s = 0; s < VRAM_PCOOL_SETS; s++) {
+        for (u32 w = 0; w < VRAM_PCOOL_WAYS; w++) {
+            u64 k = g_vram_pcool[s][w].page_key;
+            if (!k) continue;
+            u32 cu = g_vram_pcool[s][w].cool_until;
+            if (cu && fid32 < cu) {
+                u32 bit = dma_bit(k - 1);
+                g_vram_pcool_bloom[bit >> 6] |= 1ull << (bit & 63);
+                active++;
+            }
+        }
+    }
+    g_vram_pcool_active = active;
+    g_vram_pcool_bloom_stale = 0;
+}
+
+static void vram_rcool_note_gpu_write(u64 a, u64 end, u32 fid32) {
+    int hit = -1, empty = -1, decayed = -1, expired = -1, one_strike = -1, active = 0;
+    for (u32 i = 0; i < VRAM_RCOOL_CAP; i++) {
+        VramRangeCool* r = &g_vram_rcool[i];
+        if (!r->end) { if (empty < 0) empty = (int)i; continue; }
+        if (r->base == a && r->end == end) { hit = (int)i; break; }
+        u32 ref = r->cool_until > r->last_frame ? r->cool_until : r->last_frame;
+        if (fid32 > ref && fid32 - ref > VRAM_PCOOL_DECAY_FRAMES) {
+            if (decayed < 0 || r->last_frame < g_vram_rcool[decayed].last_frame) decayed = (int)i;
+        } else if (r->cool_until != 0 && fid32 >= r->cool_until) {
+            if (expired < 0 || r->last_frame < g_vram_rcool[expired].last_frame) expired = (int)i;
+        } else if (r->cool_until == 0) {
+            if (one_strike < 0 || r->last_frame < g_vram_rcool[one_strike].last_frame) one_strike = (int)i;
+        } else if (r->last_frame < g_vram_rcool[active].last_frame) {
+            active = (int)i;
+        }
+    }
+    if (hit >= 0) {
+        VramRangeCool* r = &g_vram_rcool[hit];
+        if (r->last_frame == fid32) return;
+        if (r->cool_until != 0 && fid32 < r->cool_until) {
+            u32 shift = r->strikes > VRAM_PCOOL_THRESHOLD ? (u32)(r->strikes - VRAM_PCOOL_THRESHOLD) : 0u;
+            if (shift > 2u) shift = 2u;
+            u32 slide = fid32 + ((u32)VRAM_SPAN_COOLDOWN << shift);
+            if (slide > r->cool_until) r->cool_until = slide;
+        } else {
+            u32 ref = r->cool_until > r->last_frame ? r->cool_until : r->last_frame;
+            if (fid32 > ref && fid32 - ref > VRAM_PCOOL_DECAY_FRAMES) {
+                r->strikes = 1;
+                r->cool_until = 0;
+            } else {
+                if (r->strikes < VRAM_PCOOL_THRESHOLD + 6) r->strikes++;
+                if (r->strikes >= VRAM_PCOOL_THRESHOLD)
+                    r->cool_until = fid32 + ((u32)VRAM_SPAN_COOLDOWN << (r->strikes - VRAM_PCOOL_THRESHOLD));
+            }
+        }
+        r->last_frame = fid32;
+        return;
+    }
+    int v = empty >= 0 ? empty : decayed >= 0 ? decayed : expired >= 0 ? expired
+          : one_strike >= 0 ? one_strike : active;
+    g_vram_rcool[v] = (VramRangeCool){a, end, 0, fid32, 1, {0}};
+    if ((u32)v + 1u > g_vram_nrcool) g_vram_nrcool = (u32)v + 1u;
+}
+
+static void vram_pcool_note_gpu_write(u64 a, u64 end, u64 fid) {
+    if (a >= end) return;
+    u32 fid32 = (u32)fid;
+    u64 p0 = a >> VRAM_PCOOL_SHIFT;
+    u64 p1 = (end - 1) >> VRAM_PCOOL_SHIFT;
+    if (p1 - p0 >= VRAM_PCOOL_MAX_PAGES) {
+        vram_rcool_note_gpu_write(a, end, fid32);
+        return;
+    }
+    for (u64 pg = p0; pg <= p1; pg++) {
+        u64 key = pg + 1;
+        u32 set = vram_pcool_set(key);
+        VramPageCool* ways = g_vram_pcool[set];
+        u8* sways = g_vram_pcool_strikes[set];
+        int hit = -1, empty = -1, decayed = -1, expired = -1, one_strike = -1, active = 0;
+        for (u32 w = 0; w < VRAM_PCOOL_WAYS; w++) {
+            u64 k = ways[w].page_key;
+            if (k == key) { hit = (int)w; break; }
+            if (!k) { if (empty < 0) empty = (int)w; continue; }
+            u32 cu = ways[w].cool_until;
+            u32 lf = ways[w].last_frame;
+            u32 ref = cu > lf ? cu : lf;
+            if (fid32 > ref && fid32 - ref > VRAM_PCOOL_DECAY_FRAMES) {
+                if (decayed < 0 || lf < ways[decayed].last_frame) decayed = (int)w;
+            } else if (cu != 0 && fid32 >= cu) {
+                if (expired < 0 || lf < ways[expired].last_frame) expired = (int)w;
+            } else if (cu == 0) {
+                if (one_strike < 0 || lf < ways[one_strike].last_frame) one_strike = (int)w;
+            } else if (lf < ways[active].last_frame) {
+                active = (int)w;
+            }
+        }
+        if (hit >= 0) {
+            VramPageCool* dst = &ways[hit];
+            if (dst->last_frame == fid32) continue;
+            u32 old_cu = dst->cool_until;
+            u8 st = sways[hit];
+            if (old_cu != 0 && fid32 < old_cu) {
+                u32 shift = st > VRAM_PCOOL_THRESHOLD ? (u32)(st - VRAM_PCOOL_THRESHOLD) : 0u;
+                if (shift > 2u) shift = 2u;
+                u32 slide = fid32 + ((u32)VRAM_SPAN_COOLDOWN << shift);
+                if (slide > dst->cool_until) dst->cool_until = slide;
+            } else {
+                u32 ref = old_cu > dst->last_frame ? old_cu : dst->last_frame;
+                if (fid32 > ref && fid32 - ref > VRAM_PCOOL_DECAY_FRAMES) {
+                    sways[hit] = 1;
+                    dst->cool_until = 0;
+                    if (old_cu != 0 && ++g_vram_pcool_bloom_stale >= 4096u)
+                        vram_pcool_rebuild_bloom(fid32);
+                } else {
+                    if (st < VRAM_PCOOL_THRESHOLD + 6) st++;
+                    sways[hit] = st;
+                    if (st >= VRAM_PCOOL_THRESHOLD) {
+                        u32 cool = (u32)VRAM_SPAN_COOLDOWN << (st - VRAM_PCOOL_THRESHOLD);
+                        dst->cool_until = fid32 + cool;
+                        u32 bit = dma_bit(pg);
+                        g_vram_pcool_bloom[bit >> 6] |= 1ull << (bit & 63);
+                        g_vram_pcool_active++;
+                    }
+                }
+            }
+            dst->last_frame = fid32;
+        } else {
+            int v = empty >= 0 ? empty : decayed >= 0 ? decayed : expired >= 0 ? expired
+                  : one_strike >= 0 ? one_strike : active;
+            u32 old_cu = ways[v].cool_until;
+            ways[v] = (VramPageCool){key, 0, fid32};
+            sways[v] = 1;
+            if (old_cu != 0 && ++g_vram_pcool_bloom_stale >= 4096u)
+                vram_pcool_rebuild_bloom(fid32);
+        }
+    }
+}
+
+static int vram_pcool_is_cooled(u64 base, u64 bytes, u64 fid) {
+    if ((!g_vram_pcool_active && !g_vram_nrcool) || !bytes) return 0;
+    u32 fid32 = (u32)fid;
+    if (__builtin_expect(g_vram_nrcool != 0, 0)) {
+        u64 end = base + bytes;
+        if (end < base) end = ~0ull;
+        for (u32 i = 0; i < g_vram_nrcool; i++) {
+            const VramRangeCool* r = &g_vram_rcool[i];
+            if (r->cool_until && fid32 < r->cool_until && base < r->end && end > r->base)
+                return 1;
+        }
+    }
+    if (!g_vram_pcool_active) return 0;
+    u64 p0 = base >> VRAM_PCOOL_SHIFT;
+    u64 p1 = (base + bytes - 1) >> VRAM_PCOOL_SHIFT;
+    u64 count = p1 - p0 + 1;
+    u32 probes = count <= 32 ? (u32)count : 32u;
+    for (u32 i = 0; i < probes; i++) {
+        u64 pg = count <= 32 ? (p0 + i) : (p0 + (p1 - p0) * (u64)i / (probes - 1));
+        u32 bit = dma_bit(pg);
+        if (!((g_vram_pcool_bloom[bit >> 6] >> (bit & 63)) & 1)) continue;
+        u64 key = pg + 1;
+        VramPageCool* ways = g_vram_pcool[vram_pcool_set(key)];
+        for (u32 w = 0; w < VRAM_PCOOL_WAYS; w++) {
+            if (ways[w].page_key == key) {
+                if (ways[w].cool_until && fid32 < ways[w].cool_until) return 1;
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+static int vram_pcool_recently_written(u64 base, u64 bytes, u64 fid) {
+    if (!bytes) return 0;
+    u32 fid32 = (u32)fid;
+    if (__builtin_expect(g_vram_nrcool != 0, 0)) {
+        u64 end = base + bytes;
+        if (end < base) end = ~0ull;
+        for (u32 i = 0; i < g_vram_nrcool; i++) {
+            const VramRangeCool* r = &g_vram_rcool[i];
+            if (!r->end || base >= r->end || end <= r->base) continue;
+            if (r->cool_until && fid32 < r->cool_until) return 1;
+            u32 ref = r->cool_until > r->last_frame ? r->cool_until : r->last_frame;
+            if (fid32 <= ref || fid32 - ref <= VRAM_PCOOL_DECAY_FRAMES) return 1;
+        }
+    }
+    u64 p0 = base >> VRAM_PCOOL_SHIFT;
+    u64 p1 = (base + bytes - 1) >> VRAM_PCOOL_SHIFT;
+    for (u64 pg = p0; pg <= p1; pg++) {
+        u64 key = pg + 1;
+        const VramPageCool* ways = g_vram_pcool[vram_pcool_set(key)];
+        for (u32 w = 0; w < VRAM_PCOOL_WAYS; w++) {
+            if (ways[w].page_key != key) continue;
+            u32 cu = ways[w].cool_until;
+            u32 lf = ways[w].last_frame;
+            if (cu && fid32 < cu) return 1;
+            u32 ref = cu > lf ? cu : lf;
+            if (fid32 <= ref || fid32 - ref <= VRAM_PCOOL_DECAY_FRAMES) return 1;
+            break;
+        }
+    }
+    return 0;
+}
+
+static inline int vram_chunk_is_whole_replace(u64 a, u64 end, int cpu, u64 chunk_base, u64 fid,
+                                              u8 strikes, u32 prom_frame) {
+    if (cpu || a > chunk_base || end <= chunk_base || (end - chunk_base) < VRAM_CHUNK_SIZE)
+        return 0;
+    if (strikes && (u32)fid >= prom_frame && (u32)fid - prom_frame <= VRAM_PCOOL_DECAY_FRAMES)
+        return 0;
+    return !vram_pcool_recently_written(chunk_base, VRAM_CHUNK_SIZE, fid);
+}
+
+static inline int vram_ccand_is_whole_replace(u64 a, u64 end, int cpu, u64 chunk_base,
+                                              const VramChunkCand* cc, u64 fid) {
+    if (cpu || a > chunk_base || end <= chunk_base || (end - chunk_base) < VRAM_CHUNK_SIZE)
+        return 0;
+    if (cc->cool_until && (fid < cc->cool_until ||
+                           (fid - cc->cool_until <= VRAM_PCOOL_DECAY_FRAMES)))
+        return 0;
+    return !vram_pcool_recently_written(chunk_base, VRAM_CHUNK_SIZE, fid);
+}
+
+static void vram_span_note_cooldown(u64 base, u64 bytes, u64 fid, u8 prev_strikes) {
+    if (!base || base == ~0ull || !bytes) return;
+    u64 cool_until = 0;
+    u8 strikes = vram_scool_note(base, bytes, fid, prev_strikes, &cool_until);
+    u32 set = vram_cand_set(base, bytes);
+    VramCand* ways = g_vram_cand[set];
+    VramCand* c = NULL;
+    if (ways[0].base == base && ways[0].bytes == bytes) c = &ways[0];
+    else if (ways[1].base == base && ways[1].bytes == bytes) c = &ways[1];
+    else {
+        int c0 = ways[0].base && fid < ways[0].cool_until;
+        int c1 = ways[1].base && fid < ways[1].cool_until;
+        if (!ways[0].base) c = &ways[0];
+        else if (!ways[1].base) c = &ways[1];
+        else if (c0 != c1) c = c0 ? &ways[1] : &ways[0];
+        else c = (ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
+    }
+    if (c->base == base && c->bytes == bytes && c->strikes >= strikes) {
+        strikes = c->strikes < 7 ? (u8)(c->strikes + 1) : 7;
+        u64 c2 = fid + ((u64)VRAM_SPAN_COOLDOWN << (strikes - 1));
+        if (c2 > cool_until) cool_until = c2;
+    }
+    vram_cwarm_remove(c);
+    *c = (VramCand){base, bytes, 0, fid, cool_until, 0, 0, 0, strikes, {0}};
+}
+
+static inline void vram_cool_span_cand(VramCand* c, u64 fid) {
+    u64 cool_until = 0;
+    u8 strikes = vram_scool_note(c->base, c->bytes, fid, c->strikes, &cool_until);
+    vram_cwarm_remove(c);
+    c->seen_frames = 0;
+    c->hashed = 0;
+    c->last_frame = fid;
+    c->strikes = strikes;
+    c->cool_until = cool_until;
+}
+
+static void vram_pend_enqueue(u64 base, u64 bytes, u64 hash, u8 is_chunk, u8 strikes) {
+    for (u32 i = 0; i < g_vram_npend; i++) {
+        if (g_vram_pend[i].is_chunk == is_chunk &&
+            g_vram_pend[i].base == base &&
+            g_vram_pend[i].bytes == bytes) {
+            g_vram_pend[i].hash = hash;
+            if (strikes > g_vram_pend[i].strikes) g_vram_pend[i].strikes = strikes;
+            return;
+        }
+    }
+    if (g_vram_npend < VRAM_PEND_PROM_CAP) {
+        g_vram_pend[g_vram_npend++] = (VramPendProm){base, bytes, hash, is_chunk, strikes};
+        D.vram_prom_deferred++;
+    }
+}
+
+static void vram_pend_clear(void) { g_vram_npend = 0; }
+
+static void vram_chunk_note_cooldown(u64 key, u64 fid, u8 prev_strikes);
+
+static void vram_pend_invalidate_range(u64 a, u64 end, int cpu, u64 fid) {
+    if (!g_vram_npend) return;
+    for (u32 i = g_vram_npend; i > 0; i--) {
+        VramPendProm p = g_vram_pend[i - 1];
+        u64 p_base = p.is_chunk ? (p.base << VRAM_CHUNK_SHIFT) : p.base;
+        u64 p_end = p_base + p.bytes;
+        if (p_base < end && p_end > a) {
+            g_vram_pend[i - 1] = g_vram_pend[--g_vram_npend];
+            if (!p.is_chunk) {
+                if (!vram_scool_check(p.base, p.bytes, fid, NULL))
+                    vram_span_note_cooldown(p.base, p.bytes, fid, p.strikes);
+            } else {
+                u64 key = p.base + 1;
+                VramChunkCand* ways = g_vram_ccand[vram_chunk_cand_set(key)];
+                VramChunkCand* c = (ways[0].key == key) ? &ways[0] : (ways[1].key == key ? &ways[1] : NULL);
+                if (!cpu && a <= p_base && end > p_base && (end - p_base) >= VRAM_CHUNK_SIZE &&
+                    (!c || vram_ccand_is_whole_replace(a, end, cpu, p_base, c, fid)) &&
+                    !vram_pcool_recently_written(p_base, VRAM_CHUNK_SIZE, fid)) {
+                    if (c) c->key = 0;
+                } else if (!c || fid >= c->cool_until) {
+                    vram_chunk_note_cooldown(key, fid, p.strikes);
+                }
+            }
+        }
+    }
+}
+
+static void vram_retire_entry_ex(VramBuf* e, int is_invalidation, u64 done, u64 fid,
+                                 int batch, VramFreeSpan* bulk_free, u32* nbulk, int note_cool) {
+    u64 base = e->base;
+    u64 bytes = e->bytes;
+    u8 strikes = e->strikes;
+    if (e->prom_frame && (u32)fid > e->prom_frame && (u32)fid - e->prom_frame > VRAM_SCOOL_DECAY_FRAMES)
+        strikes = 0;
+    if (e->slab_size) {
+        if (d1_split) {
+            g_vram_dropped_spans[g_vram_dropped_head++ & 255u] =
+                (typeof(g_vram_dropped_spans[0])){e->slab_off, bytes, base};
+            if (!batch) {
+                if (D.sh_res_hi > D.sh_vram_inv_hi) D.sh_vram_inv_hi = D.sh_res_hi;
+                d1_split_signal();
+            }
+        }
+        if (bulk_free && e->last_tl <= done && *nbulk < VRAM_PROM_CAP) {
+            bulk_free[(*nbulk)++] = (VramFreeSpan){e->slab_off, e->slab_size};
+        } else {
+            vram_slab_retire(e->slab_off, e->slab_size, e->last_tl, done);
+        }
+        if (D.vram_entries) D.vram_entries--;
+        if (D.vram_bytes >= e->slab_size) D.vram_bytes -= e->slab_size;
+        if (!batch) g_vram_gen++;
+        if (is_invalidation) {
+            D.vram_invalidations++;
+            if (note_cool) vram_span_note_cooldown(base, bytes, fid, strikes);
+        } else {
+            D.vram_evictions++;
+        }
+    }
+    e->base = ~0ull;
+    e->slab_size = 0;
+    if (g_vram_used) g_vram_used--;
+    g_vram_tombs++;
+}
+
+static void vram_retire_entry(VramBuf* e, int is_invalidation, u64 done) {
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    vram_retire_entry_ex(e, is_invalidation, done, fid, 0, NULL, NULL, 1);
+}
+
+static void vram_drop_entry(VramBuf* e, int is_invalidation) {
+    vram_prom_remove_idx((u32)(e - g_vram_ht), e->base);
+    vram_retire_entry(e, is_invalidation, dma_done_tl());
+}
+
+static void vram_chunk_reclaim(u64 done) {
+    u32 n = 0;
+    for (u32 i = 0; i < g_vram_ncretire; i++) {
+        if (g_vram_cretire[i].tl <= done) {
+            if (g_vram_ncfree < VRAM_CHUNK_MAX_SLOTS)
+                g_vram_cfree[g_vram_ncfree++] = g_vram_cretire[i].slot;
+        } else {
+            g_vram_cretire[n++] = g_vram_cretire[i];
+        }
+    }
+    g_vram_ncretire = n;
+}
+
+static void vram_chunk_retire_with_done(u16 slot, u64 tl, u64 done) {
+    if (tl <= done) {
+        if (g_vram_ncfree < VRAM_CHUNK_MAX_SLOTS) g_vram_cfree[g_vram_ncfree++] = slot;
+        return;
+    }
+    if (g_vram_ncretire >= VRAM_CHUNK_RETIRE_CAP) vram_chunk_reclaim(done);
+    if (g_vram_ncretire < VRAM_CHUNK_RETIRE_CAP)
+        g_vram_cretire[g_vram_ncretire++] = (typeof(g_vram_cretire[0])){slot, tl};
+}
+
+static void vram_chunk_note_cooldown(u64 key, u64 fid, u8 prev_strikes) {
+    u32 set = vram_chunk_cand_set(key);
+    VramChunkCand* ways = g_vram_ccand[set];
+    VramChunkCand* c = NULL;
+    if (ways[0].key == key) c = &ways[0];
+    else if (ways[1].key == key) c = &ways[1];
+    else {
+        int c0 = ways[0].key && fid < ways[0].cool_until;
+        int c1 = ways[1].key && fid < ways[1].cool_until;
+        if (!ways[0].key) c = &ways[0];
+        else if (!ways[1].key) c = &ways[1];
+        else if (c0 != c1) c = c0 ? &ways[1] : &ways[0];
+        else c = (ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
+    }
+    u8 strikes = prev_strikes;
+    if (c->key == key) {
+        u64 ref = c->cool_until > c->last_frame ? c->cool_until : c->last_frame;
+        if (fid > ref && fid - ref > VRAM_SCOOL_DECAY_FRAMES) strikes = 0;
+        else if (c->strikes > strikes) strikes = c->strikes;
+    }
+    if (strikes < 7) strikes++;
+    u64 cool = (u64)VRAM_CHUNK_COOLDOWN << (strikes - 1);
+    *c = (VramChunkCand){key, 0, fid, fid + cool, 0, 0, strikes, {0}};
+}
+
+static void vram_chunk_ht_rehash(void) {
+    static VramChunk tmp[VRAM_CHUNK_MAX_SLOTS];
+    u32 n = g_vram_ncactive;
+    for (u32 i = 0; i < n; i++)
+        tmp[i] = g_vram_cht[g_vram_cactive[i]];
+    memset(g_vram_cht, 0, sizeof g_vram_cht);
+    g_vram_cused = 0;
+    g_vram_ctombs = 0;
+    g_vram_ncactive = 0;
+    g_vram_clo = ~0ull;
+    g_vram_chi = 0;
+    memset(g_vram_cbloom, 0, sizeof g_vram_cbloom);
+    g_vram_gen++;
+    for (u32 i = 0; i < n; i++) {
+        if (!tmp[i].key || tmp[i].key == ~0ull) continue;
+        u32 idx = vram_chunk_hash(tmp[i].key);
+        for (u32 step = 0; step < VRAM_CHUNK_HT_CAP; step++) {
+            u32 hslot = (idx + step) & VRAM_CHUNK_HT_MASK;
+            VramChunk* e = &g_vram_cht[hslot];
+            if (!e->key) {
+                *e = tmp[i];
+                e->active_pos = (u16)g_vram_ncactive;
+                g_vram_cactive[g_vram_ncactive++] = (u16)hslot;
+                g_vram_cused++;
+                u64 cid = e->key - 1;
+                vram_cbloom_add(cid);
+                u64 cb = cid << VRAM_CHUNK_SHIFT;
+                if (cb < g_vram_clo) g_vram_clo = cb;
+                if (cb + VRAM_CHUNK_SIZE > g_vram_chi) g_vram_chi = cb + VRAM_CHUNK_SIZE;
+                break;
+            }
+        }
+    }
+}
+
+static inline VramChunk* vram_chunk_ht_find(u64 key) {
+    u32 idx = vram_chunk_hash(key);
+    for (u32 step = 0; step < VRAM_CHUNK_HT_CAP; step++) {
+        VramChunk* e = &g_vram_cht[(idx + step) & VRAM_CHUNK_HT_MASK];
+        if (!e->key) return NULL;
+        if (e->key == key) return e;
+    }
+    return NULL;
+}
+
+static VramChunk* vram_chunk_ht_insert(u64 key, u64 hash, u16 slot) {
+    if (g_vram_ctombs >= VRAM_CHUNK_HT_CAP / 4) vram_chunk_ht_rehash();
+    if (g_vram_cused >= VRAM_CHUNK_MAX_SLOTS || g_vram_ncactive >= VRAM_CHUNK_MAX_SLOTS) return NULL;
+    u32 pf = (u32)atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    u32 idx = vram_chunk_hash(key);
+    u32 tomb = ~0u;
+    for (u32 step = 0; step < VRAM_CHUNK_HT_CAP; step++) {
+        u32 hslot = (idx + step) & VRAM_CHUNK_HT_MASK;
+        VramChunk* e = &g_vram_cht[hslot];
+        if (!e->key) {
+            if (tomb != ~0u) { hslot = tomb; e = &g_vram_cht[hslot]; g_vram_ctombs--; }
+            *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, pf, slot, (u16)g_vram_ncactive, 0, {0}};
+            g_vram_cactive[g_vram_ncactive++] = (u16)hslot;
+            g_vram_cused++;
+            u64 cid = key - 1;
+            vram_cbloom_add(cid);
+            u64 cb = cid << VRAM_CHUNK_SHIFT;
+            if (slot < VRAM_CHUNK_MAX_SLOTS) g_vram_slot_guest[slot] = cb;
+            if (cb < g_vram_clo) g_vram_clo = cb;
+            if (cb + VRAM_CHUNK_SIZE > g_vram_chi) g_vram_chi = cb + VRAM_CHUNK_SIZE;
+            return e;
+        }
+        if (e->key == ~0ull && tomb == ~0u) tomb = hslot;
+    }
+    if (tomb != ~0u) {
+        VramChunk* e = &g_vram_cht[tomb];
+        g_vram_ctombs--;
+        *e = (VramChunk){key, hash, D.now, D.now, D.tl_val + 1, pf, slot, (u16)g_vram_ncactive, 0, {0}};
+        g_vram_cactive[g_vram_ncactive++] = (u16)tomb;
+        g_vram_cused++;
+        u64 cid = key - 1;
+        vram_cbloom_add(cid);
+        u64 cb = cid << VRAM_CHUNK_SHIFT;
+        if (slot < VRAM_CHUNK_MAX_SLOTS) g_vram_slot_guest[slot] = cb;
+        if (cb < g_vram_clo) g_vram_clo = cb;
+        if (cb + VRAM_CHUNK_SIZE > g_vram_chi) g_vram_chi = cb + VRAM_CHUNK_SIZE;
+        return e;
+    }
+    return NULL;
+}
+
+static void vram_chunk_drop_ex(VramChunk* e, int is_invalidation, u64 done, u64 fid,
+                               int batch, int note_cool) {
+    u64 key = e->key;
+    u16 pos = e->active_pos;
+    u8 strikes = e->strikes;
+    if (e->prom_frame && (u32)fid > e->prom_frame && (u32)fid - e->prom_frame > VRAM_SCOOL_DECAY_FRAMES)
+        strikes = 0;
+    vram_chunk_retire_with_done(e->slot, e->last_tl, done);
+    if (pos < g_vram_ncactive) {
+        u32 last = --g_vram_ncactive;
+        if (pos < last) {
+            u16 moved_idx = g_vram_cactive[last];
+            g_vram_cactive[pos] = moved_idx;
+            g_vram_cht[moved_idx].active_pos = pos;
+        }
+    }
+    if (D.vram_chunk_entries) D.vram_chunk_entries--;
+    if (D.vram_chunk_bytes >= VRAM_CHUNK_SIZE) D.vram_chunk_bytes -= VRAM_CHUNK_SIZE;
+    if (!batch) {
+        g_vram_gen++;
+        if (d1_split) {
+            if (D.sh_res_hi > D.sh_vram_inv_hi) D.sh_vram_inv_hi = D.sh_res_hi;
+            d1_split_signal();
+        }
+    }
+    if (is_invalidation) {
+        D.vram_invalidations++;
+        if (note_cool) vram_chunk_note_cooldown(key, fid, strikes);
+    } else {
+        D.vram_evictions++;
+    }
+    e->key = ~0ull;
+    if (g_vram_cused) g_vram_cused--;
+    g_vram_ctombs++;
+}
+
+static void vram_chunk_drop(VramChunk* e, int is_invalidation) {
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    vram_chunk_drop_ex(e, is_invalidation, dma_done_tl(), fid, 0, 1);
+}
+
+static void vram_cache_invalidate_all(void) {
+    vram_pend_clear();
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    int dropped = 0;
+    u64 done = 0;
+    if (g_vram_ncactive || g_vram_nprom) done = dma_done_tl();
+    if (g_vram_ncactive) {
+        dropped = 1;
+        while (g_vram_ncactive > 0)
+            vram_chunk_drop_ex(&g_vram_cht[g_vram_cactive[g_vram_ncactive - 1]], 1, done, fid, 1, 0);
+        vram_chunk_ht_rehash();
+    }
+    memset(g_vram_ccand, 0, sizeof g_vram_ccand);
+    if (g_vram_nprom) {
+        dropped = 1;
+        u32 nbulk = 0;
+        while (g_vram_nprom > 0)
+            vram_retire_entry_ex(&g_vram_ht[g_vram_prom[--g_vram_nprom].ht_idx], 1, done, fid, 1,
+                                 g_vram_bulk_free, &nbulk, 0);
+        if (nbulk) vram_slab_free_bulk(g_vram_bulk_free, nbulk);
+        vram_ht_rehash();
+    }
+    if (dropped && d1_split) {
+        if (D.sh_res_hi > D.sh_vram_inv_hi) D.sh_vram_inv_hi = D.sh_res_hi;
+        d1_split_signal();
+    }
+    memset(g_vram_cand, 0, sizeof g_vram_cand);
+    vram_cwarm_clear();
+    vram_cooldown_clear();
+}
+
+static inline void vram_cool_candidate(VramChunkCand* c, u64 fid) {
+    u64 ref = c->cool_until > c->last_frame ? c->cool_until : c->last_frame;
+    if (c->strikes && fid > ref && fid - ref > VRAM_SCOOL_DECAY_FRAMES)
+        c->strikes = 0;
+    c->seen_frames = c->hashed = 0;
+    c->last_frame = fid;
+    if (c->strikes < 7) c->strikes++;
+    c->cool_until = fid + ((u64)VRAM_CHUNK_COOLDOWN << (c->strikes - 1));
+}
+
+static u32 vram_invalidate_range_ex(u64 a, u64 end, int cpu, u32* out_chunks) {
+    u64 len = end - a;
+    u64 first = (a >> VRAM_CHUNK_SHIFT) + 1;
+    u64 last = ((end - 1) >> VRAM_CHUNK_SHIFT) + 1;
+    int check_ht = g_vram_ncactive && a < g_vram_chi && end > g_vram_clo;
+    int check_cand = cpu || len <= (4ull << 20);
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    u64 done = 0;
+    int have_done = 0;
+    u32 dropped_chunks = 0;
+    u32 dropped_spans = 0;
+    u32 nbulk_free = 0;
+    u32 before = g_vram_ncactive;
+    if (len > VRAM_LARGE_RANGE_BYTES) {
+        D.vram_large_ranges++;
+        if (check_ht) {
+            for (u32 i = g_vram_ncactive; i > 0; i--) {
+                VramChunk* c = &g_vram_cht[g_vram_cactive[i - 1]];
+                if (first <= c->key && c->key <= last) {
+                    if (!have_done) { done = dma_done_tl(); have_done = 1; }
+                    u64 chunk_base = (c->key - 1) << VRAM_CHUNK_SHIFT;
+                    int whole_rep = vram_chunk_is_whole_replace(a, end, cpu, chunk_base, fid,
+                                                                c->strikes, c->prom_frame);
+                    vram_chunk_drop_ex(c, 1, done, fid, 1, !whole_rep);
+                    dropped_chunks++;
+                }
+            }
+        }
+        D.vram_large_chunks += before - g_vram_ncactive;
+        for (u32 i = 0; i < VRAM_CHUNK_CAND_SETS; i++) {
+            for (int j = 0; j < 2; j++) {
+                VramChunkCand* c = &g_vram_ccand[i][j];
+                if (first <= c->key && c->key <= last) {
+                    if (c->last_frame == fid && fid < c->cool_until) continue;
+                    u64 chunk_base = (c->key - 1) << VRAM_CHUNK_SHIFT;
+                    if (vram_ccand_is_whole_replace(a, end, cpu, chunk_base, c, fid))
+                        c->key = 0;
+                    else
+                        vram_cool_candidate(c, fid);
+                }
+            }
+        }
+    } else if (check_ht || check_cand) {
+        for (u64 key = first; key <= last; key++) {
+            u64 chunk_base = (key - 1) << VRAM_CHUNK_SHIFT;
+            VramChunk* c = check_ht ? vram_chunk_ht_find(key) : NULL;
+            if (c) {
+                if (!have_done) { done = dma_done_tl(); have_done = 1; }
+                int whole_rep = vram_chunk_is_whole_replace(a, end, cpu, chunk_base, fid,
+                                                            c->strikes, c->prom_frame);
+                vram_chunk_drop_ex(c, 1, done, fid, 1, !whole_rep);
+                if (whole_rep) {
+                    VramChunkCand* ways = g_vram_ccand[vram_chunk_cand_set(key)];
+                    if (ways[0].key == key) ways[0].key = 0;
+                    else if (ways[1].key == key) ways[1].key = 0;
+                }
+                dropped_chunks++;
+                continue;
+            }
+            if (!check_cand) continue;
+            VramChunkCand* ways = g_vram_ccand[vram_chunk_cand_set(key)];
+            VramChunkCand* cc = (ways[0].key == key) ? &ways[0] : (ways[1].key == key ? &ways[1] : NULL);
+            if (cc) {
+                if (vram_ccand_is_whole_replace(a, end, cpu, chunk_base, cc, fid))
+                    cc->key = 0;
+                else
+                    vram_cool_candidate(cc, fid);
+            }
+        }
+    }
+    if (before != g_vram_ncactive && g_vram_ctombs >= VRAM_CHUNK_HT_CAP / 4)
+        vram_chunk_ht_rehash();
+    if (g_vram_npend) vram_pend_invalidate_range(a, end, cpu, fid);
+    if (vram_cwarm_bloom_maybe(a, len)) {
+        u32 hits = 0;
+        for (u32 i = g_vram_ncwarm; i > 0; i--) {
+            VramCandWarm w = g_vram_cwarm[i - 1];
+            if (w.base < end && w.end > a) {
+                vram_cool_span_cand(&g_vram_cand[w.set][w.way], fid);
+                hits++;
+            }
+        }
+        if (!hits && g_vram_ncwarm) vram_cwarm_rebuild_bloom();
+    }
+    if (vram_bloom_maybe(a, len)) {
+        u32 lo = 0, hi = g_vram_nprom;
+        while (lo < hi) {
+            u32 mid = (lo + hi) >> 1;
+            if (g_vram_prom[mid].prefix_max_end <= a) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < g_vram_nprom && g_vram_prom[lo].base < end) {
+            if (!have_done) { done = dma_done_tl(); have_done = 1; }
+            u32 out = lo, i = lo;
+            u64 mx = lo ? g_vram_prom[lo - 1].prefix_max_end : 0;
+            for (; i < g_vram_nprom && g_vram_prom[i].base < end; i++) {
+                VramProm p = g_vram_prom[i];
+                if (p.end > a) {
+                    vram_retire_entry_ex(&g_vram_ht[p.ht_idx], 1, done, fid, 1,
+                                         g_vram_bulk_free, &nbulk_free, 1);
+                    dropped_spans++;
+                } else {
+                    if (p.end > mx) mx = p.end;
+                    p.prefix_max_end = mx;
+                    g_vram_prom[out++] = p;
+                }
+            }
+            memmove(&g_vram_prom[out], &g_vram_prom[i], (g_vram_nprom - i) * sizeof g_vram_prom[0]);
+            g_vram_nprom -= i - out;
+            vram_prom_recompute_prefix(out);
+            if (nbulk_free) vram_slab_free_bulk(g_vram_bulk_free, nbulk_free);
+            if (g_vram_tombs >= VRAM_HT_CAP / 4) vram_ht_rehash();
+        }
+    }
+    if (!cpu)
+        vram_pcool_note_gpu_write(a, end, fid);
+    if (dropped_chunks || dropped_spans) {
+        g_vram_gen++;
+        if (d1_split) {
+            if (D.sh_res_hi > D.sh_vram_inv_hi) D.sh_vram_inv_hi = D.sh_res_hi;
+            d1_split_signal();
+        }
+    }
+    if (out_chunks) *out_chunks = dropped_chunks;
+    return dropped_chunks + dropped_spans;
+}
+
+static inline u32 vram_invalidate_range(u64 a, u64 end, int cpu) {
+    return vram_invalidate_range_ex(a, end, cpu, NULL);
+}
+
+static void vram_cache_invalidate(u64 a, u64 len) {
+    if (!D.vram_ok || !len) return;
+    u64 end = vram_write_end(a, len);
+    if (a == end) return;
+    u32 drops = vram_invalidate_range_ex(a, end, 0, NULL);
+    if (drops) D.vram_inv_gpu += drops;
+}
+
+static void vram_drain_cpu_invalidations(void) {
+    VramWrite local_cpu[VRAM_INV_CAP];
+    VramWrite local_gpu[VRAM_INV_CAP];
+    pthread_mutex_lock(&g_vram_inv_m);
+    u64 seq = atomic_load_explicit(&g_vram_inv_seq, memory_order_acquire);
+    g_vram_inv_seen = seq;
+    u64 cpu_writes = g_vram_cpu_qwrites;
+    g_vram_cpu_qwrites = 0;
+    int cpu_all = g_vram_inv_all;
+    u32 cpu_n = g_vram_ninv;
+    if (!cpu_all && cpu_n) memcpy(local_cpu, g_vram_inv, cpu_n * sizeof(VramWrite));
+    g_vram_inv_all = 0;
+    g_vram_ninv = 0;
+    int gpu_all = g_vram_ginv_all;
+    u32 gpu_n = g_vram_nginv;
+    if (!gpu_all && gpu_n) memcpy(local_gpu, g_vram_ginv, gpu_n * sizeof(VramWrite));
+    g_vram_ginv_all = 0;
+    g_vram_nginv = 0;
+    pthread_mutex_unlock(&g_vram_inv_m);
+
+    if (gpu_all) {
+        u64 before = D.vram_invalidations;
+        if (D.vram_ok) vram_cache_invalidate_all();
+        D.vram_inv_overflow += D.vram_invalidations - before;
+    } else if (gpu_n) {
+        for (u32 i = 0; i < gpu_n; i++)
+            if (D.vram_ok) vram_cache_invalidate(local_gpu[i].a, local_gpu[i].b - local_gpu[i].a);
+    }
+    if (cpu_writes || cpu_all || cpu_n) {
+        u64 before = D.vram_invalidations;
+        D.vram_cpu_writes += cpu_writes;
+        if (cpu_all) {
+            D.vram_cpu_overflows++;
+            if (D.vram_ok) vram_cache_invalidate_all();
+            if (D.tex_on) tex_note_host_range(0, UINT64_MAX);
+            D.vram_inv_overflow += D.vram_invalidations - before;
+        } else {
+            D.vram_cpu_ranges += cpu_n;
+            if (cpu_writes >= cpu_n) D.vram_cpu_merged += cpu_writes - cpu_n;
+            for (u32 i = 0; i < cpu_n; i++) {
+                if (D.vram_ok) vram_invalidate_range(local_cpu[i].a, local_cpu[i].b, 1);
+                if (D.tex_on) tex_note_host_range(local_cpu[i].a, local_cpu[i].b);
+            }
+            D.vram_inv_cpu += D.vram_invalidations - before;
+        }
+    }
+}
+
+static inline void vram_poll_cpu_invalidations(void) {
+    if (__builtin_expect(atomic_load_explicit(&g_vram_inv_seq, memory_order_acquire) != g_vram_inv_seen, 0))
+        vram_drain_cpu_invalidations();
+}
+
+static inline VramBuf* vram_ht_find(u64 base, u64 bytes) {
+    u32 idx = vram_hash(base, bytes);
+    for (u32 step = 0; step < VRAM_HT_CAP; step++) {
+        VramBuf* e = &g_vram_ht[(idx + step) & VRAM_HT_MASK];
+        if (!e->base) return NULL;
+        if (e->base == base && e->bytes == bytes) return e;
+    }
+    return NULL;
+}
+
+static VramBuf* vram_ht_insert_promoted(u64 base, u64 bytes, u64 slab_off, u64 slab_size, u64 hash) {
+    if (g_vram_tombs >= VRAM_HT_CAP / 4) vram_ht_rehash();
+    if (g_vram_used >= VRAM_PROM_CAP) return NULL;
+    u32 pf = (u32)atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    u32 idx = vram_hash(base, bytes);
+    u32 tomb_slot = ~0u;
+    for (u32 step = 0; step < VRAM_HT_CAP; step++) {
+        u32 slot = (idx + step) & VRAM_HT_MASK;
+        VramBuf* e = &g_vram_ht[slot];
+        if (!e->base) {
+            if (tomb_slot != ~0u) { slot = tomb_slot; e = &g_vram_ht[slot]; g_vram_tombs--; }
+            *e = (VramBuf){base, bytes, slab_off, slab_size, hash, D.now, D.now, D.tl_val + 1, pf, 0, {0}};
+            g_vram_used++;
+            vram_bloom_add(base, base + bytes);
+            vram_prom_insert(base, base + bytes, slab_off, slot);
+            return e;
+        }
+        if (e->base == ~0ull && tomb_slot == ~0u) tomb_slot = slot;
+    }
+    if (tomb_slot != ~0u) {
+        VramBuf* e = &g_vram_ht[tomb_slot];
+        g_vram_tombs--;
+        *e = (VramBuf){base, bytes, slab_off, slab_size, hash, D.now, D.now, D.tl_val + 1, pf, 0, {0}};
+        g_vram_used++;
+        vram_bloom_add(base, base + bytes);
+        vram_prom_insert(base, base + bytes, slab_off, tomb_slot);
+        return e;
+    }
+    return NULL;
+}
+
+static int vram_range_has_dump(u64 base, u64 end) {
+    if (d1_split || !g_ndumps || base >= g_dhi || end <= g_dlo) return 0;
+    int head = g_dump_head, n = g_ndumps;
+    int n1 = head < n ? head : n;
+    int stop1 = head - n1;
+    for (int k = head - 1; k >= stop1; k--)
+        if (base < g_dumps[k].b && g_dumps[k].a < end) return 1;
+    int rem = n - n1;
+    if (rem > 0) {
+        int stop2 = NDUMPS - rem;
+        for (int k = NDUMPS - 1; k >= stop2; k--)
+            if (base < g_dumps[k].b && g_dumps[k].a < end) return 1;
+    }
+    return 0;
+}
+
+static int vram_eligible(u64 base, u64 bytes, VkBuffer* sb, u64* soff) {
+    if (!D.vram_ok || !d1vk_extra2_ok()) return 0;
+    if (bytes < VRAM_SPAN_MIN_BYTES || bytes > (16u << 20)) return 0;
+    if (base < 0x10000) return 0;
+    u64 end = base + bytes;
+    if (end < base) return 0;
+    if (d1vk_mirrored(base)) return 0;
+    if (base < VRAM_CACHE_VA + D.vram_slab_size && VRAM_CACHE_VA < end) return 0;
+    if (base < SHADOW_VA + SHADOW_SIZE && SHADOW_VA < end) return 0;
+    if (!d1_split && g_nstreams && base < g_shi && end > g_slo) {
+        for (int i = 0; i < g_nstreams; i++)
+            if (base < g_streams[i].b && g_streams[i].a < end) return 0;
+    }
+    if (vram_range_has_dump(base, end)) return 0;
+    if (D.ndma && dma_dst_overlap(base, bytes)) return 0;
+    for (int i = 0; i < D.nwr; i++)
+        if (base < D.wr[i].b && D.wr[i].a < end) return 0;
+    if (!d1_mem_valid || !d1_mem_valid(base, bytes)) return 0;
+    if (d1_vk_guest_buffer(base, bytes, sb, soff) != 0) return 0;
+    return 1;
+}
+
+static int vram_chunk_eligible(u64 chunk_base, VkBuffer* sb, u64* soff) {
+    if (!D.vram_ok || !D.vram_chunk_cap || !d1vk_extra2_ok()) return 0;
+    if (chunk_base < VRAM_CHUNK_SIZE) return 0;
+    u64 end = chunk_base + VRAM_CHUNK_SIZE;
+    if (end < chunk_base) return 0;
+    if (d1vk_mirrored(chunk_base)) return 0;
+    if (chunk_base < VRAM_CACHE_VA + D.vram_slab_size && VRAM_CACHE_VA < end) return 0;
+    if (chunk_base < SHADOW_VA + SHADOW_SIZE && SHADOW_VA < end) return 0;
+    if (!d1_split && g_nstreams && chunk_base < g_shi && end > g_slo) {
+        for (int i = 0; i < g_nstreams; i++)
+            if (chunk_base < g_streams[i].b && g_streams[i].a < end) return 0;
+    }
+    if (vram_range_has_dump(chunk_base, end)) return 0;
+    if (D.ndma && dma_dst_overlap(chunk_base, VRAM_CHUNK_SIZE)) return 0;
+    for (int i = 0; i < D.nwr; i++)
+        if (chunk_base < D.wr[i].b && D.wr[i].a < end) return 0;
+    if (!d1_mem_valid || !d1_mem_valid(chunk_base, VRAM_CHUNK_SIZE)) return 0;
+    if (d1_vk_guest_buffer(chunk_base, VRAM_CHUNK_SIZE, sb, soff) != 0) return 0;
+    return 1;
+}
+
+static int vram_verify_chunk(VramChunk* e) {
+    u64 chunk_base = (e->key - 1) << VRAM_CHUNK_SHIFT;
+    u64 jitter = ((u64)(uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 36;  // 0..~268 ms stagger
+    if (D.now - e->checked < 500000000ull + jitter) return 1;
+    if (atomic_load_explicit(&D.vram_rechecks, memory_order_relaxed) >= VRAM_RECHECK_PER_FRAME) return 1;
+    atomic_fetch_add_explicit(&D.vram_rechecks, 1, memory_order_relaxed);
+    if (!d1_mem_valid || !d1_mem_valid(chunk_base, VRAM_CHUNK_SIZE) ||
+        vram_buf_hash((const u8*)(uintptr_t)chunk_base, VRAM_CHUNK_SIZE) != e->hash) {
+        vram_chunk_drop(e, 1);
+        D.vram_inv_verify++;
+        return 0;
+    }
+    e->checked = D.now;
+    return 1;
+}
+
+// Promote a verified Region A chunk into D.vram_slab. Caller MUST be outside a render pass
+// (!D.rendering && D.recording); never calls end_rendering().
+static VramChunk* vram_chunk_promote_now(u64 chunk_id, u64 expected_hash, VramChunkCand* c,
+                                         u8 strikes, u64 fid, int reverify, int* drain_pre_bar) {
+    if (!D.vram_ok || !D.vram_chunk_cap || !d1vk_extra2_ok() || !D.recording || D.rendering || !chunk_id)
+        return NULL;
+    u64 key = chunk_id + 1;
+    VramChunk* existing = vram_chunk_ht_find(key);
+    if (existing) {
+        if (c && c->key == key) c->key = 0;
+        return existing;
+    }
+    if (g_vram_frame_promoted + VRAM_CHUNK_SIZE > VRAM_PROMOTE_PER_FRAME) return NULL;
+    u64 chunk_base = chunk_id << VRAM_CHUNK_SHIFT;
+    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
+    if (!vram_chunk_eligible(chunk_base, &sb, &soff)) {
+        if (c && c->key == key) {
+            u8 s = c->strikes;
+            u64 cool = s ? ((u64)VRAM_CHUNK_COOLDOWN << (s - 1)) : (u64)VRAM_CHUNK_COOLDOWN;
+            c->cool_until = fid + cool;
+            c->seen_frames = 0;
+            c->hashed = 0;
+        }
+        return NULL;
+    }
+    u64 h = expected_hash;
+    if (reverify) {
+        u64 cur_h = vram_buf_hash((const u8*)(uintptr_t)chunk_base, VRAM_CHUNK_SIZE);
+        if (cur_h != expected_hash) {
+            if (c && c->key == key) {
+                c->hash = cur_h;
+                vram_cool_candidate(c, fid);
+            } else {
+                vram_chunk_note_cooldown(key, fid, strikes);
+            }
+            return NULL;
+        }
+    }
+    u64 done = dma_done_tl();
+    if (!g_vram_ncfree) vram_chunk_reclaim(done);
+    if (!g_vram_ncfree) {
+        int victim = -1;
+        for (u32 i = 0; i < g_vram_ncactive; i++) {
+            VramChunk* ve = &g_vram_cht[g_vram_cactive[i]];
+            if (ve->last_tl <= done && D.now - ve->last_used >= 1000000000ull &&
+                (victim < 0 || ve->last_used < g_vram_cht[g_vram_cactive[victim]].last_used))
+                victim = (int)i;
+        }
+        if (victim < 0) return NULL;
+        vram_chunk_drop(&g_vram_cht[g_vram_cactive[victim]], 0);
+        if (!g_vram_ncfree) vram_chunk_reclaim(done);
+        if (!g_vram_ncfree) return NULL;
+    }
+    u16 slot = g_vram_cfree[--g_vram_ncfree];
+    VramChunk* e = vram_chunk_ht_insert(key, h, slot);
+    if (!e) {
+        g_vram_cfree[g_vram_ncfree++] = slot;
+        return NULL;
+    }
+    e->strikes = strikes;
+    e->prom_frame = (u32)fid;
+    if (!drain_pre_bar || !*drain_pre_bar) {
+        if (!D.bar_tail) {
+            VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+                                  VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+            vkCmdPipelineBarrier(D.cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+            D.n_bar_mem++;
+        }
+        if (drain_pre_bar) *drain_pre_bar = 1;
+    }
+    u64 dst_off = (u64)slot << VRAM_CHUNK_SHIFT;
+    VkBufferCopy cp = {soff, dst_off, VRAM_CHUNK_SIZE};
+    vkCmdCopyBuffer(D.cb, sb, D.vram_slab, 1, &cp);
+    if (!drain_pre_bar) {
+        D.vram_wr_pend = 1;
+        D.bar_tail = 0;
+    }
+    D.vram_chunk_entries++;
+    D.vram_chunk_bytes += VRAM_CHUNK_SIZE;
+    D.vram_promotions++;
+    g_vram_frame_promoted += VRAM_CHUNK_SIZE;
+    if (c && c->key == key) c->key = 0;
+    return e;
+}
+
+static VramChunk* vram_chunk_lookup_or_promote(u64 chunk_id, int* cooled_out) {
+    if (cooled_out) *cooled_out = 0;
+    if (!D.vram_ok || !D.vram_chunk_cap || !d1vk_extra2_ok() || !chunk_id) return NULL;
+    u64 key = chunk_id + 1;
+    VramChunk* hit = vram_chunk_ht_find(key);
+    if (hit) {
+        if (!vram_verify_chunk(hit)) {
+            if (cooled_out) *cooled_out = 1;
+            return NULL;
+        }
+        hit->last_used = D.now;
+        hit->last_tl = D.tl_val + 1;
+        return hit;
+    }
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    if (fid != g_vram_budget_fid) {
+        g_vram_budget_fid = fid;
+        g_vram_frame_promoted = 0;
+        g_vram_frame_hash_ops = 0;
+        g_vram_chunk_hash_ops = 0;
+        g_vram_frame_hash_bytes = 0;
+    }
+    if (vram_pcool_is_cooled(chunk_id << VRAM_CHUNK_SHIFT, VRAM_CHUNK_SIZE, fid)) {
+        if (cooled_out) *cooled_out = 1;
+        return NULL;
+    }
+    u32 set = vram_chunk_cand_set(key);
+    VramChunkCand* ways = g_vram_ccand[set];
+    VramChunkCand* c = NULL;
+    if (ways[0].key == key) c = &ways[0];
+    else if (ways[1].key == key) c = &ways[1];
+    if (!c) {
+        int c0 = ways[0].key && fid < ways[0].cool_until;
+        int c1 = ways[1].key && fid < ways[1].cool_until;
+        if (c0 && c1) return NULL;
+        if (!ways[0].key) c = &ways[0];
+        else if (!ways[1].key) c = &ways[1];
+        else if (c0) c = &ways[1];
+        else if (c1) c = &ways[0];
+        else c = (ways[0].last_frame <= ways[1].last_frame) ? &ways[0] : &ways[1];
+        *c = (VramChunkCand){key, 0, fid, 0, 1, 0, 0, {0}};
+        return NULL;
+    }
+    if (fid < c->cool_until) {
+        c->last_frame = fid;
+        if (cooled_out) *cooled_out = 1;
+        return NULL;
+    }
+    if (c->strikes && fid > c->cool_until && fid - c->cool_until > VRAM_SCOOL_DECAY_FRAMES)
+        c->strikes = 0;
+    if (c->last_frame == fid) return NULL;
+    if (g_vram_chunk_hash_ops >= VRAM_CHUNK_HASH_OPS_PER_FRAME ||
+        g_vram_frame_hash_bytes >= VRAM_HASH_BYTES_PER_FRAME)
+        return NULL;
+    c->last_frame = fid;
+    u64 chunk_base = chunk_id << VRAM_CHUNK_SHIFT;
+    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
+    if (!vram_chunk_eligible(chunk_base, &sb, &soff)) {
+        u8 s = c->strikes;
+        u64 cool = s ? ((u64)VRAM_CHUNK_COOLDOWN << (s - 1)) : (u64)VRAM_CHUNK_COOLDOWN;
+        c->cool_until = fid + cool;
+        c->seen_frames = 0;
+        c->hashed = 0;
+        if (cooled_out) *cooled_out = 1;
+        return NULL;
+    }
+    g_vram_chunk_hash_ops++;
+    g_vram_frame_hash_bytes += 704;
+    u64 h = vram_buf_hash((const u8*)(uintptr_t)chunk_base, VRAM_CHUNK_SIZE);
+    if (!c->hashed) {
+        c->hash = h;
+        c->hashed = 1;
+        c->seen_frames = 2;
+        return NULL;
+    }
+    if (h != c->hash) {
+        c->hash = h;
+        vram_cool_candidate(c, fid);
+        if (cooled_out) *cooled_out = 1;
+        return NULL;
+    }
+    if (c->seen_frames < 3) c->seen_frames++;
+    if (c->seen_frames < 3) return NULL;
+    if (g_vram_frame_promoted + VRAM_CHUNK_SIZE > VRAM_PROMOTE_PER_FRAME) return NULL;
+    if (D.rendering || !D.recording) {
+        vram_pend_enqueue(chunk_id, VRAM_CHUNK_SIZE, h, 1, c->strikes);
+        return NULL;
+    }
+    return vram_chunk_promote_now(chunk_id, h, c, c->strikes, fid, 0, NULL);
+}
+
+static int vram_verify_entry(VramBuf* e) {
+    u64 jitter = ((u64)(uintptr_t)e * 0x9E3779B97F4A7C15ull) >> 36;  // 0..~268 ms stagger
+    if (D.now - e->checked < 500000000ull + jitter) return 1;
+    if (atomic_load_explicit(&D.vram_rechecks, memory_order_relaxed) >= VRAM_RECHECK_PER_FRAME) return 1;
+    atomic_fetch_add_explicit(&D.vram_rechecks, 1, memory_order_relaxed);
+    if (!d1_mem_valid || !d1_mem_valid(e->base, e->bytes) ||
+        vram_buf_hash((const u8*)(uintptr_t)e->base, e->bytes) != e->hash) {
+        vram_drop_entry(e, 1);
+        D.vram_inv_verify++;
+        return 0;
+    }
+    e->checked = D.now;
+    return 1;
+}
+
+static int vram_span_evict_lru(u64 done, u64 min_bytes, int allow_young) {
+    u32 n = g_vram_nprom;
+    if (!n) return 0;
+    u32 sample = n < VRAM_EVICT_SAMPLE ? n : VRAM_EVICT_SAMPLE;
+    u32 stride = n > VRAM_EVICT_SAMPLE ? (n / VRAM_EVICT_SAMPLE) : 1u;
+    u32 start = g_vram_evict_cursor % n;
+    g_vram_evict_cursor = (start + 1u) % n;
+
+    int best_old_fit = -1;
+    u64 best_old_fit_ts = ~0ull;
+    int best_old = -1;
+    u64 best_old_ts = ~0ull;
+    int best_mid = -1;
+    u64 best_mid_ts = ~0ull;
+
+    u32 idx = start;
+    for (u32 k = 0; k < sample; k++) {
+        VramBuf* e = &g_vram_ht[g_vram_prom[idx].ht_idx];
+        if (e->last_tl <= done && D.now >= e->last_used) {
+            u64 age = D.now - e->last_used;
+            if (age >= 1000000000ull) {
+                if (min_bytes && e->slab_size >= min_bytes && e->last_used < best_old_fit_ts) {
+                    best_old_fit = (int)idx;
+                    best_old_fit_ts = e->last_used;
+                }
+                if (e->last_used < best_old_ts) {
+                    best_old = (int)idx;
+                    best_old_ts = e->last_used;
+                }
+            } else if (allow_young && age >= 250000000ull && e->last_used < best_mid_ts) {
+                best_mid = (int)idx;
+                best_mid_ts = e->last_used;
+            }
+        }
+        idx += stride;
+        if (idx >= n) idx -= n;
+    }
+
+    int victim = -1;
+    if (best_old_fit >= 0) victim = best_old_fit;
+    else if (best_old >= 0) victim = best_old;
+
+    if (victim < 0 && n > VRAM_EVICT_SAMPLE) {
+        u32 fb_sample = n < (VRAM_EVICT_SAMPLE * 4u) ? n : (VRAM_EVICT_SAMPLE * 4u);
+        u32 fb_stride = n > fb_sample ? (n / fb_sample) : 1u;
+        idx = (start + (stride >> 1) + 1u) % n;
+        for (u32 k = 0; k < fb_sample; k++) {
+            VramBuf* e = &g_vram_ht[g_vram_prom[idx].ht_idx];
+            if (e->last_tl <= done && D.now >= e->last_used) {
+                u64 age = D.now - e->last_used;
+                if (age >= 1000000000ull) {
+                    if (min_bytes && e->slab_size >= min_bytes && e->last_used < best_old_fit_ts) {
+                        best_old_fit = (int)idx;
+                        best_old_fit_ts = e->last_used;
+                    }
+                    if (e->last_used < best_old_ts) {
+                        best_old = (int)idx;
+                        best_old_ts = e->last_used;
+                    }
+                } else if (allow_young && age >= 250000000ull && e->last_used < best_mid_ts) {
+                    best_mid = (int)idx;
+                    best_mid_ts = e->last_used;
+                }
+            }
+            idx += fb_stride;
+            if (idx >= n) idx -= n;
+        }
+        if (best_old_fit >= 0) victim = best_old_fit;
+        else if (best_old >= 0) victim = best_old;
+    }
+
+    if (victim < 0 && allow_young && best_mid >= 0) victim = best_mid;
+    if (victim < 0) return 0;
+
+    u32 ht_idx = g_vram_prom[victim].ht_idx;
+    VramBuf* ve = &g_vram_ht[ht_idx];
+    if ((u32)victim + 1u < g_vram_nprom)
+        memmove(&g_vram_prom[victim], &g_vram_prom[victim + 1],
+                (size_t)(g_vram_nprom - (u32)victim - 1u) * sizeof g_vram_prom[0]);
+    g_vram_nprom--;
+    vram_prom_recompute_prefix((u32)victim);
+    vram_retire_entry(ve, 0, done);
+    return 1;
+}
+
+// Promote a verified Region B span into D.vram_slab. Caller MUST be outside a render pass
+// (!D.rendering && D.recording); never calls end_rendering().
+static VramBuf* vram_span_promote_now(u64 base, u64 bytes, u64 expected_hash, VramCand* c,
+                                      u8 strikes, u64 fid, int reverify, int* drain_pre_bar) {
+    if (!D.vram_ok || !d1vk_extra2_ok() || !D.recording || D.rendering) return NULL;
+    VramBuf* existing = vram_ht_find(base, bytes);
+    if (existing) {
+        if (c && c->base == base && c->bytes == bytes) {
+            vram_cwarm_remove(c);
+            c->base = 0;
+            c->bytes = 0;
+        }
+        return existing;
+    }
+    if (g_vram_frame_promoted + bytes > VRAM_PROMOTE_PER_FRAME) return NULL;
+    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
+    if (!vram_eligible(base, bytes, &sb, &soff)) {
+        if (c && c->base == base && c->bytes == bytes) {
+            vram_cwarm_remove(c);
+            u8 s = c->strikes;
+            u64 cool = s ? ((u64)VRAM_SPAN_COOLDOWN << (s - 1)) : (u64)VRAM_SPAN_COOLDOWN;
+            c->cool_until = fid + cool;
+            c->seen_frames = 0;
+            c->hashed = 0;
+        }
+        return NULL;
+    }
+    u64 h = expected_hash;
+    if (reverify) {
+        u64 cur_h = vram_buf_hash((const u8*)(uintptr_t)base, bytes);
+        if (cur_h != expected_hash) {
+            if (c && c->base == base && c->bytes == bytes) {
+                c->hash = cur_h;
+                vram_cool_span_cand(c, fid);
+            } else {
+                vram_span_note_cooldown(base, bytes, fid, strikes);
+            }
+            return NULL;
+        }
+    }
+    u64 done = dma_done_tl();
+    vram_slab_reclaim(done);
+    while (g_vram_used >= VRAM_PROM_CAP || g_vram_nprom >= VRAM_PROM_CAP) {
+        if (!vram_span_evict_lru(done, 0, 1)) return NULL;
+    }
+    u64 off = 0, sz = 0;
+    u64 need = (bytes + VRAM_ALIGN - 1) & ~(VRAM_ALIGN - 1);
+    u32 evicts = 0;
+    while (vram_slab_alloc(bytes, &off, &sz) != 0) {
+        if (evicts++ >= 64 || !vram_span_evict_lru(done, need, 0)) return NULL;
+        vram_slab_reclaim(done);
+    }
+    VramBuf* e = vram_ht_insert_promoted(base, bytes, off, sz, h);
+    if (!e) {
+        vram_slab_free_now(off, sz);
+        return NULL;
+    }
+    e->strikes = strikes;
+    e->prom_frame = (u32)fid;
+    if (!drain_pre_bar || !*drain_pre_bar) {
+        if (!D.bar_tail) {
+            VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+                                  VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+            vkCmdPipelineBarrier(D.cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+            D.n_bar_mem++;
+        }
+        if (drain_pre_bar) *drain_pre_bar = 1;
+    }
+    VkBufferCopy cp = {soff, off, bytes};
+    vkCmdCopyBuffer(D.cb, sb, D.vram_slab, 1, &cp);
+    if (!drain_pre_bar) {
+        D.vram_wr_pend = 1;
+        D.bar_tail = 0;
+    }
+    D.vram_entries++;
+    D.vram_bytes += sz;
+    D.vram_promotions++;
+    g_vram_frame_promoted += bytes;
+    if (c && c->base == base && c->bytes == bytes) {
+        vram_cwarm_remove(c);
+        c->base = 0;
+        c->bytes = 0;
+    }
+    return e;
+}
+
+static void vram_drain_pending_promotions(void) {
+    if (!g_vram_npend || !D.vram_ok || !D.recording || D.rendering || !d1vk_extra2_ok())
+        return;
+    vram_poll_cpu_invalidations();
+    if (!g_vram_npend) return;
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    if (fid != g_vram_budget_fid) {
+        g_vram_budget_fid = fid;
+        g_vram_frame_promoted = 0;
+        g_vram_frame_hash_ops = 0;
+        g_vram_chunk_hash_ops = 0;
+        g_vram_frame_hash_bytes = 0;
+    }
+    VramPendProm local[VRAM_PEND_PROM_CAP];
+    u32 n = g_vram_npend;
+    memcpy(local, g_vram_pend, n * sizeof local[0]);
+    g_vram_npend = 0;
+
+    int pre_bar = 0;
+    int did_copy = 0;
+    for (u32 i = 0; i < n; i++) {
+        VramPendProm* p = &local[i];
+        if (p->is_chunk) {
+            if (vram_pcool_is_cooled(p->base << VRAM_CHUNK_SHIFT, VRAM_CHUNK_SIZE, fid))
+                continue;
+            u64 key = p->base + 1;
+            VramChunkCand* ways = g_vram_ccand[vram_chunk_cand_set(key)];
+            VramChunkCand* c = (ways[0].key == key) ? &ways[0] : (ways[1].key == key ? &ways[1] : NULL);
+            if (c && fid < c->cool_until) continue;
+            if (vram_chunk_promote_now(p->base, p->hash, c, p->strikes, fid, 1, &pre_bar))
+                did_copy = 1;
+        } else {
+            if (vram_scool_check(p->base, p->bytes, fid, NULL) ||
+                vram_pcool_is_cooled(p->base, p->bytes, fid))
+                continue;
+            u32 set = vram_cand_set(p->base, p->bytes);
+            VramCand* ways = g_vram_cand[set];
+            VramCand* c = (ways[0].base == p->base && ways[0].bytes == p->bytes) ? &ways[0]
+                        : ((ways[1].base == p->base && ways[1].bytes == p->bytes) ? &ways[1] : NULL);
+            if (c && fid < c->cool_until) continue;
+            if (vram_span_promote_now(p->base, p->bytes, p->hash, c, p->strikes, fid, 1, &pre_bar))
+                did_copy = 1;
+        }
+    }
+    if (did_copy) {
+        D.vram_wr_pend = 1;
+        D.bar_tail = 0;
+    }
+}
+
+static VramBuf* vram_cand_touch_or_promote(u64 base, u64 bytes) {
+    if (bytes < VRAM_SPAN_MIN_BYTES || bytes > (16u << 20) || base < 0x10000) return NULL;
+    u64 fid = atomic_load_explicit(&D.frame_id, memory_order_relaxed);
+    if (fid != g_vram_budget_fid) {
+        g_vram_budget_fid = fid;
+        g_vram_frame_promoted = 0;
+        g_vram_frame_hash_ops = 0;
+        g_vram_chunk_hash_ops = 0;
+        g_vram_frame_hash_bytes = 0;
+    }
+    u8 prior_strikes = 0;
+    if (vram_scool_check(base, bytes, fid, &prior_strikes)) return NULL;
+    if (vram_pcool_is_cooled(base, bytes, fid)) return NULL;
+    u32 set = vram_cand_set(base, bytes);
+    VramCand* ways = g_vram_cand[set];
+    u32 way = 0;
+    VramCand* c = NULL;
+    if (ways[0].base == base && ways[0].bytes == bytes) { c = &ways[0]; way = 0; }
+    else if (ways[1].base == base && ways[1].bytes == bytes) { c = &ways[1]; way = 1; }
+    if (!c) {
+        int c0 = ways[0].base && fid < ways[0].cool_until;
+        int c1 = ways[1].base && fid < ways[1].cool_until;
+        if (c0 && c1) return NULL;
+        if (!ways[0].base) way = 0u;
+        else if (!ways[1].base) way = 1u;
+        else if (c0) way = 1u;
+        else if (c1) way = 0u;
+        else way = (ways[0].last_frame <= ways[1].last_frame) ? 0u : 1u;
+        c = &ways[way];
+        vram_cwarm_remove(c);
+        *c = (VramCand){base, bytes, 0, fid, 0, 1, 0, 0, prior_strikes, {0}};
+        vram_cwarm_add(c, set, way);
+        return NULL;
+    }
+    if (fid < c->cool_until) {
+        c->last_frame = fid;
+        return NULL;
+    }
+    if (prior_strikes > c->strikes) c->strikes = prior_strikes;
+    if (c->last_frame == fid) return NULL;
+    if (g_vram_frame_hash_ops >= VRAM_HASH_OPS_PER_FRAME ||
+        g_vram_frame_hash_bytes >= VRAM_HASH_BYTES_PER_FRAME)
+        return NULL;
+    c->last_frame = fid;
+    VkBuffer sb = VK_NULL_HANDLE; u64 soff = 0;
+    if (!vram_eligible(base, bytes, &sb, &soff)) {
+        vram_cwarm_remove(c);
+        u8 s = c->strikes;
+        u64 cool = s ? ((u64)VRAM_SPAN_COOLDOWN << (s - 1)) : (u64)VRAM_SPAN_COOLDOWN;
+        c->cool_until = fid + cool;
+        c->seen_frames = 0;
+        c->hashed = 0;
+        return NULL;
+    }
+    g_vram_frame_hash_ops++;
+    g_vram_frame_hash_bytes += bytes <= (16u << 10) ? bytes : 704;
+    u64 h = vram_buf_hash((const u8*)(uintptr_t)base, bytes);
+    if (!c->hashed) {
+        c->hash = h;
+        c->hashed = 1;
+        c->seen_frames = 2;
+        vram_cwarm_add(c, set, way);
+        return NULL;
+    }
+    if (h != c->hash) {
+        c->hash = h;
+        vram_cool_span_cand(c, fid);
+        return NULL;
+    }
+    if (c->seen_frames < 3) c->seen_frames++;
+    if (c->seen_frames < 3) {
+        vram_cwarm_add(c, set, way);
+        return NULL;
+    }
+    if (g_vram_frame_promoted + bytes > VRAM_PROMOTE_PER_FRAME) return NULL;
+    if (D.rendering || !D.recording) {
+        vram_cwarm_add(c, set, way);
+        vram_pend_enqueue(base, bytes, h, 0, c->strikes);
+        return NULL;
+    }
+    return vram_span_promote_now(base, bytes, h, c, c->strikes, fid, 0, NULL);
+}
+
+static inline VramBuf* vram_lookup_or_promote(u64 base, u64 bytes) {
+    if (!D.vram_ok || !d1vk_extra2_ok()) return NULL;
+    vram_poll_cpu_invalidations();
+    VramBuf* e = vram_ht_find(base, bytes);
+    if (e) {
+        if (!vram_verify_entry(e)) return NULL;
+        e->last_used = D.now;
+        e->last_tl = D.tl_val + 1;
+        return e;
+    }
+    return vram_cand_touch_or_promote(base, bytes);
+}
+
+static int vram_vb_lookup(u64 base, u64 bytes, u64* out_va) {
+    if (!D.vram_ok || !d1vk_extra2_ok() || !bytes) return 0;
+    vram_poll_cpu_invalidations();
+    if (vram_fits_chunk(base, bytes)) {
+        int chunk_cooled = 0;
+        VramChunk* c = vram_chunk_lookup_or_promote(base >> VRAM_CHUNK_SHIFT, &chunk_cooled);
+        if (c) {
+            *out_va = VRAM_CACHE_VA + ((u64)c->slot << VRAM_CHUNK_SHIFT) + (base & VRAM_CHUNK_MASK);
+            D.vram_vb_hits++;
+            return 1;
+        }
+        if (!chunk_cooled) {
+            if (bytes >= VRAM_SPAN_MIN_BYTES && bytes <= (16u << 20) && vram_bloom_maybe(base, bytes)) {
+                VramBuf* e = vram_ht_find(base, bytes);
+                if (e && vram_verify_entry(e)) {
+                    e->last_used = D.now;
+                    e->last_tl = D.tl_val + 1;
+                    *out_va = VRAM_CACHE_VA + e->slab_off;
+                    D.vram_vb_hits++;
+                    return 1;
+                }
+            }
+            D.vram_vb_misses++;
+            return 0;
+        }
+    }
+    if (bytes >= VRAM_SPAN_MIN_BYTES && bytes <= (16u << 20)) {
+        VramBuf* e = vram_lookup_or_promote(base, bytes);
+        if (e) {
+            *out_va = VRAM_CACHE_VA + e->slab_off;
+            D.vram_vb_hits++;
+            return 1;
+        }
+    }
+    D.vram_vb_misses++;
+    return 0;
+}
+
+static inline void vram_ib_mru_store(u64 base, u64 end, u64 slab_off, u32 ht_idx) {
+    u32 slot = g_vram_ib_mru_next++ & 3u;
+    g_vram_ib_mru[slot] = (VramIbMru){base, end, slab_off, ht_idx, g_vram_gen};
+}
+
+static struct { u64 gen, chunk_id; VramChunk* c; } g_vram_ib_chunk;
+
+static int vram_ib_lookup(u64 index_addr, u64 bytes, VkBuffer* out_buf, u64* out_off) {
+    if (!D.vram_ok || !d1vk_extra2_ok() || !bytes) return 0;
+    vram_poll_cpu_invalidations();
+    u64 end = index_addr + bytes;
+    if (end < index_addr) return 0;
+    int allow_span_promote = 1;
+    if (vram_fits_chunk(index_addr, bytes)) {
+        u64 cid = index_addr >> VRAM_CHUNK_SHIFT;
+        int chunk_cooled = 0;
+        VramChunk* c = NULL;
+        if (g_vram_ib_chunk.gen == g_vram_gen && g_vram_ib_chunk.chunk_id == cid && g_vram_ib_chunk.c) {
+            VramChunk* hc = g_vram_ib_chunk.c;
+            if (vram_verify_chunk(hc)) {
+                hc->last_used = D.now;
+                hc->last_tl = D.tl_val + 1;
+                c = hc;
+            } else {
+                g_vram_ib_chunk.c = NULL;
+                chunk_cooled = 1;
+            }
+        } else {
+            c = vram_chunk_lookup_or_promote(cid, &chunk_cooled);
+            if (c) g_vram_ib_chunk = (typeof(g_vram_ib_chunk)){g_vram_gen, cid, c};
+        }
+        if (c) {
+            *out_buf = D.vram_slab;
+            *out_off = ((u64)c->slot << VRAM_CHUNK_SHIFT) + (index_addr & VRAM_CHUNK_MASK);
+            D.vram_ib_hits++;
+            return 1;
+        }
+        if (!chunk_cooled) {
+            if (!vram_bloom_maybe(index_addr, bytes)) {
+                D.vram_ib_misses++;
+                return 0;
+            }
+            allow_span_promote = 0;
+        }
+    }
+    u64 gen = g_vram_gen;
+    for (int i = 0; i < 4; i++) {
+        VramIbMru* m = &g_vram_ib_mru[i];
+        if (m->gen == gen && index_addr >= m->base && end <= m->end) {
+            VramBuf* e = &g_vram_ht[m->ht_idx];
+            if (!vram_verify_entry(e)) break;
+            e->last_used = D.now;
+            e->last_tl = D.tl_val + 1;
+            *out_buf = D.vram_slab;
+            *out_off = m->slab_off + (index_addr - m->base);
+            D.vram_ib_hits++;
+            return 1;
+        }
+    }
+    VramBuf* e = vram_ht_find(index_addr, bytes);
+    if (e) {
+        if (vram_verify_entry(e)) {
+            e->last_used = D.now;
+            e->last_tl = D.tl_val + 1;
+            vram_ib_mru_store(e->base, e->base + e->bytes, e->slab_off, (u32)(e - g_vram_ht));
+            *out_buf = D.vram_slab;
+            *out_off = e->slab_off;
+            D.vram_ib_hits++;
+            return 1;
+        }
+    }
+    if (g_vram_nprom && vram_bloom_maybe(index_addr, bytes)) {
+        u32 lo = 0, hi = g_vram_nprom;
+        while (lo < hi) {
+            u32 mid = (lo + hi) >> 1;
+            if (g_vram_prom[mid].base <= index_addr) lo = mid + 1;
+            else hi = mid;
+        }
+        for (int i = (int)lo - 1; i >= 0; i--) {
+            if (g_vram_prom[i].prefix_max_end < end) break;
+            if (g_vram_prom[i].end >= end) {
+                u32 ht_idx = g_vram_prom[i].ht_idx;
+                VramBuf* pe = &g_vram_ht[ht_idx];
+                if (!vram_verify_entry(pe)) break;
+                pe->last_used = D.now;
+                pe->last_tl = D.tl_val + 1;
+                vram_ib_mru_store(pe->base, pe->base + pe->bytes, pe->slab_off, ht_idx);
+                *out_buf = D.vram_slab;
+                *out_off = pe->slab_off + (index_addr - pe->base);
+                D.vram_ib_hits++;
+                return 1;
+            }
+        }
+    }
+    if (allow_span_promote && bytes >= VRAM_SPAN_MIN_BYTES && bytes <= (16u << 20)) {
+        e = vram_cand_touch_or_promote(index_addr, bytes);
+        if (e) {
+            vram_ib_mru_store(e->base, e->base + e->bytes, e->slab_off, (u32)(e - g_vram_ht));
+            *out_buf = D.vram_slab;
+            *out_off = e->slab_off;
+            D.vram_ib_hits++;
+            return 1;
+        }
+    }
+    D.vram_ib_misses++;
+    return 0;
+}
+
+static int vram_rewrite_vsharp(u32* v, int known_vsharp) {
+    if (!D.vram_ok || !d1vk_extra2_ok()) return 0;
+    if ((v[3] >> 30) || v[2] > 0x1000000) return 0;
+    if (!known_vsharp && (!(v[3] & 7) || !((v[3] >> 15) & 15))) return 0;
+    u64 base = (u64)v[0] | ((u64)(v[1] & 0xffffu) << 32);
+    if (base < 0x10000 || (base & 3)) return 0;
+    if (base >= VRAM_CACHE_VA && base < SHADOW_VA + SHADOW_SIZE) return 0;
+    if (d1vk_mirrored(base)) return 0;
+    u32 stride = (v[1] >> 16) & 0x3fff;
+    u64 bytes = (u64)v[2] * (stride ? stride : 1);
+    if (bytes < VRAM_SPAN_MIN_BYTES || bytes > (16u << 20)) return 0;
+    u64 vva = 0;
+    if (!vram_vb_lookup(base, bytes, &vva)) return 0;
+    v[0] = (u32)vva;
+    v[1] = (v[1] & 0xffff0000u) | (u32)((vva >> 32) & 0xffffu);
+    return 1;
+}
+
+static void vram_rewrite_user_vsharps(u32* u) {
+    if (!D.vram_ok) return;
+    for (int i = 0; i + 3 < 16; i++)
+        if (vram_rewrite_vsharp(&u[i], 0)) i += 3;
+}
+
+static u64 split_vram_restore_guest(const u32* v) {
+    u64 va = (u64)v[0] | ((u64)(v[1] & 0xffffu) << 32);
+    if (va < VRAM_CACHE_VA || va >= VRAM_CACHE_VA + D.vram_slab_size) return 0;
+    u64 so = va - VRAM_CACHE_VA;
+    u64 chunk_bytes = (u64)D.vram_chunk_cap * VRAM_CHUNK_SIZE;
+    if (so < chunk_bytes) {
+        u32 slot = (u32)(so >> VRAM_CHUNK_SHIFT);
+        return (slot < VRAM_CHUNK_MAX_SLOTS && g_vram_slot_guest[slot])
+            ? g_vram_slot_guest[slot] + (so & VRAM_CHUNK_MASK) : 0;
+    }
+    for (u32 i = 0; i < g_vram_nprom; i++) {
+        const VramProm* p = &g_vram_prom[i];
+        u64 len = p->end - p->base;
+        if (so >= p->slab_off && so < p->slab_off + len)
+            return p->base + (so - p->slab_off);
+    }
+    for (u32 k = 0; k < 256; k++) {
+        u32 idx = (g_vram_dropped_head - 1u - k) & 255u;
+        if (g_vram_dropped_spans[idx].bytes &&
+            so >= g_vram_dropped_spans[idx].slab_off &&
+            so < g_vram_dropped_spans[idx].slab_off + g_vram_dropped_spans[idx].bytes)
+            return g_vram_dropped_spans[idx].base + (so - g_vram_dropped_spans[idx].slab_off);
+    }
+    return 0;
+}
+
+// Recorder-side static V# resolution for reader-built flat blocks in split mode.
+static u64 split_resolve_flat(const ShaderEnt* e, u64 ga) {
+    if (!D.vram_ok || !ga || !e || !e->nvsh) return ga;
+    u32 off = (u32)(ga - SHADOW_VA);
+    u32 bytes = e->flat_dwords * 4u;
+    u32 need = (bytes + 63u) & ~63u;
+    if (off >= D.sh_res_hi) {
+        if (__builtin_expect(off >= D.sh_from, 1)) {
+            u32* sh_blk = (u32*)(D.sh_map + off);
+            for (int i = 0; i < e->nvsh; i++) vram_rewrite_vsharp(sh_blk + e->vsh[i], 1);
+            if (off + need > D.sh_res_hi && off / SLOT_SHADOW == D.sh_from / SLOT_SHADOW)
+                D.sh_res_hi = off + need;
+            return ga;
+        }
+        if ((u64)D.sh_rec_off + need <= D.sh_rec_end) {
+            u32* dst = (u32*)(D.sh_map + D.sh_rec_off);
+            memcpy(dst, D.sh_map + off, bytes);
+            for (int i = 0; i < e->nvsh; i++) vram_rewrite_vsharp(dst + e->vsh[i], 1);
+            u64 new_ga = SHADOW_VA + D.sh_rec_off;
+            D.sh_rec_off += need;
+            return new_ga;
+        }
+        return ga;
+    }
+    // Reused flat block within the same batch with no intervening VRAM invalidation.
+    if (__builtin_expect(off >= D.sh_from && off >= D.sh_vram_inv_hi, 1)) return ga;
+    // Cross-batch reuse or post-invalidation reuse: copy into recorder tail space and re-resolve.
+    if ((u64)D.sh_rec_off + need > D.sh_rec_end) return ga;
+    u32* dst = (u32*)(D.sh_map + D.sh_rec_off);
+    memcpy(dst, D.sh_map + off, bytes);
+    for (int i = 0; i < e->nvsh; i++) {
+        u32* v = dst + e->vsh[i];
+        u64 guest = split_vram_restore_guest(v);
+        if (guest) {
+            v[0] = (u32)guest;
+            v[1] = (v[1] & 0xffff0000u) | (u32)((guest >> 32) & 0xffffu);
+        }
+        vram_rewrite_vsharp(v, 1);
+    }
+    u64 new_ga = SHADOW_VA + D.sh_rec_off;
+    D.sh_rec_off += need;
+    return new_ga;
+}
+
+static void vram_cache_init(void) {
+    const char* nv = getenv("D1_NO_VRAM_CACHE");
+    if (nv && *nv && strcmp(nv, "0")) {
+        d1_log("[draw] D1_NO_VRAM_CACHE: static VB/IB VRAM cache disabled");
+        return;
+    }
+    const char* vc = getenv("D1_VRAM_CACHE");
+    if (vc && !strcmp(vc, "0")) {
+        d1_log("[draw] D1_VRAM_CACHE=0: static VB/IB VRAM cache disabled");
+        return;
+    }
+    if (!vc && d1vk_geo_active()) {
+        d1_log("[draw] static VB/IB VRAM cache: off (vk.c geometry cache is active; D1_VRAM_CACHE=<MB> to override)");
+        return;
+    }
+    if (!D.tl) {
+        d1_log("[draw] static VB/IB VRAM cache: off (no timeline semaphores)");
+        return;
+    }
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(d1vk_physical(), &mp);
+    u64 vram_total = 0;
+    for (u32 i = 0; i < mp.memoryHeapCount; i++)
+        if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > vram_total)
+            vram_total = mp.memoryHeaps[i].size;
+    u64 mir_sz = d1vk_mirror_size();
+    u64 vram_avail = vram_total > mir_sz ? vram_total - mir_sz : 0;
+    u64 slab_sz = 0;
+    if (vc && *vc) {
+        u64 mb = strtoull(vc, NULL, 10);
+        slab_sz = mb << 20;
+    } else if (D.mem_budget_ok > 0) {
+        u64 room = vram_room();
+        if (room > mir_sz) room -= mir_sz;
+        else room = 0;
+        if (room >= (3072ull << 20)) slab_sz = (room / 4) & ~((128ull << 20) - 1);
+        else if (room >= (2048ull << 20)) slab_sz = 512ull << 20;
+        else if (room >= (1024ull << 20)) slab_sz = 256ull << 20;
+        else if (room >= (512ull << 20)) slab_sz = 128ull << 20;
+        else slab_sz = 0;
+    } else if (vram_avail >= (8ull << 30)) {
+        slab_sz = 768ull << 20;
+    } else if (vram_avail >= (6ull << 30)) {
+        slab_sz = 512ull << 20;
+    } else if (vram_avail >= (4ull << 30)) {
+        slab_sz = 256ull << 20;
+    } else if (vram_avail >= (2ull << 30)) {
+        slab_sz = 128ull << 20;
+    }
+    if (slab_sz > VRAM_CACHE_MAX_SIZE) slab_sz = VRAM_CACHE_MAX_SIZE;
+    slab_sz &= ~VRAM_CHUNK_MASK;
+    while (slab_sz >= (16u << 20)) {
+        VkBufferCreateInfo vbi = {
+            VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, slab_sz,
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            VK_SHARING_MODE_EXCLUSIVE};
+        VkMemoryRequirements vmr;
+        VkMemoryAllocateFlagsInfo vaf = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL,
+                                         VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+        if (vkCreateBuffer(D.dev, &vbi, NULL, &D.vram_slab) == VK_SUCCESS) {
+            vkGetBufferMemoryRequirements(D.dev, D.vram_slab, &vmr);
+            u32 vmt = d1vk_find_mem(vmr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VkMemoryAllocateInfo vai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &vaf, vmr.size, vmt};
+            if (vmt != ~0u && vkAllocateMemory(D.dev, &vai, NULL, &D.vram_mem) == VK_SUCCESS &&
+                vkBindBufferMemory(D.dev, D.vram_slab, D.vram_mem, 0) == VK_SUCCESS) {
+                VkBufferDeviceAddressInfo da = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, D.vram_slab};
+                D.vram_dev = vkGetBufferDeviceAddress(D.dev, &da);
+                D.vram_slab_size = slab_sz;
+                d1vk_set_extra_map2(VRAM_CACHE_VA, slab_sz, D.vram_dev);
+                if (d1vk_extra2_ok()) {
+                    u64 chunk_bytes = (slab_sz / 4) & ~VRAM_CHUNK_MASK;
+                    u32 chunk_cap = (u32)(chunk_bytes >> VRAM_CHUNK_SHIFT);
+                    if (chunk_cap > VRAM_CHUNK_MAX_SLOTS) {
+                        chunk_cap = VRAM_CHUNK_MAX_SLOTS;
+                        chunk_bytes = (u64)chunk_cap << VRAM_CHUNK_SHIFT;
+                    }
+                    u64 span_off = chunk_bytes;
+                    u64 span_bytes = slab_sz - chunk_bytes;
+                    int span_ok = 1;
+                    if (span_bytes >= VRAM_ALIGN) {
+                        g_vram_free = malloc(sizeof *g_vram_free);
+                        if (g_vram_free) *g_vram_free = (VramSpan){span_off, span_bytes, NULL};
+                        else span_ok = 0;
+                    }
+                    if (span_ok) {
+                        D.vram_chunk_cap = chunk_cap;
+                        g_vram_ncfree = chunk_cap;
+                        for (u32 i = 0; i < chunk_cap; i++)
+                            g_vram_cfree[i] = (u16)(chunk_cap - 1 - i);
+                        __atomic_store_n(&D.vram_ok, 1, __ATOMIC_RELEASE);
+                        d1_log("[draw] static VB/IB VRAM cache: %llu MB DEVICE_LOCAL at 0x%llx (%u x %llu KiB chunks = %llu MB + %llu MB spans)",
+                               (unsigned long long)(slab_sz >> 20), (unsigned long long)VRAM_CACHE_VA, chunk_cap,
+                               (unsigned long long)(VRAM_CHUNK_SIZE >> 10), (unsigned long long)(chunk_bytes >> 20),
+                               (unsigned long long)(span_bytes >> 20));
+                    }
+                }
+            }
+            if (!D.vram_ok) {
+                if (D.vram_dev) {
+                    d1vk_set_extra_map2(0, 0, 0);
+                    D.vram_dev = D.vram_slab_size = 0;
+                }
+                vkDestroyBuffer(D.dev, D.vram_slab, NULL);
+                D.vram_slab = VK_NULL_HANDLE;
+                if (D.vram_mem) { vkFreeMemory(D.dev, D.vram_mem, NULL); D.vram_mem = VK_NULL_HANDLE; }
+            }
+        }
+        if (D.vram_ok) break;
+        slab_sz = (slab_sz / 2) & ~VRAM_CHUNK_MASK;
+    }
+    if (!D.vram_ok)
+        d1_log("[draw] static VB/IB VRAM cache: off (unavailable on this GPU)");
 }
 
 static VkBuffer g_s8_buf;
@@ -3528,6 +6061,19 @@ static void ensure_pass(Target* const* col, const u32* slice, Target* dep) {
     if (D.rendering && !memcmp(D.pass_color, col, sizeof D.pass_color) && !memcmp(D.pass_slice, slice, sizeof D.pass_slice) && D.pass_depth == dep &&
         !(!lazy_barrier() && D.pass_pend && D.bar_sync != g_sync)) return;  // the game flushed: what earlier passes drew must be visible now
     end_pass();
+    vram_drain_pending_promotions();
+    if (D.vram_wr_pend) {
+        VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+                              VK_ACCESS_TRANSFER_WRITE_BIT,
+                              VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT};
+        vkCmdPipelineBarrier(D.cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 1, &mb, 0, NULL, 0, NULL);
+        D.n_bar_mem++;
+        D.vram_wr_pend = 0;
+        D.bar_tail = 0;
+    }
     if (dep && res_raised()) {
         // With a raised render resolution, a depth buffer the game still sizes for 1080p would cut
         // every pass it is in down to its size: make our image of it as large as the colour
@@ -3623,7 +6169,7 @@ int d1_draw_flatten(void) { return D.sh_ok; }
 // sees memory at this point. Returns its guest address (0 if the shader has none).
 // The last block made for a shader in this batch: when the next draw's loads read the same
 // values, it reuses that block (and the buffer copies already made for it).
-static struct { const ShaderEnt* e; u64 batch, ga, dgen; u32* raw; u32 cap; } g_fc[4096];
+static struct { const ShaderEnt* e; u64 batch, ga, dgen, vgen; u32* raw; u32 cap; } g_fc[4096];
 static u32 g_flat_tmp[4096];
 // the dynamic state last set in the command buffer being recorded (GPU thread only)
 typedef struct {
@@ -3718,7 +6264,7 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
         for (int i = 0; i < e->nvsh; i++) geo_vsharp(blk + e->vsh[i]);
     }
     if (g_fc[h].e == e && g_fc[h].batch == P.batch && g_fc[h].raw && (!g_fc[h].dgen || g_fc[h].dgen == g_dump_gen) &&
-        !memcmp(g_fc[h].raw, blk, e->flat_dwords * 4u)) {
+        (!g_fc[h].vgen || g_fc[h].vgen == g_vram_gen) && !memcmp(g_fc[h].raw, blk, e->flat_dwords * 4u)) {
         P.flat_reuse++;
         return g_fc[h].ga;
     }
@@ -3743,10 +6289,16 @@ static u64 flat_fill(const ShaderEnt* e, const u32* user) {
     P.off += need;
     g_fc[h].ga = ga;
     g_fc[h].dgen = 0;
+    g_fc[h].vgen = 0;
     if (g_nstreams || g_ndumps) {
         u64 before = P.dump_snaps;
         for (int i = 0; i < e->nvsh; i++) snap_vsharp(blk + e->vsh[i]);
         if (P.dump_snaps != before) g_fc[h].dgen = g_dump_gen;
+    }
+    if (!d1_split && D.vram_ok) {
+        int any_vram = 0;
+        for (int i = 0; i < e->nvsh; i++) any_vram |= vram_rewrite_vsharp(blk + e->vsh[i], 1);
+        if (any_vram) g_fc[h].vgen = g_vram_gen;
     }
     memcpy(D.sh_map + at, blk, e->flat_dwords * 4u);
     P.flat_fills++;
@@ -3868,7 +6420,7 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     __atomic_store_n(&g_holder, thread_id(), __ATOMIC_RELAXED);
     D.tex_short = 0;
     u64 t_res = 0, t_emit = 0;
-    cpuw_drain();
+    vram_poll_cpu_invalidations();
     D.draws++;
     D.now = now_ns();
     begin_batch();
@@ -4138,8 +6690,13 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
                 ibuf = D.up_buf;
                 ioff = D.up_off;
                 D.up_off = (D.up_off + (u32)ilen + 255) & ~255u;
-            } else if (!d1vk_geo_index_again(di->index_addr, ilen, &ibuf, &ioff) && !(m ? m->stream_index : in_stream(di->index_addr)))
-                d1vk_geo_index(di->index_addr, ilen, &ibuf, &ioff);  // the GPU memory copy, when there is one
+            } else if (!(m ? m->stream_index : in_stream(di->index_addr))) {
+                if (D.vram_ok && vram_ib_lookup(di->index_addr, ilen, &ibuf, &ioff)) {
+                    // bound from DEVICE_LOCAL VRAM slab
+                } else if (!d1vk_geo_index_again(di->index_addr, ilen, &ibuf, &ioff)) {
+                    d1vk_geo_index(di->index_addr, ilen, &ibuf, &ioff);  // the GPU memory copy, when there is one
+                }
+            }
         }
     }
     // Strips (and fans) restart at a marker index when VGT_MULTI_PRIM_IB_RESET_EN is set; the game
@@ -4192,11 +6749,17 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
             for (u32 i = 0; i < m->nbuf; i++) if (bufs[i].n & BUF_GEO) d1vk_geo_use(bufs[i].a, bufs[i].n & ~(BUF_GEO | BUF_WB));
             memcpy(uv, m->user[0], 64); memcpy(up, m->user[1], 64);
             fv = m->flat[0]; fp = m->flat[1];
+            if (D.vram_ok && !split_check()) {
+                vram_rewrite_user_vsharps(uv); vram_rewrite_user_vsharps(up);
+                fv = split_resolve_flat(vs, fv);
+                fp = split_resolve_flat(ps, fp);
+            }
         } else {
             memcpy(uv, users[0], 64); memcpy(up, users[1], 64);
             for (int i = 0; i < 16; i += 4) { geo_vsharp(&uv[i]); geo_vsharp(&up[i]); }
             if (D.sh_ok) { snap_user_vsharps(uv); snap_user_vsharps(up); }
             if (D.sh_ok) { redirect_user_dumps(uv); redirect_user_dumps(up); }
+            if (D.vram_ok) { vram_rewrite_user_vsharps(uv); vram_rewrite_user_vsharps(up); }
             fv = flat_fill(vs, users[0]); fp = flat_fill(ps, users[1]);
         }
         memcpy(push + GCN_PUSH_VS_USER, uv, 64);
@@ -4395,6 +6958,7 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
             if (g_nwb == 8 || k < g_nwb) writeback_flush();  // full, or the same memory from another image: keep the order
             g_wb[g_nwb].img = col[i]->img; g_wb[g_nwb].buf = gb; g_wb[g_nwb].a = a; g_wb[g_nwb].b = b; g_wb[g_nwb++].c = c;
             tex_note_write(col[i]->addr, len);
+            vram_cache_invalidate(col[i]->addr, len);
             if (D.nwr < MAX_WRITES) { D.wr[D.nwr].a = col[i]->addr; D.wr[D.nwr].b = col[i]->addr + len; D.nwr++; }
         }
     }
@@ -4679,7 +7243,9 @@ int d1_draw_init(void) {
     }
     u32 sdefault[4] = {0x92, 0, 0x500000, 0};  // clamp, linear
     get_sampler(sdefault);
+    atomic_store_explicit(&D.frame_id, 1, memory_order_relaxed);
     d1vk_geo_init(D.tl != VK_NULL_HANDLE);
+    vram_cache_init();
     D.ok = 1;
     d1_log("[draw] draw execution ready (textures %s)", D.tex_on ? "read from game memory" : "off: grey stand-ins");
     return 0;
@@ -4735,6 +7301,28 @@ void d1_draw_stats(void) {
         else
             d1_log("[time] of the last %.1f s: waiting on the GPU %.0f%%, recording draws %.0f%% (no GPU timestamps)%s",
                    span / 1e9, D.wait_ns * pct, D.rec_ns * pct, split);
+    }
+    if (D.vram_ok || D.vram_promotions) {
+        u64 vb_tot = D.vram_vb_hits + D.vram_vb_misses;
+        u64 ib_tot = D.vram_ib_hits + D.vram_ib_misses;
+        double vb_pct = vb_tot ? 100.0 * (double)D.vram_vb_hits / (double)vb_tot : 0.0;
+        double ib_pct = ib_tot ? 100.0 * (double)D.vram_ib_hits / (double)ib_tot : 0.0;
+        d1_log("[draw] VRAM VB/IB cache: chunks %llu/%u (%llu MB), spans %llu (%llu MB), "
+               "VB hits/misses %llu/%llu (%.1f%%), IB hits/misses %llu/%llu (%.1f%%), %llu promotions (%llu deferred), %llu evictions, %llu invalidations",
+               (unsigned long long)D.vram_chunk_entries, D.vram_chunk_cap, (unsigned long long)(D.vram_chunk_bytes >> 20),
+               (unsigned long long)D.vram_entries, (unsigned long long)(D.vram_bytes >> 20),
+               (unsigned long long)D.vram_vb_hits, (unsigned long long)D.vram_vb_misses, vb_pct,
+               (unsigned long long)D.vram_ib_hits, (unsigned long long)D.vram_ib_misses, ib_pct,
+               (unsigned long long)D.vram_promotions, (unsigned long long)D.vram_prom_deferred,
+               (unsigned long long)D.vram_evictions, (unsigned long long)D.vram_invalidations);
+        d1_log("[draw] VB/IB invalidations: CPU ranges %llu, queue overflow %llu, GPU writes %llu, verify %llu; "
+               "CPU writes %llu, ranges drained %llu, merged %llu, overflow flushes %llu; >%llu MiB ranges %llu, chunks dropped %llu",
+               (unsigned long long)D.vram_inv_cpu, (unsigned long long)D.vram_inv_overflow,
+               (unsigned long long)D.vram_inv_gpu, (unsigned long long)D.vram_inv_verify,
+               (unsigned long long)D.vram_cpu_writes, (unsigned long long)D.vram_cpu_ranges,
+               (unsigned long long)D.vram_cpu_merged, (unsigned long long)D.vram_cpu_overflows,
+               (unsigned long long)(VRAM_LARGE_RANGE_BYTES >> 20),
+               (unsigned long long)D.vram_large_ranges, (unsigned long long)D.vram_large_chunks);
     }
     gp_report(span / 1e9);
     d1vk_geo_stats(span / 1e9);

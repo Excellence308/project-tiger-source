@@ -106,3 +106,4 @@ u64 d1_draw_flush_async(void);
 void d1_draw_wait_done(u64 v);
 void d1_draw_capture_save(const char* dir);
 void d1_draw_flush(void);
+void d1_draw_frame(void);

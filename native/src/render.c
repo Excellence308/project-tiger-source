@@ -533,6 +533,7 @@ void d1_draw_stats(void);
 
 void d1_render_frame(void) {
     if (!enabled()) return;
+    d1_draw_frame();
     pthread_mutex_lock(&g_lock);
     g_last_draws = g_frame_draws;
     g_last_drawable = g_frame_drawable;

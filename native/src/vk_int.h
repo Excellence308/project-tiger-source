@@ -62,6 +62,7 @@ int d1vk_geo_index_again(u64 addr, u64 len, VkBuffer* buf, u64* off);  // the sa
 u32 d1vk_geo_record(VkCommandBuffer cb, u64 tl);   // end of batch tl: copy what is queued
 void d1vk_geo_submit(u64 done, u64 tl);            // before batch tl is submitted
 void d1vk_geo_stats(double secs);
+int d1vk_geo_active(void);                            // 1 when vk.c's page-table geometry cache is on
 #define D1VK_SLOTS 16                                 // batches that may be on the GPU at once (draw.c)
 int d1vk_mirrored(u64 addr);                          // in the map kept in the GPU's own memory (PCs with little RAM)
 u64 d1vk_mirror_size(void);
@@ -77,9 +78,12 @@ int d1_draw_init(void);
 int d1_draw_display_image(u64 addr, VkImage* img, VkImageView* view, u32* w, u32* h);
 void d1_draw_lock(void);
 void d1vk_set_extra_map(u64 va, u64 len, u64 dev);
+void d1vk_set_extra_map2(u64 va, u64 len, u64 dev);
 int d1vk_extra_ok(void);
+int d1vk_extra2_ok(void);
 int d1vk_bias_clamp(void);
 int d1vk_min_lod(void);  // shaders can clamp a sample's LOD (shaderResourceMinLod)
 int d1vk_dual_src_blend(void);  // the dualSrcBlend device feature is on
 void d1_draw_unlock(void);
 void d1_draw_stats(void);
+void d1_draw_note_gpu_write(u64 addr, u64 len);

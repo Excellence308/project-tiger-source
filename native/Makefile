@@ -257,6 +257,11 @@ build/check/gcn_image_test$(CHECK_SUFFIX): CHECK_SOURCES := $(XLATE)
 build/check/gcn_image_test$(CHECK_SUFFIX): src/gcn_translate.h src/spirv.h src/gcn.h $(XLATE)
 build/check/drawq_test: CHECK_LIBS := -pthread
 build/check/drawq_test$(CHECK_SUFFIX): src/drawq.c src/drawq.h src/d1.h
+build/check/vram_invalidation_test$(CHECK_SUFFIX): CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+build/check/vram_invalidation_test: CHECK_LIBS := -pthread
+build/check/vram_invalidation_test.exe: CHECK_EXTRA += -Wno-format
+build/check/vram_invalidation_test.exe: CHECK_SOURCES := src/win32.c
+build/check/vram_invalidation_test$(CHECK_SUFFIX): src/draw.c src/render_int.h src/vk_int.h src/d1.h
 build/check/settings_path_test: CHECK_SOURCES := src/settings.c
 build/check/settings_path_test: src/settings.c src/settings.h
 build/check/cvars_test: CHECK_SOURCES := src/settings.c

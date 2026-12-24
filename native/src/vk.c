@@ -694,8 +694,15 @@ static void geo_drop_range(u64 addr, u64 len, int why) {
     }
     pthread_mutex_unlock(&geo.m);
 }
-void d1_geo_drop(u64 addr, u64 len) { geo_drop_range(addr, len, GD_GPU); }
-void d1_geo_unmap(u64 addr, u64 len) { geo_drop_range(addr, len, GD_UNMAP); }
+void d1_geo_drop(u64 addr, u64 len) {
+    geo_drop_range(addr, len, GD_GPU);
+    d1_draw_note_gpu_write(addr, len);
+}
+void d1_geo_unmap(u64 addr, u64 len) {
+    geo_drop_range(addr, len, GD_UNMAP);
+    d1_draw_note_cpu_write(addr, len);
+}
+int d1vk_geo_active(void) { return geo.on; }
 
 static void geo_query(void);
 // A draw reads [addr, addr + len). A page seen in two frames is queued for a copy.
@@ -946,8 +953,10 @@ void d1vk_geo_init(int timeline) {
 }
 
 static u64 (*g_regions)[4];
-// see d1vk_set_extra_map
-static struct { u64 va, len, dev; _Atomic int bad; } extra;  // bad: also read while a command stream is read (d1vk_extra_ok)
+// Extra mappings in the GPU page table that are not guest memory:
+//   [0] renderer descriptor-table shadow copies (SHADOW_VA)
+//   [1] DEVICE_LOCAL static VB/IB VRAM cache slab (VRAM_CACHE_VA)
+static struct { u64 va, len, dev; _Atomic int bad; } extra[2];  // bad: also read while a command stream is read (d1vk_extra*_ok)
 // Imports whose map is gone. The frame being recorded may still name their buffer (an index buffer, a target
 // waiting to be copied back) and waiting for the GPU doesn't cover it, so they are kept for two seconds.
 static struct { VkBuffer buf; VkDeviceMemory mem; u64 t; } g_dead[MAX_IMPORTS];
@@ -1017,16 +1026,18 @@ static int sync_memory(void) {
         u64 first = vk.imp[i].va >> D1_GPU_PAGE_SHIFT, last = (vk.imp[i].va + vk.imp[i].len - 1) >> D1_GPU_PAGE_SHIFT;
         for (u64 p = first; p <= last && p < D1_GPU_PAGES; p++) scratch[p] = vk.imp[i].dev - vk.imp[i].va;
     }
-    if (extra.len && !extra.bad) {
+    for (int e = 0; e < 2; e++) {
+        if (!extra[e].len || extra[e].bad) continue;
         for (int i = 0; i < vk.nimp; i++)
-            if (vk.imp[i].va < extra.va + extra.len && extra.va < vk.imp[i].va + vk.imp[i].len) {
-                extra.bad = 1;
-                d1_log("[vk] the game mapped memory at 0x%lx, where the renderer keeps its shadow copies; they are off now", vk.imp[i].va);
+            if (vk.imp[i].va < extra[e].va + extra[e].len && extra[e].va < vk.imp[i].va + vk.imp[i].len) {
+                extra[e].bad = 1;
+                d1_log("[vk] the game mapped memory at 0x%lx, where the renderer keeps its %s; they are off now",
+                       vk.imp[i].va, e == 0 ? "shadow copies" : "VRAM buffer cache");
                 break;
             }
-        if (!extra.bad)
-            for (u64 p = extra.va >> D1_GPU_PAGE_SHIFT; p < (extra.va + extra.len) >> D1_GPU_PAGE_SHIFT && p < D1_GPU_PAGES; p++)
-                scratch[p] = extra.dev - extra.va;
+        if (!extra[e].bad)
+            for (u64 p = extra[e].va >> D1_GPU_PAGE_SHIFT; p < (extra[e].va + extra[e].len) >> D1_GPU_PAGE_SHIFT && p < D1_GPU_PAGES; p++)
+                scratch[p] = extra[e].dev - extra[e].va;
     }
     pthread_mutex_lock(&geo.m);
     for (u32 p = 0; p < D1_GPU_PAGES; p++)
@@ -1047,19 +1058,23 @@ static int sync_memory(void) {
                       "\"Run without the emulator\".");
         d1_end_process(1);
     }
+#else
+    (void)refused;
 #endif
     return 0;
 }
 
-// An extra mapping in the GPU page table that is not guest memory (the renderer's shadow
-// copies). Dropped, with a note, if the game ever maps memory over it.
-void d1vk_set_extra_map(u64 va, u64 len, u64 dev) {
+// Extra mappings in the GPU page table that are not guest memory (shadow copies and static
+// VB/IB VRAM cache). Dropped, with a note, if the game ever maps memory over them.
+static void set_extra_slot(int idx, u64 va, u64 len, u64 dev) {
     pthread_mutex_lock(&vk.lock);
-    extra.va = va; extra.len = len; extra.dev = dev; extra.bad = 0;
+    extra[idx].va = va; extra[idx].len = len; extra[idx].dev = dev; extra[idx].bad = 0;
     vk.imp_gen = ~0ull;
     sync_memory();
     pthread_mutex_unlock(&vk.lock);
 }
+void d1vk_set_extra_map(u64 va, u64 len, u64 dev) { set_extra_slot(0, va, len, dev); }
+void d1vk_set_extra_map2(u64 va, u64 len, u64 dev) { set_extra_slot(1, va, len, dev); }
 static int g_bias_clamp, g_cache_control, g_depth_bounds, g_depth_copy, g_dual_src, g_min_lod;
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
@@ -1067,7 +1082,8 @@ int d1vk_depth_copy(void) { return g_depth_copy; }  // copies between a depth an
 int d1vk_bias_clamp(void) { return g_bias_clamp; }
 int d1vk_min_lod(void) { return g_min_lod; }
 int d1vk_dual_src_blend(void) { return g_dual_src; }
-int d1vk_extra_ok(void) { return extra.len && !extra.bad; }
+int d1vk_extra_ok(void) { return extra[0].len && !extra[0].bad; }
+int d1vk_extra2_ok(void) { return extra[1].len && !extra[1].bad; }
 
 // Guest address range -> (buffer, offset), if it lies inside one imported map.
 int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
