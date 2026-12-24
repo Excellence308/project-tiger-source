@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
     }
 
     static const struct { int tgt; const char* left_out; } ex[] = {
-        {12, ""}, {13, "exp(pos1)"}, {14, "exp(pos2)"}, {15, "exp(pos3)"}, {8, "exp(mrtz:vertex)"}, {0, "exp(mrt:vertex)"}};
+        {12, ""}, {13, ""}, {14, ""}, {15, ""}, {8, "exp(mrtz:vertex)"}, {0, "exp(mrt:vertex)"}};
     for (unsigned i = 0; i < sizeof ex / sizeof *ex; i++) {
         w[0] = 0xF8000000u | (uint32_t)ex[i].tgt << 4 | 15;
         w[1] = 0;

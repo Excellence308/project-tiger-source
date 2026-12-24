@@ -1060,13 +1060,15 @@ void d1vk_set_extra_map(u64 va, u64 len, u64 dev) {
     sync_memory();
     pthread_mutex_unlock(&vk.lock);
 }
-static int g_bias_clamp, g_cache_control, g_depth_bounds, g_depth_copy, g_dual_src, g_min_lod;
+static int g_bias_clamp, g_cache_control, g_depth_bounds, g_depth_copy, g_dual_src, g_min_lod, g_feedback_loop, g_subgroup_ops;
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_depth_copy(void) { return g_depth_copy; }  // copies between a depth and a colour image work
 int d1vk_bias_clamp(void) { return g_bias_clamp; }
 int d1vk_min_lod(void) { return g_min_lod; }
 int d1vk_dual_src_blend(void) { return g_dual_src; }
+int d1vk_feedback_loop(void) { return g_feedback_loop; }
+int d1vk_subgroup_ops(void) { return g_subgroup_ops; }
 int d1vk_extra_ok(void) { return extra.len && !extra.bad; }
 
 // Guest address range -> (buffer, offset), if it lies inside one imported map.
@@ -1160,6 +1162,8 @@ static int dev_init(void) {
     // pixel shaders that read their 2x2 neighbours (ds_swizzle) become quad broadcasts
     if (!(sgp.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) || !(sgp.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT))
         d1_log("[vk] this GPU has no quad operations in pixel shaders: some materials (foliage, metals) will look wrong");
+    g_subgroup_ops = (sgp.supportedOperations & (VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) ==
+                     (VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
     snprintf(vk.name, sizeof vk.name, "%s", p2.properties.deviceName);
     vk.import_align = hostp.minImportedHostPointerAlignment;
     vkGetPhysicalDeviceMemoryProperties(vk.pd, &vk.mp);
@@ -1183,7 +1187,7 @@ static int dev_init(void) {
     VkPhysicalDeviceVulkan13Features e13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = 1,
                                             .pipelineCreationCacheControl = f13.pipelineCreationCacheControl};
     g_cache_control = f13.pipelineCreationCacheControl;
-    VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13, .bufferDeviceAddress = 1, .timelineSemaphore = f12.timelineSemaphore};
+    VkPhysicalDeviceVulkan12Features e12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &e13, .bufferDeviceAddress = 1, .timelineSemaphore = f12.timelineSemaphore, .shaderOutputLayer = f12.shaderOutputLayer};
     VkPhysicalDeviceFeatures2 en = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &e12};
     en.features.shaderInt64 = 1;
     en.features.shaderImageGatherExtended = have.features.shaderImageGatherExtended;
@@ -1191,6 +1195,9 @@ static int dev_init(void) {
     en.features.independentBlend = have.features.independentBlend;
     en.features.geometryShader = have.features.geometryShader;
     en.features.fragmentStoresAndAtomics = have.features.fragmentStoresAndAtomics;
+    en.features.vertexPipelineStoresAndAtomics = have.features.vertexPipelineStoresAndAtomics;
+    en.features.shaderStorageImageWriteWithoutFormat = have.features.shaderStorageImageWriteWithoutFormat;
+    en.features.shaderClipDistance = have.features.shaderClipDistance;
     en.features.textureCompressionBC = have.features.textureCompressionBC;
     en.features.depthClamp = have.features.depthClamp;
     en.features.shaderResourceMinLod = have.features.shaderResourceMinLod;
@@ -1202,8 +1209,15 @@ static int dev_init(void) {
     en.features.dualSrcBlend = have.features.dualSrcBlend;
     g_dual_src = have.features.dualSrcBlend;
     en.features.pipelineStatisticsQuery = have.features.pipelineStatisticsQuery;  // D1_GPU_PASSES=2
-    const char* dext[5] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    const char* dext[8] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     u32 ndext = 2;
+    g_feedback_loop = 0;
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT eafl = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT,
+        .attachmentFeedbackLoopLayout = VK_TRUE,
+    };
+#endif
     {   // GPU memory the driver owns, mapped into the game's address space (see d1vk_dmem_back)
         static VkExtensionProperties dx[512];
         u32 ndx = 512;
@@ -1221,6 +1235,22 @@ static int dev_init(void) {
             if (m8.on) { dext[ndext++] = "VK_KHR_maintenance8"; m8.next = en.pNext; en.pNext = &m8; g_depth_copy = 1; }
             d1_log("[vk] a depth buffer and a colour target hand over %s", g_depth_copy ? "directly" : "through a buffer");
         }
+#ifdef VK_EXT_attachment_feedback_loop_layout
+        if (has_ext(dx, ndx, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME) && !getenv("D1_NO_FEEDBACK_LOOP_EXT")) {
+            VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT afl = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT,
+            };
+            VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &afl};
+            vkGetPhysicalDeviceFeatures2(vk.pd, &q);
+            if (afl.attachmentFeedbackLoopLayout) {
+                dext[ndext++] = VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME;
+                eafl.pNext = en.pNext;
+                en.pNext = &eafl;
+                g_feedback_loop = 1;
+            }
+        }
+        d1_log("[vk] render-target feedback loops: %s", g_feedback_loop ? "VK_EXT_attachment_feedback_loop_layout" : "GENERAL fallback");
+#endif
     }
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, vk.qfam, 1, &prio};

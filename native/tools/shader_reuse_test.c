@@ -15,6 +15,7 @@ void d1_log(const char* fmt, ...) { (void)fmt; }
 int d1_draw_flatten(void) { return 0; }
 int d1_vk_enabled(void) { return 0; }
 int d1vk_min_lod(void) { return 1; }
+int d1vk_subgroup_ops(void) { return 1; }
 void d1_draw_dma_read(u64 a, void* out, u64 n) { (void)a; (void)out; (void)n; abort(); }
 
 static ShaderEnt* get(size_t index) {

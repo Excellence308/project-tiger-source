@@ -30,7 +30,7 @@
     X(vkCmdDrawIndexed) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor)             \
     X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) \
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) \
-    X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule) X(vkDestroyShaderModule)              \
+    X(vkCmdSetDepthCompareOp) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCreateShaderModule) X(vkDestroyShaderModule)              \
     X(vkCreateImageView) X(vkCreateSampler) X(vkDestroyImage) X(vkDestroyImageView)             \
     X(vkResetCommandPool) X(vkGetPhysicalDeviceFormatProperties) X(vkDestroyPipeline)            \
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdCopyImageToBuffer) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue)
@@ -81,5 +81,7 @@ int d1vk_extra_ok(void);
 int d1vk_bias_clamp(void);
 int d1vk_min_lod(void);  // shaders can clamp a sample's LOD (shaderResourceMinLod)
 int d1vk_dual_src_blend(void);  // the dualSrcBlend device feature is on
+int d1vk_feedback_loop(void);   // VK_EXT_attachment_feedback_loop_layout
+int d1vk_subgroup_ops(void);    // subgroup ballot + shuffle operations
 void d1_draw_unlock(void);
 void d1_draw_stats(void);

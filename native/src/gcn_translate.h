@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { GCN_STAGE_VS, GCN_STAGE_PS };
+enum { GCN_STAGE_VS, GCN_STAGE_PS, GCN_STAGE_CS };
 
 // Where a descriptor (T#, S#, V#) comes from: user SGPR `user` directly (levels == 0), or a load
 // chain: levels[0] is the byte offset from the pointer in user SGPRs [user, user+1], levels[1]
@@ -29,6 +29,10 @@ typedef struct {
     size_t fetch_dwords;
     uint32_t ps_input_ena, ps_input_addr;
     uint32_t ps_input_cntl[32]; // SPI_PS_INPUT_CNTL_n: which VS parameter feeds PS attribute n
+    uint32_t vs_out_cntl;       // PA_CL_VS_OUT_CNTL: VS pos1..pos3 mapping (ClipDistance, PointSize, Layer)
+    uint32_t cs_local_size[3];  // CS: COMPUTE_NUM_THREAD_X/Y/Z (0 defaults to 1)
+    uint32_t cs_pgm_rsrc2;      // CS: COMPUTE_PGM_RSRC2 (user SGPRs, TGID enables, TIDIG_COMP_CNT, LDS)
+    uint32_t cs_lds_dwords;     // CS: optional explicit LDS size in dwords (0 derives from cs_pgm_rsrc2)
     GcnDescFn desc;             // may be NULL: defaults (2D float textures, 32-bit float buffers)
     void* desc_ctx;
     int image_binding_base;     // descriptor set 0 binding of the first image (default 0)
@@ -37,6 +41,7 @@ typedef struct {
     uint32_t col_format;        // PS: SPI_SHADER_COL_FORMAT (4 bits per MRT): how compressed exports pack
     int dual_src;               // PS: dual source blending: MRT1's export is the second colour of MRT0
     int no_min_lod;             // the device lacks shaderResourceMinLod: the _cl (LOD clamp) samples are gaps
+    int no_subgroup;            // 1: disable GroupNonUniform subgroup ballot/shuffle ops
 } GcnShaderIn;
 
 // The draw blends MRT0 with the pixel shader's second colour (CB_BLEND0_CONTROL has a SRC1 factor, 15..18), and MRT0
@@ -89,12 +94,22 @@ static inline GcnSampler gcn_sampler(const uint32_t s[4]) {
 
 #define GCN_MAX_RES 32
 typedef struct {
-    int binding;     // descriptor set 0 binding
+    int binding;        // descriptor set 0 binding
     GcnRef ref;
-    uint32_t type;   // images: T# type field (8 1D, 9 2D, 10 3D, 11 cube, 12 1D array, 13 2D array)
-    int is_int;      // images: integer sampled type
-    int strict;      // images: compared, or a cube loaded from: skip the draw rather than read stale guest memory
+    uint32_t type;      // images: T# type field (8 1D, 9 2D, 10 3D, 11 cube, 12 1D array, 13 2D array)
+    int is_int;         // images: 0 float, 1 UINT, 2 SINT
+    int strict;         // images: compared, or a cube loaded from: skip the draw rather than read stale guest memory
+    uint8_t is_storage; // images: 1 if accessed as a storage image (image_store*, OpTypeImage Sampled=2)
 } GcnResource;
+
+// Runtime V# format/swizzle specialization record for buffer_load_format_*.
+// Each distinct V# reference whose format was baked into SPIR-V is recorded so the shader cache
+// can key variants by (dfmt, nfmt, dsel[0..3]).
+#define GCN_MAX_VBUF_FMTS 32
+typedef struct {
+    GcnRef ref;
+    uint32_t fmt;       // V# word 3 bits [18:0]: dsel[0..3] (0..11), nfmt (12..14), dfmt (15..18)
+} GcnVbufFmt;
 
 // Flattening (as shadPS4 does): a scalar load whose address is known from user data (a load
 // chain with constant offsets) reads its dwords from a per-draw block the renderer fills on the
@@ -113,6 +128,8 @@ typedef struct {
     size_t spirv_words;
     GcnResource images[GCN_MAX_RES], samplers[GCN_MAX_RES];
     int nimages, nsamplers;
+    GcnVbufFmt vbuf_fmts[GCN_MAX_VBUF_FMTS];
+    int nvbuf_fmts;
     uint32_t outputs;       // VS: param locations written; PS: MRTs written
     int writes_depth;
     int kills;              // PS: it can discard pixels
@@ -155,5 +172,6 @@ static inline int gcn_list_add(char* list, size_t cap, const char* name) {
     return 1;
 }
 
+uint32_t gcn_vbuf_format(const uint32_t d[4]);  // NULL for an unresolved V#
 int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out);
 void gcn_translate_free(GcnShaderOut* out);

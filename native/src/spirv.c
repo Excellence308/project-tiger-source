@@ -123,3 +123,45 @@ SpvId spv_const_bool(Spv* m, int v) {
 }
 
 SpvId spv_type(Spv* m, uint32_t op, const uint32_t* ops, int n) { return cached(m, op, ops, n, 1); }
+
+SpvId spv_subgroup_ballot(Spv* m, SpvWords* sec, SpvId v4u_type, SpvId scope_id, SpvId pred) {
+    SpvId id = spv_id(m);
+    SPV_OP(sec, SpvOpGroupNonUniformBallot, v4u_type, id, scope_id, pred);
+    return id;
+}
+
+SpvId spv_subgroup_broadcast_first(Spv* m, SpvWords* sec, SpvId type, SpvId scope_id, SpvId val) {
+    SpvId id = spv_id(m);
+    SPV_OP(sec, SpvOpGroupNonUniformBroadcastFirst, type, id, scope_id, val);
+    return id;
+}
+
+SpvId spv_subgroup_shuffle(Spv* m, SpvWords* sec, SpvId type, SpvId scope_id, SpvId val, SpvId lane) {
+    SpvId id = spv_id(m);
+    SPV_OP(sec, SpvOpGroupNonUniformShuffle, type, id, scope_id, val, lane);
+    return id;
+}
+
+SpvId spv_subgroup_ballot_bit_count(Spv* m, SpvWords* sec, SpvId u32_type, SpvId scope_id,
+                                    uint32_t group_op, SpvId ballot_v4u) {
+    SpvId id = spv_id(m);
+    SPV_OP(sec, SpvOpGroupNonUniformBallotBitCount, u32_type, id, scope_id, group_op, ballot_v4u);
+    return id;
+}
+
+SpvId spv_subgroup_quad_swap(Spv* m, SpvWords* sec, SpvId type, SpvId scope_id, SpvId val, SpvId dir_id) {
+    SpvId id = spv_id(m);
+    SPV_OP(sec, SpvOpGroupNonUniformQuadSwap, type, id, scope_id, val, dir_id);
+    return id;
+}
+
+SpvId spv_subgroup_quad_or(Spv* m, SpvWords* sec, SpvId bool_type, SpvId scope_id, SpvId pred,
+                           SpvId dir0_id, SpvId dir1_id) {
+    SpvId h = spv_subgroup_quad_swap(m, sec, bool_type, scope_id, pred, dir0_id);
+    SpvId r0 = spv_id(m);
+    SPV_OP(sec, SpvOpLogicalOr, bool_type, r0, pred, h);
+    SpvId v = spv_subgroup_quad_swap(m, sec, bool_type, scope_id, r0, dir1_id);
+    SpvId r1 = spv_id(m);
+    SPV_OP(sec, SpvOpLogicalOr, bool_type, r1, r0, v);
+    return r1;
+}

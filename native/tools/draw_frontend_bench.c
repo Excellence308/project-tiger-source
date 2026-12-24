@@ -22,6 +22,7 @@ int d1_vk_enabled(void) { return 1; }  // enter the real frontend, with a record
 int d1_draw_flatten(void) { return 0; }
 int d1vk_dual_src_blend(void) { return 0; }
 int d1vk_min_lod(void) { return 1; }
+int d1vk_subgroup_ops(void) { return 1; }
 int d1_video_display_index(u64 a) { (void)a; return 0; }
 void d1_log(const char* fmt, ...) { (void)fmt; }
 void d1_draw_dma_read(u64 a, void* out, u64 n) { (void)a; (void)out; (void)n; abort(); }
