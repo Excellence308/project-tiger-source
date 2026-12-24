@@ -78,6 +78,10 @@ extern Module g_modules[MAX_MODULES];
 extern int g_num_modules;
 Module* d1_module_by_addr(u64 addr);
 u8* d1_near_alloc(u64 near, u32 n);
+u8* d1_near_rw_alloc(u64 near, u32 n);
+void d1_detour_track_code(u64 addr, u32 n);
+int d1_detour_seal(void);
+int d1_detour_is_sealed(void);
 void d1_code_poke(u64 addr, const void* bytes, u32 n);
 int d1_render_height(void);      // loader.c: what the game renders at: 1080, or the raised height it started with
 int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm));
@@ -90,6 +94,10 @@ void d1_gpu_gone(const char* what, int vk_result) __attribute__((noreturn));   /
 void d1_guards_install(void);       // d1guard.c
 void d1_ammo_install(void);         // d1ammo.c: using an Ammo Synthesis fills that ammunition
 int d1_local_entity(u32* entity);   // d1tele.c: the local Guardian's entity handle
+void d1_tele_install(void);         // d1tele.c: Game:Main tick hook for queued teleports
+void d1_tele_note_tick_hook(void);  // d1tele.c: notes an existing Game:Main tick caller
+int d1_tele_tick(void);             // d1tele.c: applies any queued teleport on Game:Main
+int d1_tele_status(char* out, int n);
 int d1_guard_fault(u64 rip, u64* rax);  // from the crash handlers: 1 when the fault is handled and the game goes on
 void d1_prompts_install(void);      // d1prompts.c: keys and mouse buttons in the game's prompts
 void d1_prompts_input(int pad);     // which was used last: 0 keyboard or mouse, 1 the controller

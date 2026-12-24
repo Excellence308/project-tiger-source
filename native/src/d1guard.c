@@ -147,13 +147,14 @@ static int hitch_halt(void) {
     const char* e = getenv("D1_HITCH_HALT");
     if (e && *e == '1') return 1;
     memcpy(site, jmp, sizeof jmp);
+    d1_detour_track_code((u64)site, sizeof jmp);
     return 0;
 }
 
 void d1_guards_install(void) {
     const char* e = getenv("D1_CRASH_GUARDS");
     if (e && *e == '0') { d1_log("[guard] D1_CRASH_GUARDS=0: the crash guards are left out"); return; }
-    g_counts = (u64*)d1_near_alloc(0x400000 + 0x4CD7EA, 128);
+    g_counts = (u64*)d1_near_rw_alloc(0x400000 + 0x4CD7EA, 128);
     if (!g_counts) return;
     memset(g_counts, 0, 128);
     int ok = 0;
@@ -188,6 +189,7 @@ void d1_guards_install(void) {
         if (gi && *gi == '0') ok |= 16;
         else if (!memcmp((void*)(0x400000 + 0x4D14FD), cmp, 7) && !memcmp((void*)(0x400000 + 0x4D1504), je, 2)) {
             memcpy((void*)(0x400000 + 0x4D1504), nops, 2);
+            d1_detour_track_code(0x400000 + 0x4D1504, 2);
             ok |= 8;
         }
     }
@@ -223,6 +225,7 @@ void d1_guards_install(void) {
             u8 j[7] = {0xE9, 0, 0, 0, 0, 0x90, 0x90};
             d = (s32)((s64)(u64)t - (s64)(site + 5)); memcpy(j + 1, &d, 4);
             memcpy((void*)site, j, 7);
+            d1_detour_track_code(site, 7);
             ok |= 32;
         }
     }

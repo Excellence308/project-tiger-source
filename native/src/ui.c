@@ -528,8 +528,16 @@ int d1_teleport_on(void);
 static char g_tele_status[160], g_items_status[256];
 static char g_url_request[256];
 float d1_ui_teleport_distance(void) { return g_set.teleport_distance; }
-void d1_ui_teleport_status(const char* s) { snprintf(g_tele_status, sizeof g_tele_status, "%s", s); }
-void d1_ui_items_status(const char* s) { snprintf(g_items_status, sizeof g_items_status, "%s", s); }
+void d1_ui_teleport_status(const char* s) {
+    pthread_mutex_lock(&g_um);
+    snprintf(g_tele_status, sizeof g_tele_status, "%s", s);
+    pthread_mutex_unlock(&g_um);
+}
+void d1_ui_items_status(const char* s) {
+    pthread_mutex_lock(&g_um);
+    snprintf(g_items_status, sizeof g_items_status, "%s", s);
+    pthread_mutex_unlock(&g_um);
+}
 // the address the main thread should open in the browser (empty: none)
 int d1_ui_take_url(char* out, int n) {
     pthread_mutex_lock(&g_um);
@@ -554,6 +562,7 @@ static void tab_tester(void) {
         if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_set.teleport_distance, g_tele_status, sizeof g_tele_status);
         text(cx + U(256), cy + U(4), "Hotkey: F9", COL_DIM);
         cy += g_line + U(14);
+        d1_tele_status(g_tele_status, sizeof g_tele_status);
         if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
     }
     heading("Item manager");

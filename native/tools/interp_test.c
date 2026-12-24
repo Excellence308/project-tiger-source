@@ -170,6 +170,7 @@ static void test_emitters(void) {
 // what the handler's other cases call: none of them runs here
 void d1_log(const char* fmt, ...) { (void)fmt; }
 Module* d1_module_by_addr(u64 a) { (void)a; return NULL; }
+int d1_tele_tick(void) { return 0; }
 void d1_mouse_latch_tick(float* y, float* p, int reset) { (void)y; (void)p; (void)reset; }
 MouseTiming d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
     *a = *b = *c = *d = 0; *on = 0; return (MouseTiming){0};
@@ -178,7 +179,7 @@ MouseTiming d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int*
 // The trampoline keeps every YMM register whole, whatever the handler's host code does to them:
 // load ymm0-15, enter, vzeroupper (as host code may), leave, store them.
 static void test_trampoline_keeps_ymm(void) {
-    u8* code = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    u8* code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(code != MAP_FAILED);
     u8* w = code;
     for (int i = 0; i < 16; i++) {  // vmovdqu ymm_i, [rdi+32i]
@@ -193,6 +194,7 @@ static void test_trampoline_keeps_ymm(void) {
         w = put32(w, i * 32);
     }
     *w++ = 0xC3;
+    assert(mprotect(code, 4096, PROT_READ | PROT_EXEC) == 0);
     u8 in[512], out[512];
     for (int i = 0; i < 512; i++) in[i] = (u8)(i * 7 + 1);
     ((void (*)(const u8*, u8*))code)(in, out);

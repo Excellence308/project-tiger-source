@@ -24,8 +24,9 @@ all: d1native gcndis gcnxlate
 d1native: src/d1preview.h src/input_timing.h
 
 .PHONY: check-interp
-check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/event_queue_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/swapchain_test build/video_gamma_test build/earlyz_test build/controls_replay_test build/sdl_lookup_test build/mouse_device_test build/win_compat_test
+check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/event_queue_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/swapchain_test build/video_gamma_test build/earlyz_test build/controls_replay_test build/sdl_lookup_test build/mouse_device_test build/win_compat_test build/wx_trampoline_test
 	./build/win_compat_test
+	./build/wx_trampoline_test
 	./build/controls_replay_test
 	./build/sdl_lookup_test
 	./build/mouse_device_test
@@ -54,6 +55,10 @@ build/win_compat_test: tools/win_compat_test.c src/guest_fmt.h src/guest_time.h 
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $<
 
+build/wx_trampoline_test: tools/wx_trampoline_test.c src/detour.c src/d1interp.c src/d1tele.c src/trampoline.h src/d1rules.h src/d1.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/d1tele.c -pthread -lm
+
 build/event_queue_test: tools/event_queue_test.c src/hle_kernel.c src/d1.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
@@ -66,7 +71,7 @@ build/video_gamma_test: tools/video_gamma_test.c src/hle_gpu.c src/d1.h src/rend
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< -pthread -lm
 
-build/render_guard_test: tools/render_guard_test.c src/loader.c src/d1guard.c src/detour.c src/d1.h
+build/render_guard_test: tools/render_guard_test.c src/loader.c src/d1guard.c src/detour.c src/trampoline.h src/d1.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/detour.c -pthread -ldl -lm
 
@@ -81,7 +86,7 @@ build/stage_key_test: tools/stage_key_test.c src/render_int.h src/d1.h src/gcn_t
 build/input_latency_test: tools/input_latency_test.c src/d1mouse.c
 build/interp_test: tools/interp_test.c
 build/audio_port_lifetime_test: tools/audio_port_lifetime_test.c src/hle_av.c
-build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/d1.h src/d1preview.h src/input_timing.h
+build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d1interp.c src/trampoline.h src/d1.h src/d1preview.h src/input_timing.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c -pthread -lm
 
@@ -200,7 +205,7 @@ clean:
 CHECK_TESTS := $(notdir $(basename $(wildcard tools/*test.c)))
 # run by check-interp and check-settings on Linux, with rules of their own above
 CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test earlyz_test event_queue_test input_latency_test interp_test \
-    mouse_device_test normalized_test np_id_test preview_test render_guard_test sdl_lookup_test settings_test stage_key_test swapchain_test video_gamma_test win_compat_test
+    mouse_device_test normalized_test np_id_test preview_test render_guard_test sdl_lookup_test settings_test stage_key_test swapchain_test video_gamma_test win_compat_test wx_trampoline_test
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.

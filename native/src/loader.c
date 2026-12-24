@@ -175,7 +175,7 @@ static void* find_hle(const char* nid, const char* lib) {
         if (!strcmp(g_hle[i].nid, nid) && !strcmp(g_hle[i].lib, lib)) {
             if (!hle_trace_on || g_hle[i].data || i >= 4096) return g_hle[i].fn;
             if (!hle_thunks) {
-                hle_thunks = mmap(NULL, 4096 * 32, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                hle_thunks = mmap(NULL, 4096 * 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                 if (hle_thunks == MAP_FAILED) die("trace thunks");
             }
             u8* p = hle_thunks + i * 32;
@@ -606,6 +606,7 @@ static int patch_tls_reads(Module* m) {
                 p[i] = 0xE9;
                 put32(p + i + 1, (s64)(u64)t - (s64)(u64)(p + i + 5));
                 memset(p + i + 5, 0x90, 4);
+                d1_detour_track_code((u64)(p + i), 9);
                 stubs++;
             }
             count++;
@@ -752,6 +753,7 @@ static void install_longjmp_guard(void) {
         return;
     }
     memcpy(f + 23, nop5, sizeof nop5);
+    d1_detour_track_code((u64)(f + 23), sizeof nop5);
 }
 
 static void install_guards(void) {
@@ -766,9 +768,9 @@ static void install_guards(void) {
         d1_log("[guard] Sparrow guard not installed: the code at eboot+0x7423df is not what build 56578 has");
         return;
     }
-    u8* t = d1_near_alloc(site, 64);
-    if (!t) { d1_log("[guard] Sparrow guard not installed: no room near the eboot"); return; }
-    u8* sink = t + 32;
+    u8* t = d1_near_alloc(site, 32);
+    u8* sink = d1_near_rw_alloc(site, 32);
+    if (!t || !sink) { d1_log("[guard] Sparrow guard not installed: no room near the eboot"); return; }
     memset(sink, 0, 32);
     u8 code[] = {0x4D, 0x85, 0xED,                    // test r13, r13
                  0x75, 0x07,                          // jnz +7
@@ -781,6 +783,7 @@ static void install_guards(void) {
     u8 j[5] = {0xE9};
     put32(j + 1, (s64)(u64)t - (s64)(site + 5));
     memcpy((void*)site, j, 5);
+    d1_detour_track_code(site, 5);
     d1_log("[guard] Sparrow guard installed at eboot+0x7423df (D1_SPARROW_GUARD=0 to leave it out)");
 }
 
@@ -1334,7 +1337,7 @@ int main(int argc, char** argv) {
     snprintf(rpath, sizeof rpath, "%s/d1native-report.txt", udir);
     g_report = fopen(rpath, "w");
 
-    stub_code = mmap(NULL, MAX_STUBS * 32, PROT_READ | PROT_WRITE | PROT_EXEC,
+    stub_code = mmap(NULL, MAX_STUBS * 32, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     measure_tsc();
     d1_log("d1native: game dir %s, user dir %s, TSC %.3f GHz", g_app0, g_userdir, tsc_freq / 1e9);
@@ -1382,11 +1385,21 @@ int main(int argc, char** argv) {
     apply_resolution();
     d1_guards_install();
     d1_rate_boot();
+    d1_tele_install();
     d1_mouse_install();  // after it: which look path depends on whether interpolation came up
     d1_prompts_install();
     d1_ammo_install();
     d1_shadnet_start();
+    if (stub_code) {
+        __builtin___clear_cache((char*)stub_code, (char*)stub_code + (size_t)num_stubs * 32);
+        if (mprotect(stub_code, MAX_STUBS * 32, PROT_READ | PROT_EXEC)) die("failed to seal stub page (W^X)");
+    }
+    if (hle_thunks) {
+        __builtin___clear_cache((char*)hle_thunks, (char*)hle_thunks + 4096 * 32);
+        if (mprotect(hle_thunks, 4096 * 32, PROT_READ | PROT_EXEC)) die("failed to seal trace thunk page (W^X)");
+    }
     for (int i = 0; i < g_num_modules; i++) protect_module(&g_modules[i]);
+    if (d1_detour_seal() != 0) die("failed to seal detour pages (W^X)");
     end_watch_start();
     install_crash_handler();
 #ifdef D1_PGO_GEN

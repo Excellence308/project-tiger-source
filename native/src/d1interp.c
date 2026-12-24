@@ -51,6 +51,7 @@
 #include "d1.h"
 #include "d1preview.h"
 #include "d1rules.h"
+#include "trampoline.h"
 
 #define EB 0x400000ull
 
@@ -239,7 +240,7 @@ static int frame_serial(u32* out) {
 }
 
 static void set_xmm0(float* x, float v) {
-    memset(x, 0, 16);
+    memset(x, 0, 32);
     x[0] = v;
 }
 
@@ -366,6 +367,7 @@ static void flush_cam_vis_clear(void) {
 }
 
 static int on_director(float* x) {
+    d1_tele_tick();
     u32 ticks = 0;
     float h = tick_h(&ticks);
     u64 now = now_ns();
@@ -1381,44 +1383,10 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
 }
 
 // ------------------------------------------------------------------------------------------
-// Compact SysV-safe trampoline emitter (red-zone safe, dynamic 16-byte stack align, XMM0-15)
-static u8* put32(u8* w, s64 v) { s32 x = (s32)v; memcpy(w, &x, 4); return w + 4; }
-static u8* emit_xmm(u8* w, int i, u32 disp, int load) {
-    *w++ = 0xF3;
-    if (i >= 8) *w++ = 0x44;
-    *w++ = 0x0F;
-    *w++ = load ? 0x6F : 0x7F;
-    *w++ = (u8)(0x84 | ((i & 7) << 3));
-    *w++ = 0x24;
-    return put32(w, disp);
-}
-// vextractf128 [rsp+disp], ymm_i, 1 / vinsertf128 ymm_i, ymm_i, [rsp+disp], 1: the upper halves,
-// which the host code a handler calls may clear (vzeroupper), as detour.c keeps them
-static u8* emit_ymm_hi(u8* w, int i, u32 disp, int load) {
-    *w++ = 0xC4;
-    *w++ = i < 8 ? 0xE3 : 0x63;
-    *w++ = load ? (u8)(((~i & 15) << 3) | 0x05) : 0x7D;
-    *w++ = load ? 0x18 : 0x19;
-    *w++ = (u8)(0x84 | ((i & 7) << 3));
-    *w++ = 0x24;
-    w = put32(w, disp);
-    *w++ = 1;
-    return w;
-}
+// Unified AVX/YMM-safe trampoline emitter (red-zone safe, 32-byte aligned, full YMM0-15)
+static u8* put32(u8* w, s64 v) { return tramp_put32(w, v); }
 static u8* emit_enter(u8* w, u32 id) {
-    static const u8 pro[] = {
-        0x48, 0x8D, 0x64, 0x24, 0x80,                                           // lea rsp, [rsp-128]
-        0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57,                               // push rax..rdi
-        0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,                         // push r8..r11
-        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,                         // push r12..r15
-        0x9C,                                                                   // pushfq
-        0x48, 0x89, 0xE3,                                                       // mov rbx, rsp
-        0x48, 0x83, 0xE4, 0xF0,                                                 // and rsp, -16
-        0x48, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00                                // sub rsp, 512
-    };
-    memcpy(w, pro, sizeof pro); w += sizeof pro;
-    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 0);
-    for (int i = 0; i < 16; i++) w = emit_ymm_hi(w, i, 256u + (u32)i * 16u, 0);
+    w = tramp_emit_save(w);
     // Call PS4_SYSV_ABI interp_handler(rdi = rbx, rsi = rsp, edx = id)
     *w++ = 0x48; *w++ = 0x89; *w++ = 0xDF;                                      // mov rdi, rbx
     *w++ = 0x48; *w++ = 0x89; *w++ = 0xE6;                                      // mov rsi, rsp
@@ -1428,20 +1396,7 @@ static u8* emit_enter(u8* w, u32 id) {
     *w++ = 0xFF; *w++ = 0xD0;                                                   // call rax
     return w;
 }
-static u8* emit_leave(u8* w) {
-    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 1);
-    for (int i = 0; i < 16; i++) w = emit_ymm_hi(w, i, 256u + (u32)i * 16u, 1);
-    static const u8 epi[] = {
-        0x48, 0x89, 0xDC,                                                       // mov rsp, rbx
-        0x9D,                                                                   // popfq
-        0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C,                         // pop r15..r12
-        0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58,                         // pop r11..r8
-        0x5F, 0x5E, 0x5D, 0x5B, 0x5A, 0x59, 0x58,                               // pop rdi..rax
-        0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00                          // lea rsp, [rsp+128]
-    };
-    memcpy(w, epi, sizeof epi); w += sizeof epi;
-    return w;
-}
+static u8* emit_leave(u8* w) { return tramp_emit_restore(w); }
 static int emit_rel32(u8* w, const u8* at, u8 op, u64 target) {
     s64 rel = (s64)target - (s64)((u64)(uintptr_t)at + 5);
     if (rel < -0x7fffffffll || rel > 0x7fffffffll) return 0;
@@ -1509,6 +1464,7 @@ static int install_site(const InterpSite* s) {
     memset(jmp, 0x90, sizeof jmp);
     if (!emit_rel32(jmp, (const u8*)site_va, 0xE9, (u64)(uintptr_t)t)) return 0;
     memcpy((void*)site_va, jmp, s->len);
+    d1_detour_track_code(site_va, s->len);
     return 1;
 }
 
@@ -1521,6 +1477,7 @@ static int install_preview_layers(void) {
     if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
         !install_site(&k_layer_select)) return 0;
     memset(tick, 0x90, sizeof call);
+    d1_detour_track_code((u64)tick, sizeof call);
     return 1;
 }
 
@@ -1583,6 +1540,7 @@ int d1_interp_boot(void) {
             if (install_site(&k_sites[i])) rigid_ok++;
     }
     g_interp_on = (installed == 18);
+    if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};

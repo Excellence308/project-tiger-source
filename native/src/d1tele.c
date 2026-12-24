@@ -10,9 +10,14 @@
 // entry (an object, owner +0x2C, flag +0x220 = 0) holds its rigid bodies at [+0x180], index +0x1F0,
 // count +0x188, 0x40 bytes each, the body at +0x20: position +0x1C0, velocity +0x230. Moving the
 // Guardian takes the body position and both transform positions together (either alone is undone
-// within milliseconds), with the velocity cleared. The code is our own.
+// within milliseconds), with the velocity cleared.
+//
+// Requests from UI (Vulkan present thread) or SDL input thread are queued atomically and applied
+// on Game:Main at a simulation tick boundary via d1_tele_tick(), never mutating Havok memory
+// concurrently from host threads.
 #define _GNU_SOURCE
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +26,12 @@
 #include "d1rules.h"
 
 #define EB 0x400000ull
+
+static atomic_int g_tele_pending;
+static atomic_uint g_tele_metres_bits;
+static atomic_int g_tele_hooked;
+static pthread_mutex_t g_tele_status_m = PTHREAD_MUTEX_INITIALIZER;
+static char g_tele_last_status[160];
 
 static int rd(u64 a, void* out, u32 n) {
     if (!d1_mem_valid(a, n)) return 0;
@@ -47,7 +58,7 @@ static int object(u32 handle, u64* out) {
 static int local_player(u64* out) {
     u64 pool, data, only = 0;
     u32 count = 0;
-    if (!RD(EB + 0x273EA80, pool) || !RD(pool + 8, data) || !data) return 0;
+    if (!RD(EB + 0x273EA80, pool) || !pool || !RD(pool + 8, data) || !data) return 0;
     for (u64 i = 0; i < 16; i++) {
         u64 player = data + i * 0x2AF0;
         s32 controller;
@@ -112,10 +123,25 @@ static int add3(u64 a, V3 d) {
     return 1;
 }
 
+static void publish_status(const char* s) {
+    pthread_mutex_lock(&g_tele_status_m);
+    snprintf(g_tele_last_status, sizeof g_tele_last_status, "%s", s);
+    pthread_mutex_unlock(&g_tele_status_m);
+}
+
+int d1_tele_status(char* out, int n) {
+    if (!out || n <= 0) return 0;
+    pthread_mutex_lock(&g_tele_status_m);
+    int have = g_tele_last_status[0] != 0;
+    if (have) snprintf(out, (size_t)n, "%s", g_tele_last_status);
+    pthread_mutex_unlock(&g_tele_status_m);
+    return have;
+}
+
 int d1_teleport_on(void) { return d1_teleport_allowed(getenv("D1_TELEPORT")); }
 
-// moves the Guardian `metres` along its facing; writes what happened to status
-void d1_teleport(float metres, char* status, int n) {
+// Applies the teleport on Game:Main at a simulation tick boundary.
+static void tele_apply_now(float metres, char* status, int n) {
     u64 unit, tr, rb;
     const char* why = find(&unit, &tr, &rb);
     V3 f1, f2, from;
@@ -130,7 +156,7 @@ void d1_teleport(float metres, char* status, int n) {
     if (!why && !RD(rb + 0x1C0, from)) why = "position unreadable";
     if (!why && (!d1_mem_valid(tr + 0xC0, 12) || !d1_mem_valid(tr + 0xE0, 12) || !d1_mem_valid(rb + 0x230, 12))) why = "not writable";
     if (why) {
-        snprintf(status, n, "Not moved: %s", why);
+        snprintf(status, (size_t)n, "Not moved: %s", why);
         d1_log("[teleport] refused: %s", why);
         return;
     }
@@ -139,6 +165,69 @@ void d1_teleport(float metres, char* status, int n) {
     add3(tr + 0xC0, d);
     add3(tr + 0xE0, d);
     memcpy((void*)(rb + 0x230), &zero, 12);
-    snprintf(status, n, "Moved %.0f m to (%.1f, %.1f, %.1f)", metres, from.x + d.x, from.y + d.y, from.z + d.z);
+    snprintf(status, (size_t)n, "Moved %.0f m to (%.1f, %.1f, %.1f)", metres, from.x + d.x, from.y + d.y, from.z + d.z);
     d1_log("[teleport] %.0f m from (%.2f, %.2f, %.2f)", metres, from.x, from.y, from.z);
+}
+
+// Queues a teleport request atomically from any thread (UI or SDL input); executed on Game:Main
+// by d1_tele_tick() at the next simulation tick hook boundary.
+void d1_teleport(float metres, char* status, int n) {
+    char msg[160];
+    if (!d1_teleport_on()) {
+        snprintf(msg, sizeof msg, "Not moved: teleport is disabled");
+        publish_status(msg);
+        if (status && n > 0) snprintf(status, (size_t)n, "%s", msg);
+        return;
+    }
+    if (!isfinite(metres)) {
+        snprintf(msg, sizeof msg, "Not moved: invalid distance");
+        publish_status(msg);
+        if (status && n > 0) snprintf(status, (size_t)n, "%s", msg);
+        return;
+    }
+    u32 bits = 0;
+    memcpy(&bits, &metres, 4);
+    atomic_store_explicit(&g_tele_metres_bits, bits, memory_order_relaxed);
+    atomic_store_explicit(&g_tele_pending, 1, memory_order_release);
+    snprintf(msg, sizeof msg, "Teleport queued (%.0f m)...", metres);
+    publish_status(msg);
+    if (status && n > 0) snprintf(status, (size_t)n, "%s", msg);
+}
+
+// Called on Game:Main at a tick/hook boundary; applies any queued teleport safely.
+int d1_tele_tick(void) {
+    if (!atomic_load_explicit(&g_tele_pending, memory_order_acquire)) return 0;
+    if (!atomic_exchange_explicit(&g_tele_pending, 0, memory_order_acq_rel)) return 0;
+    u32 bits = atomic_load_explicit(&g_tele_metres_bits, memory_order_relaxed);
+    float metres = 0.0f;
+    memcpy(&metres, &bits, 4);
+    char msg[160];
+    tele_apply_now(metres, msg, sizeof msg);
+    publish_status(msg);
+    return 1;
+}
+
+void d1_tele_note_tick_hook(void) {
+    atomic_store_explicit(&g_tele_hooked, 1, memory_order_release);
+}
+
+static void on_tele_clock_update(u64* r, float* x) {
+    (void)r;
+    (void)x;
+    d1_tele_tick();
+}
+
+// Ensures Game:Main drains queued teleports even when interpolation and clock continuity are off.
+void d1_tele_install(void) {
+    if (!d1_teleport_on()) return;
+    if (atomic_load_explicit(&g_tele_hooked, memory_order_acquire)) return;
+    static const u8 s_sec0[10] = {0x48, 0x8D, 0x05, 0xC9, 0xB1, 0x12, 0x02, 0x48, 0x8B, 0x00};
+    static const u8 s_upd[6] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57};
+    if (!d1_module_by_addr(EB + 0x5916B0) || memcmp((void*)(EB + 0x5916B0), s_sec0, sizeof s_sec0) ||
+        !d1_detour(0x591710, s_upd, sizeof s_upd, on_tele_clock_update)) {
+        d1_log("[teleport] on-thread tick hook not installed: unexpected code at eboot+0x591710");
+        return;
+    }
+    atomic_store_explicit(&g_tele_hooked, 1, memory_order_release);
+    d1_log("[teleport] on-thread tick hook installed at eboot+0x591710");
 }

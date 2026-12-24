@@ -32,8 +32,8 @@ int main(void) {
     g_num_modules = 1;
     u8* code = (u8*)base;
     assert(d1_module_by_addr(base + 0x2709891));
-    assert(!mprotect(code + 0x833000, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
-    assert(!mprotect(code + 0x837000, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+    assert(!mprotect(code + 0x833000, 4096, PROT_READ | PROT_WRITE));
+    assert(!mprotect(code + 0x837000, 4096, PROT_READ | PROT_WRITE));
     // A different loop bound or displacement must leave the site untouched.
     u8 original = code[0x833411];
     u64 unused = 0;
@@ -44,7 +44,7 @@ int main(void) {
     assert(!guard_render_object(&unused) && code[0x833411] == original);
     code[0x833455] ^= 1;
     // The halt on a long pause: its je becomes a jmp to the same place, only where every byte is the known one.
-    assert(!mprotect(code + 0x92A000, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+    assert(!mprotect(code + 0x92A000, 4096, PROT_READ | PROT_WRITE));
     code[0x92A869] ^= 1;
     assert(hitch_halt() == -1 && code[0x92A876] == 0x84);
     code[0x92A869] ^= 1;
@@ -73,6 +73,8 @@ int main(void) {
         0xC3
     };
     memcpy(code + 0x837360, record, sizeof record);
+    d1_detour_track_code((u64)(code + 0x837360), sizeof record);
+    assert(d1_detour_seal() == 0);
     u64 entries[2][4] = {0};
     _Alignas(16) u32 object[64] = {0};
     const u32 live = (1u << 13) | 1;

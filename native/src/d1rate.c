@@ -255,6 +255,7 @@ static void install_rules(void) {
             d = (s32)((s64)(u64)t - (s64)(site + 5));
             memcpy(j + 1, &d, 4);
             memcpy((void*)site, j, 9);
+            d1_detour_track_code(site, 9);
             d1_log("[rate] recoil follows 30 Hz kicks at any frame rate (D1_RECOIL_FIX=0 to leave it)");
         }
     }
@@ -392,6 +393,7 @@ static void on_clock_set_tick(u64* r, float* x) {
 
 static void on_clock_update(u64* r, float* x) {
     (void)r; (void)x;
+    d1_tele_tick();
     atomic_fetch_add_explicit(&g_clock_updates, 1, memory_order_relaxed);
     if (!atomic_load_explicit(&g_pending_rate, memory_order_acquire)) return;
     pthread_mutex_lock(&g_clk_m);
@@ -461,7 +463,9 @@ static void install_clock_continuity(void) {
     s32 d = (s32)((s64)(u64)stub - (s64)(site + 5));
     memcpy(j + 1, &d, 4);
     memcpy((void*)site, j, 5);
+    d1_detour_track_code(site, 5);
     g_clock_hooks_ok = 1;
+    d1_tele_note_tick_hook();
     d1_log("[rate] engine clock keeps elapsed seconds continuous across rate changes");
 }
 
@@ -483,12 +487,17 @@ static int prepare_render_pacer(void) {
         return 0;
     }
     u64 site = EB + 0x594A3B;
-    u8* stub = d1_near_alloc(site, 32);
-    if (!stub) return 0;
-    g_render_period_slot = (u64*)(stub + 24);
-    // add rcx, [rip + 17] (stub+24); mov r12, rcx; jmp site+7
-    u8 c[15] = {0x48, 0x03, 0x0D, 17, 0, 0, 0, 0x49, 0x89, 0xCC, 0xE9, 0, 0, 0, 0};
-    s32 d = (s32)((s64)(site + 7) - (s64)(u64)(stub + 15));
+    u8* stub = d1_near_alloc(site, 16);
+    u64* slot = (u64*)d1_near_rw_alloc(site, sizeof(u64));
+    if (!stub || !slot) return 0;
+    s64 slot_disp = (s64)(u64)slot - (s64)(u64)(stub + 7);
+    if (slot_disp > 0x7fff0000ll || slot_disp < -0x7fff0000ll) return 0;
+    g_render_period_slot = slot;
+    // add rcx, [rip + slot_disp]; mov r12, rcx; jmp site+7
+    u8 c[15] = {0x48, 0x03, 0x0D, 0, 0, 0, 0, 0x49, 0x89, 0xCC, 0xE9, 0, 0, 0, 0};
+    s32 d = (s32)slot_disp;
+    memcpy(c + 3, &d, 4);
+    d = (s32)((s64)(site + 7) - (s64)(u64)(stub + 15));
     memcpy(c + 11, &d, 4);
     memcpy(stub, c, sizeof c);
     g_pacer_stub = stub;
@@ -501,6 +510,7 @@ static void install_render_pacer(void) {
     s32 d = (s32)((s64)(u64)g_pacer_stub - (s64)(site + 5));
     memcpy(j + 1, &d, 4);
     memcpy((void*)site, j, 7);
+    d1_detour_track_code(site, 7);
 }
 
 // ------------------------------------------------------------------------------------------
