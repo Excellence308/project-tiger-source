@@ -204,7 +204,7 @@ CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test e
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
-CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test $(filter-out preview_test win_compat_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test pass_merge_test $(filter-out preview_test win_compat_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -235,8 +235,10 @@ build/check/http_body_test: src/hle_net.c
 build/check/shader_lookup_test: src/render.c
 build/check/pad_select_test$(CHECK_SUFFIX): src/pad_select.h
 build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
+build/check/pass_merge_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
 # Same-translation-unit tests retain only the offline functions they exercise.
-build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
+build/check/pass_merge_test: CHECK_LIBS := -pthread
 build/check/render_guard_test: CHECK_SOURCES := src/detour.c
 build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
