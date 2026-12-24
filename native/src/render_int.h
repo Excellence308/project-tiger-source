@@ -24,6 +24,7 @@ typedef struct ShaderEnt {
     int nflat, nvsh, unflat;
     u32 flat_dwords;
     uint16_t vsh[GCN_MAX_FLAT_VSHARP];
+    uint16_t user_vsharp_mask;  // bit k (0..12): user[k..k+3] is directly used as a buffer descriptor (V#)
     // samples of the code it was made from: the game loads shaders into memory it reuses, so a
     // later shader at the same address must not get this translation
     u32 chk[16], fchk[4];
@@ -35,6 +36,7 @@ typedef struct ShaderEnt {
     void* module;  // VkShaderModule, made on first draw (on canon, when there is one). Last: only the recording thread touches it
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
+int d1_draw_direct_vsharp(void);  // V# descriptors carry direct 47-bit Vulkan device addresses (bit 47 flag)
 
 // binding layout of the one descriptor set every draw uses
 #define BIND_VS_IMG 0

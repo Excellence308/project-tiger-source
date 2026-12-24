@@ -72,13 +72,23 @@ static struct {
     u64 import_align;
     struct Import { u64 va, len, dev; VkBuffer buf; VkDeviceMemory mem; int seen, bk, mirror; u64 bk_off; } imp[MAX_IMPORTS];
     int nimp;
+    struct ImpSpan { u64 va, end, dev; VkBuffer buf; int mirror; } imp_sorted[MAX_IMPORTS];
+    int nimp_sorted;
+    _Atomic u64 imp_seq;  // seqlock over imp_sorted[] (even = stable, odd = updating)
     int shown;  // the first picture is on screen
     u64 imp_gen;
     u64 imported_bytes;
     VkBuffer table_buf;
     VkDeviceMemory table_mem;
-    u64* table;  // mapped: the GPU page table (guest page -> device address offset)
+    u64* table;  // mapped: the GPU page table when directly host-visible, else NULL (staged)
     u64 table_dev;
+    VkBuffer table_stage_buf;  // HOST_VISIBLE | HOST_COHERENT staging buffer when table_buf is pure DEVICE_LOCAL
+    VkDeviceMemory table_stage_mem;
+    u64* table_stage;
+    int table_stage_in_cb;
+    VkCommandPool xfer_pool;   // one-shot transfer pool/cb/fence for sync_memory() outside an active CB
+    VkCommandBuffer xfer_cb;
+    VkFence xfer_fence;
     VkBuffer dummy_buf;  // what unmapped pages read: zeros
     VkDeviceMemory dummy_mem;
     u64 dummy_dev;
@@ -957,6 +967,7 @@ static void reap_imports(int all) {
     while (n < g_ndead && (all || geo_ns() - g_dead[n].t > IMPORT_KEEP_NS)) n++;  // oldest first
     if (!n) return;
     vkDeviceWaitIdle(vk.dev);
+    vk.table_stage_in_cb = 0;
     for (int i = 0; i < n; i++) {
         vkDestroyBuffer(vk.dev, g_dead[i].buf, NULL);
         if (g_dead[i].mem) vkFreeMemory(vk.dev, g_dead[i].mem, NULL);
@@ -964,13 +975,38 @@ static void reap_imports(int all) {
     g_ndead -= n;
     memmove(g_dead, g_dead + n, sizeof *g_dead * g_ndead);
 }
-static int sync_memory(void) {
+static void upload_table_spans(VkCommandBuffer cb, const VkBufferCopy* reg, u32 nreg) {
+    VkMemoryBarrier pre = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT};
+    VkPipelineStageFlags sh = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkMemoryBarrier post = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
+    if (cb != VK_NULL_HANDLE) {
+        vkCmdPipelineBarrier(cb, sh, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &pre, 0, NULL, 0, NULL);
+        vkCmdCopyBuffer(cb, vk.table_stage_buf, vk.table_buf, nreg, reg);
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, sh, 0, 1, &post, 0, NULL, 0, NULL);
+        vk.table_stage_in_cb = 1;
+        return;
+    }
+    vkResetCommandBuffer(vk.xfer_cb, 0);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    vkBeginCommandBuffer(vk.xfer_cb, &bi);
+    vkCmdPipelineBarrier(vk.xfer_cb, sh, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &pre, 0, NULL, 0, NULL);
+    vkCmdCopyBuffer(vk.xfer_cb, vk.table_stage_buf, vk.table_buf, nreg, reg);
+    vkCmdPipelineBarrier(vk.xfer_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, sh, 0, 1, &post, 0, NULL, 0, NULL);
+    vkEndCommandBuffer(vk.xfer_cb);
+    vkResetFences(vk.dev, 1, &vk.xfer_fence);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &vk.xfer_cb, 0, NULL};
+    if (vkQueueSubmit(vk.q, 1, &si, vk.xfer_fence) == VK_SUCCESS)
+        vkWaitForFences(vk.dev, 1, &vk.xfer_fence, 1, UINT64_MAX);
+    vk.table_stage_in_cb = 0;
+}
+static int sync_memory_cb(VkCommandBuffer cb) {
     u64 gen;
     reap_imports(0);
     if (!g_regions) g_regions = malloc(sizeof *g_regions * MAX_IMPORTS);
     int max_id = __atomic_load_n(&g_bk_next_id, __ATOMIC_ACQUIRE);  // backings made later aren't in the list
     int n = d1_gpu_regions(&gen, g_regions, MAX_IMPORTS);
-    if (gen == vk.imp_gen && vk.table && !(g_bk_due && geo_ns() > g_bk_due)) return 0;
+    if (gen == vk.imp_gen && (vk.table || vk.table_stage) && !(g_bk_due && geo_ns() > g_bk_due)) return 0;
     vk.imp_gen = gen;
     for (int i = 0; i < vk.nimp; i++) vk.imp[i].seen = 0;
     int added = 0, removed = 0, failed = 0;
@@ -1008,6 +1044,33 @@ static int sync_memory(void) {
         removed++;
     }
     if (g_nbk) removed += backings_release(g_regions, n, max_id, geo_ns());
+    // Keep imp_sorted[] sorted by va ascending and publish under seqlock so d1_vk_guest_buffer()
+    // and d1_vk_guest_dev() can do lock-free O(log N) binary search + thread-local MRU lookups.
+    if (added || removed || (vk.nimp && !vk.nimp_sorted)) {
+        static struct ImpSpan tmp[MAX_IMPORTS];
+        int ns = vk.nimp;
+        for (int i = 0; i < ns; i++) {
+            struct ImpSpan s = {vk.imp[i].va, vk.imp[i].va + vk.imp[i].len, vk.imp[i].dev, vk.imp[i].buf, vk.imp[i].mirror};
+            int j = i;
+            while (j > 0 && (tmp[j - 1].va > s.va || (tmp[j - 1].va == s.va && tmp[j - 1].end < s.end))) {
+                tmp[j] = tmp[j - 1];
+                j--;
+            }
+            tmp[j] = s;
+        }
+        u64 seq = __atomic_load_n(&vk.imp_seq, __ATOMIC_RELAXED);
+        __atomic_store_n(&vk.imp_seq, seq + 1, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_ACQ_REL);
+        for (int i = 0; i < ns; i++) {
+            __atomic_store_n(&vk.imp_sorted[i].va, tmp[i].va, __ATOMIC_RELAXED);
+            __atomic_store_n(&vk.imp_sorted[i].end, tmp[i].end, __ATOMIC_RELAXED);
+            __atomic_store_n(&vk.imp_sorted[i].dev, tmp[i].dev, __ATOMIC_RELAXED);
+            __atomic_store_n(&vk.imp_sorted[i].buf, tmp[i].buf, __ATOMIC_RELAXED);
+            __atomic_store_n(&vk.imp_sorted[i].mirror, tmp[i].mirror, __ATOMIC_RELAXED);
+        }
+        __atomic_store_n(&vk.nimp_sorted, ns, __ATOMIC_RELAXED);
+        __atomic_store_n(&vk.imp_seq, seq + 2, __ATOMIC_RELEASE);
+    }
     // page table: everything unmapped reads the zero page. Built aside and copied entry by entry
     // where it changed, so the GPU never sees a mapped page pass through "unmapped".
     static u64* scratch;  // g_table_last: what the table holds, so it is never read back
@@ -1028,14 +1091,69 @@ static int sync_memory(void) {
             for (u64 p = extra.va >> D1_GPU_PAGE_SHIFT; p < (extra.va + extra.len) >> D1_GPU_PAGE_SHIFT && p < D1_GPU_PAGES; p++)
                 scratch[p] = extra.dev - extra.va;
     }
-    pthread_mutex_lock(&geo.m);
-    for (u32 p = 0; p < D1_GPU_PAGES; p++)
-        if (g_table_last[p] != scratch[p]) {
-            if (geo.on && geo.of[p]) geo_drop_page(p, GD_UNMAP);
-            g_table_last[p] = scratch[p];
-            __atomic_store_n(&vk.table[p], scratch[p], __ATOMIC_RELAXED);
+    if (vk.table) {
+        pthread_mutex_lock(&geo.m);
+        for (u32 p = 0; p < D1_GPU_PAGES; p++)
+            if (g_table_last[p] != scratch[p]) {
+                if (geo.on && geo.of[p]) geo_drop_page(p, GD_UNMAP);
+                g_table_last[p] = scratch[p];
+                __atomic_store_n(&vk.table[p], scratch[p], __ATOMIC_RELAXED);
+            }
+        pthread_mutex_unlock(&geo.m);
+    } else if (vk.table_stage) {
+        u32 first_dirty = D1_GPU_PAGES, last_dirty = 0;
+        for (u32 p = 0; p < D1_GPU_PAGES; p++) {
+            if (g_table_last[p] != scratch[p]) {
+                if (first_dirty == D1_GPU_PAGES) first_dirty = p;
+                last_dirty = p;
+            }
         }
-    pthread_mutex_unlock(&geo.m);
+        if (first_dirty < D1_GPU_PAGES) {
+            if (vk.table_stage_in_cb) {
+                vkDeviceWaitIdle(vk.dev);
+                vk.table_stage_in_cb = 0;
+            }
+            enum { MAX_SPANS = 64, GAP_COALESCE = 512 };
+            VkBufferCopy reg[MAX_SPANS];
+            u32 nreg = 0;
+            int collapsed = 0;
+            u32 span_start = 0, span_end = 0;
+            int in_span = 0;
+            for (u32 p = first_dirty; p <= last_dirty; p++) {
+                if (g_table_last[p] == scratch[p]) continue;
+                g_table_last[p] = scratch[p];
+                vk.table_stage[p] = scratch[p];
+                if (!in_span) {
+                    span_start = span_end = p;
+                    in_span = 1;
+                } else if (p <= span_end + GAP_COALESCE) {
+                    span_end = p;
+                } else {
+                    if (nreg < MAX_SPANS) {
+                        u64 off = (u64)span_start * 8;
+                        reg[nreg++] = (VkBufferCopy){off, off, (u64)(span_end - span_start + 1) * 8};
+                    } else {
+                        collapsed = 1;
+                    }
+                    span_start = span_end = p;
+                }
+            }
+            if (in_span) {
+                if (nreg < MAX_SPANS) {
+                    u64 off = (u64)span_start * 8;
+                    reg[nreg++] = (VkBufferCopy){off, off, (u64)(span_end - span_start + 1) * 8};
+                } else {
+                    collapsed = 1;
+                }
+            }
+            if (collapsed) {
+                u64 off = (u64)first_dirty * 8;
+                reg[0] = (VkBufferCopy){off, off, (u64)(last_dirty - first_dirty + 1) * 8};
+                nreg = 1;
+            }
+            upload_table_spans(cb, reg, nreg);
+        }
+    }
     if (added || removed || failed)
         d1_log("[vk] guest GPU memory: %d maps (%lu MiB, %lu MiB of it driver memory, %lu MiB kept on the GPU)%s%s", vk.nimp, vk.imported_bytes >> 20, g_bk_bytes >> 20, mir.len >> 20,
                removed ? ", some released" : "", failed ? ", some FAILED (see above)" : "");
@@ -1047,9 +1165,12 @@ static int sync_memory(void) {
                       "\"Run without the emulator\".");
         d1_end_process(1);
     }
+#else
+    (void)refused;
 #endif
     return 0;
 }
+static int sync_memory(void) { return sync_memory_cb(VK_NULL_HANDLE); }
 
 // An extra mapping in the GPU page table that is not guest memory (the renderer's shadow
 // copies). Dropped, with a note, if the game ever maps memory over it.
@@ -1069,15 +1190,87 @@ int d1vk_min_lod(void) { return g_min_lod; }
 int d1vk_dual_src_blend(void) { return g_dual_src; }
 int d1vk_extra_ok(void) { return extra.len && !extra.bad; }
 
-// Guest address range -> (buffer, offset), if it lies inside one imported map.
-int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
-    for (int i = 0; i < vk.nimp; i++)
-        if (addr >= vk.imp[i].va && addr + len <= vk.imp[i].va + vk.imp[i].len && !vk.imp[i].mirror) {
-            *buf = vk.imp[i].buf;
-            *off = addr - vk.imp[i].va;
+// Guest address range -> imported map span, if it lies completely inside one imported map.
+// Lock-free 4-slot thread-local MRU + O(log N) binary search over imp_sorted[], synchronized
+// against sync_memory_cb() via the imp_seq seqlock.
+static __thread struct {
+    u64 seq;
+    u32 next;
+    struct ImpSpan slot[4];
+} t_imp_mru;
+
+static int guest_imp_lookup(u64 addr, u64 len, struct ImpSpan* out) {
+    u64 end = addr + len;
+    if (__builtin_expect(end < addr, 0)) return -1;
+    u64 seq = __atomic_load_n(&vk.imp_seq, __ATOMIC_ACQUIRE);
+    if (__builtin_expect((seq & 1) == 0 && seq != 0 && t_imp_mru.seq == seq, 1)) {
+        for (int i = 0; i < 4; i++) {
+            if (t_imp_mru.slot[i].buf != VK_NULL_HANDLE &&
+                addr >= t_imp_mru.slot[i].va && end <= t_imp_mru.slot[i].end) {
+                *out = t_imp_mru.slot[i];
+                return 0;
+            }
+        }
+    }
+    for (;;) {
+        seq = __atomic_load_n(&vk.imp_seq, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(seq & 1, 0)) {
+            __builtin_ia32_pause();
+            continue;
+        }
+        int n = __atomic_load_n(&vk.nimp_sorted, __ATOMIC_RELAXED);
+        int lo = 0, hi = n;
+        while (lo < hi) {
+            int mid = lo + ((hi - lo) >> 1);
+            u64 mva = __atomic_load_n(&vk.imp_sorted[mid].va, __ATOMIC_RELAXED);
+            if (mva <= addr) lo = mid + 1;
+            else hi = mid;
+        }
+        int found = 0;
+        struct ImpSpan hit = {0};
+        if (lo > 0) {
+            int idx = lo - 1;
+            hit.va = __atomic_load_n(&vk.imp_sorted[idx].va, __ATOMIC_RELAXED);
+            hit.end = __atomic_load_n(&vk.imp_sorted[idx].end, __ATOMIC_RELAXED);
+            hit.dev = __atomic_load_n(&vk.imp_sorted[idx].dev, __ATOMIC_RELAXED);
+            hit.buf = __atomic_load_n(&vk.imp_sorted[idx].buf, __ATOMIC_RELAXED);
+            hit.mirror = __atomic_load_n(&vk.imp_sorted[idx].mirror, __ATOMIC_RELAXED);
+            if (addr >= hit.va && end <= hit.end) found = 1;
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__builtin_expect(__atomic_load_n(&vk.imp_seq, __ATOMIC_RELAXED) != seq, 0))
+            continue;
+        if (found) {
+            if (t_imp_mru.seq != seq) {
+                memset(t_imp_mru.slot, 0, sizeof t_imp_mru.slot);
+                t_imp_mru.seq = seq;
+                t_imp_mru.next = 0;
+            }
+            t_imp_mru.slot[t_imp_mru.next++ & 3] = hit;
+            *out = hit;
             return 0;
         }
-    return -1;
+        return -1;
+    }
+}
+
+// Guest address range -> (buffer, offset), if it lies inside one non-mirrored imported map.
+int d1_vk_guest_buffer(u64 addr, u64 len, VkBuffer* buf, u64* off) {
+    struct ImpSpan hit;
+    if (guest_imp_lookup(addr, len, &hit) != 0 || hit.mirror) return -1;
+    *buf = hit.buf;
+    *off = addr - hit.va;
+    return 0;
+}
+
+// Guest address range -> direct Vulkan buffer device address, if it lies inside one imported map
+// whose page-table entries are not remapped per-page by the Windows geometry cache.
+int d1_vk_guest_dev(u64 addr, u64 len, u64* out_dev) {
+    struct ImpSpan hit;
+    if (guest_imp_lookup(addr, len, &hit) != 0 || !hit.dev) return -1;
+    if (geo.on && !hit.mirror) return -1;
+    *out_dev = hit.dev + (addr - hit.va);
+    return 0;
 }
 u64 d1vk_zero_page(void) { return vk.dummy_dev; }
 VkDevice d1vk_device(void) { return vk.dev; }
@@ -1088,7 +1281,8 @@ u32 d1vk_queue_family(void) { return vk.qfam; }
 pthread_mutex_t* d1vk_lock(void) { return &vk.lock; }
 u32 d1vk_find_mem(u32 bits, VkMemoryPropertyFlags want) { return find_mem(bits, want); }
 u64 d1vk_mem_table(void) { return vk.table_dev; }
-void d1vk_sync_memory(void) { sync_memory(); }
+void d1vk_sync_memory(void) { sync_memory_cb(VK_NULL_HANDLE); }
+void d1vk_sync_memory_cb(VkCommandBuffer cb) { sync_memory_cb(cb); }
 
 // ------------------------------------------------------------------------------------------
 // Is this one of FUNCS that takes a device, queue or command buffer? Only those may come from
@@ -1234,31 +1428,87 @@ static int dev_init(void) {
     vk.timeline = f12.timelineSemaphore;
     vkGetDeviceQueue(vk.dev, vk.qfam, 0, &vk.q);
 
-    // the GPU page table and the zero page (host visible, device addressable)
+    // the GPU page table and the zero page: prefer directly mapped VRAM (PCI window / ReBAR),
+    // else pure DEVICE_LOCAL VRAM updated via staged in-CB copies, else host-visible system RAM.
     u64 tsize = (u64)GCN_MEM_PAGES * 8;
     VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
     VkBuffer* bufs[2] = {&vk.table_buf, &vk.dummy_buf};
     VkDeviceMemory* mems[2] = {&vk.table_mem, &vk.dummy_mem};
     u64 sizes[2] = {tsize, D1_GPU_PAGE};
     u64* devs[2] = {&vk.table_dev, &vk.dummy_dev};
-    void* maps[2];
+    void* maps[2] = {NULL, NULL};
     for (int i = 0; i < 2; i++) {
         VkBufferCreateInfo tbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, sizes[i],
-                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_SHARING_MODE_EXCLUSIVE};
+                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  VK_SHARING_MODE_EXCLUSIVE};
         CK(vkCreateBuffer(vk.dev, &tbi, NULL, bufs[i]));
         VkMemoryRequirements mr;
         vkGetBufferMemoryRequirements(vk.dev, *bufs[i], &mr);
-        VkMemoryAllocateInfo tai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &af, mr.size,
-                                    find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-        u32 host = tai.memoryTypeIndex, win = d1vk_find_window(mr.memoryTypeBits);
-        if (win != ~0u) tai.memoryTypeIndex = win;
-        VkResult ar = vkAllocateMemory(vk.dev, &tai, NULL, mems[i]);
-        if (ar && win != ~0u) { tai.memoryTypeIndex = host; ar = vkAllocateMemory(vk.dev, &tai, NULL, mems[i]); }
+        u32 host = find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        u32 win = d1vk_find_window(mr.memoryTypeBits);
+        u32 devl = find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkMemoryAllocateInfo tai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &af, mr.size, host};
+        int staged = 0;
+        VkResult ar = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (win != ~0u) {
+            tai.memoryTypeIndex = win;
+            ar = vkAllocateMemory(vk.dev, &tai, NULL, mems[i]);
+        }
+        if (ar != VK_SUCCESS && devl != ~0u && devl != host) {
+            tai.memoryTypeIndex = devl;
+            ar = vkAllocateMemory(vk.dev, &tai, NULL, mems[i]);
+            if (ar == VK_SUCCESS) staged = 1;
+        }
+        if (ar != VK_SUCCESS) {
+            tai.memoryTypeIndex = host;
+            ar = vkAllocateMemory(vk.dev, &tai, NULL, mems[i]);
+        }
         CK(ar);
-        if (!i) d1_log("[vk] address table in %s memory", tai.memoryTypeIndex == host ? "system" : "the GPU's");
         CK(vkBindBufferMemory(vk.dev, *bufs[i], *mems[i], 0));
-        CK(vkMapMemory(vk.dev, *mems[i], 0, sizes[i], 0, &maps[i]));
-        memset(maps[i], 0, sizes[i]);
+        if (staged) {
+            if (!vk.xfer_pool) {
+                VkCommandPoolCreateInfo xpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, vk.qfam};
+                CK(vkCreateCommandPool(vk.dev, &xpi, NULL, &vk.xfer_pool));
+                VkCommandBufferAllocateInfo xai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, vk.xfer_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+                CK(vkAllocateCommandBuffers(vk.dev, &xai, &vk.xfer_cb));
+                VkFenceCreateInfo xfi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0};
+                CK(vkCreateFence(vk.dev, &xfi, NULL, &vk.xfer_fence));
+            }
+            if (!i) {
+                VkBufferCreateInfo sbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, tsize,
+                                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE};
+                CK(vkCreateBuffer(vk.dev, &sbi, NULL, &vk.table_stage_buf));
+                VkMemoryRequirements smr;
+                vkGetBufferMemoryRequirements(vk.dev, vk.table_stage_buf, &smr);
+                u32 smt = find_mem(smr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                if (smt == ~0u) smt = find_mem(smr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                VkMemoryAllocateInfo sai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, smr.size, smt};
+                CK(vkAllocateMemory(vk.dev, &sai, NULL, &vk.table_stage_mem));
+                CK(vkBindBufferMemory(vk.dev, vk.table_stage_buf, vk.table_stage_mem, 0));
+                CK(vkMapMemory(vk.dev, vk.table_stage_mem, 0, tsize, 0, (void**)&vk.table_stage));
+                memset(vk.table_stage, 0, tsize);
+                d1_log("[vk] address table in the GPU's memory (staged)");
+            } else {
+                vkResetCommandBuffer(vk.xfer_cb, 0);
+                VkCommandBufferBeginInfo xbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+                vkBeginCommandBuffer(vk.xfer_cb, &xbi);
+                vkCmdFillBuffer(vk.xfer_cb, *bufs[i], 0, sizes[i], 0);
+                VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
+                vkCmdPipelineBarrier(vk.xfer_cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 1, &mb, 0, NULL, 0, NULL);
+                vkEndCommandBuffer(vk.xfer_cb);
+                vkResetFences(vk.dev, 1, &vk.xfer_fence);
+                VkSubmitInfo xsi = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &vk.xfer_cb, 0, NULL};
+                CK(vkQueueSubmit(vk.q, 1, &xsi, vk.xfer_fence));
+                CK(vkWaitForFences(vk.dev, 1, &vk.xfer_fence, 1, UINT64_MAX));
+            }
+        } else {
+            if (!i) d1_log("[vk] address table in %s memory", tai.memoryTypeIndex == host ? "system" : "the GPU's");
+            CK(vkMapMemory(vk.dev, *mems[i], 0, sizes[i], 0, &maps[i]));
+            memset(maps[i], 0, sizes[i]);
+        }
         VkBufferDeviceAddressInfo da = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, *bufs[i]};
         *devs[i] = vkGetBufferDeviceAddress(vk.dev, &da);
     }

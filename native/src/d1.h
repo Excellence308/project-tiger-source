@@ -325,6 +325,7 @@ int d1_vk_enabled(void);
 int d1_vk_init(void* window);
 int d1_vk_ready(void);
 int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch);
+int d1_vk_guest_dev(u64 addr, u64 len, u64* out_dev);
 const char* const* d1_window_vk_extensions(u32* n);
 int d1_window_vk_surface(void* instance, void* surface_out);
 

@@ -101,6 +101,7 @@ typedef struct {
     size_t block_of_pc_len;
     int nblocks;
     SpvId merge_label;  // switch merge, when dispatching
+    SpvId cur_blk;      // label ID of the basic block currently being emitted (for OpPhi predecessors)
     int ended;          // current block already set pc / terminated
     int dispatch;
     int nested;         // its branches are plain nested ifs: no dispatcher
@@ -127,6 +128,7 @@ static void emitv(T* t, uint32_t op, int n, ...) {
     va_start(a, n);
     for (int i = 0; i < n; i++) w[i] = va_arg(a, uint32_t);
     va_end(a);
+    if (op == SpvOpLabel && n >= 1) t->cur_blk = w[0];
     spv_emit(&t->body, op, w, n);
 }
 static SpvId ext(T* t, SpvId type, uint32_t inst, int n, ...) {
@@ -333,6 +335,39 @@ static void mem_loads(T* t, SpvId a64, SpvId byte_off, int n, SpvId* out) {
     emitv(t, SpvOpLabel, 1, merge);
     for (int i = 0; i < n; i++) out[i] = emit(t, SpvOpPhi, t->t_u32, 4, one[i], fast, two[i], slow);
 }
+// Decode V# base address (w0, w1). When direct_vsharp=1, bit 47 (w1 & 0x8000) is a wavefront-uniform
+// SGPR flag indicating that bits 46:0 already hold a direct Vulkan buffer device address.
+static void vsharp_decode(T* t, SpvId w0, SpvId w1, SpvId* out_base, SpvId* out_is_direct) {
+    if (!t->in->direct_vsharp) {
+        *out_base = addr64(t, w0, emit(t, SpvOpBitwiseAnd, t->t_u32, 2, w1, ku(t, 0xffff)));
+        *out_is_direct = 0;
+        return;
+    }
+    SpvId hi = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, w1, ku(t, 0x7fff));
+    SpvId flag = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, w1, ku(t, 0x8000));
+    *out_base = addr64(t, w0, hi);
+    *out_is_direct = emit(t, SpvOpINotEqual, t->t_bool, 2, flag, t->c0);
+}
+static void mem_loads_vsharp(T* t, SpvId base, SpvId is_direct, SpvId byte_off, int n, SpvId* out) {
+    if (!is_direct) { mem_loads(t, base, byte_off, n, out); return; }
+    SpvId l_dir = spv_id(&t->m), l_tbl = spv_id(&t->m), l_merge = spv_id(&t->m);
+    emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
+    emitv(t, SpvOpBranchConditional, 3, is_direct, l_dir, l_tbl);
+    emitv(t, SpvOpLabel, 1, l_dir);
+    SpvId a = emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, byte_off));
+    SpvId dv[16];
+    for (int i = 0; i < n; i++)
+        dv[i] = load4(t, i ? emit(t, SpvOpIAdd, t->t_u64, 2, a, spv_const_u64(&t->m, 4 * i)) : a);
+    SpvId dir_end = t->cur_blk;
+    emitv(t, SpvOpBranch, 1, l_merge);
+    emitv(t, SpvOpLabel, 1, l_tbl);
+    SpvId tv[16];
+    mem_loads(t, base, byte_off, n, tv);
+    SpvId tbl_end = t->cur_blk;
+    emitv(t, SpvOpBranch, 1, l_merge);
+    emitv(t, SpvOpLabel, 1, l_merge);
+    for (int i = 0; i < n; i++) out[i] = emit(t, SpvOpPhi, t->t_u32, 4, dv[i], dir_end, tv[i], tbl_end);
+}
 
 // ------------------------------------------------------------------------------------------
 // descriptors: where s[i..i+n) came from
@@ -470,6 +505,13 @@ static void flat_mark_vsharp(T* t, unsigned s) {
     for (int i = 0; i < o->nflat_vsharp; i++) if (o->flat_vsharp[i] == at - 1) return;
     if (o->nflat_vsharp < GCN_MAX_FLAT_VSHARP) o->flat_vsharp[o->nflat_vsharp++] = (uint16_t)(at - 1);
 }
+static void mark_vsharp_src(T* t, unsigned s) {
+    flat_mark_vsharp(t, s);
+    GcnRef r;
+    memset(&r, 0, sizeof r);
+    if (ref_of(t, s, 4, &r) && r.nlevels == 0 && r.user >= 0 && r.user <= 12)
+        t->out->user_vsharp_mask |= (uint16_t)(1u << r.user);
+}
 
 // ------------------------------------------------------------------------------------------
 // scalar ALU
@@ -486,10 +528,9 @@ static void do_smrd(T* t, const GcnInst* in) {
     else if (off == 255) const_off = in->literal * 4;
     else { is_const = 0; }
     byteoff = is_const ? ku(t, const_off) : sget(t, off);
-    SpvId base;
-    if (buffer) {  // V# in s[sbase..+4): base = d0 | (d1 & 0xffff) << 32
-        SpvId lo = sget(t, sbase), hi = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, sget(t, sbase + 1), ku(t, 0xffff));
-        base = addr64(t, lo, hi);
+    SpvId base, is_direct = 0;
+    if (buffer) {  // V# in s[sbase..+4): base = d0 | (d1 & 0xffff) << 32 (bit 47 = direct BDA)
+        vsharp_decode(t, sget(t, sbase), sget(t, sbase + 1), &base, &is_direct);
     } else {
         base = addr64(t, sget(t, sbase), emit(t, SpvOpBitwiseAnd, t->t_u32, 2, sget(t, sbase + 1), ku(t, 0xff)));
     }
@@ -505,7 +546,7 @@ static void do_smrd(T* t, const GcnInst* in) {
             np.ref.offs[np.ref.nlevels++] = const_off;
         }
     }
-    if (buffer) flat_mark_vsharp(t, sbase);  // s_buffer_load reads through this V#
+    if (buffer) mark_vsharp_src(t, sbase);  // s_buffer_load reads through this V#
     int at = -1;
     if (t->in->flatten && !buffer) {
         if (np.kind && stable(t, sbase) && stable(t, sbase + 1)) at = flat_entry(t, &np.ref, n);
@@ -513,7 +554,7 @@ static void do_smrd(T* t, const GcnInst* in) {
     }
     SpvId vals[16];
     SpvId fb = at >= 0 ? flat_base(t) : 0;
-    if (at < 0) mem_loads(t, base, byteoff, n, vals);
+    if (at < 0) mem_loads_vsharp(t, base, is_direct, byteoff, n, vals);
     else for (int i = 0; i < n; i++) {
         SpvId p = emit(t, SpvOpIAdd, t->t_u64, 2, fb, spv_const_u64(&t->m, (at + i) * 4));
         vals[i] = emit(t, SpvOpLoad, t->t_u32, 3, emit(t, SpvOpConvertUToPtr, t->t_psb_u32, 1, p), SpvMemoryAccessAligned, 4);
@@ -1210,10 +1251,11 @@ static void do_mubuf(T* t, const GcnInst* in) {
     int dword = !strncmp(nm, "buffer_load_dword", 17);
     if (!fmt && !dword) { unsupported(t, nm); return; }
     int ncomp = fmt ? (int)strlen(nm + 19) : (nm[17] == 'x' ? nm[18] - '0' : 1);
-    flat_mark_vsharp(t, srsrc);
-    // V#: base (48 bits), stride
+    mark_vsharp_src(t, srsrc);
+    // V#: base (48 bits, bit 47 = direct BDA when direct_vsharp=1), stride
     SpvId w0 = sget(t, srsrc), w1 = sget(t, srsrc + 1);
-    SpvId base = addr64(t, w0, emit(t, SpvOpBitwiseAnd, t->t_u32, 2, w1, ku(t, 0xffff)));
+    SpvId base, is_direct;
+    vsharp_decode(t, w0, w1, &base, &is_direct);
     SpvId stride = emit(t, SpvOpBitFieldUExtract, t->t_u32, 3, w1, ku(t, 16), ku(t, 14));
     SpvId off = emit(t, SpvOpIAdd, t->t_u32, 2, ku(t, offset), src(t, soff, in->literal));
     unsigned va = vaddr;
@@ -1246,14 +1288,14 @@ static void do_mubuf(T* t, const GcnInst* in) {
     int have = 0;
     if (dword || dfmt == 0 || DF[dfmt].n == 0 || dfmt == 6 || dfmt == 7) {
         // raw dwords
-        mem_loads(t, base, off, ncomp, comp);
+        mem_loads_vsharp(t, base, is_direct, off, ncomp, comp);
         have = ncomp;
         if (fmt) for (int i = 0; i < 4; i++) dsel[i] = 4 + i;
     } else {
         uint32_t total = 0;
         for (int i = 0; i < DF[dfmt].n; i++) total += DF[dfmt].bits[i];
         SpvId words[4];
-        mem_loads(t, base, off, (int)(total + 31) / 32, words);
+        mem_loads_vsharp(t, base, is_direct, off, (int)(total + 31) / 32, words);
         uint32_t bo = 0;
         for (int i = 0; i < DF[dfmt].n; i++) {
             uint32_t b = DF[dfmt].bits[i];
@@ -2400,6 +2442,7 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
 
     // entry block: variables are collected in t->vars, code in t->body
     SpvId fn = spv_id(m), entry_label = spv_id(m);
+    t->cur_blk = entry_label;
     t->pcvar = spv_id(m);
     SPV_OP(&t->vars, SpvOpVariable, t->t_pc_u32, t->pcvar, SpvStorageFunction, t->c0);
     SpvId itervar = spv_id(m);  // dispatcher passes: a cap, so a mistranslated loop can't hang the GPU

@@ -24,7 +24,7 @@ all: d1native gcndis gcnxlate
 d1native: src/d1preview.h src/input_timing.h
 
 .PHONY: check-interp
-check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/event_queue_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/swapchain_test build/video_gamma_test build/earlyz_test build/controls_replay_test build/sdl_lookup_test build/mouse_device_test build/win_compat_test
+check-interp: build/interp_test build/preview_test build/input_latency_test build/display_cap_test build/normalized_test build/event_queue_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/swapchain_test build/video_gamma_test build/earlyz_test build/flat_cache_test build/controls_replay_test build/sdl_lookup_test build/mouse_device_test build/win_compat_test
 	./build/win_compat_test
 	./build/controls_replay_test
 	./build/sdl_lookup_test
@@ -41,6 +41,11 @@ check-interp: build/interp_test build/preview_test build/input_latency_test buil
 	./build/np_id_test
 	./build/video_gamma_test
 	./build/render_guard_test
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	    ./build/flat_cache_test --dump "$$tmp"; \
+	    if command -v spirv-val >/dev/null 2>&1; then \
+	        for f in "$$tmp"/*.spv; do spirv-val --target-env vulkan1.2 "$$f"; done; \
+	    fi
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	    env -u D1_NO_EARLYZ_OPT ./build/earlyz_test --dump "$$tmp"; \
 	    D1_NO_EARLYZ_OPT=1 ./build/earlyz_test no-earlyz --dump "$$tmp"; \
@@ -92,6 +97,10 @@ build/normalized_test: tools/normalized_test.c src/gcn.c src/gcn_translate.c src
 build/earlyz_test: tools/earlyz_test.c src/gcn.c src/gcn_translate.c src/spirv.c
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $^ -lm
+
+build/flat_cache_test: tools/flat_cache_test.c src/draw.c src/render_int.h src/vk_int.h src/d1.h src/gcn_translate.h $(XLATE)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-pie -no-pie -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(XLATE) -pthread -lm
 
 build/preview_test: tools/preview_test.c src/d1preview.h
 	@mkdir -p build
@@ -199,7 +208,7 @@ clean:
 # requires a private libc.prx. lock_test and udp_reset_test check Win32 semantics.
 CHECK_TESTS := $(notdir $(basename $(wildcard tools/*test.c)))
 # run by check-interp and check-settings on Linux, with rules of their own above
-CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test earlyz_test event_queue_test input_latency_test interp_test \
+CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test earlyz_test event_queue_test flat_cache_test input_latency_test interp_test \
     mouse_device_test normalized_test np_id_test preview_test render_guard_test sdl_lookup_test settings_test stage_key_test swapchain_test video_gamma_test win_compat_test
 CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
@@ -225,6 +234,7 @@ $(filter-out run-offline-xlate_vktest run-offline-settings_path_test,$(CHECK_RUN
 
 run-offline-xlate_vktest: xlate_vktest
 	./$<
+	D1_NO_DIRECT_VSHARP=1 ./$<
 	D1_SHADER_IFS=0 ./$<
 
 run-offline-settings_path_test: build/check/settings_path_test

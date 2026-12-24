@@ -54,6 +54,7 @@ u32 d1vk_find_window(u32 bits);
 u64 d1vk_mem_table(void);          // device address of the GPU page table
 u64 d1vk_zero_page(void);          // device address of a page of zeros
 void d1vk_sync_memory(void);       // import new game mappings, refresh the page table
+void d1vk_sync_memory_cb(VkCommandBuffer cb);  // same, recording staged VRAM uploads into an active CB
 // the geometry cache (vk.c)
 void d1vk_geo_init(int timeline);
 void d1vk_geo_use(u64 addr, u64 len);              // a draw reads vertices or constants here
