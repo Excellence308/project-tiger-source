@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -20,6 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifdef __linux__
+#include <linux/futex.h>
+#endif
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -328,15 +332,29 @@ struct GThread {
     jmp_buf exit_jb;
     int prio;
     u64 affinity;
+    int detached;
+    int refs;
 };
 static __thread GThread* cur_thread;
 
 typedef struct { u64 stacksize; int detach; int prio; int policy; int inherit; u64 affinity; } GAttr;
 
+static atomic_int thread_count;
+static atomic_int live_threads;
+static void run_tls_destructors(void);
+
+static void gthread_release(GThread* t) {
+    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        atomic_fetch_sub(&live_threads, 1);
+        free(t);
+    }
+}
+
 GThread* d1_thread_adopt_main(const char* name) {
     GThread* t = calloc(1, sizeof *t);
     t->h = pthread_self();
     t->prio = 700;
+    t->refs = 1;
     snprintf(t->name, sizeof t->name, "%s", name);
     Tcb* tcb = d1_tcb_get();
     t->tcb = tcb;
@@ -348,7 +366,7 @@ GThread* d1_thread_adopt_main(const char* name) {
 }
 
 static void* thread_trampoline(void* p) {
-    GThread* t = p;
+    GThread* const t = p;
     cur_thread = t;
     d1_install_altstack();
     t->tcb = d1_tcb_create();
@@ -358,32 +376,47 @@ static void* thread_trampoline(void* p) {
     snprintf(nm, sizeof nm, "%s", t->name);
     pthread_setname_np(pthread_self(), nm);
     if (!setjmp(t->exit_jb)) t->ret = (void*)d1_call_guest((void*)t->entry, (u64)t->arg, 0, 0);
-    return t->ret;
+    run_tls_destructors();
+    void* ret = t->ret;
+    cur_thread = NULL;
+    gthread_release(t);
+    return ret;
 }
 
-static atomic_int thread_count;
 const char* d1_thread_name(void) { return cur_thread ? cur_thread->name : "(host thread)"; }
 int d1_thread_count(void) { return atomic_load(&thread_count); }
 
 static int create_thread(GThread** out, GAttr** attrp, void* entry, void* arg, const char* name) {
     GAttr* a = attrp ? *attrp : NULL;
+    int detached = (a && a->detach) ? 1 : 0;
     GThread* t = calloc(1, sizeof *t);
+    if (!t) return ENOMEM;
     t->entry = entry;
     t->arg = arg;
     t->prio = a ? a->prio : 700;
+    t->detached = detached;
+    // Two refs: one for the spawned thread, one for join/detach (or for this function until it
+    // finishes writing *out and logging when created detached).
+    t->refs = 2;
     snprintf(t->name, sizeof t->name, "%s", name ? name : "GuestThread");
     pthread_attr_t ha;
     pthread_attr_init(&ha);
     u64 stack = a && a->stacksize ? a->stacksize : (1u << 20);
     if (stack < (2u << 20)) stack = 2u << 20; // host code runs on guest stacks too
     pthread_attr_setstacksize(&ha, stack);
-    if (a && a->detach) pthread_attr_setdetachstate(&ha, PTHREAD_CREATE_DETACHED);
+    if (detached) pthread_attr_setdetachstate(&ha, PTHREAD_CREATE_DETACHED);
+    atomic_fetch_add(&live_threads, 1);
     int r = pthread_create(&t->h, &ha, thread_trampoline, t);
     pthread_attr_destroy(&ha);
-    if (r) { free(t); return r; }
-    *out = t;
+    if (r) {
+        atomic_fetch_sub(&live_threads, 1);
+        free(t);
+        return r;
+    }
+    if (out) *out = t;
     int n = atomic_fetch_add(&thread_count, 1) + 1;
     if (g_verbose >= 1) d1_log("[thread] #%d \"%s\" created (stack %lu KiB)", n, t->name, stack >> 10);
+    if (detached) gthread_release(t);
     return 0;
 }
 
@@ -404,9 +437,11 @@ HLE(libkernel)
 int scePthreadEqual(GThread* a, GThread* b) { return a == b; }
 HLE(libkernel)
 s32 scePthreadJoin(GThread* t, void** ret) {
+    if (!t) return KERR(BSD_ESRCH);
     int r = pthread_join(t->h, NULL);
     if (r) return kerr_errno(r);
     if (ret) *ret = t->ret;
+    gthread_release(t);
     return 0;
 }
 HLE(libScePosix, pthread_join)
@@ -415,7 +450,14 @@ int hle_pthread_join(GThread* t, void** ret) {
     return r ? (r & 0xffff) : 0;
 }
 HLE(libkernel)
-s32 scePthreadDetach(GThread* t) { return pthread_detach(t->h) ? KERR(BSD_EINVAL) : 0; }
+s32 scePthreadDetach(GThread* t) {
+    if (!t) return KERR(BSD_ESRCH);
+    if (__atomic_exchange_n(&t->detached, 1, __ATOMIC_ACQ_REL)) return KERR(BSD_EINVAL);
+    pthread_t h = (t == cur_thread) ? pthread_self() : t->h;
+    int r = pthread_detach(h);
+    gthread_release(t);
+    return r ? kerr_errno(r) : 0;
+}
 HLE(libkernel)
 void scePthreadExit(void* ret) {
     GThread* t = cur_thread;
@@ -434,7 +476,7 @@ s32 scePthreadRename(GThread* t, const char* name) {
     snprintf(t->name, sizeof t->name, "%s", name);
     char nm[16];
     snprintf(nm, sizeof nm, "%s", name);
-    pthread_setname_np(t->h, nm);
+    pthread_setname_np(t == cur_thread ? pthread_self() : t->h, nm);
     return 0;
 }
 HLE(libkernel)
@@ -647,41 +689,150 @@ s32 scePthreadCondattrDestroy(void** a) { free(*a); *a = NULL; return 0; }
 
 // ==========================================================================================
 // thread-specific data and once
+// Guest TLS destructors use the SysV x86-64 ABI (PS4_SYSV_ABI) and may access cur_thread / TCB,
+// so we run them explicitly in thread_trampoline before releasing GThread on both Linux and Windows.
+#define MAX_TLS_DTOR_KEYS 256
+typedef void (PS4_SYSV_ABI *GuestTlsDtor)(void*);
+typedef struct {
+    pthread_key_t key;
+    GuestTlsDtor dtor;
+    unsigned char used;
+} GuestTlsKey;
+static GuestTlsKey g_tls_keys[MAX_TLS_DTOR_KEYS];
+static atomic_int g_tls_key_count;
+static pthread_mutex_t g_tls_keys_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void run_tls_destructors(void) {
+    if (atomic_load_explicit(&g_tls_key_count, memory_order_acquire) == 0) return;
+    for (int pass = 0; pass < 4; pass++) {
+        int ran = 0;
+        for (int i = 0; i < MAX_TLS_DTOR_KEYS; i++) {
+            pthread_mutex_lock(&g_tls_keys_lock);
+            int used = g_tls_keys[i].used;
+            pthread_key_t k = g_tls_keys[i].key;
+            GuestTlsDtor dtor = g_tls_keys[i].dtor;
+            pthread_mutex_unlock(&g_tls_keys_lock);
+            if (!used || !dtor) continue;
+            void* val = pthread_getspecific(k);
+            if (!val) continue;
+            pthread_setspecific(k, NULL);
+            dtor(val);
+            ran = 1;
+        }
+        if (!ran) break;
+    }
+}
+
 HLE(libkernel)
 s32 scePthreadKeyCreate(u32* key, void (PS4_SYSV_ABI *dtor)(void*)) {
+    if (!key) return KERR(BSD_EINVAL);
     pthread_key_t k;
-#ifdef _WIN32
-    // shortcut: the host would call the game's destructor with the Win64 convention; they are not run
-    // on Windows. When it matters, wrap each destructor in a sysv_abi trampoline.
+    int slot = -1;
+    if (dtor) {
+        pthread_mutex_lock(&g_tls_keys_lock);
+        for (int i = 0; i < MAX_TLS_DTOR_KEYS; i++) {
+            if (!g_tls_keys[i].used) {
+                g_tls_keys[i].used = 1;
+                g_tls_keys[i].dtor = dtor;
+                slot = i;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&g_tls_keys_lock);
+        if (slot < 0) return KERR(BSD_EAGAIN);
+    }
     int r = pthread_key_create(&k, NULL);
-#else
-    int r = pthread_key_create(&k, dtor);
-#endif
-    if (r) return kerr_errno(r);
-    *key = k;
+    if (r) {
+        if (slot >= 0) {
+            pthread_mutex_lock(&g_tls_keys_lock);
+            g_tls_keys[slot].dtor = NULL;
+            g_tls_keys[slot].used = 0;
+            pthread_mutex_unlock(&g_tls_keys_lock);
+        }
+        return kerr_errno(r);
+    }
+    if (slot >= 0) {
+        pthread_mutex_lock(&g_tls_keys_lock);
+        g_tls_keys[slot].key = k;
+        atomic_fetch_add_explicit(&g_tls_key_count, 1, memory_order_release);
+        pthread_mutex_unlock(&g_tls_keys_lock);
+    }
+    *key = (u32)k;
     return 0;
 }
 HLE(libkernel)
-s32 scePthreadKeyDelete(u32 key) { pthread_key_delete(key); return 0; }
+s32 scePthreadKeyDelete(u32 key) {
+    pthread_mutex_lock(&g_tls_keys_lock);
+    for (int i = 0; i < MAX_TLS_DTOR_KEYS; i++) {
+        if (g_tls_keys[i].used && g_tls_keys[i].key == (pthread_key_t)key) {
+            g_tls_keys[i].dtor = NULL;
+            g_tls_keys[i].used = 0;
+            atomic_fetch_sub_explicit(&g_tls_key_count, 1, memory_order_release);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_tls_keys_lock);
+    pthread_key_delete((pthread_key_t)key);
+    return 0;
+}
 HLE(libkernel)
-void* scePthreadGetspecific(u32 key) { return pthread_getspecific(key); }
+void* scePthreadGetspecific(u32 key) { return pthread_getspecific((pthread_key_t)key); }
 HLE(libkernel)
-s32 scePthreadSetspecific(u32 key, const void* v) { return pthread_setspecific(key, v) ? KERR(BSD_EINVAL) : 0; }
+s32 scePthreadSetspecific(u32 key, const void* v) { return pthread_setspecific((pthread_key_t)key, v) ? KERR(BSD_EINVAL) : 0; }
+
+#ifndef __linux__
+static pthread_mutex_t g_once_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_once_cond = PTHREAD_COND_INITIALIZER;
+#endif
+// States: 0 = uninitialized, 1 = complete, 2 = running (no waiters), 3 = running (has waiters)
 HLE(libkernel)
 s32 scePthreadOnce(int* once, void (PS4_SYSV_ABI *fn)(void)) {
+    if (__atomic_load_n(once, __ATOMIC_ACQUIRE) == 1) return 0;
     int expected = 0;
     if (__atomic_compare_exchange_n(once, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         fn();
-        __atomic_store_n(once, 1, __ATOMIC_RELEASE);
+        int prev = __atomic_exchange_n(once, 1, __ATOMIC_RELEASE);
+#ifdef __linux__
+        if (prev == 3)
+            syscall(SYS_futex, once, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+#else
+        (void)prev;
+        pthread_mutex_lock(&g_once_lock);
+        pthread_cond_broadcast(&g_once_cond);
+        pthread_mutex_unlock(&g_once_lock);
+#endif
         return 0;
     }
-    while (__atomic_load_n(once, __ATOMIC_ACQUIRE) != 1) sched_yield();
+#ifdef __linux__
+    for (;;) {
+        int st = __atomic_load_n(once, __ATOMIC_ACQUIRE);
+        if (st == 1) return 0;
+        if (st == 2) {
+            if (!__atomic_compare_exchange_n(once, &st, 3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                continue;
+            st = 3;
+        }
+        if (st == 3)
+            syscall(SYS_futex, once, FUTEX_WAIT_PRIVATE, 3, NULL, NULL, 0);
+    }
+#else
+    pthread_mutex_lock(&g_once_lock);
+    while (__atomic_load_n(once, __ATOMIC_ACQUIRE) != 1)
+        pthread_cond_wait(&g_once_cond, &g_once_lock);
+    pthread_mutex_unlock(&g_once_lock);
     return 0;
+#endif
 }
 
 // ==========================================================================================
 // semaphores
-typedef struct { pthread_mutex_t m; pthread_cond_t c; int count, max, multi_waiters; char name[32]; } GSema;
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    int count, max, multi_waiters;
+    int waiters, deleted;
+    char name[32];
+} GSema;
 static GSema* sema_new(int init, int max, const char* name) {
     GSema* s = calloc(1, sizeof *s);
     pthread_mutex_init(&s->m, NULL);
@@ -689,10 +840,29 @@ static GSema* sema_new(int init, int max, const char* name) {
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&s->c, &a);
+    pthread_condattr_destroy(&a);
     s->count = init;
     s->max = max;
     snprintf(s->name, sizeof s->name, "%s", name ? name : "");
     return s;
+}
+static void sema_destroy_free(GSema* s) {
+    pthread_cond_destroy(&s->c);
+    pthread_mutex_destroy(&s->m);
+    free(s);
+}
+static void sema_delete(GSema* s) {
+    if (!s) return;
+    pthread_mutex_lock(&s->m);
+    if (s->deleted) {
+        pthread_mutex_unlock(&s->m);
+        return;
+    }
+    s->deleted = 1;
+    int do_free = (s->waiters == 0);
+    if (!do_free) pthread_cond_broadcast(&s->c);
+    pthread_mutex_unlock(&s->m);
+    if (do_free) sema_destroy_free(s);
 }
 
 // Diagnostics: timed waits that ran out, by the game code that waited (shown with the draw stats).
@@ -719,18 +889,30 @@ void d1_kernel_wait_stats(void) {
 // returns 0, or a BSD errno
 static int sema_wait(GSema* s, int need, const struct timespec* deadline_mono) {
     pthread_mutex_lock(&s->m);
+    if (s->deleted) {
+        pthread_mutex_unlock(&s->m);
+        return BSD_ECANCELED;
+    }
+    s->waiters++;
     int r = 0;
     if (need > 1) s->multi_waiters++;
-    while (s->count < need) {
+    while (!s->deleted && s->count < need) {
         if (deadline_mono) {
-            if (pthread_cond_timedwait(&s->c, &s->m, deadline_mono) == ETIMEDOUT && s->count < need) { r = BSD_ETIMEDOUT; break; }
+            if (pthread_cond_timedwait(&s->c, &s->m, deadline_mono) == ETIMEDOUT && !s->deleted && s->count < need) {
+                r = BSD_ETIMEDOUT;
+                break;
+            }
         } else {
             pthread_cond_wait(&s->c, &s->m);
         }
     }
     if (need > 1) s->multi_waiters--;
-    if (!r) s->count -= need;
+    if (s->deleted) r = BSD_ECANCELED;
+    else if (!r) s->count -= need;
+    s->waiters--;
+    int do_free = s->deleted && s->waiters == 0;
     pthread_mutex_unlock(&s->m);
+    if (do_free) sema_destroy_free(s);
     return r;
 }
 HLE(libkernel)
@@ -740,7 +922,11 @@ s32 sceKernelCreateSema(GSema** out, const char* name, u32 attr, int init, int m
     return 0;
 }
 HLE(libkernel)
-s32 sceKernelDeleteSema(GSema* s) { (void)s; return 0; }
+s32 sceKernelDeleteSema(GSema* s) {
+    if (!s) return KERR(BSD_ESRCH);
+    sema_delete(s);
+    return 0;
+}
 HLE(libkernel)
 s32 sceKernelWaitSema(GSema* s, int need, u32* timeout) {
     if (!s) return KERR(BSD_ESRCH);
@@ -749,11 +935,14 @@ s32 sceKernelWaitSema(GSema* s, int need, u32* timeout) {
     u32 t0 = timeout ? *timeout : 0;
     int r = WS("sceKernelWaitSema", sema_wait(s, need, timeout ? &dl : NULL));
     if (r == BSD_ETIMEDOUT) { note_timeout("sceKernelWaitSema", (u64)__builtin_return_address(0), t0); *timeout = 0; return KERR(BSD_ETIMEDOUT); }
+    if (r) return KERR(r);
     return 0;
 }
 HLE(libkernel)
 s32 sceKernelPollSema(GSema* s, int need) {
+    if (!s) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&s->m);
+    if (s->deleted) { pthread_mutex_unlock(&s->m); return KERR(BSD_ESRCH); }
     int ok = s->count >= need;
     if (ok) s->count -= need;
     pthread_mutex_unlock(&s->m);
@@ -763,6 +952,7 @@ HLE(libkernel)
 s32 sceKernelSignalSema(GSema* s, int n) {
     if (!s) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&s->m);
+    if (s->deleted) { pthread_mutex_unlock(&s->m); return KERR(BSD_ESRCH); }
     s->count += n;
     if (n == 1 && s->multi_waiters == 0) pthread_cond_signal(&s->c);
     else pthread_cond_broadcast(&s->c);
@@ -773,15 +963,33 @@ s32 sceKernelSignalSema(GSema* s, int n) {
 HLE(libScePosix, sem_init)
 int hle_sem_init(GSema** s, int pshared, u32 value) { (void)pshared; *s = sema_new(value, 0x7fffffff, "posix"); return 0; }
 HLE(libScePosix, sem_destroy)
-int hle_sem_destroy(GSema** s) { (void)s; return 0; }
+int hle_sem_destroy(GSema** s) {
+    if (!s || !*s) return posix_fail(EINVAL);
+    GSema* obj = *s;
+    *s = NULL;
+    sema_delete(obj);
+    return 0;
+}
 HLE(libScePosix, sem_post)
-int hle_sem_post(GSema** s) { sceKernelSignalSema(*s, 1); return 0; }
+int hle_sem_post(GSema** s) {
+    if (!s || !*s) return posix_fail(EINVAL);
+    return sceKernelSignalSema(*s, 1) ? posix_fail(EINVAL) : 0;
+}
 HLE(libScePosix, sem_wait)
-int hle_sem_wait(GSema** s) { WS("sem_wait", sema_wait(*s, 1, NULL)); return 0; }
+int hle_sem_wait(GSema** s) {
+    if (!s || !*s) return posix_fail(EINVAL);
+    int r = WS("sem_wait", sema_wait(*s, 1, NULL));
+    if (r) { guest_errno = r; return -1; }
+    return 0;
+}
 HLE(libScePosix, sem_trywait)
-int hle_sem_trywait(GSema** s) { return sceKernelPollSema(*s, 1) ? posix_fail(EAGAIN) : 0; }
+int hle_sem_trywait(GSema** s) {
+    if (!s || !*s) return posix_fail(EINVAL);
+    return sceKernelPollSema(*s, 1) ? posix_fail(EAGAIN) : 0;
+}
 HLE(libScePosix, sem_timedwait)
 int hle_sem_timedwait(GSema** s, const struct timespec* abs_rt) {
+    if (!s || !*s || !abs_rt) return posix_fail(EINVAL);
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     s64 d = (abs_rt->tv_sec - now.tv_sec) * 1000000ll + (abs_rt->tv_nsec - now.tv_nsec) / 1000;
@@ -794,7 +1002,18 @@ int hle_sem_timedwait(GSema** s, const struct timespec* abs_rt) {
 
 // ==========================================================================================
 // event flags
-typedef struct { pthread_mutex_t m; pthread_cond_t c; u64 bits; char name[32]; } GEventFlag;
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    u64 bits;
+    int waiters, deleted;
+    char name[32];
+} GEventFlag;
+static void ef_destroy_free(GEventFlag* e) {
+    pthread_cond_destroy(&e->c);
+    pthread_mutex_destroy(&e->m);
+    free(e);
+}
 HLE(libkernel)
 s32 sceKernelCreateEventFlag(GEventFlag** out, const char* name, u32 attr, u64 init, void* opt) {
     (void)attr; (void)opt;
@@ -804,13 +1023,27 @@ s32 sceKernelCreateEventFlag(GEventFlag** out, const char* name, u32 attr, u64 i
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&e->c, &a);
+    pthread_condattr_destroy(&a);
     e->bits = init;
     snprintf(e->name, sizeof e->name, "%s", name ? name : "");
     *out = e;
     return 0;
 }
 HLE(libkernel)
-s32 sceKernelDeleteEventFlag(GEventFlag* e) { (void)e; return 0; }
+s32 sceKernelDeleteEventFlag(GEventFlag* e) {
+    if (!e) return KERR(BSD_ESRCH);
+    pthread_mutex_lock(&e->m);
+    if (e->deleted) {
+        pthread_mutex_unlock(&e->m);
+        return KERR(BSD_ESRCH);
+    }
+    e->deleted = 1;
+    int do_free = (e->waiters == 0);
+    if (!do_free) pthread_cond_broadcast(&e->c);
+    pthread_mutex_unlock(&e->m);
+    if (do_free) ef_destroy_free(e);
+    return 0;
+}
 static int ef_match(u64 bits, u64 pat, u32 mode) { return (mode & 1) ? (bits & pat) == pat : (bits & pat) != 0; }
 static void ef_consume(GEventFlag* e, u64 pat, u32 mode, u64* result) {
     if (result) *result = e->bits;
@@ -823,27 +1056,39 @@ s32 sceKernelWaitEventFlag(GEventFlag* e, u64 pat, u32 mode, u64* result, u32* t
     struct timespec dl;
     if (timeout) abs_after_us(CLOCK_MONOTONIC, *timeout, &dl);
     pthread_mutex_lock(&e->m);
-    while (!ef_match(e->bits, pat, mode)) {
+    if (e->deleted) {
+        pthread_mutex_unlock(&e->m);
+        return KERR(BSD_ECANCELED);
+    }
+    e->waiters++;
+    s32 ret = 0;
+    while (!e->deleted && !ef_match(e->bits, pat, mode)) {
         if (timeout) {
-            if (WS("sceKernelWaitEventFlag", pthread_cond_timedwait(&e->c, &e->m, &dl)) == ETIMEDOUT && !ef_match(e->bits, pat, mode)) {
+            if (WS("sceKernelWaitEventFlag", pthread_cond_timedwait(&e->c, &e->m, &dl)) == ETIMEDOUT &&
+                !e->deleted && !ef_match(e->bits, pat, mode)) {
                 note_timeout("sceKernelWaitEventFlag", (u64)__builtin_return_address(0), *timeout);
                 if (result) *result = e->bits;
                 *timeout = 0;
-                pthread_mutex_unlock(&e->m);
-                return KERR(BSD_ETIMEDOUT);
+                ret = KERR(BSD_ETIMEDOUT);
+                break;
             }
         } else {
             WS("sceKernelWaitEventFlag", pthread_cond_wait(&e->c, &e->m));
         }
     }
-    ef_consume(e, pat, mode, result);
+    if (e->deleted) ret = KERR(BSD_ECANCELED);
+    else if (!ret) ef_consume(e, pat, mode, result);
+    e->waiters--;
+    int do_free = e->deleted && e->waiters == 0;
     pthread_mutex_unlock(&e->m);
-    return 0;
+    if (do_free) ef_destroy_free(e);
+    return ret;
 }
 HLE(libkernel)
 s32 sceKernelPollEventFlag(GEventFlag* e, u64 pat, u32 mode, u64* result) {
     if (!e) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&e->m);
+    if (e->deleted) { pthread_mutex_unlock(&e->m); return KERR(BSD_ESRCH); }
     int ok = ef_match(e->bits, pat, mode);
     if (ok) ef_consume(e, pat, mode, result);
     else if (result) *result = e->bits;
@@ -854,6 +1099,7 @@ HLE(libkernel)
 s32 sceKernelSetEventFlag(GEventFlag* e, u64 pat) {
     if (!e) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&e->m);
+    if (e->deleted) { pthread_mutex_unlock(&e->m); return KERR(BSD_ESRCH); }
     e->bits |= pat;
     pthread_cond_broadcast(&e->c);
     pthread_mutex_unlock(&e->m);
@@ -863,6 +1109,7 @@ HLE(libkernel)
 s32 sceKernelClearEventFlag(GEventFlag* e, u64 pat) {
     if (!e) return KERR(BSD_ESRCH);
     pthread_mutex_lock(&e->m);
+    if (e->deleted) { pthread_mutex_unlock(&e->m); return KERR(BSD_ESRCH); }
     e->bits &= pat;
     pthread_mutex_unlock(&e->m);
     return 0;
@@ -896,6 +1143,7 @@ s32 sceKernelCreateEqueue(GEqueue** out, const char* name) {
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&q->c, &a);
+    pthread_condattr_destroy(&a);
     pthread_mutex_lock(&queues_lock);
     q->next = all_queues;
     all_queues = q;

@@ -89,6 +89,82 @@ static void starvation(void) {
         assert(!pthread_join(t, NULL));
     }
 }
+static SdlAudioStreamCb reg_cb;
+static void* reg_ud;
+static atomic_int cb_cleared, cb_destroyed, cb_queued;
+static bool fake_set_cb(void* s, SdlAudioStreamCb cb, void* ud) {
+    (void)s;
+    if (!cb) {
+        assert(!atomic_load(&cb_destroyed)); // callback must be cleared before stream destroy
+        atomic_store(&cb_cleared, 1);
+    }
+    reg_cb = cb;
+    reg_ud = ud;
+    return true;
+}
+static int cb_queue(void* s) { (void)s; return atomic_load(&cb_queued); }
+static void cb_destroy(void* s) {
+    (void)s;
+    assert(atomic_load(&cb_cleared));
+    atomic_fetch_add(&cb_destroyed, 1);
+}
+static void* cb_output_once(void* arg) {
+    (void)arg;
+    sceAudioOutOutput(h1, &pcm);
+    return NULL;
+}
+static void callback_pacing_and_close(void) {
+    sdl_audio = 1;
+    opened = 0;
+    reg_cb = NULL;
+    reg_ud = NULL;
+    atomic_store(&cb_cleared, 0);
+    atomic_store(&cb_destroyed, 0);
+    aSDL_PutAudioStreamData = any_put;
+    aSDL_GetAudioStreamQueued = cb_queue;
+    aSDL_SetAudioStreamGetCallback = fake_set_cb;
+    aSDL_DestroyAudioStream = cb_destroy;
+
+    // 1. Callback wakes a blocked output thread promptly when queued bytes drop.
+    h1 = sceAudioOutOpen(0, 0, 0, 1, 48000, 0);
+    assert(h1 > 0);
+    atomic_store(&cb_queued, 1 << 20);
+    pthread_t t;
+    assert(!pthread_create(&t, NULL, cb_output_once, NULL));
+    for (int i = 0; i < 200; i++) {
+        pthread_mutex_lock(&ports[h1].pace_lock);
+        int w = ports[h1].waiting;
+        pthread_mutex_unlock(&ports[h1].pace_lock);
+        if (w == 1) break;
+        usleep(1000);
+    }
+    assert(reg_cb && reg_ud == &ports[h1]);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    atomic_store(&cb_queued, 0);
+    reg_cb(reg_ud, &stream[0], 0, 0);
+    assert(!pthread_join(t, NULL));
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+    assert(ms < 100);
+
+    // 2. Closing a port while callback-paced output is waiting wakes output, clears the
+    // callback before destroying the stream, and drains cleanly.
+    atomic_store(&cb_queued, 1 << 20);
+    assert(!pthread_create(&t, NULL, cb_output_once, NULL));
+    for (int i = 0; i < 200; i++) {
+        pthread_mutex_lock(&ports[h1].pace_lock);
+        int w = ports[h1].waiting;
+        pthread_mutex_unlock(&ports[h1].pace_lock);
+        if (w == 1) break;
+        usleep(1000);
+    }
+    sceAudioOutClose(h1);
+    assert(!pthread_join(t, NULL));
+    assert(atomic_load(&cb_cleared) == 1 && atomic_load(&cb_destroyed) == 1);
+    aSDL_SetAudioStreamGetCallback = NULL;
+    aSDL_DestroyAudioStream = fake_destroy;
+}
 int main(void) {
     alarm(8); // Bound every wait, including joins, if a lock regresses.
     sdl_audio = 1;
@@ -99,7 +175,7 @@ int main(void) {
     h1 = sceAudioOutOpen(0, 0, 0, 1, 48000, 0);
     h2 = sceAudioOutOpen(0, 0, 0, 1, 48000, 0);
     assert(h1 > 0 && h2 > 0 && h1 != h2);
-    watched = &slot_lock[h1];
+    watched = &ports_lock;
     s32 gain[8] = {16384};
     sceAudioOutSetVolume(h1, 1, gain);
     pthread_t a, b, c;
@@ -120,6 +196,7 @@ int main(void) {
     sceAudioOutClose(h2);
     assert(opened == 3 && atomic_load(&destroyed) == 3);
     starvation();
+    callback_pacing_and_close();
     puts("audio_port_lifetime_test: PASS");
     return 0;
 }
