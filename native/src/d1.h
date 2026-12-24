@@ -96,6 +96,7 @@ void d1_prompts_input(int pad);     // which was used last: 0 keyboard or mouse,
 int d1_prompts_available(void);
 int d1_prompts_interact_visible(void); // 1 while a hold-Square world/Ghost prompt texture is on screen
 int d1_prompts_orbit_visible(void);    // 1 while Ghost Nav Mode's hold-Triangle Go to Orbit texture is on screen
+int d1_prompts_menu_continue_visible(void); // 1 while a menu hold-Triangle texture (e.g. Mission Summary CONTINUE) is on screen
 int d1_prompts_classify(const u8* rgba, int n);         // which pad button an n*n texture shows, or -1
 int d1_prompts_button(int button);                      // the picture to show for it now, or -1: the game's own
 void d1_prompts_button_draw(int pic, u8* rgba, int n);  // draws that picture
@@ -121,6 +122,13 @@ void d1_input_note_device(D1InputDevice dev);
 D1InputDevice d1_input_active_device(void);
 int d1_mouse_kbm_gp_active(void);
 int d1_mouse_controller_layout_active(void);
+enum {
+    D1_VEH_CTX_MASK   = 0x3E, // build 56578 0x746830 seated vehicle context bits (0x02..0x20)
+    D1_SWORD_CTX_MASK = 0x80, // build 56578 0x746830 / 0x745C38 on-foot sword / relic / melee-weapon bit
+};
+int d1_mouse_vehicle_ctx(void);
+int d1_mouse_in_vehicle(void);
+int d1_mouse_in_sword(void);
 void d1_mouse_reset_timing(void);
 InputTiming d1_input_take_flip(u64 dcb_array);
 void d1_mem_hugepage_report(void);  // hle_kernel.c

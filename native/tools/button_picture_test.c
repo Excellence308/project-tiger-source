@@ -5,8 +5,18 @@
 #include <assert.h>
 
 D1Settings g_set;
-static int logged;
+static int logged, mock_menu, mock_veh_ctx;
 void d1_log(const char* fmt, ...) { (void)fmt; logged++; }
+int d1_mouse_menu(void) { return mock_menu; }
+int d1_mouse_vehicle_ctx(void) { return mock_veh_ctx; }
+int d1_mouse_in_vehicle(void) { return (mock_veh_ctx & D1_VEH_CTX_MASK) != 0; }
+int d1_mouse_in_sword(void) { return (mock_veh_ctx & D1_VEH_CTX_MASK) == 0 && (mock_veh_ctx & D1_SWORD_CTX_MASK) != 0; }
+const char* d1_key_name(u16 sc) { (void)sc; return ""; }
+u16 d1_spare_key(int b) { (void)b; return 0; }
+float d1_ui_label_width(const char* s, float em) { (void)s; return em; }
+void d1_ui_label_draw(const char* s, float em, float x, float y, u8* out, int w, int h) {
+    (void)s; (void)em; (void)x; (void)y; (void)out; (void)w; (void)h;
+}
 
 static u8 px[64 * 64 * 4];
 static float line(float x, float y, float ax, float ay, float bx, float by) {
@@ -59,6 +69,54 @@ int main(void) {
     int before = logged;
     for (int i = 0; i < 100; i++) assert(shown(2, pink, 42, 1) == IC_SQUARE);
     assert(logged == before);
+
+    // Hold-Triangle icon routing: gameplay (Ghost Nav Mode) shows Return to Orbit (O) and sets
+    // d1_prompts_orbit_visible(); menus without hold-Triangle show RMB (Details); menus showing
+    // hold-Triangle (Mission Summary / PGCR CONTINUE) show Interact (E) and set
+    // d1_prompts_menu_continue_visible(), following live keybinds.
+    g_set.mouse = 1;
+    g_set.keys[D1_KEY_ORBIT][0] = 18;      // O
+    g_set.keys[D1_KEY_INTERACT][0] = 8;    // E
+    g_set.keys[D1_KEY_VEH_FIRE][0] = D1_BIND_LMB;
+    g_set.keys[D1_KEY_VEH_BOOST][0] = D1_BIND_RMB;
+    g_set.keys[D1_KEY_VEH_BRAKE][0] = 225; // Left Shift
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 4; // A
+    g_set.keys[D1_KEY_VEH_DODGE_R][0] = 7; // D
+    g_set.keys[D1_KEY_VEH_EXIT][0] = 44;   // Space
+    g_set.keys[D1_KEY_VEH_HORN][0] = 11;   // H
+    g_set.keys[D1_KEY_SWORD_LIGHT][0] = D1_BIND_LMB;
+    g_set.keys[D1_KEY_SWORD_HEAVY][0] = D1_BIND_RMB;
+    g_set.keys[D1_KEY_SWORD_BLOCK][0] = 6; // C
+    char lbl[LABEL];
+    mock_menu = 0;
+    d1_prompts_button(IC_TRIANGLE);
+    icon_label(IC_TRIANGLE, lbl, sizeof lbl);
+    assert(!strcmp(lbl, "O") && d1_prompts_orbit_visible() && !d1_prompts_menu_continue_visible());
+    mock_menu = 1;
+    icon_label(IC_TRIANGLE, lbl, sizeof lbl);
+    assert(!strcmp(lbl, "RMB"));
+    d1_prompts_button(IC_TRIANGLE);
+    icon_label(IC_TRIANGLE, lbl, sizeof lbl);
+    assert(!strcmp(lbl, "E") && d1_prompts_menu_continue_visible());
+    g_set.keys[D1_KEY_INTERACT][0] = 10; // rebind Interact -> G
+    icon_label(IC_TRIANGLE, lbl, sizeof lbl);
+    assert(!strcmp(lbl, "G"));
+
+    // Vehicle (unarmed Sparrow 0x20, armed vehicle 0x10) and Sword (0x80) prompt labels.
+    mock_menu = 0;
+    mock_veh_ctx = 0x20;
+    icon_label(IC_L2, lbl, sizeof lbl); assert(!strcmp(lbl, "RMB"));
+    icon_label(IC_R2, lbl, sizeof lbl); assert(!strcmp(lbl, "Shift"));
+    icon_label(IC_CIRCLE, lbl, sizeof lbl); assert(!strcmp(lbl, "H"));
+    icon_label(IC_L1, lbl, sizeof lbl); assert(!strcmp(lbl, "A"));
+    icon_label(IC_R1, lbl, sizeof lbl); assert(!strcmp(lbl, "D"));
+    mock_veh_ctx = 0x10;
+    icon_label(IC_R2, lbl, sizeof lbl); assert(!strcmp(lbl, "LMB"));
+    mock_veh_ctx = 0x80;
+    icon_label(IC_R1, lbl, sizeof lbl); assert(!strcmp(lbl, "LMB"));
+    icon_label(IC_R2, lbl, sizeof lbl); assert(!strcmp(lbl, "RMB"));
+    icon_label(IC_L2, lbl, sizeof lbl); assert(!strcmp(lbl, "C"));
+    mock_veh_ctx = 0;
     puts("PASS: button pictures");
     return 0;
 }

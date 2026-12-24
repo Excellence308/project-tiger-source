@@ -24,8 +24,9 @@ static int render_h=1080;
 int d1_render_height(void) { return render_h; }
 static int prompts_pad=-1; // what the prompts were last told was used
 void d1_prompts_input(int pad) { prompts_pad=pad; }
-static int orbit_vis;
+static int orbit_vis, menu_continue_vis;
 int d1_prompts_orbit_visible(void) { return orbit_vis; }
+int d1_prompts_menu_continue_visible(void) { return menu_continue_vis; }
 
 static const bool *key_state(int *n) { *n=512; return keys; }
 static bool mock_pad_btn[32];
@@ -110,7 +111,32 @@ int main(void) {
     keys[41]=1; assert(sample().buttons & B_OPTIONS);
     g_cursor_ms=now_ms(); assert(!(sample().buttons & B_CIRCLE));
     keys[41]=0;
-    keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255); keys[8]=0;
+    keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255 && !(s.buttons & B_TRIANGLE)); keys[8]=0;
+    // In cursor menus with mouse enabled, 1 (Switch Weapon / SPARE_TRIANGLE) must NEVER leak B_TRIANGLE.
+    keys[30]=1; assert(!(sample().buttons & B_TRIANGLE)); keys[30]=0;
+    // In cursor menus with mouse enabled, arrow keys move the cursor (lx/ly) instead of emitting D-pad,
+    // so keyboard-only players can still navigate Character Select and menus.
+    keys[79]=1; s=sample(); assert(s.lx==255 && !(s.buttons & B_RIGHT)); keys[79]=0;
+    keys[80]=1; s=sample(); assert(s.lx==0 && !(s.buttons & B_LEFT)); keys[80]=0;
+    keys[82]=1; s=sample(); assert(s.ly==0 && !(s.buttons & B_UP)); keys[82]=0;
+    keys[81]=1; s=sample(); assert(s.ly==255 && !(s.buttons & B_DOWN)); keys[81]=0;
+    // Post-Game Carnage Report (Mission Summary / Advancement / Activity Rewards) CONTINUE:
+    // E holds B_TRIANGLE continuously, 1 and O do nothing, and RMB only fires a brief tap (~75 ms)
+    // so [RMB] Details works on player rows without holding RMB ever completing CONTINUE.
+    menu_continue_vis = 1;
+    keys[30] = 1; assert(!(sample().buttons & B_TRIANGLE)); keys[30] = 0;
+    keys[18] = 1; assert(!(sample().buttons & B_TRIANGLE)); keys[18] = 0;
+    keys[8] = 1;
+    s = sample(); assert((s.buttons & B_TRIANGLE) && !(s.buttons & B_L2));
+    replay_ms += 400; g_cursor_ms = now_ms();
+    s = sample(); assert((s.buttons & B_TRIANGLE) && !(s.buttons & B_L2));
+    keys[8] = 0;
+    event(0x401, 3, 0, 0); // RMB down: brief tap opens Details
+    assert(sample().buttons & B_TRIANGLE);
+    replay_ms += 80; g_cursor_ms = now_ms(); // still holding RMB past 75 ms -> stops emitting Triangle!
+    assert(!(sample().buttons & B_TRIANGLE));
+    event(0x402, 3, 0, 0); sample();
+    menu_continue_vis = 0;
     g_cursor_ms=0;
 
     // The event loop drains queued SDL events before update_relative(). Losing focus must gate
@@ -316,5 +342,126 @@ int main(void) {
     }
     mock_pad_btn[0] = false;
     pad = NULL;
-    puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons, fallback, and dual-device edge replay");
+
+    // Sparrow / Vehicle controls (Destiny 2 PC defaults + Sparrow Horn):
+    // Mount Sparrow via 0x746A81 context mask (bx = 0x20 seated unarmed vehicle).
+    d1_settings_default_keys();
+    replay_ms += 300;
+    event(0x400, 0, 12, -4);
+    assert(d1_input_active_device() == D1_INPUT_DEV_KBM);
+    u64 r_veh[16] = {0};
+    r_veh[12] = 0x0020ull; // mounted Sparrow
+    on_gameplay_layout_flags(r_veh, NULL);
+    assert(d1_mouse_in_vehicle() == 1);
+
+    // Steering + Boost (RMB -> L2) + Brake/Roll Stabilizer (Left Shift -> R2, NOT L3 Sprint!):
+    keys[26] = 1; // W
+    event(0x401, 3, 0, 0); // RMB down
+    s = sample();
+    assert(s.ly == 0 && (s.buttons & B_L2) && s.l2 == 255 && !(s.buttons & B_R2));
+    event(0x402, 3, 0, 0); // RMB up
+    keys[225] = 1; // Left Shift = Vehicle brake / roll stabilizer
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_FIRE)) != 0);
+        assert((gp.actions & (1u << D1_ACT_SPRINT)) == 0);
+    }
+    keys[225] = 0; keys[26] = 0;
+
+    // Primary fire (LMB -> R2):
+    event(0x401, 1, 0, 0);
+    s = sample();
+    assert((s.buttons & B_R2) && s.r2 == 255);
+    event(0x402, 1, 0, 0);
+
+    // Exit vehicle: Space (44) and E (8) BOTH trigger Square even without interact prompt;
+    // on-foot Reload (R = 21) does NOT accidentally dismount!
+    keys[21] = 1; assert(!(sample().buttons & B_SQUARE)); keys[21] = 0;
+    keys[44] = 1; assert(sample().buttons & B_SQUARE); keys[44] = 0;
+    keys[8] = 1;  assert(sample().buttons & B_SQUARE); keys[8] = 0;
+
+    // Sparrow Horn: H (11) and Left Ctrl (224) trigger Circle; removing Left Ctrl stops it honking.
+    keys[11] = 1;  assert(sample().buttons & B_CIRCLE); keys[11] = 0;
+    keys[224] = 1; assert(sample().buttons & B_CIRCLE); keys[224] = 0;
+    g_set.keys[D1_KEY_VEH_HORN][1] = 0;
+    keys[224] = 1; assert(!(sample().buttons & B_CIRCLE)); keys[224] = 0;
+    keys[11] = 1;  assert(sample().buttons & B_CIRCLE); keys[11] = 0;
+
+    // Side Dodge Left/Right: single tap A/D steers cleanly without dodging;
+    // double-tap A within 260 ms pulses L1, double-tap D within 260 ms pulses R1;
+    // slow taps (> 300 ms apart) never dodge; dedicated custom bind (Q = 20) triggers on single press!
+    keys[4] = 1; s = sample(); assert(s.lx == 0 && !(s.buttons & B_L1)); keys[4] = 0; sample();
+    replay_ms += 350; // slow second tap: still steering only (refresh live 30 Hz vehicle ctx)
+    on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert(s.lx == 0 && !(s.buttons & B_L1)); keys[4] = 0; sample();
+    replay_ms += 120; // fast double-tap A -> Dodge Left (L1)!
+    on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert((s.buttons & B_L1) != 0); keys[4] = 0;
+    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL);
+    s = sample(); assert(!(s.buttons & B_L1)); // pulse expires cleanly
+
+    keys[7] = 1; s = sample(); assert(s.lx == 255 && !(s.buttons & B_R1)); keys[7] = 0; sample();
+    replay_ms += 120; // fast double-tap D -> Dodge Right (R1)!
+    on_gameplay_layout_flags(r_veh, NULL);
+    keys[7] = 1; s = sample(); assert((s.buttons & B_R1) != 0); keys[7] = 0;
+    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL);
+    s = sample(); assert(!(s.buttons & B_R1));
+
+    // Dedicated dodge bind (Q = 20) triggers immediately on single press:
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 20;
+    keys[20] = 1; assert((sample().buttons & B_L1) != 0); keys[20] = 0;
+    // Unbound dodge (0) never dodges even on fast double-tap:
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 0;
+    keys[4] = 1; sample(); keys[4] = 0; sample();
+    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; assert(!(sample().buttons & B_L1)); keys[4] = 0;
+
+    // Stale vehicle context (> 250 ms without 0x746A81, e.g. Orbit/loading) clears automatically:
+    replay_ms += 300;
+    assert(d1_mouse_in_vehicle() == 0);
+    on_gameplay_layout_flags(r_veh, NULL);
+    assert(d1_mouse_in_vehicle() == 1);
+
+    // Dismount (bx = 0x01 on-foot): restores on-foot R reload, Shift sprint, Ctrl crouch, Q grenade!
+    r_veh[12] = 0x0001ull;
+    on_gameplay_layout_flags(r_veh, NULL);
+    assert(d1_mouse_in_vehicle() == 0 && d1_mouse_in_sword() == 0);
+    keys[21] = 1; assert(sample().buttons & B_SQUARE); keys[21] = 0;
+    keys[11] = 1; assert(!sample().buttons); keys[11] = 0;
+
+    // Sword / Relic controls (Destiny 2 PC defaults, bx = 0x80):
+    // LMB = Light Attack (R1), RMB = Heavy Attack / Slam (R2), C = Block / Guard (L2),
+    // while on-foot Melee (e.g. V = 25) does NOT leak into Light Attack, and Super/Grenade/Jump/Switch stay active!
+    g_set.keys[D1_KEY_MELEE][0] = 25; // V = on-foot melee
+    r_veh[12] = 0x0080ull;
+    on_gameplay_layout_flags(r_veh, NULL);
+    assert(d1_mouse_in_vehicle() == 0 && d1_mouse_in_sword() == 1);
+    event(0x401, 1, 0, 0); // LMB -> Light Attack (R1), NOT Heavy Slam (R2)!
+    s = sample(); assert(s.buttons == B_R1 && !s.r2);
+    event(0x402, 1, 0, 0);
+    event(0x401, 3, 0, 0); // RMB -> Heavy Attack / Slam (R2), NOT Block (L2)!
+    s = sample(); assert(s.buttons == B_R2 && s.r2 == 255 && !s.l2);
+    event(0x402, 3, 0, 0);
+    keys[6] = 1; // C -> Block / Guard (L2), NOT Light Attack (R1)!
+    s = sample(); assert(s.buttons == B_L2 && s.l2 == 255);
+    keys[6] = 0;
+    keys[25] = 1; assert(!sample().buttons); keys[25] = 0; // on-foot Melee (V) quiet in sword mode
+    keys[9] = 1;  assert(sample().buttons == (B_L1 | B_R1)); keys[9] = 0; // Super (F) still works
+    keys[44] = 1; assert(sample().buttons == B_CROSS); keys[44] = 0;       // Jump (Space) still works
+    keys[30] = 1; assert(sample().buttons == B_TRIANGLE); keys[30] = 0;    // Switch weapon (1) still works
+    // Rebinding Block to Mouse 4 must block (L2) without firing unbound Mouse 4 Reload fallback:
+    g_set.keys[D1_KEY_SWORD_BLOCK][0] = D1_BIND_MB4;
+    event(0x401, 4, 0, 0);
+    s = sample(); assert(s.buttons == B_L2 && !(s.buttons & B_SQUARE));
+    event(0x402, 4, 0, 0);
+    // Back to guns (bx = 0x01): LMB fires (R2), RMB aims (L2), V melees (R1).
+    r_veh[12] = 0x0001ull;
+    on_gameplay_layout_flags(r_veh, NULL);
+    assert(d1_mouse_in_sword() == 0);
+    event(0x401, 1, 0, 0); s = sample(); assert(s.buttons == B_R2); event(0x402, 1, 0, 0);
+    keys[25] = 1; assert(sample().buttons == B_R1); keys[25] = 0;
+
+    puts("PASS: movement/fire, pending look angles, remap, menu cursor/buttons, PGCR Continue, arrow cursor, dual-device, Sparrow/vehicle, and Sword replay");
 }

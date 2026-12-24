@@ -478,14 +478,28 @@ static void tab_controls(int area_h) {
     int top = cy, rowh = g_line + U(8);
     int list_h = (area_h - g_line - U(36)) - top - (g_line + U(6)) - U(24);
     if (list_h < rowh) list_h = rowh;
-    int content = D1_NACT * rowh;
+    int content = (D1_NACT + 2) * rowh; // +2 for "Vehicles / Sparrow" and "Swords / Relics" subheadings
     if (over(cx, top, cw, list_h) && g_wheel != 0) g_scroll -= g_wheel * rowh;
     float maxs = (float)(content - list_h);
     if (g_scroll > maxs) g_scroll = maxs;
     if (g_scroll < 0) g_scroll = 0;
     int kw = U(150);
     for (int a = 0; a < D1_NACT; a++) {
-        int y = top + a * rowh - (int)g_scroll;
+        if (a == D1_KEY_VEH_FIRE) {
+            int hy = top + a * rowh - (int)g_scroll;
+            if (hy >= top - U(2) && hy + rowh <= top + list_h) {
+                text(cx, hy + U(6), "Vehicles / Sparrow (double-tap A/D to side-dodge)", COL_ACC);
+                fill(cx, hy + rowh - U(3), cw, 1, COL_LINE);
+            }
+        } else if (a == D1_KEY_SWORD_LIGHT) {
+            int hy = top + (a + 1) * rowh - (int)g_scroll;
+            if (hy >= top - U(2) && hy + rowh <= top + list_h) {
+                text(cx, hy + U(6), "Swords / Relics", COL_ACC);
+                fill(cx, hy + rowh - U(3), cw, 1, COL_LINE);
+            }
+        }
+        int row = a >= D1_KEY_SWORD_LIGHT ? a + 2 : (a >= D1_KEY_VEH_FIRE ? a + 1 : a);
+        int y = top + row * rowh - (int)g_scroll;
         if (y < top - U(2) || y + rowh > top + list_h) continue;
         text(cx, y + U(3), d1_actions[a].name, COL_TXT);
         for (int k = 0; k < 2; k++) {

@@ -452,23 +452,30 @@ static void test_kbm_gameplay_and_layout_immunity(void) {
     assert(jump[2] == 0 && jump[3] == 0 && *(float*)(jump + 8) == 0.0f);
 
     // Gameplay layout immunity (0x746A81): KBM forces Default (r12=1) & swap_l1l2=0 while
-    // preserving vehicle context (bx); BOTH Gamepad AND initial NONE preserve custom layout!
+    // preserving vehicle context (bx) and publishing d1_mouse_in_vehicle()/d1_mouse_in_sword()
+    // for BOTH KBM and Gamepad; BOTH Gamepad AND initial NONE preserve custom layout!
     u64 r_lay[16] = {0};
     r_lay[4] = 0x10ull;    // r12 = Jumper layout
-    r_lay[12] = 0x0104ull; // bx = vehicle context
+    r_lay[12] = 0x0104ull; // bx = vehicle context (0x04)
     r_lay[15] = 1ull;      // al = swap_l1l2 enabled
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 1ull && (r_lay[15] & 0xFFull) == 0 && r_lay[12] == 0x0104ull);
+    assert(d1_mouse_in_vehicle() == 1 && (d1_mouse_vehicle_ctx() & 0xFFFF) == 0x0104);
 
     atomic_store_explicit(&g_active_input_dev, (int)D1_INPUT_DEV_NONE, memory_order_relaxed);
-    r_lay[4] = 0x10ull; r_lay[15] = 1ull;
+    r_lay[4] = 0x10ull; r_lay[12] = 0x0080ull; r_lay[15] = 1ull; // 0x80 = on-foot sword/relic (NOT vehicle)
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 0x10ull && (r_lay[15] & 0xFFull) == 1ull);
+    assert(d1_mouse_in_vehicle() == 0 && d1_mouse_in_sword() == 1);
 
     force_dev(D1_INPUT_DEV_GAMEPAD);
-    r_lay[4] = 0x10ull; r_lay[15] = 1ull;
+    r_lay[4] = 0x10ull; r_lay[12] = 0x0020ull; r_lay[15] = 1ull; // 0x20 = seated Sparrow under Gamepad
     on_gameplay_layout_flags(r_lay, xmm);
     assert(r_lay[4] == 0x10ull && (r_lay[15] & 0xFFull) == 1ull);
+    assert(d1_mouse_in_vehicle() == 1 && d1_mouse_in_sword() == 0);
+    r_lay[12] = 0x0001ull; // back on foot
+    on_gameplay_layout_flags(r_lay, xmm);
+    assert(d1_mouse_in_vehicle() == 0 && d1_mouse_in_sword() == 0);
 
     // Language-independent Button Layout screen detection: PS4 icons R3 (0xE011), L3 (0xE013),
     // and all 4 D-pad arrows (0xE014..0xE017) with ZERO English text mark controller layout active!

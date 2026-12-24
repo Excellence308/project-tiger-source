@@ -59,6 +59,16 @@ const D1Action d1_actions[D1_NACT] = {
     {"Look right (keys)",   "look_right",                        0,             AX_RX,  1, {0, 0}},
     {"Interact",            "interact",                          B_SQUARE,      0,      0, {8, 0}},             // E
     {"Return to Orbit",     "return_to_orbit",                   0,             0,      0, {18, 0}},            // O
+    {"Vehicle primary fire","vehicle_primary_fire",              B_R2,          0,      0, {D1_BIND_LMB, 0}},   // Left Mouse Button
+    {"Vehicle boost",       "vehicle_boost",                     B_L2,          0,      0, {D1_BIND_RMB, 0}},   // Right Mouse Button
+    {"Vehicle brake / roll","vehicle_brake",                     B_R2,          0,      0, {225, 0}},           // Left Shift
+    {"Vehicle dodge left",  "vehicle_dodge_left",                B_L1,          0,      0, {4, 0}},             // A (double-tap)
+    {"Vehicle dodge right", "vehicle_dodge_right",               B_R1,          0,      0, {7, 0}},             // D (double-tap)
+    {"Exit vehicle",        "vehicle_exit",                      B_SQUARE,      0,      0, {44, 8}},            // Space, E
+    {"Sparrow horn",        "vehicle_horn",                      B_CIRCLE,      0,      0, {11, 224}},          // H, Left Ctrl
+    {"Sword light attack",  "light_attack",                      B_R1,          0,      0, {D1_BIND_LMB, 0}},   // Left Mouse Button
+    {"Sword heavy attack",  "heavy_attack",                      B_R2,          0,      0, {D1_BIND_RMB, 0}},   // Right Mouse Button
+    {"Sword block",         "block",                             B_L2,          0,      0, {6, 0}},             // C
 };
 
 D1Settings g_set;
@@ -79,7 +89,7 @@ u16 d1_spare_key(int button) {
     else if (b[1] && !d1_bind_is_mouse(b[1])) own = b[1];
     u16 sc = spare[button].key;
     if (own) return own;
-    for (int i = 0; i < D1_NACT; i++) if (g_set.keys[i][0] == sc || g_set.keys[i][1] == sc) return 0;
+    for (int i = 0; i < D1_KEY_VEH_FIRE; i++) if (g_set.keys[i][0] == sc || g_set.keys[i][1] == sc) return 0;
     return sc;
 }
 void d1_settings_default_mouse(void) {
@@ -204,9 +214,15 @@ static int cvar_alias_action(const char* name) {
     // cvar was not set and the alias carries a non-empty binding (never unbinding via "unused").
     if (!strcmp(name, "toggle_crouch")) return D1_KEY_CROUCH;
     if (!strcmp(name, "hold_sprint")) return D1_KEY_SPRINT;
-    if (!strcmp(name, "light_attack") || !strcmp(name, "charged_melee") || !strcmp(name, "uncharged_melee")) return D1_KEY_MELEE;
+    if (!strcmp(name, "charged_melee") || !strcmp(name, "uncharged_melee")) return D1_KEY_MELEE;
     if (!strcmp(name, "special_weapon") || !strcmp(name, "switch_weapons")) return D1_KEY_SWITCH;
     if (!strcmp(name, "ui_open_start_menu_settings_top")) return D1_KEY_MENU;
+    if (!strcmp(name, "vehicle_fire_primary")) return D1_KEY_VEH_FIRE;
+    if (!strcmp(name, "vehicle_secondary_fire") || !strcmp(name, "vehicle_fire_secondary")) return D1_KEY_VEH_BOOST;
+    if (!strcmp(name, "sparrow_horn")) return D1_KEY_VEH_HORN;
+    if (!strcmp(name, "sword_light_attack")) return D1_KEY_SWORD_LIGHT;
+    if (!strcmp(name, "sword_heavy_attack")) return D1_KEY_SWORD_HEAVY;
+    if (!strcmp(name, "sword_block") || !strcmp(name, "guard")) return D1_KEY_SWORD_BLOCK;
     return -1;
 }
 

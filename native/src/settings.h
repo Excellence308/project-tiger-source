@@ -43,9 +43,19 @@ enum {
     D1_KEY_LOOK_DN  = 23,
     D1_KEY_LOOK_LT  = 24,
     D1_KEY_LOOK_RT  = 25,
-    D1_KEY_INTERACT = 26,
-    D1_KEY_ORBIT    = 27,
-    D1_NACT         = 28,
+    D1_KEY_INTERACT    = 26,
+    D1_KEY_ORBIT       = 27,
+    D1_KEY_VEH_FIRE    = 28,
+    D1_KEY_VEH_BOOST   = 29,
+    D1_KEY_VEH_BRAKE   = 30,
+    D1_KEY_VEH_DODGE_L = 31,
+    D1_KEY_VEH_DODGE_R = 32,
+    D1_KEY_VEH_EXIT    = 33,
+    D1_KEY_VEH_HORN    = 34,
+    D1_KEY_SWORD_LIGHT = 35,
+    D1_KEY_SWORD_HEAVY = 36,
+    D1_KEY_SWORD_BLOCK = 37,
+    D1_NACT            = 38,
 };
 
 enum { AX_NONE, AX_LX, AX_LY, AX_RX, AX_RY };

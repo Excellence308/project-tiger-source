@@ -60,8 +60,9 @@ static struct { u64 rec; u32 at; } g_seen[NSEEN];  // the copy last made for a r
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_debug, g_on, g_pics, g_font;  // our glyphs can be shown; there is a font to name keys with
 static atomic_int g_pad_last;  // the controller was used last (input.c)
-static atomic_ullong g_square_prompt_ms; // last frame a hold-Square world/Ghost prompt texture was drawn
-static atomic_ullong g_orbit_prompt_ms;  // last frame Ghost Nav Mode's hold-Triangle Go to Orbit texture was drawn
+static atomic_ullong g_square_prompt_ms;        // last frame a hold-Square world/Ghost prompt texture was drawn
+static atomic_ullong g_orbit_prompt_ms;         // last frame Ghost Nav Mode's hold-Triangle Go to Orbit texture was drawn
+static atomic_ullong g_menu_continue_prompt_ms; // last frame a menu hold-Triangle texture (e.g. Mission Summary CONTINUE) was drawn
 
 static u64 prompts_ms(void) {
     struct timespec t;
@@ -79,6 +80,11 @@ int d1_prompts_orbit_visible(void) {
     return t && (prompts_ms() - t) < 200;
 }
 
+int d1_prompts_menu_continue_visible(void) {
+    u64 t = atomic_load_explicit(&g_menu_continue_prompt_ms, memory_order_relaxed);
+    return t && (prompts_ms() - t) < 200;
+}
+
 enum { IC_CROSS, IC_CIRCLE, IC_SQUARE, IC_TRIANGLE, IC_R2 = 6, IC_L2, IC_L1, IC_R1, IC_RSTICK = 0x10, IC_LSTICK = 0x12, IC_OPTIONS = 0x18 };
 // actions in settings.c
 enum { A_FWD = D1_KEY_FWD, A_BACK = D1_KEY_BACK, A_LEFT = D1_KEY_LEFT, A_RIGHT = D1_KEY_RIGHT,
@@ -89,6 +95,9 @@ enum { A_FWD = D1_KEY_FWD, A_BACK = D1_KEY_BACK, A_LEFT = D1_KEY_LEFT, A_RIGHT =
 void d1_prompts_input(int pad) { atomic_store_explicit(&g_pad_last, pad, memory_order_relaxed); }
 
 __attribute__((weak)) int d1_mouse_controller_layout_active(void) { return 0; }
+__attribute__((weak)) int d1_mouse_vehicle_ctx(void);
+__attribute__((weak)) int d1_mouse_in_vehicle(void);
+__attribute__((weak)) int d1_mouse_in_sword(void);
 
 static int keys_wanted(void) {
     if (d1_mouse_controller_layout_active()) return 0;
@@ -127,26 +136,53 @@ static void icon_label(u32 ic, char* out, size_t n) {
     out[0] = 0;
     if (g_debug) { snprintf(out, n, "%04X", 0xE000 + ic); return; }
     int menu = d1_mouse_menu();
+    int in_veh = !menu && d1_mouse_in_vehicle && d1_mouse_in_vehicle();
+    int in_sword = !menu && !in_veh && d1_mouse_in_sword && d1_mouse_in_sword();
     switch (ic) {
-    case IC_CROSS:  // in menus a click selects (or Enter); in play the jump key
-        if (menu && g_set.mouse) snprintf(out, n, "LMB"); else action_label(A_JUMP, menu, out, n);
+    case IC_CROSS:  // in menus a click selects (or Enter); in play the jump/exit-vehicle key
+        if (menu && g_set.mouse) snprintf(out, n, "LMB");
+        else action_label(in_veh ? D1_KEY_VEH_EXIT : A_JUMP, menu, out, n);
         break;
-    case IC_CIRCLE: if (menu) snprintf(out, n, "Esc"); else action_label(A_CROUCH, 0, out, n); break;
+    case IC_CIRCLE:
+        if (menu) snprintf(out, n, "Esc");
+        else action_label(in_veh ? D1_KEY_VEH_HORN : A_CROUCH, 0, out, n);
+        break;
     case IC_SQUARE:
-        action_label(A_USE, 0, out, n);
+        action_label(in_veh ? D1_KEY_VEH_EXIT : A_USE, 0, out, n);
         if (!out[0]) action_label(A_RELOAD, 0, out, n);
         break;
     case IC_TRIANGLE:
-        action_label(A_ORBIT, 0, out, n);
+        // In menus: hold-Triangle CONTINUE (e.g. Mission Summary / PGCR) uses Interact (E),
+        // while menu Details/Inspect uses RMB; in gameplay (Ghost Nav Mode GO TO ORBIT) uses Return to Orbit (O).
+        if (menu) {
+            if (d1_prompts_menu_continue_visible()) action_label(A_USE, 0, out, n);
+            else if (g_set.mouse) snprintf(out, n, "RMB");
+            else action_label(A_ORBIT, 0, out, n);
+        } else {
+            action_label(A_ORBIT, 0, out, n);
+        }
         if (!out[0]) key_label(d1_spare_key(SPARE_TRIANGLE), out, n);
         break;
     case IC_R2: case IC_L2:
         if (menu) { key_label(d1_spare_key(ic == IC_R2 ? SPARE_R2 : SPARE_L2), out, n); break; }
+        if (in_veh) {
+            int veh_ctx = d1_mouse_vehicle_ctx ? d1_mouse_vehicle_ctx() : 0;
+            int act = (ic == IC_L2) ? D1_KEY_VEH_BOOST
+                                    : ((veh_ctx & 0x10) ? D1_KEY_VEH_FIRE : D1_KEY_VEH_BRAKE);
+            action_label(act, 0, out, n);
+            break;
+        }
+        if (in_sword) {
+            action_label(ic == IC_R2 ? D1_KEY_SWORD_HEAVY : D1_KEY_SWORD_BLOCK, 0, out, n);
+            break;
+        }
         action_label(ic == IC_R2 ? A_FIRE : A_AIM, 0, out, n);
         if (!out[0] && g_set.mouse) snprintf(out, n, ic == IC_R2 ? "LMB" : "RMB");
         break;
-    case IC_L1: action_label(A_GRENADE, 0, out, n); break;
-    case IC_R1: action_label(A_MELEE, 0, out, n); break;
+    case IC_L1: action_label(in_veh ? D1_KEY_VEH_DODGE_L : A_GRENADE, 0, out, n); break;
+    case IC_R1:
+        action_label(in_veh ? D1_KEY_VEH_DODGE_R : (in_sword ? D1_KEY_SWORD_LIGHT : A_MELEE), 0, out, n);
+        break;
     case IC_OPTIONS: action_label(A_MENU, 0, out, n); break;
     case IC_RSTICK: if (g_set.mouse) snprintf(out, n, "Mouse"); break;
     case IC_LSTICK: {
@@ -586,8 +622,12 @@ int d1_prompts_classify(const u8* p, int n) {
 int d1_prompts_button(int button) {
     if (button == IC_SQUARE)
         atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
-    else if (button == IC_TRIANGLE)
-        atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);
+    else if (button == IC_TRIANGLE) {
+        if (d1_mouse_menu())
+            atomic_store_explicit(&g_menu_continue_prompt_ms, prompts_ms(), memory_order_relaxed);
+        else
+            atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);
+    }
     if (!g_on || g_debug || button < 0 || !keys_wanted()) return -1;
     char name[LABEL - 2];
     icon_label((u32)button, name, sizeof name);

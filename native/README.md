@@ -278,7 +278,13 @@ whichever is pushed further.
 
 F10 saves general choices in `<user dir>/settings.ini` and KBM keybindings in Destiny-2-format
 `<user dir>/cvars.xml` (`~/.local/share/d1native`, mirrored to `settings.ini` as a fallback; note
-that 0.1.37 and earlier builds do not read `key.26`/`key.27` or mouse bind codes from `settings.ini`). Sliders save on
+that 0.1.37 and earlier builds do not read `key.26`+ or mouse bind codes from `settings.ini`).
+Mounted vehicles and Sparrows switch automatically to dedicated Destiny 2 PC defaults (`vehicle_boost`
+RMB, `vehicle_brake` Left Shift, `vehicle_primary_fire` LMB, `vehicle_dodge_left`/`right` double-tap
+A/D or any dedicated key, `vehicle_exit` Space/E, `vehicle_horn` H/Left Ctrl), and equipped swords or
+relics switch to `light_attack` (LMB), `heavy_attack` (RMB), and `block` (C). In cursor menus, arrow
+keys also move the cursor when no mouse is used, and holding Interact (E) activates the Post-Game
+Carnage Report Continue prompt. Sliders save on
 release or panel close. F11 changes window mode for the current session only.
 What a launcher or the environment sets (`D1_FPS`, `D1_FPS_GUARD`, `D1_NATIVE_INTERP`, `D1_FSR`, `D1_FSR_SHARPNESS`,
 `D1_MOUSE_LOOK_SENS`, `D1_MOUSE_ADS_SENS`, `D1_MOUSE_INVERT_Y`, `D1_MOUSE`, `D1_OVERLAY`, `D1_KBM_PROMPTS`, `D1_FULLSCREEN`)

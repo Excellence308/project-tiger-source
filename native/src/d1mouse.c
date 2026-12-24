@@ -115,6 +115,8 @@ static u64 g_cui_ms;          // last frame c_cui_manager::update ran
 static atomic_int g_cui_ui_mode;          // D1MouseUiMode published on Game:Main
 static atomic_int g_active_input_dev;     // explicit active input device (D1InputDevice)
 static atomic_int g_on_controller_layout; // 1 while Settings -> Button Layout screen is active
+static atomic_int g_vehicle_ctx;          // build 56578 0x746830 context mask (bx: 0x02..0x20 seated vehicle, 0x80 sword/relic)
+static _Atomic u64 g_vehicle_ctx_ms;      // timestamp of last 0x746A81 observation
 static u64 g_last_look_ms;    // last time player 0's look pass ran outside menus
 static int g_installed;
 static int g_cui_ok;
@@ -182,6 +184,23 @@ int d1_mouse_kbm_gp_active(void) {
 
 int d1_mouse_controller_layout_active(void) {
     return atomic_load_explicit(&g_on_controller_layout, memory_order_relaxed) != 0;
+}
+
+int d1_mouse_vehicle_ctx(void) {
+    u64 t = atomic_load_explicit(&g_vehicle_ctx_ms, memory_order_relaxed);
+    if (!t) return 0;
+    u64 now = now_ms();
+    if (now >= t && (now - t) > 250) return 0;
+    return atomic_load_explicit(&g_vehicle_ctx, memory_order_relaxed);
+}
+
+int d1_mouse_in_vehicle(void) {
+    return (d1_mouse_vehicle_ctx() & D1_VEH_CTX_MASK) != 0;
+}
+
+int d1_mouse_in_sword(void) {
+    int ctx = d1_mouse_vehicle_ctx();
+    return (ctx & D1_VEH_CTX_MASK) == 0 && (ctx & D1_SWORD_CTX_MASK) != 0;
 }
 
 static int kbm_active(void) {
@@ -1042,11 +1061,25 @@ static void on_kbm_gameplay_update(u64* r, float* x) {
 }
 
 // 0x746A81: return value packer of 0x746830 (live gameplay action-binding table selector).
-// Forces canonical Default layout (r12 = 1) and swap_l1l2 = 0 (al = 0) ONLY when KBM is active,
-// preserving vehicle/sparrow/turret context flags (bx). Controller and initial NONE states leave
-// the player's chosen PS4 Controller Button Layout and Swap L1/L2 setting unmodified.
+// Captures the live 16-bit context mask (bx: 0x01 on-foot, 0x02..0x20 seated vehicle, 0x80 sword/relic)
+// so KBM vehicle/Sparrow and sword/relic controls follow Destiny 1's own live mode cleanly. Forces
+// canonical Default layout (r12 = 1) and swap_l1l2 = 0 (al = 0) ONLY when KBM is active, preserving
+// vehicle/sparrow/turret context flags (bx). Controller and initial NONE states leave the player's
+// chosen PS4 Controller Button Layout and Swap L1/L2 setting unmodified.
 static void on_gameplay_layout_flags(u64* r, float* x) {
     (void)x;
+    int ctx = (int)(r[12] & 0xFFFFu);
+    int prev = atomic_exchange_explicit(&g_vehicle_ctx, ctx, memory_order_relaxed);
+    atomic_store_explicit(&g_vehicle_ctx_ms, now_ms(), memory_order_relaxed);
+    // Log transitions of gameplay control context (masking out 0x0040 social and 0x0100 UI bits).
+    int prev_mode = prev & ~0x0140;
+    int cur_mode = ctx & ~0x0140;
+    if (cur_mode != prev_mode) {
+        const char* kind = (cur_mode & D1_VEH_CTX_MASK) ? "vehicle"
+                         : (cur_mode & D1_SWORD_CTX_MASK) ? "sword/melee"
+                         : "on foot";
+        d1_log("[input] control context 0x%04x -> 0x%04x (%s)", prev_mode, cur_mode, kind);
+    }
     if (d1_input_active_device() != D1_INPUT_DEV_KBM) return;
     r[4] = 1ull;          // r12 = 1 << 0 (Default canonical action table)
     r[15] &= ~0xFFull;    // al = 0 (Swap L1/L2 & R1/R2 off for KBM)
@@ -1094,7 +1127,7 @@ static void on_look(u64* r, float* x) {
     if (!(dt > 0.0001f && dt <= 0.25f)) return;  // counts wait for the next valid tick
 
     __atomic_store_n(&g_last_look_ms, now_ms(), __ATOMIC_RELAXED);
-    int aiming = ((const u8*)r13)[2] != 0;
+    int aiming = !d1_mouse_in_vehicle() && !d1_mouse_in_sword() && (((const u8*)r13)[2] != 0);
     tl_lp.zoom_frame = rbp;
 
     // Drain Stage 1 counts and book Stage 2 in-flight angles atomically under g_mm so Phase 4
@@ -1294,7 +1327,7 @@ static void on_look_rates(u64* r, float* x) {
     if (dx < -lim) dx = -lim;
     if (dy > lim) dy = lim;
     if (dy < -lim) dy = -lim;
-    int aiming = ((u8*)r13)[2] != 0;
+    int aiming = !d1_mouse_in_vehicle() && !d1_mouse_in_sword() && (((u8*)r13)[2] != 0);
     float sens = g_set.look_sens * (aiming ? g_set.ads_mult : 1.0f);
     float gain = 0.00025f * sens / dt;
     float* yaw = (float*)(r13 + 0x2CC);

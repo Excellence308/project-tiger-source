@@ -32,6 +32,16 @@ int main(void) {
     assert(g_set.keys[D1_KEY_FIRE][0] == D1_BIND_LMB && g_set.keys[D1_KEY_FIRE][1] == 0);
     assert(g_set.keys[D1_KEY_AIM][0] == D1_BIND_RMB && g_set.keys[D1_KEY_AIM][1] == 0);
     assert(g_set.keys[D1_KEY_R3][0] == D1_BIND_MMB && g_set.keys[D1_KEY_R3][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_FIRE][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_FIRE][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_BOOST][0] == D1_BIND_RMB && g_set.keys[D1_KEY_VEH_BOOST][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_BRAKE][0] == 225 && g_set.keys[D1_KEY_VEH_BRAKE][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 4 && g_set.keys[D1_KEY_VEH_DODGE_L][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_R][0] == 7 && g_set.keys[D1_KEY_VEH_DODGE_R][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 8);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11 && g_set.keys[D1_KEY_VEH_HORN][1] == 224);
+    assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_SWORD_LIGHT][1] == 0);
+    assert(g_set.keys[D1_KEY_SWORD_HEAVY][0] == D1_BIND_RMB && g_set.keys[D1_KEY_SWORD_HEAVY][1] == 0);
+    assert(g_set.keys[D1_KEY_SWORD_BLOCK][0] == 6 && g_set.keys[D1_KEY_SWORD_BLOCK][1] == 0);
 
     // 2. Write a legacy settings.ini (with Enter/Backspace/E/M and custom F/V/Q) and verify
     //    automatic clean migration + cvars.xml creation.
@@ -255,9 +265,62 @@ int main(void) {
     assert(d1_settings_keys_gen() == gen1);
     assert(g_set.keys[D1_KEY_GRENADE][0] == 20 && g_set.keys[D1_KEY_SUPER][0] == 9);
 
+    // 6. Destiny 2 vehicle / Sparrow and Sword cvars round-trip and alias support (including Sparrow Horn).
+    f = fopen(xml_path, "w");
+    assert(f != NULL);
+    fprintf(f,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<cvars>\n"
+            "  <namespace name=\"key_bindings\">\n"
+            "    <cvar name=\"melee\" value=\"v!unused\" />\n"
+            "    <cvar name=\"vehicle_fire_primary\" value=\"left_mouse_button!unused\" />\n"
+            "    <cvar name=\"vehicle_boost\" value=\"right_mouse_button!left_alt\" />\n"
+            "    <cvar name=\"vehicle_brake\" value=\"left_shift!unused\" />\n"
+            "    <cvar name=\"vehicle_dodge_left\" value=\"a!q\" />\n"
+            "    <cvar name=\"vehicle_dodge_right\" value=\"d!e\" />\n"
+            "    <cvar name=\"vehicle_exit\" value=\"space!e\" />\n"
+            "    <cvar name=\"sparrow_horn\" value=\"h!left_control\" />\n"
+            "    <cvar name=\"light_attack\" value=\"left_mouse_button!unused\" />\n"
+            "    <cvar name=\"heavy_attack\" value=\"right_mouse_button!unused\" />\n"
+            "    <cvar name=\"block\" value=\"c!mouse_button_4\" />\n"
+            "  </namespace>\n"
+            "</cvars>\n");
+    fclose(f);
+    assert(d1_cvars_load(xml_path) == 1);
+    assert(g_set.keys[D1_KEY_MELEE][0] == 25 && g_set.keys[D1_KEY_MELEE][1] == 0); // light_attack never clobbers melee!
+    assert(g_set.keys[D1_KEY_VEH_FIRE][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_FIRE][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_BOOST][0] == D1_BIND_RMB && g_set.keys[D1_KEY_VEH_BOOST][1] == 226);
+    assert(g_set.keys[D1_KEY_VEH_BRAKE][0] == 225 && g_set.keys[D1_KEY_VEH_BRAKE][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 4 && g_set.keys[D1_KEY_VEH_DODGE_L][1] == 20);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_R][0] == 7 && g_set.keys[D1_KEY_VEH_DODGE_R][1] == 8);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 8);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11 && g_set.keys[D1_KEY_VEH_HORN][1] == 224);
+    assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_SWORD_LIGHT][1] == 0);
+    assert(g_set.keys[D1_KEY_SWORD_HEAVY][0] == D1_BIND_RMB && g_set.keys[D1_KEY_SWORD_HEAVY][1] == 0);
+    assert(g_set.keys[D1_KEY_SWORD_BLOCK][0] == 6 && g_set.keys[D1_KEY_SWORD_BLOCK][1] == D1_BIND_MB4);
+
+    // Save canonical cvars.xml and verify vehicle_* and sword cvars are written cleanly.
+    assert(d1_cvars_save(xml_path) == 0);
+    f = fopen(xml_path, "r");
+    assert(f != NULL);
+    char vbuf[8192];
+    size_t vlen = fread(vbuf, 1, sizeof vbuf - 1, f);
+    vbuf[vlen] = 0;
+    fclose(f);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_primary_fire\" value=\"left_mouse_button!unused\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_boost\" value=\"right_mouse_button!left_alt\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_brake\" value=\"left_shift!unused\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_dodge_left\" value=\"a!q\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_dodge_right\" value=\"d!e\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_exit\" value=\"space!e\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"vehicle_horn\" value=\"h!left_control\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"light_attack\" value=\"left_mouse_button!unused\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"heavy_attack\" value=\"right_mouse_button!unused\" />") != NULL);
+    assert(strstr(vbuf, "<cvar name=\"block\" value=\"c!mouse_button_4\" />") != NULL);
+
     unlink(ini_path);
     unlink(xml_path);
     rmdir(dir);
-    puts("Destiny 2 cvars.xml keybind and live hot-reload tests passed");
+    puts("Destiny 2 cvars.xml keybind, vehicle/Sparrow, Sword, and live hot-reload tests passed");
     return 0;
 }
