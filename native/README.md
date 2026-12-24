@@ -305,10 +305,15 @@ everything works as with it off.
 
 - `D1_SIM_FPS=60`: simulate 60 ticks a second instead of 30.
 - `D1_LATE_LATCH=0`: don't turn the drawn view by the mouse motion the next tick hasn't taken yet.
+- `D1_PRESENT_PACE=0..3`: adaptive deadline present pacing (`3`, default) for capped, non-FIFO flips; waits pre-acquire with hybrid `clock_nanosleep` + 500 us final spin, proportional age/hold budgets, and bounded single-spike lift (`0` disables, `1` early, `2` deadline, `3` adaptive).
+- `D1_PACER_SLEEP=0`: keep the guest's full 3 ms busy-spin in the capped outer display loop instead of yielding before the final 500 us spin.
+- `D1_MOUSE_REFRESH=0`: disable the capped-mode pending-mouse refresh at the first-person view switch (on by default when capped with late latching).
+- `D1_LATE_EXTRACT=0..2` (Linux): adaptive next-counter X2 view-build deferral (`2`, default) with first-frame counter-gate overlap deferral for decoupled frames; steady cap-bound frames that never sleep in the counter gate never wait (`1` simpler X6-based hold, `0` disables).
+- `D1_SUBMIT_WAKE=0` (Linux): disable graphics-IRQ rechecks during submit counter waits.
 - `D1_NO_EMITTER_INTERP=1`: particle attachments keep their tick positions (for A/B).
 
 The `[interp]` lines at start say which hooks went in. `make check-interp` runs the pose, preview,
-input-timing and settings checks on made-up records.
+display-pacer, input-timing and settings checks on made-up records.
 
 Closing the window stops the game and prints the summary.
 

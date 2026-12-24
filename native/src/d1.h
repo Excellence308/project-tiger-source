@@ -103,15 +103,18 @@ void d1_prompts_report(void);      // logs the symbols drawn as text (with a fra
 void d1_guards_poll(void);
 void d1_rate_boot(void);            // d1rate.c: fixed sim rate + decoupled render rate
 int d1_rate_sim(void);              // d1rate.c: fixed simulation tick rate (Hz)
+int d1_render_cap(void);            // host render limit, zero when uncapped or coupled
 int d1_interp_boot(void);           // d1interp.c: decoupled fixed-sim + interpolated render
 int d1_interp_enabled(void);
 void d1_cloth_tick_boot(void);      // d1interp.c: the cloth step without interpolation
 void d1_mouse_latch_tick(float* in_flight_yaw, float* in_flight_pitch, int reset_only); // d1mouse.c: Phase 4 late-latch
 #include "input_timing.h"
 #define D1_LATE_INPUT_TIMING 1
-typedef struct { u64 yaw_ns, pitch_ns; } MouseTiming;
+typedef struct { u64 yaw_ns, pitch_ns, generation; } MouseTiming;
+int d1_mouse_look_active(void);
 MouseTiming d1_mouse_pending_angles(float* pend_yaw, float* pend_pitch, float* in_flight_yaw,
                                     float* in_flight_pitch, int* active_out);
+int d1_mouse_refresh_angles(MouseTiming* motion, float* yaw, float* pitch);
 typedef enum {
     D1_INPUT_DEV_NONE = 0,
     D1_INPUT_DEV_KBM = 1,
@@ -122,7 +125,14 @@ D1InputDevice d1_input_active_device(void);
 int d1_mouse_kbm_gp_active(void);
 int d1_mouse_controller_layout_active(void);
 void d1_mouse_reset_timing(void);
-InputTiming d1_input_take_flip(u64 dcb_array);
+FlipTiming d1_input_take_flip(u64 dcb_array);
+#ifdef __linux__
+typedef int (*D1SubmitSleepHook)(u64 caller, u32 us);
+void d1_submit_sleep_register(D1SubmitSleepHook fn);
+int d1_submit_sleep(u64 caller, u32 us);
+void d1_submit_irq(u64 gnm_ns, u64 dispatch_ns);
+void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value);
+#endif
 void d1_mem_hugepage_report(void);  // hle_kernel.c
 int d1_vk_device_early(void);       // vk.c
 int d1vk_dmem_back(u64 va, u64 len, int prot);
@@ -324,7 +334,7 @@ int* d1_guest_errno(void);
 int d1_vk_enabled(void);
 int d1_vk_init(void* window);
 int d1_vk_ready(void);
-int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch);
+int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTiming* timing);
 const char* const* d1_window_vk_extensions(u32* n);
 int d1_window_vk_surface(void* instance, void* surface_out);
 

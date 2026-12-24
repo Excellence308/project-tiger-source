@@ -52,6 +52,8 @@
 // D1_RATE_RULES=0 leaves the recoil, jump, ground-window, weapon, spinner and cursor rules alone.
 // D1_CLOTH_FIX=0 leaves the cloth step at 1/30 s when the simulation runs at the frame rate.
 // D1_FLIP_IMMEDIATE=0 presents on a 60 Hz timer as before, instead of as each frame arrives.
+// D1_PRESENT_PACE=0..3  capped non-FIFO present pacing (default 3: adaptive deadline; 0 disables).
+// D1_PACER_SLEEP=0      keep the guest's full 3 ms busy-spin in the capped outer display loop.
 #define _GNU_SOURCE
 #include <math.h>
 #include <pthread.h>
@@ -59,8 +61,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <x86intrin.h>
 
 #include "d1.h"
+#include "d1pacer.h"
 #include "d1rules.h"
 #include "settings.h"
 
@@ -68,7 +72,8 @@
 #define CADENCE_PTR 0x26BCD08
 #define CLOCK_PTR 0x26BC880
 
-static int g_boot_rate, g_sim_rate, g_render_fps, g_target, g_guard, g_rules, g_decoupled, g_immediate = -1;
+static atomic_int g_render_fps;  // F10 publishes the cap to render/extract workers
+static int g_boot_rate, g_sim_rate, g_target, g_guard, g_rules, g_decoupled, g_immediate = -1;
 static u64* g_render_period_slot;
 static float g_stat_tps, g_stat_speed;
 
@@ -466,41 +471,296 @@ static void install_clock_continuity(void) {
 }
 
 // ------------------------------------------------------------------------------------------
-// decoupled render pacer (0x594A3B): replaces [rsi+8]/[rsi+0x28] with our live render period
-// so display FPS changes never touch the simulation clock (*0x26BC880 / *0x26BCD08).
+// decoupled render pacer (0x594667 -> stub -> 0x594A3F): replaces [rsi+8]/[rsi+0x28] with our
+// live render period so display FPS changes never touch the simulation clock (*0x26BC880 / *0x26BCD08).
+// Two entries reach 0x594A3F: only the branch at +0x594667 needs our period; +0x594650 jumps
+// directly to the MOV at +0x594A3F. Redirect the branch and leave the original block intact.
 static u64 render_period_for(int fps) {
     if (fps <= 0) return 0;  // uncapped
     if (fps == g_sim_rate) return (u64)(1001000.0 / (double)fps + 0.5);
     return (u64)(1000000.0 / (double)fps + 0.5);
 }
 
+enum { CADENCE_BRANCH = 0x594667, CADENCE_ADD = 0x594A3B };
+static const u8 cadence_branch[] = {0x0F, 0x85, 0xCE, 0x03, 0, 0}; // jne +0x594a3b
+static const u8 cadence_add[] = {0x48, 0x03, 0x4E, 0x08, 0x49, 0x89, 0xCC};
+static const u8 cadence_add60[] = {0x48, 0x03, 0x4E, 0x28, 0x49, 0x89, 0xCC};
+
+static atomic_uint g_pacer_waits, g_pacer_late;
+static atomic_ullong g_pacer_us;
+static _Thread_local DisplayPacer t_pacer;
+
+// Publish the exact engine period (low 32 bits, ns) and a generation in one
+// snapshot. Even a round trip through uncapped between two flips drops phase.
+static _Atomic u64 g_present_cadence;
+// Selected once at boot before publishing cadence.
+static enum { PRESENT_EARLY = 1, PRESENT_DEADLINE, PRESENT_ADAPTIVE } g_present_mode;
+
+static void publish_present_cadence(int fps) {
+    u64 old = atomic_load_explicit(&g_present_cadence, memory_order_relaxed);
+    u64 period = render_period_for(fps) * 1000;
+    if (!old || (u32)old != period)
+        atomic_store_explicit(&g_present_cadence, (((old >> 32) + 1) << 32) | period, memory_order_release);
+}
+
+static void install_present_pacer(void) {
+    if (!d1_flip_immediate()) {
+        g_present_mode = 0;
+        atomic_store_explicit(&g_present_cadence, 0, memory_order_release);
+        return;
+    }
+    const char* e = getenv("D1_PRESENT_PACE");
+    int mode = PRESENT_ADAPTIVE;
+    if (e && *e) {
+        if (!strcmp(e, "0")) {
+            g_present_mode = 0;
+            atomic_store_explicit(&g_present_cadence, 0, memory_order_release);
+            d1_log("[rate] present pacing disabled (D1_PRESENT_PACE=0)");
+            return;
+        }
+        if (*e >= '1' && *e <= '3' && !e[1]) mode = *e - '0';
+        else d1_log("[rate] D1_PRESENT_PACE=%s ignored (use 0..3)", e);
+    }
+    g_present_mode = mode;
+    publish_present_cadence(atomic_load_explicit(&g_render_fps, memory_order_relaxed));
+    d1_log("[rate] %s present pacing enabled for capped non-FIFO flips (D1_PRESENT_PACE=0 to disable)",
+           g_present_mode == PRESENT_ADAPTIVE ? "adaptive deadline" :
+           g_present_mode == PRESENT_DEADLINE ? "deadline" : "early");
+}
+
+// Predict readiness relative to the producer's phase. A late frame goes
+// straight through. Raise the estimate by at most min(budget / 2, 2 ms)
+// per frame to limit the latency cost of an isolated spike.
+// On early frames trim 1/32 of the spare time and discard any excess over
+// the budget immediately. A steady workload converges to no sleep.
+static u64 present_deadline(PresentPacer* p, u64 now, u64 budget) {
+    u64 due = p->phase + p->work;
+    if (due <= now) {
+        u64 late = now - due;
+        u64 max_rise = budget / 2;
+        if (max_rise > PACE_MAX_RISE_NS) max_rise = PACE_MAX_RISE_NS;
+        p->work += late < max_rise ? late : max_rise;
+        return now;
+    }
+    u64 spare = due - now;
+    if (spare > budget) spare = budget;
+    due = now + spare - spare / 32;
+    p->work = due > p->phase ? due - p->phase : 0;
+    return due;
+}
+
+// Advance delivery on its own absolute clock. GNM still detects dropped
+// frames, but a noisy submit timestamp doesn't move the delivery phase.
+static u64 adaptive_deadline(PresentPacer* p, u64 now, u64 period, u64 budget) {
+    // Reserve 1/8 of recent pre-lock interval jitter, capped so steady-state
+    // hold latency stays tight even as the hold budget scales up at lower caps.
+    // Clip before averaging so one stall can't train a long-lived margin.
+    u64 expected = p->ready + period;
+    u64 jitter = now > expected ? now - expected : expected - now;
+    if (jitter > budget) jitter = budget;
+    p->ready = now;
+    u64 max_margin = budget / 8;
+    if (max_margin > PACE_MAX_MARGIN_NS) max_margin = PACE_MAX_MARGIN_NS;
+    u64 sample_margin = jitter / 8;
+    if (sample_margin > max_margin) sample_margin = max_margin;
+    p->margin = (7 * p->margin + sample_margin) / 8;
+
+    u64 due = p->deadline + period;
+    u64 aim = now + p->margin;
+    if (aim > due) {
+        // Limit the latency cost of an isolated spike. Never wait on a late frame.
+        u64 rise = aim - due;
+        u64 max_rise = budget / 2;
+        if (max_rise > PACE_MAX_RISE_NS) max_rise = PACE_MAX_RISE_NS;
+        p->deadline = due + (rise < max_rise ? rise : max_rise);
+        return due;
+    }
+    // Release slack smoothly while arrivals fluctuate, faster once quiet.
+    // Drop excess phase immediately after a shift to a lighter workload.
+    if (due - now > budget) due = now + budget;
+    u64 quiet = budget / 64;
+    if (quiet > PACE_QUIET_MARGIN_NS) quiet = PACE_QUIET_MARGIN_NS;
+    p->deadline = due - (due - aim) / (p->margin < quiet ? 16 : 32);
+    return p->deadline;
+}
+
+u64 d1_present_wait(PresentPacer* p, u64 now, u64 gnm, u64 video) {
+    if (!p) return now;
+    u64 cadence = atomic_load_explicit(&g_present_cadence, memory_order_acquire);
+    u64 period = (u32)cadence;
+    if (cadence != p->cadence) *p = (PresentPacer){.cadence = cadence};
+    p->result = PACE_OFF;
+    if (!period) return now;
+
+    // VideoOut still owns the flip label. Don't hold a queued or already
+    // expensive frame, or one lacking the matching submit/queue timestamps.
+    u64 max_age = period / 8;
+    if (max_age > PACE_MAX_AGE_NS) max_age = PACE_MAX_AGE_NS;
+    u64 budget = g_present_mode == PRESENT_EARLY ? max_age : period / 4;
+    if (budget > PACE_MAX_BUDGET_NS) budget = PACE_MAX_BUDGET_NS;
+    if (!gnm || !video || gnm > video || video > now) {
+        p->result = PACE_UNTAGGED;
+        p->phase = 0;
+        return now;
+    }
+    if (gnm <= p->returned || now - video > max_age || now - gnm >= period - budget) {
+        p->result = PACE_BUSY;
+        p->phase = 0;
+        return now;
+    }
+    if (now < p->resume) {
+        p->result = PACE_BACKOFF;
+        return now;
+    }
+
+    // No exact guest deadline travels with a flip. Follow 1/8 of the
+    // phase error, using GNM in deadline mode so recording spikes don't
+    // reset the producer clock. Never feed wake or return time into phase.
+    u64 sample = g_present_mode == PRESENT_EARLY ? now : gnm;
+    u64 target = p->phase + period;
+    u64 error = sample > target ? sample - target : target - sample;
+    if (!p->phase || !p->returned || target < p->phase || error >= period / 4) {
+        p->result = PACE_RESET;
+        p->phase = sample;
+        p->work = now - sample;
+        p->ready = p->deadline = now;
+        p->margin = 0;
+        return now;
+    }
+    p->phase = sample > target ? target + error / 8 : target - error / 8;
+    p->result = PACE_ON_TIME;
+    u64 wake = p->phase;
+    if (g_present_mode == PRESENT_ADAPTIVE) wake = adaptive_deadline(p, now, period, budget);
+    else if (g_present_mode == PRESENT_DEADLINE) wake = present_deadline(p, now, budget);
+    const u64 spin_ns = PACER_SPIN_US * 1000ull;
+    const u64 min_sleep_ns = PACER_MIN_SLEEP_US * 1000ull;
+    if (wake <= now || wake - now < min_sleep_ns) return now;
+    if (wake - now > budget) wake = now + budget;
+    if (atomic_load_explicit(&g_present_cadence, memory_order_acquire) != cadence) {
+        p->result = PACE_OFF;
+        return now;
+    }
+
+    // Hybrid wait: sleep until PACER_SPIN_US before the deadline, then finish
+    // with a short PAUSE spin so kernel timer slack never leaks into present intervals.
+    u64 end = now;
+    int err = 0;
+    struct timespec ts;
+    if (wake - now >= spin_ns + min_sleep_ns) {
+        u64 sleep_until = wake - spin_ns;
+        struct timespec until = {(time_t)(sleep_until / 1000000000), (long)(sleep_until % 1000000000)};
+        err = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+        end = clock_gettime(CLOCK_MONOTONIC, &ts) ? now : (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+        if (atomic_load_explicit(&g_present_cadence, memory_order_acquire) != cadence) {
+            p->result = PACE_OFF;
+            return end < now ? now : end;
+        }
+    }
+    if (!err) {
+        while (end < wake) {
+            if (atomic_load_explicit(&g_present_cadence, memory_order_acquire) != cadence) {
+                p->result = PACE_OFF;
+                return end < now ? now : end;
+            }
+            _mm_pause();
+            if (clock_gettime(CLOCK_MONOTONIC, &ts)) { err = 1; break; }
+            end = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+        }
+    }
+    p->result = PACE_WAIT;
+    // Retire the estimate if interrupted or preempted past the spin margin.
+    if (err || end < wake || end - wake >= spin_ns) {
+        p->result = PACE_MISS;
+        p->phase = 0;
+        p->resume = (end < now ? now : end) + 1000000000;
+    }
+    return end < now ? now : end;
+}
+
+// 56578: sample once where the outer loop finishes building R14 (now in
+// us). RAX still holds the sceKernelReadTsc result used in that conversion.
+static void on_pacer_clock(u64* r, float* x) {
+    (void)x;
+    t_pacer.start = r[2];
+    t_pacer.tsc = r[15];
+}
+
+// After the interruptible wait the guest busy-polls the last <=3 ms. XMM0
+// is about to be truncated to the spin duration in us. Keep R14, the entire
+// poll loop and the game's decision to advance intact. No hook inside PAUSE.
+static void on_pacer_spin(u64* r, float* x) {
+    int cap = atomic_load_explicit(&g_render_fps, memory_order_relaxed);
+    if (cap <= 0) return;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return;
+    unsigned us = pacer_budget(&t_pacer, cap, r[2], x[0], __rdtsc(), d1_tsc_freq());
+    if (!us) return;
+    u64 now = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    u64 wake = now + us * 1000ull;
+    struct timespec until = {(time_t)(wake / 1000000000), (long)(wake % 1000000000)};
+    if (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL)) return;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return;
+    u64 end = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    atomic_fetch_add_explicit(&g_pacer_waits, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_pacer_us, (end - now) / 1000, memory_order_relaxed);
+    if (end >= wake + PACER_SPIN_US * 1000ull) {
+        t_pacer.backoff = (unsigned)cap; // leave the next second's worth of polls to the guest
+        atomic_fetch_add_explicit(&g_pacer_late, 1, memory_order_relaxed);
+    }
+}
+
+// Guard the TSC sample and R14 construction, the us -> ms -> us conversion
+// and the final compare/back edge. Only the CMP and VCVTTSS2SI are displaced.
+static const u8 pacer_clock[] = {
+    0xE8, 0xD5, 0x51, 0xAD, 0xFF, 0x48, 0x89, 0xC1, 0x48, 0x2B, 0x4B, 0x08,
+    0xC4, 0xE1, 0xFA, 0x2A, 0xC1, 0xC5, 0xFA, 0x5E, 0x43, 0x28, 0xC4, 0xE1, 0xFA, 0x2C, 0xC8,
+    0x4C, 0x8B, 0x33, 0x49, 0x01, 0xCE, 0x48, 0x81, 0xF9, 0x41, 0x42, 0x0F, 0
+};
+static const u8 pacer_divide[] = {0xC5, 0xFA, 0x5E, 0x05, 0x64, 0x9F, 0x0A, 0x01};
+static const u8 pacer_spin[] = {0xC5, 0xFA, 0x59, 0x05, 0x9A, 0x9E, 0x0A, 0x01, 0xC4, 0x61, 0xFA, 0x2C, 0xF8};
+static const u8 pacer_poll[] = {0x4C, 0x29, 0xF1, 0x4C, 0x39, 0xF9, 0xB8, 0, 0, 0, 0, 0x7C, 0xB6};
+static const float pacer_scale = 1000.0f;
+
+static void install_pacer_sleep(void) {
+    const char* e = getenv("D1_PACER_SLEEP");
+    if ((e && *e == '0') || !d1_flip_immediate()) return;
+    if (code_is(0x5945A6, pacer_clock, sizeof pacer_clock) &&
+        code_is(0x594AFC, pacer_divide, sizeof pacer_divide) &&
+        code_is(0x163EA68, (const u8*)&pacer_scale, sizeof pacer_scale) &&
+        code_is(0x594BC6, pacer_spin, sizeof pacer_spin) && code_is(0x594C27, pacer_poll, sizeof pacer_poll) &&
+        d1_detour(0x5945C7, pacer_clock + sizeof pacer_clock - 7, 7, on_pacer_clock) &&
+        d1_detour(0x594BCE, pacer_spin + 8, 5, on_pacer_spin))
+        d1_log("[rate] capped outer timer yields before final %u us spin (D1_PACER_SLEEP=0 to disable)", PACER_SPIN_US);
+    else
+        d1_log("[rate] outer timer hook unavailable, keeping guest spin");
+}
+
 static u8* g_pacer_stub;
 static int prepare_render_pacer(void) {
-    static const u8 oc[7]   = {0x48, 0x03, 0x4E, 0x08, 0x49, 0x89, 0xCC};  // add rcx,[rsi+8]; mov r12,rcx
-    static const u8 oc60[7] = {0x48, 0x03, 0x4E, 0x28, 0x49, 0x89, 0xCC};  // add rcx,[rsi+0x28]; mov r12,rcx
-    if (!code_is(0x594A3B, oc, 7) && !code_is(0x594A3B, oc60, 7)) {
-        d1_log("[rate] decoupled render pacer not installed: unexpected bytes at eboot+0x594a3b");
+    if (!code_is(CADENCE_BRANCH, cadence_branch, sizeof cadence_branch) ||
+        (!code_is(CADENCE_ADD, cadence_add, sizeof cadence_add) &&
+         !code_is(CADENCE_ADD, cadence_add60, sizeof cadence_add60))) {
+        d1_log("[rate] decoupled render pacer not installed: unexpected outer cadence branch or add");
         return 0;
     }
-    u64 site = EB + 0x594A3B;
-    u8* stub = d1_near_alloc(site, 32);
+    u64 branch_end = EB + CADENCE_BRANCH + sizeof cadence_branch;
+    u8* stub = d1_near_alloc(branch_end, 32);
     if (!stub) return 0;
-    g_render_period_slot = (u64*)(stub + 24);
-    // add rcx, [rip + 17] (stub+24); mov r12, rcx; jmp site+7
-    u8 c[15] = {0x48, 0x03, 0x0D, 17, 0, 0, 0, 0x49, 0x89, 0xCC, 0xE9, 0, 0, 0, 0};
-    s32 d = (s32)((s64)(site + 7) - (s64)(u64)(stub + 15));
-    memcpy(c + 11, &d, 4);
+    g_render_period_slot = (u64*)(stub + 16);
+    // add rcx, [rip + 9] (stub+16); jmp back to mov r12, rcx (CADENCE_ADD + 4)
+    u8 c[12] = {0x48, 0x03, 0x0D, 9, 0, 0, 0, 0xE9, 0, 0, 0, 0};
+    s32 d = (s32)((s64)(EB + CADENCE_ADD + 4) - (s64)(u64)(stub + sizeof c));
+    memcpy(c + 8, &d, 4);
     memcpy(stub, c, sizeof c);
     g_pacer_stub = stub;
     return 1;
 }
 static void install_render_pacer(void) {
-    u64 site = EB + 0x594A3B;
-    __atomic_store_n(g_render_period_slot, render_period_for(g_render_fps), __ATOMIC_RELEASE);
-    u8 j[7] = {0xE9, 0, 0, 0, 0, 0x90, 0x90};
-    s32 d = (s32)((s64)(u64)g_pacer_stub - (s64)(site + 5));
-    memcpy(j + 1, &d, 4);
-    memcpy((void*)site, j, 7);
+    u64 branch_end = EB + CADENCE_BRANCH + sizeof cadence_branch;
+    int fps = atomic_load_explicit(&g_render_fps, memory_order_relaxed);
+    __atomic_store_n(g_render_period_slot, render_period_for(fps), __ATOMIC_RELEASE);
+    s32 d = (s32)((s64)(u64)g_pacer_stub - (s64)branch_end);
+    memcpy((void*)(branch_end - 4), &d, 4);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -533,7 +793,8 @@ static void set_boot_rate(int want_interp) {
             else d1_log("[rate] D1_SIM_FPS=%d ignored (use 30 or 60)", v);
         }
         g_sim_rate = sim;
-        g_render_fps = want < 0 ? g_boot_rate : want;
+        int rfps = want < 0 ? g_boot_rate : want;
+        atomic_store_explicit(&g_render_fps, rfps, memory_order_release);
         g_target = sim;
         if (sim != g_boot_rate) {
             put_f32(0x592A03 + 6, 1001.0f / (float)sim);
@@ -544,13 +805,13 @@ static void set_boot_rate(int want_interp) {
         u8* ov = (u8*)(EB + 0x18DCAA4);
         if (*ov != 0) { *ov = 0; d1_log("[rate] engine ticks by elapsed time (fixed-clock override off)"); }
         d1_log("[rate] simulation fixed at %d Hz; display cap %d%s (patch set %d)", g_sim_rate,
-               g_render_fps, g_render_fps == 0 ? " (uncapped)" : (want >= 0 ? " from settings" : ""), g_boot_rate);
+               rfps, rfps == 0 ? " (uncapped)" : (want >= 0 ? " from settings" : ""), g_boot_rate);
         return;
     }
     // coupled: the engine simulates every frame it shows
     int coupled = want > 0 ? want : g_boot_rate;
     g_sim_rate = coupled;
-    g_render_fps = coupled;
+    atomic_store_explicit(&g_render_fps, coupled, memory_order_release);
     g_target = coupled;
     if (coupled != g_boot_rate) {
         put_f32(0x592A03 + 6, 1001.0f / (float)coupled);
@@ -633,6 +894,11 @@ static void* rate_thread(void* a) {
             if (sum_t > 0 && sum_ticks > 0)
                 d1_log("[rate] last %.0f s: %.1f frames/s, the engine at %u ticks/s took %.1f a second, game time %.2fx real (%.0f s slower than real)",
                        sum_t, sum_flips / sum_t, n, sum_ticks / sum_t, sum_game / sum_t, slow_t);
+            unsigned pwaits = atomic_exchange_explicit(&g_pacer_waits, 0, memory_order_relaxed);
+            u64 pus = atomic_exchange_explicit(&g_pacer_us, 0, memory_order_relaxed);
+            unsigned plate = atomic_exchange_explicit(&g_pacer_late, 0, memory_order_relaxed);
+            if (pwaits)
+                d1_log("[pacer] %u sleeps, %.1f ms asleep, %u late wakeups", pwaits, pus / 1000.0, plate);
             sum_ticks = sum_game = sum_t = slow_t = 0;
             sum_flips = 0;
             log_at = t + 10;
@@ -652,7 +918,11 @@ void d1_rate_boot(void) {
     }
     set_boot_rate(g_decoupled);
     if (!g_target) return;
-    if (g_decoupled) install_render_pacer();
+    if (g_decoupled) {
+        install_render_pacer();
+        install_pacer_sleep();
+        install_present_pacer();
+    }
     g_guard = g_decoupled ? 0 : g_set.fps_guard;
     const char* cc = getenv("D1_CLOCK_CONTINUITY");
     if (!g_decoupled && cc && *cc == '1') install_clock_continuity();
@@ -670,8 +940,11 @@ void d1_rate_boot(void) {
 // ---- live changes (the F10 panel) ----
 void d1_rate_stats(float* ticks, float* speed) { *ticks = g_stat_tps; *speed = g_stat_speed; }
 int d1_rate_sim(void) { return g_sim_rate ? g_sim_rate : g_target; }
+int d1_render_cap(void) {
+    return g_decoupled ? atomic_load_explicit(&g_render_fps, memory_order_relaxed) : 0;
+}
 int d1_rate_current(void) {
-    if (g_decoupled) return g_render_fps;
+    if (g_decoupled) return d1_render_cap();
     u32 pending = atomic_load_explicit(&g_pending_rate, memory_order_relaxed);
     if (pending) return (int)pending;
     u32 n = clock_rate();
@@ -681,9 +954,10 @@ void d1_rate_set(int n) {
     if (!g_target) return;
     if (g_decoupled) {
         if (n != 0 && (n < 30 || n > 240)) return;
-        g_render_fps = n;
         if (g_render_period_slot)
             __atomic_store_n(g_render_period_slot, render_period_for(n), __ATOMIC_RELEASE);
+        atomic_store_explicit(&g_render_fps, n, memory_order_release);
+        if (atomic_load_explicit(&g_present_cadence, memory_order_relaxed)) publish_present_cadence(n);
         if (n > 0) d1_log("[rate] display cap %d FPS (simulation fixed at %d Hz)", n, g_sim_rate);
         else d1_log("[rate] display cap uncapped (simulation fixed at %d Hz)", g_sim_rate);
         return;
@@ -702,7 +976,7 @@ void d1_rate_set(int n) {
     if (code_is(0x594A3B, oc60, 4)) d1_code_poke(EB + 0x594A3B, oc, 4);  // +0x08 is the same at 60, and right at any other rate
     g_target = n;
     g_sim_rate = n;
-    g_render_fps = n;
+    atomic_store_explicit(&g_render_fps, n, memory_order_release);
     request_rate((u32)n);
     d1_log("[rate] frame rate %d (from the F10 panel)", n);
 }

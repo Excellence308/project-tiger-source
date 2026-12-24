@@ -47,10 +47,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __linux__
+#include <errno.h>
+#include <limits.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "d1.h"
 #include "d1preview.h"
 #include "d1rules.h"
+#include "settings.h"
+#include "ui.h"
 
 #define EB 0x400000ull
 
@@ -89,14 +98,15 @@ typedef struct {
 
 enum HandlerId {
     H_DIRECTOR, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
-    H_VIEW_BEFORE, H_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
+    H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
     H_TIME_BEFORE, H_TIME_AFTER, H_DIRCALL_BEFORE, H_DIRCALL_AFTER,
     H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
-    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK
+    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
+    H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
 };
 
 enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP };
@@ -124,8 +134,10 @@ static const InterpSite k_sites[] = {
     {"UI clock wall",     0x94CE6C, K_MID,        H_UI_WALL,          5, {0xC5, 0xFA, 0x10, 0x45, 0xCC},       PRE_COPY, 0x94CE7D},
     {"cloth dt 0",        0x7F2585, K_MID,        H_CLOTH,            8, {0xC5, 0xFA, 0x10, 0x05, 0x03, 0xE2, 0xE6, 0x00}, PRE_NONE, 0x7F2597},
     {"cloth dt 1",        0x7F258F, K_MID,        H_CLOTH,            8, {0xC5, 0xFA, 0x10, 0x05, 0xF9, 0xE1, 0xE6, 0x00}, PRE_NONE, 0x7F2597},
+    // 0x7EBE7C is the standalone job callback (0x7EBE70); 0x7ECE89 (0x7ECE80, sole
+    // caller 0x8068fb in X2 0x8068b0) is the split-render path view build.
     {"view build 0",      0x7EBE7C, K_WRAP,       H_VIEW_BEFORE,      5, {0xE8, 0x3F, 0x94, 0x02, 0x00},       PRE_NONE, 0},
-    {"view build 1",      0x7ECE89, K_WRAP,       H_VIEW_BEFORE,      5, {0xE8, 0x32, 0x84, 0x02, 0x00},       PRE_NONE, 0},
+    {"view build 1",      0x7ECE89, K_WRAP,       H_X2_VIEW_BEFORE,   5, {0xE8, 0x32, 0x84, 0x02, 0x00},       PRE_NONE, 0},
     {"FP view switch",    0x814ADD, K_MID,        H_VIEW_FP,          7, {0x4C, 0x8D, 0x35, 0x8C, 0xCC, 0xED, 0x01}, PRE_MOV_R14_FP_VIEW, 0x814AE4},
     {"cam getter call",   0x52CE65, K_WRAP,       H_GETTER_BEFORE,    5, {0xE8, 0xA6, 0x7C, 0x3C, 0x00},       PRE_NONE, 0},
     {"cam fov call",      0x52CE46, K_WRAP,       H_FOV_BEFORE,       5, {0xE8, 0x05, 0x79, 0x3C, 0x00},       PRE_NONE, 0},
@@ -157,13 +169,22 @@ static const InterpSite k_preview_copy = {
 static const InterpSite k_layer_select = {
     "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
 };
-#if defined(__linux__) && defined(D1_PRESENT_TIMING)
-// Build 56578. Keep timing optional and independent of interpolation.
+#ifdef __linux__
+// Build 56578. Keep timing and late-extraction hooks optional and independent of interpolation.
 static const InterpSite k_input_sites[] = {
     {"packet publish", 0x7EC4C3, K_WRAP, H_PACKET_NEW, 5, {0xE8, 0x78, 0xE6, 0xFF, 0xFF}, PRE_NONE, 0},
     {"world flip", 0x7EB4A6, K_WRAP, H_WORLD_FLIP, 5, {0xE8, 0xD5, 0x19, 0xFF, 0xFF}, PRE_NONE, 0},
     {"queue record", 0x7DD00C, K_MID, H_QUEUE_RECORD, 8,
      {0x48, 0x89, 0x84, 0xF2, 0xC8, 0x00, 0x00, 0x00}, PRE_POST_COPY, 0x7DD014},
+};
+static const InterpSite k_extract_sites[] = {
+    {"X5 tail",   0x8069E6, K_ENTRY, H_X5_END, 7, {0x48, 0x89, 0xDE, 0x48, 0x83, 0xC4, 0x08}},
+    {"X6 packet", 0x7ECE0B, K_ENTRY, H_X6,     6, {0x48, 0x89, 0xC3, 0x48, 0x85, 0xDB}},
+    {"Y6 tail",   0x7EB536, K_ENTRY, H_Y6_END, 5, {0x48, 0x83, 0xC4, 0x08, 0x5B}},
+};
+static const InterpSite k_gate_sites[] = {
+    {"queue head",   0x7DD1AD, K_ENTRY, H_DEQUEUE, 6, {0xFF, 0x80, 0xCC, 0x02, 0, 0}},
+    {"submit ready", 0x7DD1F0, K_ENTRY, H_READY,   6, {0x41, 0x80, 0x7C, 0x24, 0x28, 0}},
 };
 #endif
 static __thread int tl_preview_copy;
@@ -180,6 +201,15 @@ static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
 static u64 g_report_last_ns;
+static int g_mouse_refresh;
+static u64 c_mouse_checks, c_mouse_changed, c_mouse_fallback;
+#ifdef __linux__
+static int g_late_extract;
+static u64 c_extract_waits, c_extract_ns, c_extract_ready;
+static u64 c_extract_matched, c_extract_late, c_extract_holds, c_extract_hold_ns;
+static u64 c_extract_skip_inactive, c_extract_skip_gate, c_extract_skip_lock;
+static u64 c_extract_skip_x6, c_extract_skip_pkt, c_extract_skip_prod, c_extract_skip_hist;
+#endif
 
 static u64 now_ns(void) {
     struct timespec ts;
@@ -262,6 +292,36 @@ static void maybe_report(u64 now) {
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
            (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs, (unsigned long)cnt_take(&c_pose_misses),
            (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
+    if (g_mouse_refresh) {
+        u64 checks = cnt_take(&c_mouse_checks);
+        u64 changed = cnt_take(&c_mouse_changed);
+        u64 fallback = cnt_take(&c_mouse_fallback);
+        if (checks)
+            d1_log("[mouse-refresh] %lu/%lu capped view predictions changed, %lu fell back to initial sample",
+                   (unsigned long)changed, (unsigned long)checks, (unsigned long)fallback);
+    }
+#ifdef __linux__
+    if (g_late_extract) {
+        u64 waits = cnt_take(&c_extract_waits), ns = cnt_take(&c_extract_ns);
+        d1_log("[extract] %lu/%lu views deferred, %.3f ms mean per wait, %lu woke on prior ready",
+               (unsigned long)waits, (unsigned long)fr, waits ? ns / 1e6 / waits : 0.0,
+               (unsigned long)cnt_take(&c_extract_ready));
+        if (g_late_extract == 2) {
+            u64 holds = cnt_take(&c_extract_holds), hold_ns = cnt_take(&c_extract_hold_ns);
+            d1_log("[extract] %lu matched next counter, %lu held after ready (%.3f ms mean), %lu used reserve",
+                   (unsigned long)cnt_take(&c_extract_matched), (unsigned long)holds,
+                   holds ? hold_ns / 1e6 / holds : 0.0, (unsigned long)cnt_take(&c_extract_late));
+            u64 si = cnt_take(&c_extract_skip_inactive), sg = cnt_take(&c_extract_skip_gate);
+            u64 sl = cnt_take(&c_extract_skip_lock), sx = cnt_take(&c_extract_skip_x6);
+            u64 sp = cnt_take(&c_extract_skip_pkt), sr = cnt_take(&c_extract_skip_prod);
+            u64 sh = cnt_take(&c_extract_skip_hist);
+            if (si || sg || sl || sx || sp || sr || sh)
+                d1_log("[extract] skips: inactive=%lu in_gate=%lu lock=%lu x6=%lu pkt=%lu prod=%lu hist=%lu",
+                       (unsigned long)si, (unsigned long)sg, (unsigned long)sl, (unsigned long)sx,
+                       (unsigned long)sp, (unsigned long)sr, (unsigned long)sh);
+        }
+    }
+#endif
 }
 
 // ------------------------------------------------------------------------------------------
@@ -548,30 +608,436 @@ static void on_cloth_tick(float* x) {
     set_xmm0(x, d1_cloth_step(stock, tick));
 }
 
+static int mouse_refresh_enabled(const char* env, int supported) {
+    if (!supported) return 0;
+    if (!env || !*env) return 1;
+    if (!strcmp(env, "0")) return 0;
+    if (!strcmp(env, "1")) return 1;
+    return 0;
+}
+
 // ------------------------------------------------------------------------------------------
-// Input timing. Extraction, rendering and GNM submit can all run ahead of one
-// another. The two handoffs use exact guest object identities. A miss, reuse
-// or eviction can only lose a sample. Never pair by thread, arrival or age.
+// Input timing and adaptive late extraction. Extraction, rendering and GNM
+// submit can all run ahead of one another. The two handoffs use exact guest
+// object identities. A miss, reuse or eviction can only lose a sample. Never
+// pair by thread, arrival or age.
 typedef struct { u64 key; InputTiming sample; } InputBinding;
 enum { INPUT_SLOTS = 64 };  // guest submission ring mask at 0x7DD008
 typedef struct { InputBinding entries[INPUT_SLOTS]; unsigned next; } InputBindings;
 static InputBindings g_view_input, g_submit_input;
 static pthread_mutex_t g_input_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_input_timing;
+static int g_input_timing, g_guest_timing;
+static u64 g_world_y6_end;
+typedef struct { u64 record, begin, end, gnm_ns, packet; } WorldGate;
+static WorldGate g_prior_gate; // under g_input_lock, published with Y6 tail
+static __thread WorldGate tl_world_gate;
+static __thread int tl_in_world_flip;
 static __thread u64 tl_view_packet, tl_late_motion;
 static __thread InputTiming tl_view_input, tl_world_flip;
 static __thread int tl_rebuilding;
+
+enum { EXTRACT_STAGE_X5_END = 1, EXTRACT_STAGE_X6, EXTRACT_STAGE_READY };
+
+#ifdef __linux__
+// 56578: 0x7DCF53 rolls the preceding flip's EOP target into queue+0xBC.
+// 0x7EF417 emits its label write, AFTER the IRQ packet from 0x7DCE94.
+// The IRQ may be early or unrelated. Use it only to recheck the label on
+// the guest thread. Never signal a guest fence, or skip its compare/help.
+enum { GATE_RETURN = 0x7DD1CA, GATE_LABEL = 0x26E4860 };
+static int g_gate_enabled, g_gate_wake;
+typedef struct {
+    u64 sleep_ns;
+    unsigned sleeps, prechecks, wakes, tracked;
+} GateTiming;
+static __thread struct {
+    const u64 *queue_slot, *label_slot;
+    u64 record, queue, label;
+    u32 target;
+    GateTiming timing;
+} tl_gate;
+static _Atomic u32 g_gate_epoch, g_gate_waiters;
+static _Atomic u64 g_gate_addr, g_world_gate_packet;
+
+// One producer is sufficient. Y6 cannot submit the next flip until its
+// gate has consumed the previous one. Ignore late callbacks after reuse.
+// All fields below are protected by g_input_lock.
+static struct {
+    u64 gnm_ns, eop_ns, dispatch_ns, irq_ns;
+    u64 addr;
+    u32 value;
+} g_producer;
+
+static int gate_producer_matches(void) {
+    return g_prior_gate.gnm_ns && g_prior_gate.gnm_ns == g_producer.gnm_ns &&
+           g_producer.addr == tl_gate.label && g_producer.value == tl_gate.target;
+}
+
+// Optional X2 scheduling for the split render path. X6 waits for the previous
+// Y6, so X2..X5 can overlap that packet's counter wait. Delay only the start
+// of view extraction, before reading the camera, mouse, alpha or pose stash.
+// Keep two complete, consecutive world packets. A single hitch must never
+// create a budget. All state below is protected by g_input_lock.
+typedef struct { u64 ready, service, asleep, work, interval, production; } ExtractSample;
+static struct {
+    u64 building, x2, x5;
+    u64 rendering, x6, work;
+    ExtractSample last, prev;
+    int waiting;
+} g_extract;
+static pthread_cond_t g_extract_cv = PTHREAD_COND_INITIALIZER;
+
+static int late_extract_mode(const char* env, int supported) {
+    if (!supported) return 0;
+    if (!env || !*env) return 2;
+    if (!strcmp(env, "0")) return 0;
+    if (!strcmp(env, "1") || !strcmp(env, "2")) return *env - '0';
+    return 0;
+}
+
+static u64 extract_deadline(u64 packet, u64 now, u64 tick) {
+    ExtractSample a = g_extract.last, b = g_extract.prev;
+    if (!packet || g_extract.building || !g_extract.rendering || packet == g_extract.rendering ||
+        !b.ready || now < g_extract.x6 || g_extract.x6 < a.ready || a.ready <= b.ready ||
+        a.ready - b.ready >= tick || now - a.ready >= tick) return 0;
+    // Reserve the slower recent X2..X5 cost before the earlier predicted
+    // ready point. Never move more time than both guest gates actually slept.
+    u64 service = a.service < b.service ? a.service : b.service;
+    u64 asleep = a.asleep < b.asleep ? a.asleep : b.asleep;
+    u64 work = a.work > b.work ? a.work : b.work;
+    if (g_extract.work > work) work = g_extract.work;
+    u64 elapsed = now - g_extract.x6;
+    if (service <= work || asleep <= work || elapsed >= service - work) return 0;
+    u64 left = service - work - elapsed;
+    return now + (left < asleep ? left : asleep);
+}
+
+// Mode 2 targets the next counter check. Measure from the actual preceding
+// GNM submission, not X6: once the backlog shrinks, X6 itself starts later.
+// Charge X2..X5, any X5..X6 gap not hidden by the prior Y6, and X6..dequeue.
+// Keep a third of the smaller remaining window for scheduling and load changes.
+static u64 extract_slack(u64 tick, u64* interval) {
+    ExtractSample a = g_extract.last, b = g_extract.prev;
+    if (!b.ready || a.ready <= b.ready || a.ready - b.ready >= tick ||
+        !a.interval || !b.interval || a.interval >= tick || b.interval >= tick) return 0;
+    *interval = a.interval < b.interval ? a.interval : b.interval;
+    u64 cost = a.production > b.production ? a.production : b.production;
+    return *interval > cost ? *interval - cost : 0;
+}
+
+enum { EXTRACT_WAIT_READY = 1, EXTRACT_WAIT_HOLD };
+
+static u64 extract_wait_until(u64 deadline, int phase) {
+    struct timespec until = {(time_t)(deadline / 1000000000), (long)(deadline % 1000000000)};
+    g_extract.waiting = phase;
+    pthread_cond_clockwait(&g_extract_cv, &g_input_lock, CLOCK_MONOTONIC, &until);
+    g_extract.waiting = 0;
+    return now_ns();
+}
+
+static int late_extract_look(void) {
+    // Exclude the coupled fallback (d1_render_cap() is zero while
+    // d1_rate_current() is non-zero). Decoupled capped frames only defer
+    // when the GPU counter gate actually sleeps; steady cap-bound frames
+    // never sleep in the gate and never wait here.
+    return d1_rate_current() == d1_render_cap() && !d1_ui_open() && d1_mouse_look_active() &&
+           !__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
+}
+
+static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
+    u64 interval, slack = extract_slack(tick, &interval);
+    // Both waits together can request at most half a simulation step.
+    // Never depend on the guest being able to progress while this job sleeps.
+    u64 limit = now + tick / 2;
+    int gate_blocked = g_extract.rendering && packet != g_extract.rendering &&
+                       atomic_load_explicit(&g_world_gate_packet, memory_order_acquire) == g_extract.rendering;
+    if ((!slack || now < g_extract.last.ready || now - g_extract.last.ready >= tick) && !gate_blocked) {
+        cnt_add(&c_extract_skip_hist, 1);
+        return now;
+    }
+    if (g_extract.rendering) {
+        if (packet == g_extract.rendering) {
+            cnt_add(&c_extract_skip_hist, 1);
+            return now;
+        }
+        u64 deadline = limit;
+        if (!gate_blocked) {
+            u64 prior = g_prior_gate.gnm_ns;
+            if (g_prior_gate.end != g_extract.last.ready ||
+                prior < g_extract.last.ready || prior > g_extract.x6 ||
+                g_extract.x6 > now || g_extract.work >= interval) {
+                cnt_add(&c_extract_skip_hist, 1);
+                return now;
+            }
+            // This is a watchdog, not the sampling target. Allow a slow prior
+            // gate to consume the predicted spare window. Its actual READY
+            // wakes us immediately and determines the second deadline.
+            u64 pred = prior + interval + slack;
+            if (pred < deadline) deadline = pred;
+        }
+        if (now >= deadline) return now;
+        now = extract_wait_until(deadline, EXTRACT_WAIT_READY);
+        if (g_extract.rendering) {
+            // A blocked helper or a workload change can miss the first
+            // deadline. Require fresh history before trying another wait.
+            g_extract.last = g_extract.prev = (ExtractSample){0};
+            return now;
+        }
+        if (g_extract.building != packet || !late_extract_look()) return now;
+        // The preceding READY hook has published a new sample, or reset
+        // history. An IRQ, timeout or unrelated flip cannot authorize a hold.
+        slack = extract_slack(tick, &interval);
+        if (!slack) return now;
+    }
+    u64 latest = g_extract.last.ready + slack;
+    u64 deadline = latest - slack / 3;
+    if (deadline > limit) deadline = limit;
+    if (now >= deadline) return now;
+    u64 end = extract_wait_until(deadline, EXTRACT_WAIT_HOLD);
+    cnt_add(&c_extract_holds, 1);
+    cnt_add(&c_extract_hold_ns, end - now);
+    if (end >= latest) {
+        cnt_add(&c_extract_late, 1);
+        g_extract.last = g_extract.prev = (ExtractSample){0};
+    }
+    return end;
+}
+
+static void extract_begin(u64 packet, u64 tick) {
+    // The guest can run helper jobs recursively inside the gate itself.
+    // Never park one of those, but still track X2..X5 timing when an active
+    // frame runs as a helper job so it does not wipe prior gate history at X6.
+    int in_gate = tl_in_world_flip || tl_gate.record || tl_gate.label;
+    int track = packet && late_extract_look();
+    if (!track) {
+        if (g_late_extract == 2) cnt_add(&c_extract_skip_inactive, 1);
+    } else if (in_gate) {
+        if (g_late_extract == 2) cnt_add(&c_extract_skip_gate, 1);
+    }
+    if (pthread_mutex_trylock(&g_input_lock)) {
+        if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
+        return;
+    }
+    if (g_extract.waiting) {
+        if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
+        pthread_mutex_unlock(&g_input_lock);
+        return;
+    }
+    u64 now = now_ns();
+    int can_wait = track && !in_gate;
+    int overlap = can_wait && g_late_extract == 2 && !g_extract.building;
+    u64 deadline = can_wait && g_late_extract == 1 ? extract_deadline(packet, now, tick) : 0;
+    g_extract.building = track ? packet : 0;
+    g_extract.x2 = g_extract.x5 = 0;
+    u64 end = now;
+    if (overlap) end = extract_overlap(packet, now, tick);
+    else if (deadline) end = extract_wait_until(deadline, EXTRACT_WAIT_READY);
+    if (end > now) {
+        cnt_add(&c_extract_waits, 1);
+        cnt_add(&c_extract_ns, end - now);
+    }
+    g_extract.x2 = end;
+    pthread_mutex_unlock(&g_input_lock);
+}
+
+static void extract_finish(u64 packet, u64 ready, u64 asleep) {
+    u64 active = g_extract.rendering;
+    if (active && atomic_load_explicit(&g_world_gate_packet, memory_order_relaxed) == active)
+        atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+    int matched = packet && packet == active && ready > g_extract.x6;
+    if (matched && asleep && asleep <= ready - g_extract.x6) {
+        g_extract.prev = g_extract.last;
+        g_extract.last = (ExtractSample){ready, ready - g_extract.x6, asleep, g_extract.work};
+    } else {
+        g_extract.prev = g_extract.last = (ExtractSample){0};
+    }
+    g_extract.rendering = 0;
+    if (g_extract.waiting) {
+        if (matched && g_extract.waiting == EXTRACT_WAIT_READY) cnt_add(&c_extract_ready, 1);
+        pthread_cond_signal(&g_extract_cv);
+    }
+}
+
+static void extract_mark(u64 key, unsigned stage, u64 now) {
+    if (stage == EXTRACT_STAGE_X5_END && key == g_extract.building) {
+        g_extract.x5 = now;
+    } else if (stage == EXTRACT_STAGE_X6) {
+        int valid = key == g_extract.building && g_extract.x2 && g_extract.x5 > g_extract.x2 && now >= g_extract.x5;
+        if (g_extract.rendering || !valid) {
+            if (g_late_extract == 2 && (g_extract.rendering || g_extract.building))
+                cnt_add(&c_extract_skip_x6, 1);
+            extract_finish(0, 0, 0);
+        }
+        if (valid) {
+            g_extract.rendering = key;
+            g_extract.x6 = now;
+            g_extract.work = g_extract.x5 - g_extract.x2;
+            if (g_late_extract == 2 && g_world_y6_end && g_world_y6_end <= now) {
+                u64 start = g_world_y6_end > g_extract.x5 ? g_world_y6_end : g_extract.x5;
+                g_extract.work += now - start;
+            }
+        }
+        g_extract.building = 0;
+    } else if (stage == EXTRACT_STAGE_READY && tl_in_world_flip && tl_world_gate.end &&
+               tl_gate.record == tl_world_gate.record && key == tl_gate.record + 0x30) {
+        extract_finish(tl_world_gate.packet, tl_world_gate.end, tl_gate.timing.sleep_ns);
+        if (g_late_extract == 2) {
+            if (!g_extract.last.ready) {
+                cnt_add(&c_extract_skip_pkt, 1);
+            } else if (gate_producer_matches() &&
+                       g_prior_gate.gnm_ns <= g_extract.x6 && g_extract.x6 <= tl_world_gate.begin &&
+                       tl_world_gate.begin < tl_world_gate.end &&
+                       tl_gate.timing.sleep_ns <= tl_world_gate.end - tl_world_gate.begin) {
+                g_extract.last.interval = tl_world_gate.end - g_prior_gate.gnm_ns;
+                g_extract.last.production = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                cnt_add(&c_extract_matched, 1);
+            } else {
+                cnt_add(&c_extract_skip_prod, 1);
+            }
+        }
+    }
+}
+
+void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value) {
+    if (!gnm_ns || !addr || addr != atomic_load_explicit(&g_gate_addr, memory_order_relaxed)) return;
+    u64 ns = now_ns();
+    pthread_mutex_lock(&g_input_lock);
+    if (gnm_ns == g_producer.gnm_ns) {
+        // A flip may contain earlier writes to this same counter. The
+        // final value must match the following dequeue's exact target.
+        g_producer.addr = addr;
+        g_producer.value = value;
+        g_producer.eop_ns = ns;
+    }
+    pthread_mutex_unlock(&g_input_lock);
+}
+
+void d1_submit_irq(u64 gnm_ns, u64 dispatch_ns) {
+    // Never make the wake depend on the timing consumer. Drop a contended
+    // observation even if it belongs to a frame that will be presented.
+    if (gnm_ns) {
+        u64 ns = now_ns();
+        if (!pthread_mutex_trylock(&g_input_lock)) {
+            if (gnm_ns == g_producer.gnm_ns) {
+                g_producer.dispatch_ns = dispatch_ns;
+                g_producer.irq_ns = ns;
+            }
+            pthread_mutex_unlock(&g_input_lock);
+        }
+    }
+    if (!atomic_load(&g_gate_waiters)) return;
+    atomic_fetch_add(&g_gate_epoch, 1);
+    syscall(SYS_futex, &g_gate_epoch, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+
+// A host futex, never guest memory. Register before the label check, so an
+// IRQ racing with entry either changes the epoch or wakes the waiter. Keep
+// one absolute deadline across spurious wakes and the guest's wrap semantics
+// (cmp ecx,eax; jns). No helper jobs are polled or timed from here.
+static void gate_wait(u64 deadline, GateTiming* t) {
+    struct timespec until = {(time_t)(deadline / 1000000000), (long)(deadline % 1000000000)};
+    atomic_fetch_add(&g_gate_waiters, 1);
+    int notified = 0;
+    for (;;) {
+        u32 epoch = atomic_load(&g_gate_epoch);
+        // A job may have changed the queue or its target. Let the original
+        // guest loop refresh both rather than polling a stale snapshot.
+        if (__atomic_load_n(tl_gate.label_slot, __ATOMIC_ACQUIRE) != tl_gate.label ||
+            __atomic_load_n(tl_gate.queue_slot, __ATOMIC_ACQUIRE) != tl_gate.queue ||
+            __atomic_load_n((const u32*)(tl_gate.queue + 0xBC), __ATOMIC_ACQUIRE) != tl_gate.target) {
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
+        u32 value = __atomic_load_n((const u32*)tl_gate.label, __ATOMIC_ACQUIRE);
+        if (value - tl_gate.target < 0x80000000u) {
+            if (notified) t->wakes++;
+            else t->prechecks++;
+            break;
+        }
+        if (tl_in_world_flip && tl_world_gate.packet && tl_gate.record == tl_world_gate.record)
+            atomic_store_explicit(&g_world_gate_packet, tl_world_gate.packet, memory_order_release);
+        if (syscall(SYS_futex, &g_gate_epoch, FUTEX_WAIT_BITSET_PRIVATE, epoch,
+                    &until, NULL, FUTEX_BITSET_MATCH_ANY) && errno != EAGAIN) {
+            if (errno != ETIMEDOUT && errno != EINTR)
+                clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
+        notified = 1;
+    }
+    atomic_fetch_sub(&g_gate_waiters, 1);
+}
+
+static _Atomic(D1SubmitSleepHook) g_submit_sleep_hook;
+
+static int submit_sleep_run(u32 us) {
+    if (!tl_gate.label) return 0;
+    u64 start = now_ns(), deadline = start + (u64)us * 1000;
+    if (g_gate_wake) {
+        gate_wait(deadline, &tl_gate.timing);
+    } else {
+        if (tl_in_world_flip && tl_world_gate.packet && tl_gate.record == tl_world_gate.record)
+            atomic_store_explicit(&g_world_gate_packet, tl_world_gate.packet, memory_order_release);
+        nanosleep(&(struct timespec){(time_t)(us / 1000000), (long)(us % 1000000) * 1000}, NULL);
+    }
+    tl_gate.timing.sleeps++;
+    tl_gate.timing.sleep_ns += now_ns() - start;
+    return 1;
+}
+
+static PS4_SYSV_ABI s32 submit_sleep_callsite_thunk(u32 us) {
+    if (!submit_sleep_run(us))
+        nanosleep(&(struct timespec){(time_t)(us / 1000000), (long)(us % 1000000) * 1000}, NULL);
+    return 0;
+}
+
+static int submit_sleep_default(u64 caller, u32 us) {
+    if (caller != EB + GATE_RETURN) return 0;
+    return submit_sleep_run(us);
+}
+
+void d1_submit_sleep_register(D1SubmitSleepHook fn) {
+    atomic_store_explicit(&g_submit_sleep_hook, fn, memory_order_release);
+}
+
+int d1_submit_sleep(u64 caller, u32 us) {
+    D1SubmitSleepHook fn = atomic_load_explicit(&g_submit_sleep_hook, memory_order_acquire);
+    if (fn) return fn(caller, us);
+    return submit_sleep_default(caller, us);
+}
+
+static void gate_begin(u64 record, const u64* queue_slot, const u64* label_slot) {
+    memset(&tl_gate, 0, sizeof tl_gate);
+    u64 queue = __atomic_load_n(queue_slot, __ATOMIC_ACQUIRE);
+    u64 label = __atomic_load_n(label_slot, __ATOMIC_ACQUIRE);
+    if (!queue || !label || (label & 3) || !d1_mem_valid(label, 4)) return;
+    tl_gate.queue_slot = queue_slot;
+    tl_gate.label_slot = label_slot;
+    tl_gate.queue = queue;
+    tl_gate.record = record;
+    tl_gate.label = label;
+    tl_gate.timing.tracked = 1;
+    tl_gate.target = __atomic_load_n((const u32*)(queue + 0xBC), __ATOMIC_ACQUIRE);
+    if (g_guest_timing) atomic_store_explicit(&g_gate_addr, label, memory_order_relaxed);
+}
+#endif
+
+// Caller holds g_input_lock. Recent packets normally match on the first
+// or second probe, even with multiple frames in flight.
+static InputBinding* input_find(InputBindings* table, u64 key) {
+    for (unsigned i = 1; i <= INPUT_SLOTS; i++) {
+        InputBinding* entry = &table->entries[(table->next - i) % INPUT_SLOTS];
+        if (entry->key == key) return entry;
+    }
+    return NULL;
+}
 
 static InputTiming input_exchange(InputBindings* table, u64 key, InputTiming value) {
     InputTiming old = {0};
     if (!key || !g_input_timing) return old;
     pthread_mutex_lock(&g_input_lock);
-    for (unsigned i = 0; i < INPUT_SLOTS; i++) {
-        InputBinding* entry = &table->entries[i];
-        if (entry->key != key) continue;
+    InputBinding* entry = input_find(table, key);
+    if (entry) {
         old = entry->sample;
         entry->key = 0;
-        break;
     }
     if (value.view_ns)
         table->entries[table->next++ % INPUT_SLOTS] = (InputBinding){key, value};
@@ -579,17 +1045,63 @@ static InputTiming input_exchange(InputBindings* table, u64 key, InputTiming val
     return old;
 }
 
+// Invalidate before reuse, including packets that never build a view.
+static void input_packet_new(u64 packet) {
+    if (!packet || !g_input_timing) return;
+    pthread_mutex_lock(&g_input_lock);
+    InputBinding* entry = input_find(&g_view_input, packet);
+    if (entry) entry->key = 0;
+#ifdef __linux__
+    if (packet == atomic_load_explicit(&g_world_gate_packet, memory_order_relaxed))
+        atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+    if (g_late_extract && (packet == g_extract.building || packet == g_extract.rendering)) {
+        if (packet == g_extract.building) g_extract.building = 0;
+        extract_finish(0, 0, 0);
+    }
+#endif
+    pthread_mutex_unlock(&g_input_lock);
+}
+
+static void input_mark(u64 key, unsigned stage) {
+    if (!key || !g_guest_timing) return;
+#ifdef __linux__
+    pthread_mutex_lock(&g_input_lock);
+    if (g_late_extract) extract_mark(key, stage, now_ns());
+    pthread_mutex_unlock(&g_input_lock);
+#else
+    (void)stage;
+#endif
+}
+
+static u64 render_packet(void) {
+    return __atomic_load_n((const u64*)(EB + VA_RENDER_PACKET), __ATOMIC_ACQUIRE);
+}
+
 // 0x7DCEC0 publishes RAX into the guest queue before incrementing its tail.
 // Only the flip path sets r14d. The consumer at 0x7DD183 loads that record
 // into r12 and passes &record->dcb[0] (0x7DD40A) to SubmitAndFlip (0x7DD43E).
 static void input_queue_record(u64 record, u32 flip) {
     if (!flip || !record) return;
+    if (tl_in_world_flip) tl_world_gate.record = record;
     input_exchange(&g_submit_input, record + 0x30, tl_world_flip);
     tl_world_flip = (InputTiming){0};
 }
 
-InputTiming d1_input_take_flip(u64 dcb_array) {
-    return input_exchange(&g_submit_input, dcb_array, (InputTiming){0});
+FlipTiming d1_input_take_flip(u64 dcb_array) {
+    FlipTiming f = {.input = input_exchange(&g_submit_input, dcb_array, (InputTiming){0})};
+    if (f.input.view_ns) f.gnm_ns = now_ns();
+#ifdef __linux__
+    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end &&
+        dcb_array == tl_world_gate.record + 0x30) {
+        if (!f.gnm_ns) f.gnm_ns = now_ns();
+        if (!pthread_mutex_trylock(&g_input_lock)) {
+            tl_world_gate.gnm_ns = f.gnm_ns;
+            g_producer = (typeof(g_producer)){.gnm_ns = f.gnm_ns};
+            pthread_mutex_unlock(&g_input_lock);
+        }
+    }
+#endif
+    return f;
 }
 
 // Phase 1: Camera + Shader time interpolation
@@ -598,9 +1110,15 @@ static CamPose g_cam_prev, g_cam_cur;
 static u32 g_cam_ticks, g_cam_snaps_seen, g_cam_span = 1, g_cam_tick;
 static int g_cam_have, g_cam_quarantine;
 static float g_span_yaw, g_span_pitch;  // Stage 3: mouse angles absorbed into (g_cam_cur - g_cam_prev)
-static int g_build_lock;
-static __thread CamPose tl_blend, tl_blend_late, tl_live;
-static __thread int tl_serve, tl_have_late;
+static pthread_mutex_t g_cam_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread CamPose tl_blend;
+static __thread struct {
+    MouseTiming motion;
+    float yaw, pitch;
+    u64 director;
+    int refresh;
+} tl_late;
+static __thread int tl_serve, tl_have_late, tl_in_build_view;
 static __thread u64 tl_out[3];
 static __thread u64 tl_vis_out;
 
@@ -783,6 +1301,11 @@ static void blend_mouse_cam(const CamPose* prev, const CamPose* cur, float t,
     blend_cam(&aligned, cur, t, out);
 }
 
+static int first_person_view(u64 cam, float fp_fov) {
+    u32 vis_mode = *(const u32*)(cam + CAM_VIS_OFF);
+    return (vis_mode == 0 || vis_mode == 2) && fp_fov > 0.0f;
+}
+
 static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, FpFrame* fp) {
     CamPose now;
     read_cam(cam, &now);
@@ -849,8 +1372,7 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     // Mouse counts already consumed by the director belong in both views.
     // Pending and in-flight counts are applied once to the world view below.
     float late_y = 0.0f, late_p = 0.0f;
-    u32 vis_mode = *(const u32*)(cam + CAM_VIS_OFF);
-    int is_fp = (vis_mode == 0 || vis_mode == 2) && now.fp_fov > 0.0f;
+    int is_fp = first_person_view(cam, now.fp_fov);
     int mouse_active = 0;
     MouseTiming motion = {0};
     if (g_late_latch_on && is_fp && !g_cam_quarantine) {
@@ -861,7 +1383,7 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
             late_p = ifp + pp;
         }
     }
-    int have_late = fabsf(late_y) > 1e-6f || fabsf(late_p) > 1e-6f;
+    int refresh = g_mouse_refresh && mouse_active && d1_render_cap() > 0;
     if (have_blend) {
         blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, mouse_active ? g_span_yaw : 0.0f,
                         mouse_active ? g_span_pitch : 0.0f, &tl_blend);
@@ -870,29 +1392,39 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
         tl_blend = now;
     }
     if (is_fp) fp_frame(fp, &now, &tl_blend);
-    if (!have_blend && !have_late) return;
-    tl_live = now;
-    // Serve base interpolated camera (without late-latch) during the first view build so
-    // FP_VIEW (0x26EFD50, copied from MAIN_VIEW at 0x814AD0) stays in exact lockstep with the
-    // interpolated first-person weapon/arms (rec->twin). At H_VIEW_FP (0x814ADD), after FP_VIEW
-    // has been finalized, we rebuild MAIN_VIEW with tl_blend_late so the world turns with zero
-    // latency while the gun model stays rock-solid on screen.
-    tl_serve = have_blend ? 1 : 0;
-    if (have_late) {
-        tl_blend_late = tl_blend;
-        int pitched = rotate_cam_late(&tl_blend_late, late_y, late_p);
-        if (fabsf(late_y) > 1e-6f) tl_late_motion = motion.yaw_ns;
-        if (pitched && motion.pitch_ns > tl_late_motion) tl_late_motion = motion.pitch_ns;
-        tl_have_late = 1;
-        cnt_add(&c_cam_late, 1);
+    // Build and copy the unrotated FP view using exactly the camera stashed
+    // for the weapon. Arm the capped refresh even if the mouse is idle now.
+    tl_serve = have_blend;
+    tl_have_late = refresh || fabsf(late_y) > 1e-6f || fabsf(late_p) > 1e-6f;
+    if (tl_have_late) tl_late = (typeof(tl_late)){motion, late_y, late_p, p, refresh};
+}
+
+// 56578: the weapon view was copied at 0x814AD0. H_VIEW_FP (0x814ADD)
+// is the last existing rebuild point before distribution to render passes
+// at 0x814B58. Never change matrices once visibility work can consume them.
+static int prepare_world_view(void) {
+    if (!tl_have_late) return 0;
+    tl_have_late = 0;
+    if (tl_late.refresh) {
+        cnt_add(&c_mouse_checks, 1);
+        float yaw = tl_late.yaw, pitch = tl_late.pitch;
+        if (tl_late.director != __atomic_load_n(&g_dir_pub, __ATOMIC_ACQUIRE) ||
+            !d1_mouse_refresh_angles(&tl_late.motion, &tl_late.yaw, &tl_late.pitch))
+            cnt_add(&c_mouse_fallback, 1);
+        else if (yaw != tl_late.yaw || pitch != tl_late.pitch)
+            cnt_add(&c_mouse_changed, 1);
     }
+    if (fabsf(tl_late.yaw) <= 1e-6f && fabsf(tl_late.pitch) <= 1e-6f) return 0;
+    int pitched = rotate_cam_late(&tl_blend, tl_late.yaw, tl_late.pitch);
+    if (fabsf(tl_late.yaw) > 1e-6f) tl_late_motion = tl_late.motion.yaw_ns;
+    if (pitched && tl_late.motion.pitch_ns > tl_late_motion) tl_late_motion = tl_late.motion.pitch_ns;
+    tl_serve = 1;
+    cnt_add(&c_cam_late, 1);
+    return 1;
 }
 
 static void on_view_fp(void) {
-    if (tl_have_late) {
-        tl_have_late = 0;
-        tl_blend = tl_blend_late;
-        tl_serve = 1;
+    if (prepare_world_view()) {
         u64 fn = 0;
         memcpy(&fn, (const void*)(EB + VA_VIEW_BUILD_FN), 8);
         if (fn && d1_module_by_addr(fn)) {
@@ -923,19 +1455,21 @@ static void on_view_before(InterpRegs* r) {
     tl_serve = 0;
     tl_have_late = 0;
     u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
-    if (cam && !__atomic_exchange_n(&g_build_lock, 1, __ATOMIC_ACQUIRE)) {
+    if (cam) {
+        pthread_mutex_lock(&g_cam_lock);
         camera_update(cam, rec, ticks_now, pkt_alpha, &fp);
-        __atomic_store_n(&g_build_lock, 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_cam_lock);
     }
     pkt_stash_put(r->rdi, rec, ticks_now, pkt_alpha, &fp);
 }
 
 static void on_getter_after(void) {
-    if (!tl_serve || !tl_out[0] || !tl_out[1] || !tl_out[2]) return;
+    if (!tl_in_build_view || !tl_serve || !tl_out[0] || !tl_out[1] || !tl_out[2]) return;
+    // 0x52CE50..0x52CE65 passes stack slots (-0x40/-0x50/-0x60(%rbp)) on the host pthread stack,
+    // which are outside guest maps tracked by d1_mem_valid(); the wrapped getter just wrote them.
     float* pos = (float*)tl_out[0];
     float* fwd = (float*)tl_out[1];
     float* up  = (float*)tl_out[2];
-    if (memcmp(pos, tl_live.pos, 12) || memcmp(fwd, tl_live.fwd, 12) || memcmp(up, tl_live.up, 12)) return;
     memcpy(pos, tl_blend.pos, 12);
     memcpy(fwd, tl_blend.fwd, 12);
     memcpy(up,  tl_blend.up,  12);
@@ -947,24 +1481,24 @@ static void on_getter_after(void) {
 }
 
 static void on_fov_after(float* x) {
-    if (!tl_serve) return;
-    if (memcmp(&x[0], &tl_live.fov, 4) == 0) x[0] = tl_blend.fov;
+    if (!tl_in_build_view || !tl_serve) return;
+    if (isfinite(tl_blend.fov) && tl_blend.fov > 0.0f) x[0] = tl_blend.fov;
 }
 
 static void on_vis_after(void) {
     u64 vis = tl_vis_out;
     tl_vis_out = 0;
-    if (!tl_serve || !vis || !d1_mem_valid(vis, 0x18)) return;
+    if (!tl_in_build_view || !tl_serve || !vis || !d1_mem_valid(vis, 0x18)) return;
     u8* v = (u8*)vis;
-    if (memcmp(v + 0x04, &tl_live.fov, 4) == 0)
+    if (isfinite(tl_blend.fov) && tl_blend.fov > 0.0f)
         memcpy(v + 0x04, &tl_blend.fov, 4);
-    if (tl_live.fp_fov > 0.0f && tl_blend.fp_fov > 0.0f && memcmp(v + 0x08, &tl_live.fp_fov, 4) == 0)
+    if (tl_blend.fp_fov > 0.0f && isfinite(tl_blend.fp_fov))
         memcpy(v + 0x08, &tl_blend.fp_fov, 4);
-    else if (memcmp(v + 0x08, &tl_live.fov, 4) == 0)
+    else if (isfinite(tl_blend.fov) && tl_blend.fov > 0.0f)
         memcpy(v + 0x08, &tl_blend.fov, 4);
-    if (memcmp(v + 0x0C, &tl_live.dof[1], 4) == 0) memcpy(v + 0x0C, &tl_blend.dof[1], 4);
-    if (memcmp(v + 0x10, &tl_live.dof[2], 4) == 0) memcpy(v + 0x10, &tl_blend.dof[2], 4);
-    if (memcmp(v + 0x14, &tl_live.dof[0], 4) == 0) memcpy(v + 0x14, &tl_blend.dof[0], 4);
+    memcpy(v + 0x0C, &tl_blend.dof[1], 4);
+    memcpy(v + 0x10, &tl_blend.dof[2], 4);
+    memcpy(v + 0x14, &tl_blend.dof[0], 4);
 }
 
 static __thread u64 tl_time_block;
@@ -1328,26 +1862,81 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_UI_WALL:          on_ui_clock(r, x, 1); return 0;
     case H_CLOTH:            on_cloth(r, x); return 0;
     case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
-    case H_VIEW_BEFORE:      on_view_before(r); return 0;
-    case H_VIEW_AFTER:
+    case H_VIEW_BEFORE:
+        on_view_before(r);
+        tl_in_build_view++;
+        return 0;
+    case H_X2_VIEW_BEFORE:
+#ifdef __linux__
+        if (g_late_extract) {
+            int active = frame_record()[REC_LAST] && !guest_paused();
+            if (active && g_late_extract == 2) {
+                u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
+                active = cam && first_person_view(cam, *(const float*)(cam + CAM_FP_FOV));
+            }
+            extract_begin(active ? r->rdi : 0, (u64)(tick_h(NULL) * 1e9));
+        }
+#endif
+        on_view_before(r);
+        tl_in_build_view++;
+        return 0;
+    case H_X2_VIEW_AFTER: case H_VIEW_AFTER:
+        if (tl_in_build_view > 0) tl_in_build_view--;
         tl_serve = tl_have_late = 0;
+        tl_out[0] = tl_out[1] = tl_out[2] = 0;
         input_exchange(&g_view_input, tl_view_packet, tl_view_input);
         return 0;
-    case H_PACKET_NEW:
-        // Invalidate before reusing a packet, including frames without a view.
-        input_exchange(&g_view_input, r->rdi, (InputTiming){0});
-        return 0;
+    case H_PACKET_NEW:       input_packet_new(r->rdi); return 0;
     case H_PACKET_NEW_AFTER: return 0;
+    case H_X5_END:           input_mark(r->rbx, EXTRACT_STAGE_X5_END); return 0;
+    case H_X6:               input_mark(r->rax, EXTRACT_STAGE_X6); return 0;
+    case H_Y6_END:
+        pthread_mutex_lock(&g_input_lock);
+#ifdef __linux__
+        atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+        if (g_late_extract && g_extract.rendering) extract_finish(0, 0, 0);
+#endif
+        g_world_y6_end = now_ns();
+        g_prior_gate = tl_world_gate;
+        pthread_mutex_unlock(&g_input_lock);
+        tl_world_gate = (WorldGate){0};
+        return 0;
     case H_WORLD_FLIP: {
         // Scope to this call only. The other 0x7DCE80 caller (0x7E6463)
         // presents outside the world path and must never inherit a stamp.
-        u64 packet;
-        memcpy(&packet, (const void*)(EB + VA_RENDER_PACKET), sizeof packet);
-        tl_world_flip = input_exchange(&g_view_input, packet, (InputTiming){0});
+        tl_in_world_flip = 1;
+        tl_world_gate = (WorldGate){.packet = render_packet()};
+        tl_world_flip = input_exchange(&g_view_input, tl_world_gate.packet, (InputTiming){0});
         return 0;
     }
-    case H_WORLD_FLIP_AFTER: tl_world_flip = (InputTiming){0}; return 0;
+    case H_WORLD_FLIP_AFTER:
+        tl_in_world_flip = 0;
+        tl_world_flip = (InputTiming){0};
+        return 0;
     case H_QUEUE_RECORD:     input_queue_record(r->rax, (u32)r->r14); return 0;
+    // R12 stays on the same dequeued record across the 0x7DD1CA
+    // counter check, job-help and optional sleep loop. Never time each poll.
+    case H_DEQUEUE:
+        // 0x7DCEAF tail-calls the drain. Count only the world record
+        // drained synchronously by this Y6, even on frames with no mouse.
+        if (tl_in_world_flip && r->r12 == tl_world_gate.record) tl_world_gate.begin = now_ns();
+#ifdef __linux__
+        if (g_gate_enabled)
+            gate_begin(r->r12, (const u64*)r->r14, (const u64*)(EB + GATE_LABEL));
+#endif
+        return 0;
+    case H_READY:
+        if (tl_in_world_flip && r->r12 == tl_world_gate.record) {
+#ifdef __linux__
+            atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+#endif
+            if (tl_world_gate.begin) tl_world_gate.end = now_ns();
+        }
+        input_mark(r->r12 + 0x30, EXTRACT_STAGE_READY);
+#ifdef __linux__
+        tl_gate.label = tl_gate.record = 0;
+#endif
+        return 0;
     case H_VIEW_FP:          on_view_fp(); return 0;
     case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
     case H_LAYER_AFTER:      return 0;
@@ -1597,7 +2186,10 @@ int d1_interp_boot(void) {
     d1_log("[interp] UI backdrop layers: %s", layers_ok ? "per render frame" : "stock");
     const char* ll = getenv("D1_LATE_LATCH");
     g_late_latch_on = g_interp_on && !(ll && *ll == '0');
-#if defined(__linux__) && defined(D1_PRESENT_TIMING)
+    g_mouse_refresh = mouse_refresh_enabled(getenv("D1_MOUSE_REFRESH"),
+        g_late_latch_on && g_phase2_fp_ok);
+    d1_log("[interp] mouse refresh at FP view switch: %s", g_mouse_refresh ? "capped only" : "off");
+#ifdef __linux__
     // Validate the render-stage packet load and GNM array address as well as
     // the hook instructions. A mismatch disables only this measurement.
     static const u8 packet_load[] = {0x48, 0x8B, 0x05, 0x1E, 0x87, 0xEF, 0x01};
@@ -1607,7 +2199,43 @@ int d1_interp_boot(void) {
         !memcmp((const void*)(EB + 0x7DD40A), dcb_lea, sizeof dcb_lea))
         g_input_timing = install_site(&k_input_sites[0]) && install_site(&k_input_sites[1]) &&
                          install_site(&k_input_sites[2]);
-    d1_log("[interp] late-latched mouse to present timing: %s", g_input_timing ? "on" : "off");
+    // Validate the sleep import call and the full predicate, including
+    // the label's RIP-relative address, before enabling the wake path.
+    static const u8 gate_loop[] = {
+        0xBF,0x2C,0x01,0,0, 0xE8,0xE6,0xE1,0xAC,0,
+        0x49,0x8B,0x1E, 0x8B,0x83,0xBC,0,0,0, 0x48,0x8D,0x0D,0x66,0x76,0xF0,0x01,
+        0x48,0x8B,0x49,0x20, 0x8B,0x09, 0x39,0xC1, 0x79,0x0C,
+        0xE8,0x77,0xE6,0x91,0xFF, 0x84,0xC0, 0x75,0xDD, 0xEB,0xD1
+    };
+    int boundaries = g_interp_on && install_site(&k_gate_sites[0]) && install_site(&k_gate_sites[1]);
+    g_gate_enabled = boundaries && d1_module_by_addr(EB + GATE_LABEL) &&
+        !memcmp((const void*)(EB + GATE_RETURN - 10), gate_loop, sizeof gate_loop);
+    if (g_gate_enabled) {
+        // Redirect the gate's sceKernelUsleep call site directly at boot so hle_kernel.c
+        // does not need to inspect build-56578 return addresses on every usleep.
+        u64 call_site = EB + GATE_RETURN - 5;
+        u8* stub = d1_near_alloc(call_site, 16);
+        if (stub) {
+            u64 fn = (u64)(uintptr_t)submit_sleep_callsite_thunk;
+            u8 tr[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
+            memcpy(tr + 2, &fn, 8);
+            memcpy(stub, tr, sizeof tr);
+            u8 call_patch[5];
+            if (emit_rel32(call_patch, (const u8*)call_site, 0xE8, (u64)(uintptr_t)stub))
+                memcpy((void*)call_site, call_patch, sizeof call_patch);
+        }
+        d1_submit_sleep_register(submit_sleep_default);
+    }
+    const char* wake = getenv("D1_SUBMIT_WAKE");
+    g_gate_wake = g_gate_enabled && !(wake && *wake == '0');
+    d1_log("[interp] submit counter wait: %s", g_gate_wake ? "graphics IRQ recheck" : "stock");
+    g_guest_timing = g_input_timing && boundaries;
+    for (unsigned i = 0; g_guest_timing && i < sizeof k_extract_sites / sizeof *k_extract_sites; ++i)
+        g_guest_timing = install_site(&k_extract_sites[i]);
+    g_late_extract = late_extract_mode(getenv("D1_LATE_EXTRACT"),
+        g_guest_timing && g_gate_enabled && g_phase2_fp_ok && d1_flip_immediate());
+    d1_log("[interp] adaptive late extraction: %s", g_late_extract == 2 ?
+           "next counter, decoupled" : g_late_extract ? "decoupled" : "off");
 #endif
     d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/18, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
            installed, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");

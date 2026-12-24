@@ -5,7 +5,8 @@
 #include <assert.h>
 #include <sys/mman.h>
 
-int d1_mem_valid(u64 addr, u64 len) { return addr && len; }
+static int g_reject_unmapped;
+int d1_mem_valid(u64 addr, u64 len) { return !g_reject_unmapped && addr && len; }
 
 enum { SLOT = 7, OWNER = MAX_SLOTS + SLOT };
 static u8 frame[0x38];
@@ -171,8 +172,48 @@ static void test_emitters(void) {
 void d1_log(const char* fmt, ...) { (void)fmt; }
 Module* d1_module_by_addr(u64 a) { (void)a; return NULL; }
 void d1_mouse_latch_tick(float* y, float* p, int reset) { (void)y; (void)p; (void)reset; }
+int d1_mouse_look_active(void) { return 0; }
+int d1_mouse_refresh_angles(MouseTiming* m, float* y, float* p) { (void)m; (void)y; (void)p; return 0; }
+int d1_render_cap(void) { return 0; }
+int d1_rate_current(void) { return 0; }
+int d1_ui_open(void) { return 0; }
 MouseTiming d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
     *a = *b = *c = *d = 0; *on = 0; return (MouseTiming){0};
+}
+
+static void test_capped_fp_alignment(void) {
+    // At 30 FPS cap (due = 1, slowly drifting alpha), mouse rotation consumed by the
+    // simulation tick is folded into the blended view so FP weapon root (aligned to the
+    // unrotated blended view) stays locked to FP_VIEW while late-latch rotates only the
+    // world view and obeys the +-1.4922565 pitch clamp.
+    CamPose prev = {.pos = {0, 0, 0}, .fwd = {1, 0, 0}, .up = {0, 0, 1}, .fov = 1.2f, .fp_fov = 0.9f};
+    CamPose cur = prev;
+    cur.pos[0] = 0.5f;
+    rotate_cam_late(&cur, 0.35f, 0.2f);
+
+    CamPose blended;
+    blend_mouse_cam(&prev, &cur, 0.25f, 0.35f, 0.2f, &blended);
+    assert(fabsf(blended.pos[0] - 0.125f) < 1e-5f);
+    near3(blended.fwd, cur.fwd);
+    near3(blended.up, cur.up);
+
+    // FP weapon root transformed via fp_frame(live=cur, view=blended) stays aligned to blended.
+    FpFrame fp;
+    fp_frame(&fp, &cur, &blended);
+    Xform root = pose(0), nodes[2] = {pose(0), pose(1)};
+    assert(camera_quat(&cur, root.q));
+    for (int j = 0; j < 3; j++) root.ps[j] = 0.4f * cur.fwd[j] - 0.2f * cur.up[j];
+    pkt_stash_put(77, frame, 40, 0.25f, &fp);
+    on_pose_owner(&(InterpRegs){.r14 = 77, .rcx = OWNER + 2 * MAX_SLOTS});
+    root = prepare(77, 100, 1, 0, root, nodes);
+    assert(fabsf(dot3(root.ps, blended.fwd) - 0.4f) < 1e-5f);
+    assert(fabsf(dot3(root.ps, blended.up) + 0.2f) < 1e-5f);
+
+    // Late-latch pitch past the hard stop clamps cleanly and reports pitched == 0 when saturated.
+    CamPose top = {.fwd = {1, 0, 0}, .up = {0, 0, 1}};
+    assert(rotate_cam_late(&top, 0.0f, 2.0f) == 1);
+    assert(fabsf(asinf(clampf(top.fwd[2], -1.0f, 1.0f)) - 1.4922565f) < 1e-5f);
+    assert(rotate_cam_late(&top, 0.0f, 0.5f) == 0);
 }
 
 // The trampoline keeps every YMM register whole, whatever the handler's host code does to them:
@@ -224,13 +265,42 @@ int main(void) {
     PoseSample sample;
     assert(pose_sample(3, SLOT, &sample, NULL) && !cam_jumped(&start, &end, 1));
     blend_cam(&start, &end, sample.alpha, &tl_blend);
-    tl_live = end;
     tl_serve = 1;
+    // Outside build_view call-frame scope: outputs must remain untouched.
     float vis[6] = {0, end.fov, end.fp_fov}, fov = end.fov;
+    tl_in_build_view = 0;
     tl_vis_out = (u64)vis;
     on_vis_after();
     on_fov_after(&fov);
+    assert(vis[1] == end.fov && fov == end.fov && vis[2] == end.fp_fov);
+    // Inside build_view call-frame scope: blended FOV and FP FOV are served.
+    tl_in_build_view = 1;
+    tl_vis_out = (u64)vis;
+    on_vis_after();
+    on_fov_after(&fov);
+    // Regression check: 0x52CE65 passes host pthread stack pointers (-0x40/-0x50/-0x60(%rbp))
+    // which are NOT in guest maps tracked by d1_mem_valid(). on_getter_after() must still
+    // substitute tl_blend, increment c_cam_served, and stamp late-latch input timing.
+    float stack_pos[3] = {9, 9, 9}, stack_fwd[3] = {0, 1, 0}, stack_up[3] = {1, 0, 0};
+    tl_out[0] = (u64)(uintptr_t)stack_pos;
+    tl_out[1] = (u64)(uintptr_t)stack_fwd;
+    tl_out[2] = (u64)(uintptr_t)stack_up;
+    tl_rebuilding = 1;
+    tl_late_motion = 123456789ull;
+    g_input_timing = 1;
+    tl_view_input = (InputTiming){0};
+    u64 served_before = c_cam_served;
+    g_reject_unmapped = 1;
+    on_getter_after();
+    g_reject_unmapped = 0;
+    tl_rebuilding = 0;
+    tl_in_build_view = 0;
     assert(vis[1] == 1.125f && fov == vis[1] && vis[2] == 0.8125f);
+    assert(c_cam_served == served_before + 1);
+    near3(stack_pos, tl_blend.pos);
+    near3(stack_fwd, tl_blend.fwd);
+    near3(stack_up, tl_blend.up);
+    assert(tl_view_input.motion_ns == 123456789ull && tl_view_input.view_ns != 0);
 
     // A new generation in the same slot starts fresh. An older draw cannot
     // resurrect its predecessor. Derived finger bones must not blend twice.
@@ -251,6 +321,7 @@ int main(void) {
     assert(c_pose_misses == 1 && !pose_sample(1, SLOT, &sample, NULL));
     cnt_take(&c_pose_misses);
     test_swipes();
+    test_capped_fp_alignment();
     puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
     return 0;
 }

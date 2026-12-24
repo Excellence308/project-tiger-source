@@ -294,9 +294,21 @@ u64 sceKernelReadTsc(void) { return __rdtsc(); }
 HLE(libkernel)
 u64 sceKernelGetTscFrequency(void) { TRACE(); return d1_tsc_freq(); }
 
+#ifdef __linux__
+int d1_submit_sleep(u64 caller, u32 us) __attribute__((weak));
+#endif
+
 static void us_sleep(u32 us) { struct timespec ts = {us / 1000000, (long)(us % 1000000) * 1000}; nanosleep(&ts, NULL); }
 HLE(libkernel)
-s32 sceKernelUsleep(u32 us) { WS("sceKernelUsleep", (us_sleep(us), 0)); return 0; }
+s32 sceKernelUsleep(u32 us) {
+    u64 start = d1_ws_now(), caller = (u64)__builtin_return_address(0);
+#ifdef __linux__
+    if (!d1_submit_sleep || !d1_submit_sleep(caller, us))
+#endif
+        us_sleep(us);
+    d1_ws_add("sceKernelUsleep", caller, start);
+    return 0;
+}
 HLE(libScePosix, usleep)
 int hle_posix_usleep(u32 us) { WS("usleep", (us_sleep(us), 0)); return 0; }
 HLE(libkernel)

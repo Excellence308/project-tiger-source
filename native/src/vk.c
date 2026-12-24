@@ -23,6 +23,7 @@
 #include "gcn_translate.h"
 
 #include "vk_int.h"
+#include "d1pacer.h"
 #include "fsr.h"
 #include "settings.h"
 #include "ui.h"
@@ -1322,7 +1323,7 @@ static int win_init(void) {
     return 0;
 }
 
-static int present_frame(u64 addr, u32 w, u32 h, u32 pitch);
+static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTiming* timing);
 // Called on the main thread once the window exists.
 int d1_vk_init(void* window) {
     vk.window = window;
@@ -1333,7 +1334,7 @@ int d1_vk_init(void* window) {
     }
     // Map the Wayland surface before handing exclusive use of the swapchain
     // and its acquire semaphores to the video thread.
-    present_frame(0, 0, 0, 0);
+    present_frame(0, 0, 0, 0, NULL);
     __atomic_store_n(&vk.ready, 1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -1781,9 +1782,9 @@ static VkResult acquire_frame(int f, u32* idx) {
     return vkAcquireNextImageKHR(vk.dev, vk.sc, timeout, vk.acquired[f], VK_NULL_HANDLE, idx);
 }
 
-int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch) {
+int d1_vk_present(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTiming* timing) {
     if (!d1_vk_ready()) return -1;
-    return present_frame(addr, w, h, pitch);
+    return present_frame(addr, w, h, pitch, timing);
 }
 static struct { VkBuffer buf; VkDeviceMemory mem; u8* map; VkDeviceSize size; u32 w, h; u64 next; int n, frame; } shot = {.frame = -1};
 static void shot_record(VkCommandBuffer cb, int f, VkImage sc) {
@@ -1836,7 +1837,7 @@ static void shot_save(int f) {  // the GPU is through with frame slot f
     free(line);
     fclose(o);
 }
-static int present_frame(u64 addr, u32 w, u32 h, u32 pitch) {
+static int present_frame(u64 addr, u32 w, u32 h, u32 pitch, const D1PresentTiming* timing) {
     u64 q0 = pns();
     // Waiting for the previous present and for a swapchain image happens before taking the
     // locks: holding the draw lock here would stop the GPU thread from recording meanwhile.
@@ -1844,30 +1845,42 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch) {
     int f = vk.frame++ & 1;
     vkWaitForFences(vk.dev, 1, &vk.fence[f], 1, UINT64_MAX);
     shot_save(f);
+    int resize = 0;
     {   // the window changed size (fullscreen, a resize): Wayland doesn't say so through the
         // swapchain, so compare with the window and make a new one
         u32 ww, wh;
         if (!vk.sc) {
             if (rebuild_for_present()) return -1;
+            resize = 1;
         } else if (vk.sc_extent.width && d1_input_window_pixels(&ww, &wh) == 0 && (ww != vk.sc_extent.width || wh != vk.sc_extent.height)) {
             VkSurfaceCapabilitiesKHR caps;
-            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps) == VK_SUCCESS && caps.currentExtent.width == 0xFFFFFFFF)
+            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.pd, vk.surface, &caps) == VK_SUCCESS && caps.currentExtent.width == 0xFFFFFFFF) {
                 rebuild_for_present();
+                resize = 1;
+            }
         }
     }
     if (!vk.sc) return -1;
     u64 q1 = pns();
+    static _Thread_local PresentPacer pace;
+    u64 acq_start = q1;
+    // Pace BEFORE acquiring a swapchain image so we never sleep while holding an image idle.
+    if (!resize && vk.present_mode != VK_PRESENT_MODE_FIFO_KHR && addr && timing && !timing->backlog)
+        acq_start = d1_present_wait(&pace, q1, timing->gnm_ns, timing->video_ns);
+    else
+        d1_present_pacer_reset(&pace);
     u32 idx;
     VkResult r = acquire_frame(f, &idx);
     u64 q2 = pns();
     d1_draw_lock();  // lock order: draw lock, then queue lock
     pthread_mutex_lock(&vk.lock);
     u64 q3 = pns(), q4 = q3;
-    pt_fence += q1 - q0; pt_acq += q2 - q1; pt_lock += q3 - q2;
+    pt_fence += q1 - q0; pt_acq += q2 - acq_start; pt_lock += q3 - q2;
     int rc = -1;
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) { make_swapchain(); goto out; }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) { pace.returned = 0; make_swapchain(); goto out; }
     if (r == VK_ERROR_DEVICE_LOST) d1_gpu_gone("acquiring a picture", r);
     if (r && r != VK_SUBOPTIMAL_KHR) {
+        pace.returned = 0;
         int stall = r == VK_TIMEOUT || r == VK_NOT_READY;
         if (!stall || !vk.acquire_stalled) d1_log("[vk] acquire failed: %d", r);  // every flip fails while stalled
         vk.acquire_stalled = stall;
@@ -1962,12 +1975,14 @@ static int present_frame(u64 addr, u32 w, u32 h, u32 pitch) {
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, NULL, 1, &vk.sc_done[idx], 1, &vk.sc, &idx, NULL};
     q4 = pns();
     r = vkQueuePresentKHR(vk.q, &pi);
-    pt_pres += pns() - q4;
+    u64 presented = pns();
+    pt_pres += presented - q4;
     pt_rec += q4 - q3;
     pt_n++;
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) make_swapchain();
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) { pace.returned = 0; make_swapchain(); }
     else if (r == VK_ERROR_DEVICE_LOST) d1_gpu_gone("presenting a picture", r);
-    else if (r) d1_log("[vk] present failed: %d", r);
+    else if (r) { pace.returned = 0; d1_log("[vk] present failed: %d", r); }
+    else pace.returned = presented;
     static int first;
     vk.shown |= shown;
     if (shown && !first++) d1_log("[vk] first display buffer shown (0x%lx, %ux%u)", addr, w, h);
