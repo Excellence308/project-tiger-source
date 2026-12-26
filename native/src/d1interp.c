@@ -16,8 +16,11 @@
 //   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
 //                    until 0x4CCA40 actually runs so zero-tick frames preserve first-person mode,
 //                    FOV, and the local-player visibility filter block.
-//   cloth            0x7F2585 / 0x7F258F -> 0x7F2597: replaces constant 1/30 s with the frame's
-//                    own time share from the published frame record (+0x08).
+//   cloth            0x7F2C39 + 0x7F24D0 / 0x7F2585 / 0x7F258F / 0x7F2767 / 0x84D84F / 0x84D8B3 /
+//                    0x84D923: nulls the active-branch m_userData (&0.0333f) at 0x7F2C39 so MT
+//                    dispatch (0x84DFA0) preserves job->m_timeStep (keeping 0x7F2C50's 0.0f freeze),
+//                    gates Havok Cloth + transferMotion to 30 Hz sim ticks, and interpolates each
+//                    type-4 hclBuffer (48 B/vert world-space pos/nrm/tan) by the packet's (tick, alpha).
 //   F10 fades/ages   0x7CE920, 0x7D8C30, 0x873F50: passes fixed tick h instead of frame elapsed.
 //   UI ms clock      0x94CE62 / 0x94CE6C -> 0x94CE7D: carries sub-millisecond fractional remainder.
 //
@@ -102,6 +105,7 @@ typedef struct {
 
 enum HandlerId {
     H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_CLOTH_BEGIN, H_CLOTH_XFER, H_CLOTH_PRESTEP, H_CLOTH_OP, H_CLOTH_POSTSTEP,
     H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
     H_TIME_BEFORE, H_TIME_AFTER, H_DIRCALL_BEFORE, H_DIRCALL_AFTER,
@@ -113,7 +117,7 @@ enum HandlerId {
     H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
 };
 
-enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP };
+enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP, K_CALL_SKIP };
 enum MidPre { PRE_NONE, PRE_COPY, PRE_POST_COPY, PRE_MOV_R14_FP_VIEW };
 
 typedef struct {
@@ -163,9 +167,30 @@ enum {
 };
 _Static_assert(INTERP_RIGID_SITES_END == sizeof k_sites / sizeof *k_sites, "k_sites partition mismatch");
 
+// Build 56578: 0x7F2C39 loads &0x15D1548 (0.0333f) into hclClothInstance->m_userData ([r14+0x68])
+// on the active branch, causing 0x84DFA0 (0x84E033..0x84E049) to overwrite job->m_timeStep back
+// to 0.0333f on every MT cloth dispatch. Zeroing eax leaves m_userData NULL so job->m_timeStep is
+// preserved while 0x7F2C50 (&0x15B5AA0 = 0.0f) continues freezing paused/inactive cloth instances.
+enum { VA_CLOTH_MT_DT = 0x7F2C39 };
+static const u8 k_cloth_mt_dt_orig[7]  = {0x48, 0x8D, 0x05, 0x08, 0xE9, 0xDD, 0x00};
+static const u8 k_cloth_mt_dt_patch[7] = {0x31, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90};
+
 static const InterpSite k_emitter = {
     "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
     {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
+};
+
+// Build 56578: true 30 Hz decoupled Havok Cloth + dynamic VB interpolation.
+// cloth_fn (0x7F24D0) runs every render packet while the character rig and collision capsules
+// advance at 30 Hz. Gate transferMotion (0x7F2767) and the MT cloth worker (0x84D710) to 30 Hz
+// sim ticks, and interpolate each type-4 hclBuffer (48 B/vert world-space pos/nrm/tan) by the
+// packet's (tick, alpha) so cloth physics matches retail PS4 and tracks interpolated shoulders.
+static const InterpSite k_cloth_interp_sites[] = {
+    {"cloth begin",    0x7F24D0, K_ENTRY,     H_CLOTH_BEGIN,    6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
+    {"cloth transfer", 0x7F2767, K_CALL_SKIP, H_CLOTH_XFER,     5, {0xE8, 0x94, 0x06, 0x57, 0x00},       PRE_NONE, 0},
+    {"cloth prestep",  0x84D84F, K_CALL_SKIP, H_CLOTH_PRESTEP,  5, {0xE8, 0x7C, 0x7E, 0x4A, 0x00},       PRE_NONE, 0},
+    {"cloth operator", 0x84D8B3, K_CALL_SKIP, H_CLOTH_OP,       5, {0xE8, 0x98, 0x0E, 0x51, 0x00},       PRE_NONE, 0},
+    {"cloth poststep", 0x84D923, K_CALL_SKIP, H_CLOTH_POSTSTEP, 5, {0xE8, 0xC8, 0x82, 0x4A, 0x00},       PRE_NONE, 0},
 };
 
 static const InterpSite k_pose_owner = {
@@ -213,12 +238,14 @@ static int g_late_latch_on;
 static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
+static int g_cloth_interp_ok;
 
 // Counters (relaxed atomics, logged every 10 s)
 static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_late;
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
+static u64 c_cloth_steps, c_cloth_interps, c_cloth_snaps;
 static u64 g_report_last_ns;
 static int g_mouse_refresh;
 static u64 c_mouse_checks, c_mouse_changed, c_mouse_fallback;
@@ -305,11 +332,14 @@ static void maybe_report(u64 now) {
     u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
+    u64 cl_s = cnt_take(&c_cloth_steps), cl_i = cnt_take(&c_cloth_interps), cl_n = cnt_take(&c_cloth_snaps);
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
-           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs, (unsigned long)cnt_take(&c_pose_misses),
+           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs,
+           (unsigned long)cl_s, (unsigned long)cl_i, (unsigned long)cl_n,
+           (unsigned long)cnt_take(&c_pose_misses),
            (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
     if (g_mouse_refresh) {
         u64 checks = cnt_take(&c_mouse_checks);
@@ -521,11 +551,10 @@ static void on_ui_clock(InterpRegs* r, float* x, int path) {
 typedef struct { float inv_live[4], view[4]; } FpFrame;
 
 // Per-packet frame timing stash: binds each render packet (r->rdi in on_view_before) to its
-// exact cloth share, simulation tick count, and interpolation alpha so pipelined prepare jobs
-// always blend on the exact same (tick, alpha) as the camera that built the packet.
+// simulation tick count and interpolation alpha so pipelined prepare and cloth jobs always
+// blend on the exact same (tick, alpha) as the camera that built the packet.
 typedef struct {
     u64 packet;
-    u32 accepted_bits, share_bits;
     u32 tick_now;
     u32 alpha_bits;
     u32 fp_bits[sizeof(FpFrame) / sizeof(u32)];
@@ -538,15 +567,12 @@ static u64 g_pose_owners[PKT_HISTORY][MAX_SLOTS];
 static u32 g_pkt_next;
 
 static void pkt_stash_put(u64 packet, const u8* rec, u32 tick_now, float alpha, const FpFrame* fp) {
+    (void)rec;
     u32 i = __atomic_fetch_add(&g_pkt_next, 1, __ATOMIC_RELAXED) % PKT_HISTORY;
     PktStash* s = &g_pkt_stash[i];
-    u32 acc_bits = 0, share_bits = 0, alpha_bits = 0;
-    memcpy(&acc_bits, rec + REC_ACCEPTED, 4);
-    memcpy(&share_bits, rec + REC_SHARE, 4);
+    u32 alpha_bits = 0;
     memcpy(&alpha_bits, &alpha, 4);
     __atomic_store_n(&s->packet, 0ull, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->accepted_bits, acc_bits, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->share_bits, share_bits, __ATOMIC_RELAXED);
     __atomic_store_n(&s->tick_now, tick_now, __ATOMIC_RELAXED);
     __atomic_store_n(&s->alpha_bits, alpha_bits, __ATOMIC_RELAXED);
     for (unsigned j = 0; j < sizeof(*fp) / sizeof(u32); ++j) {
@@ -605,23 +631,470 @@ static int pose_sample(u64 packet, u32 slot, PoseSample* out, FpFrame* fp) {
     return __atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) == packet;
 }
 
+// Build 56578: true 30 Hz decoupled Havok Cloth + dynamic GPU VB interpolation.
+// cloth_fn (0x7F24D0) -> MT workers (0x84D710) -> cloth_finish (0x7F3290) is strictly serialized
+// per packet by the single global dynamic VB map (0x848FA0 -> 0x270A368). On 30 Hz sim ticks we
+// step Havok Cloth once with dt = span * h (matching retail PS4), snapshot every type-4 hclBuffer
+// (48 B/vert: world-space float4 pos, normal, tangent), and blend (prev, cur) by the packet's
+// (tick, alpha). On due == 0 render frames we skip transferMotion + Havok operators completely
+// and stream the interpolated vertices directly into the newly allocated VB slice.
+enum {
+    CLOTH_MAX_BUFS   = 256,
+    CLOTH_MAX_VERTS  = 16384,
+    CLOTH_VERT_BYTES = 48,
+    CLOTH_VERT_FLTS  = 12,
+};
+
+typedef struct {
+    u32 tick_now;
+    float alpha;
+    float step_dt;
+    u8 should_step;
+    u8 blend_ok;
+    u8 snap_all;
+    u32 frame_seq;
+} ClothFrameState;
+
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u64 buf_key;
+    u64 inst_key;
+    u32 last_tick;
+    u32 prev_tick;
+    u32 last_used_seq;
+    u32 count;
+    u32 cap;
+    float* prev_vb;
+    float* cur_vb;
+} ClothBufSlot;
+
+typedef struct {
+    u64 buf;
+    u64 data;
+    u32 count;
+} ClothBufDesc;
+
+static ClothFrameState g_cloth_frame;
+static int g_cloth_seen;
+static u32 g_cloth_last_tick;
+static u32 g_cloth_frame_seq;
+static u8 g_cloth_pool_lock;
+static ClothBufSlot g_cloth_slots[CLOTH_MAX_BUFS];
+static __thread int tl_cloth_skip;
+
+static void cloth_spin_lock(u8* lk) {
+    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+}
+static void cloth_spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
+
+static ClothFrameState cloth_frame_decide(u32 tick_now, float alpha, float h, float pkt_dt,
+                                          int stalled, int* seen, u32* last_tick) {
+    if (!(h > 0.0f) || h > 0.1f) h = 1.0f / 30.0f;
+    if (!(pkt_dt >= 0.0f)) pkt_dt = 0.0f;
+    if (pkt_dt > 0.1f) pkt_dt = 0.1f;
+    if (!(alpha >= 0.0f)) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    ClothFrameState st = {.tick_now = tick_now, .alpha = alpha};
+    if (stalled) {
+        *seen = 0;
+        st.should_step = 1;
+        st.step_dt = pkt_dt;
+        st.blend_ok = 0;
+        st.snap_all = 1;
+        return st;
+    }
+    if (!*seen) {
+        *seen = 1;
+        *last_tick = tick_now;
+        st.should_step = 1;
+        st.step_dt = h;
+        st.blend_ok = 0;
+        st.snap_all = 1;
+        return st;
+    }
+    s32 dtick = (s32)(tick_now - *last_tick);
+    if (dtick == 0) {
+        st.should_step = 0;
+        st.step_dt = h;  // fallback dt if a brand-new instance needs its initial step on due == 0
+        st.blend_ok = 1;
+        st.snap_all = 0;
+        return st;
+    }
+    int jumped = (dtick < 0 || dtick > 3);
+    u32 span = jumped ? 1u : (u32)dtick;
+    float dt = h * (float)span;
+    if (dt > 0.1f) dt = 0.1f;
+    *last_tick = tick_now;
+    st.should_step = 1;
+    st.step_dt = dt;
+    st.blend_ok = jumped ? 0 : 1;
+    st.snap_all = jumped ? 1 : 0;
+    return st;
+}
+
+static void cloth_blend_verts(float* dst, const float* a, const float* b, u32 count, float t) {
+    float s = 1.0f - t;
+    for (u32 i = 0; i < count; i++, dst += CLOTH_VERT_FLTS, a += CLOTH_VERT_FLTS, b += CLOTH_VERT_FLTS) {
+        dst[0] = a[0] * s + b[0] * t;
+        dst[1] = a[1] * s + b[1] * t;
+        dst[2] = a[2] * s + b[2] * t;
+        dst[3] = b[3];
+
+        float nx = a[4] * s + b[4] * t;
+        float ny = a[5] * s + b[5] * t;
+        float nz = a[6] * s + b[6] * t;
+        float n2 = nx * nx + ny * ny + nz * nz;
+        if (n2 > 1e-12f) {
+            float inv = 1.0f / sqrtf(n2);
+            nx *= inv; ny *= inv; nz *= inv;
+        } else {
+            nx = b[4]; ny = b[5]; nz = b[6];
+        }
+        dst[4] = nx; dst[5] = ny; dst[6] = nz; dst[7] = b[7];
+
+        float tx = a[8] * s + b[8] * t;
+        float ty = a[9] * s + b[9] * t;
+        float tz = a[10] * s + b[10] * t;
+        float t2 = tx * tx + ty * ty + tz * tz;
+        if (t2 > 1e-12f) {
+            float inv = 1.0f / sqrtf(t2);
+            tx *= inv; ty *= inv; tz *= inv;
+        } else {
+            tx = b[8]; ty = b[9]; tz = b[10];
+        }
+        dst[8] = tx; dst[9] = ty; dst[10] = tz; dst[11] = b[11];
+    }
+}
+
+static int cloth_pos_jumped(const float* a, const float* b, u32 span) {
+    if (!isfinite(a[0]) || !isfinite(a[1]) || !isfinite(a[2]) ||
+        !isfinite(b[0]) || !isfinite(b[1]) || !isfinite(b[2])) return 1;
+    float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    float lim = 7.5f * (float)(span ? span : 1u);
+    return dx * dx + dy * dy + dz * dz > lim * lim;
+}
+
+static ClothBufSlot* cloth_slot_find(u64 buf_key, u64 inst_key, u32 seq, int create) {
+    cloth_spin_lock(&g_cloth_pool_lock);
+    ClothBufSlot* free_slot = NULL;
+    ClothBufSlot* lru_slot = NULL;
+    for (unsigned i = 0; i < CLOTH_MAX_BUFS; i++) {
+        ClothBufSlot* s = &g_cloth_slots[i];
+        if (s->buf_key == buf_key) {
+            s->last_used_seq = seq;
+            cloth_spin_unlock(&g_cloth_pool_lock);
+            return s;
+        }
+        if (!s->buf_key) {
+            if (!free_slot) free_slot = s;
+        } else if (!__atomic_load_n(&s->lock, __ATOMIC_RELAXED)) {
+            if (!lru_slot || (s32)(s->last_used_seq - lru_slot->last_used_seq) < 0)
+                lru_slot = s;
+        }
+    }
+    if (!create) {
+        cloth_spin_unlock(&g_cloth_pool_lock);
+        return NULL;
+    }
+    ClothBufSlot* dst = free_slot ? free_slot : lru_slot;
+    if (dst) {
+        cloth_spin_lock(&dst->lock);
+        dst->buf_key = buf_key;
+        dst->inst_key = inst_key;
+        dst->valid = 0;
+        dst->quarantine = 0;
+        dst->last_used_seq = seq;
+        cloth_spin_unlock(&dst->lock);
+    }
+    cloth_spin_unlock(&g_cloth_pool_lock);
+    return dst;
+}
+
+static int cloth_slot_ensure_cap(ClothBufSlot* s, u32 count) {
+    u32 need_cap = count < 128 ? 128 : count;
+    float* alloc_prev = NULL;
+    float* alloc_cur = NULL;
+    u32 alloc_cap = 0;
+    for (;;) {
+        cloth_spin_lock(&s->lock);
+        if (count <= s->cap) {
+            cloth_spin_unlock(&s->lock);
+            free(alloc_prev);
+            free(alloc_cur);
+            return 1;
+        }
+        if (alloc_prev && alloc_cur && alloc_cap >= count) {
+            float* old_prev = s->prev_vb;
+            float* old_cur = s->cur_vb;
+            s->prev_vb = alloc_prev;
+            s->cur_vb = alloc_cur;
+            s->cap = alloc_cap;
+            s->valid = 0;
+            cloth_spin_unlock(&s->lock);
+            free(old_prev);
+            free(old_cur);
+            return 1;
+        }
+        cloth_spin_unlock(&s->lock);
+        free(alloc_prev);
+        free(alloc_cur);
+        alloc_cap = need_cap;
+        size_t bytes = (size_t)alloc_cap * CLOTH_VERT_BYTES;
+        alloc_prev = malloc(bytes);
+        alloc_cur  = malloc(bytes);
+        if (!alloc_prev || !alloc_cur) {
+            free(alloc_prev);
+            free(alloc_cur);
+            return 0;
+        }
+    }
+}
+
+static void cloth_slot_capture(ClothBufSlot* s, u64 inst_key, float* data, u32 count,
+                               const ClothFrameState* cf) {
+    if (!s || !data || !count || count > CLOTH_MAX_VERTS) return;
+    if (!cloth_slot_ensure_cap(s, count)) return;
+    size_t nbytes = (size_t)count * CLOTH_VERT_BYTES;
+    cloth_spin_lock(&s->lock);
+    s32 dtick = (s32)(cf->tick_now - s->last_tick);
+    if (!s->valid || s->inst_key != inst_key || s->count != count || cf->snap_all) {
+        s->valid = 1;
+        s->quarantine = 0;
+        s->inst_key = inst_key;
+        s->count = count;
+        s->prev_tick = s->last_tick = cf->tick_now;
+        memcpy(s->cur_vb, data, nbytes);
+        memcpy(s->prev_vb, s->cur_vb, nbytes);
+        cnt_add(&c_cloth_snaps, 1);
+        cloth_spin_unlock(&s->lock);
+        return;
+    }
+    if (cf->tick_now != s->last_tick) {
+        float* tmp = s->prev_vb;
+        s->prev_vb = s->cur_vb;
+        s->cur_vb = tmp;
+        memcpy(s->cur_vb, data, nbytes);
+        int jumped = (dtick < 0 || dtick > 2) || cloth_pos_jumped(s->prev_vb, s->cur_vb, (u32)dtick);
+        if (jumped) {
+            s->quarantine = 1;
+            s->prev_tick = s->last_tick = cf->tick_now;
+            memcpy(s->prev_vb, s->cur_vb, nbytes);
+            cnt_add(&c_cloth_snaps, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->prev_tick = s->last_tick = cf->tick_now;
+            memcpy(s->prev_vb, s->cur_vb, nbytes);
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = cf->tick_now;
+        }
+    } else {
+        // Same sim tick (e.g. brand-new instance forced to step on due == 0)
+        memcpy(s->cur_vb, data, nbytes);
+        memcpy(s->prev_vb, s->cur_vb, nbytes);
+        s->prev_tick = s->last_tick = cf->tick_now;
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    if (cf->blend_ok && span > 0 && span <= 2 && !s->quarantine && cf->alpha < 1.0f) {
+        float t = ((float)span - 1.0f + cf->alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f)
+            cloth_blend_verts(data, s->prev_vb, s->cur_vb, count, t);
+    }
+    cloth_spin_unlock(&s->lock);
+}
+
+static int cloth_slot_emit(ClothBufSlot* s, u64 inst_key, float* data, u32 count,
+                           const ClothFrameState* cf) {
+    if (!s || !data || !count || count > CLOTH_MAX_VERTS) return 0;
+    cloth_spin_lock(&s->lock);
+    if (!s->valid || s->inst_key != inst_key || s->count != count || count > s->cap || !s->cur_vb) {
+        cloth_spin_unlock(&s->lock);
+        return 0;
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    if (cf->blend_ok && span > 0 && span <= 2 && !s->quarantine && cf->alpha < 1.0f) {
+        float t = ((float)span - 1.0f + cf->alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            cloth_blend_verts(data, s->prev_vb, s->cur_vb, count, t);
+            cloth_spin_unlock(&s->lock);
+            return 1;
+        }
+    }
+    memcpy(data, s->cur_vb, (size_t)count * CLOTH_VERT_BYTES);
+    cloth_spin_unlock(&s->lock);
+    return 1;
+}
+
+static unsigned cloth_collect_vbs(u64 inst, ClothBufDesc* out, unsigned max_out) {
+    if (!inst || !d1_mem_valid(inst, 0x40)) return 0;
+    u64 cloth_data = 0, buf_insts = 0;
+    s32 state_idx = -1, num_bufs = 0;
+    memcpy(&cloth_data, (const void*)(inst + 0x10), 8);
+    memcpy(&state_idx,  (const void*)(inst + 0x18), 4);
+    memcpy(&buf_insts,  (const void*)(inst + 0x30), 8);
+    memcpy(&num_bufs,   (const void*)(inst + 0x38), 4);
+    if (!cloth_data || !buf_insts || state_idx < 0 || num_bufs <= 0 || num_bufs > 256) return 0;
+    if (!d1_mem_valid(cloth_data, 0x60)) return 0;
+    u64 bdefs_arr = 0, states_arr = 0;
+    memcpy(&bdefs_arr,  (const void*)(cloth_data + 0x28), 8);
+    memcpy(&states_arr, (const void*)(cloth_data + 0x58), 8);
+    if (!bdefs_arr || !states_arr || !d1_mem_valid(states_arr + (u64)state_idx * 8, 8)) return 0;
+    u64 state = 0;
+    memcpy(&state, (const void*)(states_arr + (u64)state_idx * 8), 8);
+    if (!state || !d1_mem_valid(state, 0x38)) return 0;
+    u64 used_bufs = 0;
+    s32 num_used = 0;
+    memcpy(&used_bufs, (const void*)(state + 0x28), 8);
+    memcpy(&num_used,  (const void*)(state + 0x30), 4);
+    if (!used_bufs || num_used <= 0 || num_used > 64) return 0;
+    if (!d1_mem_valid(used_bufs, (u64)num_used * 16)) return 0;
+    if (!d1_mem_valid(bdefs_arr, (u64)num_bufs * 8) ||
+        !d1_mem_valid(buf_insts, (u64)num_bufs * 8)) return 0;
+
+    unsigned found = 0;
+    for (s32 i = 0; i < num_used && found < max_out; i++) {
+        s32 bidx = -1;
+        memcpy(&bidx, (const void*)(used_bufs + (u64)i * 16), 4);
+        if (bidx < 0 || bidx >= num_bufs) continue;
+        u64 bdef = 0, buf = 0;
+        memcpy(&bdef, (const void*)(bdefs_arr + (u64)bidx * 8), 8);
+        if (!bdef || !d1_mem_valid(bdef, 0x20)) continue;
+        u32 btype = 0;
+        memcpy(&btype, (const void*)(bdef + 0x18), 4);
+        if (btype != 4) continue;  // type 4 = dynamic GPU output vertex buffer
+        memcpy(&buf, (const void*)(buf_insts + (u64)bidx * 8), 8);
+        if (!buf || !d1_mem_valid(buf, 0x130)) continue;
+        u64 data = 0;
+        u32 count = 0, n_nrm = 0, n_tan = 0, n_bit = 0, alloc = 0;
+        u8 stride = 0;
+        memcpy(&data,   (const void*)(buf + 0x10), 8);
+        memcpy(&count,  (const void*)(buf + 0x18), 4);
+        memcpy(&stride, (const void*)(buf + 0x1C), 1);
+        memcpy(&n_nrm,  (const void*)(buf + 0x40), 4);
+        memcpy(&n_tan,  (const void*)(buf + 0x58), 4);
+        memcpy(&n_bit,  (const void*)(buf + 0x70), 4);
+        memcpy(&alloc,  (const void*)(buf + 0x120), 4);
+        if (!data || !count || count > CLOTH_MAX_VERTS || stride != CLOTH_VERT_BYTES ||
+            n_nrm != count || n_tan != count || n_bit != 0 ||
+            alloc < count * CLOTH_VERT_BYTES ||
+            !d1_mem_valid(data, (u64)count * CLOTH_VERT_BYTES))
+            return 0;  // unexpected layout: abort interp for this instance
+        out[found++] = (ClothBufDesc){.buf = buf, .data = data, .count = count};
+    }
+    return found;
+}
+
+static void on_cloth_begin(const InterpRegs* r) {
+    u64 packet = r->rdi;
+    u32 tick_now = 0, seq = 0;
+    float alpha = 1.0f;
+    int have_pkt = packet_serial(packet, &seq);
+    if (have_pkt) {
+        const PktStash* s = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+        tick_now = __atomic_load_n(&s->tick_now, __ATOMIC_RELAXED);
+        u32 ab = __atomic_load_n(&s->alpha_bits, __ATOMIC_RELAXED);
+        memcpy(&alpha, &ab, 4);
+        if (__atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) != packet) have_pkt = 0;
+    }
+    float h = tick_h(have_pkt ? NULL : &tick_now);
+    int stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE) || guest_paused();
+    if (!have_pkt) {
+        const u8* rec = frame_record();
+        alpha = (stalled || !rec[REC_LAST]) ? 1.0f : kept_fraction();
+    }
+    float pkt_dt = 0.0f;
+    if (packet && d1_mem_valid(packet + PKT_ACCEPTED, 4))
+        memcpy(&pkt_dt, (const void*)(packet + PKT_ACCEPTED), 4);
+    ClothFrameState cf = cloth_frame_decide(tick_now, alpha, h, pkt_dt, stalled,
+                                            &g_cloth_seen, &g_cloth_last_tick);
+    cf.frame_seq = ++g_cloth_frame_seq;
+    g_cloth_frame = cf;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+static int on_cloth_xfer(void) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return g_cloth_frame.should_step ? 0 : 1;
+}
+
+static int on_cloth_prestep(const InterpRegs* r) {
+    tl_cloth_skip = 0;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    ClothFrameState cf = g_cloth_frame;
+    if (cf.should_step) return 0;
+    // If this specific instance is frozen (m_timeStep <= 0.0f), let stock path handle it.
+    if (r->rsi && d1_mem_valid(r->rsi, 4)) {
+        float job_dt = 0.0f;
+        memcpy(&job_dt, (const void*)r->rsi, 4);
+        if (!(job_dt > 0.0f)) return 0;
+    }
+    ClothBufDesc vbs[16];
+    unsigned n = cloth_collect_vbs(r->rdi, vbs, 16);
+    if (!n) return 0;
+    ClothBufSlot* slots[16];
+    for (unsigned i = 0; i < n; i++) {
+        slots[i] = cloth_slot_find(vbs[i].buf, r->rdi, cf.frame_seq, 0);
+        if (!slots[i]) return 0;
+        cloth_spin_lock(&slots[i]->lock);
+        int ok = slots[i]->valid && slots[i]->inst_key == r->rdi &&
+                 slots[i]->count == vbs[i].count && vbs[i].count <= slots[i]->cap &&
+                 slots[i]->cur_vb != NULL;
+        cloth_spin_unlock(&slots[i]->lock);
+        if (!ok) return 0;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        if (!cloth_slot_emit(slots[i], r->rdi, (float*)vbs[i].data, vbs[i].count, &cf))
+            return 0;
+    }
+    // Mirror 0x848320 (type-4 hclBuffer::unlock) since we also skip postStep (0xCF5BF0).
+    for (unsigned i = 0; i < n; i++) {
+        u64 zero = 0;
+        memcpy((void*)(vbs[i].buf + 0x10), &zero, 8);
+        memcpy((void*)(vbs[i].buf + 0x38), &zero, 8);
+        memcpy((void*)(vbs[i].buf + 0x50), &zero, 8);
+        memcpy((void*)(vbs[i].buf + 0x68), &zero, 8);
+    }
+    tl_cloth_skip = 1;
+    cnt_add(&c_cloth_interps, 1);
+    return 1;
+}
+
+static int on_cloth_poststep(const InterpRegs* r) {
+    if (tl_cloth_skip) {
+        tl_cloth_skip = 0;
+        return 1;
+    }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    ClothFrameState cf = g_cloth_frame;
+    if (r->rsi && d1_mem_valid(r->rsi, 4)) {
+        float job_dt = 0.0f;
+        memcpy(&job_dt, (const void*)r->rsi, 4);
+        if (!(job_dt > 0.0f)) cf.snap_all = 1;
+    }
+    ClothBufDesc vbs[16];
+    unsigned n = cloth_collect_vbs(r->rdi, vbs, 16);
+    for (unsigned i = 0; i < n; i++) {
+        ClothBufSlot* s = cloth_slot_find(vbs[i].buf, r->rdi, cf.frame_seq, 1);
+        cloth_slot_capture(s, r->rdi, (float*)vbs[i].data, vbs[i].count, &cf);
+    }
+    if (n) cnt_add(&c_cloth_steps, 1);
+    return 0;
+}
+
+// Build 56578: 0x7ECBF6 copies frame_record.REC_ACCEPTED (+0x0C) into packet+0x192E8
+// (PKT_ACCEPTED). When decoupled cloth interpolation is active, on_cloth_begin() computes
+// the 30 Hz sim-tick step_dt; otherwise fall back to PKT_ACCEPTED.
 static void on_cloth(InterpRegs* r, float* x) {
+    if (g_cloth_interp_ok) {
+        set_xmm0(x, g_cloth_frame.step_dt);
+        return;
+    }
     u64 packet = r->rdx;
     if (!packet || !d1_mem_valid(packet + PKT_ACCEPTED, 4)) return;
-    float accepted = 0.0f;
-    memcpy(&accepted, (const void*)(packet + PKT_ACCEPTED), 4);
-    u32 bits = 0;
-    memcpy(&bits, &accepted, 4);
-    float dt = accepted;
-    u32 next = __atomic_load_n(&g_pkt_next, __ATOMIC_RELAXED);
-    for (u32 k = 1; k <= PKT_HISTORY; k++) {
-        const PktStash* s = &g_pkt_stash[(next - k) % PKT_HISTORY];
-        if (__atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) != packet) continue;
-        if (__atomic_load_n(&s->accepted_bits, __ATOMIC_RELAXED) != bits) continue;
-        u32 sb = __atomic_load_n(&s->share_bits, __ATOMIC_RELAXED);
-        memcpy(&dt, &sb, 4);
-        break;
-    }
+    float dt = 0.0f;
+    memcpy(&dt, (const void*)(packet + PKT_ACCEPTED), 4);
     if (!(dt >= 0.0f)) dt = 0.0f;
     if (dt > 0.1f) dt = 0.1f;
     set_xmm0(x, dt);
@@ -1800,6 +2273,11 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_UI_GAME:          on_ui_clock(r, x, 0); return 0;
     case H_UI_WALL:          on_ui_clock(r, x, 1); return 0;
     case H_CLOTH:            on_cloth(r, x); return 0;
+    case H_CLOTH_BEGIN:      on_cloth_begin(r); return 0;
+    case H_CLOTH_XFER:       return on_cloth_xfer();
+    case H_CLOTH_PRESTEP:    return on_cloth_prestep(r);
+    case H_CLOTH_OP:         return tl_cloth_skip ? 1 : 0;
+    case H_CLOTH_POSTSTEP:   return on_cloth_poststep(r);
     case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
     case H_VIEW_BEFORE:      on_view_before(r); return 0;
     case H_X2_VIEW_BEFORE:
@@ -1928,7 +2406,7 @@ static int install_site(const InterpSite* s) {
         d1_log("[interp] %s not hooked: unexpected bytes at eboot+0x%lx", s->name, (unsigned long)s->va);
         return 0;
     }
-    u32 alloc_sz = s->kind == K_WRAP ? 1792 : (s->kind == K_ENTRY_SKIP ? 1472 : 1024);
+    u32 alloc_sz = s->kind == K_WRAP ? 1792 : (s->kind == K_ENTRY_SKIP || s->kind == K_CALL_SKIP ? 1472 : 1024);
     u8* t = d1_near_alloc(site_va, alloc_sz);
     if (!t) {
         d1_log("[interp] %s not hooked: near alloc failed", s->name);
@@ -1967,11 +2445,24 @@ static int install_site(const InterpSite* s) {
         memcpy(&rel, s->pinned + 1, 4);
         u64 target = site_va + 5 + (s64)rel;
         w = emit_enter(w, s->id);
+        u8* jnz_disp = NULL;
+        if (s->kind == K_CALL_SKIP) {
+            *w++ = 0x85; *w++ = 0xC0;               // test eax, eax
+            *w++ = 0x0F; *w++ = 0x85;               // jnz .skip
+            jnz_disp = w; w += 4;
+        }
         w = emit_leave(w);
         ok = emit_rel32(w, w, 0xE8, target); w += 5;
-        w = emit_enter(w, s->id + 1);
-        w = emit_leave(w);
+        if (s->kind == K_WRAP) {
+            w = emit_enter(w, s->id + 1);
+            w = emit_leave(w);
+        }
         ok = ok && emit_rel32(w, w, 0xE9, site_va + 5); w += 5;
+        if (jnz_disp) {
+            put32(jnz_disp, (s64)(w - (jnz_disp + 4)));
+            w = emit_leave(w);
+            ok = ok && emit_rel32(w, w, 0xE9, site_va + 5); w += 5;
+        }
     }
     if (!ok || (u32)(w - t) > alloc_sz) {
         d1_log("[interp] %s trampoline overflow/reach error (%u/%u)", s->name, (unsigned)(w - t), alloc_sz);
@@ -2020,6 +2511,20 @@ static int install_preview_layers(void) {
     return 1;
 }
 
+static int patch_cloth_mt_dt(const char* tag) {
+    u64 va = EB + VA_CLOTH_MT_DT;
+    if (!d1_module_by_addr(va)) return 0;
+    if (!memcmp((const void*)va, k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch)) return 1;
+    if (memcmp((const void*)va, k_cloth_mt_dt_orig, sizeof k_cloth_mt_dt_orig) != 0) {
+        d1_log("[%s] cloth MT dt override not patched: unexpected bytes at eboot+0x%lx",
+               tag, (unsigned long)VA_CLOTH_MT_DT);
+        return 0;
+    }
+    memcpy((void*)va, k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch);
+    d1_detour_track_code(va, sizeof k_cloth_mt_dt_patch);
+    return 1;
+}
+
 int d1_interp_enabled(void) { return g_interp_on; }
 
 void d1_cloth_tick_boot(void) {
@@ -2037,7 +2542,10 @@ void d1_cloth_tick_boot(void) {
         s.id = H_CLOTH_TICK;
         ok = ok && install_site(&s);
     }
-    d1_log("[rate] cloth %s", ok ? "steps by the tick length" : "step not hooked");
+    int mt_ok = ok && patch_cloth_mt_dt("rate");
+    d1_log("[rate] cloth %s (MT dt override: %s)",
+           ok ? "steps by the tick length" : "step not hooked",
+           mt_ok ? "patched" : "stock");
 }
 
 int d1_interp_boot(void) {
@@ -2079,6 +2587,27 @@ int d1_interp_boot(void) {
             if (install_site(&k_sites[i])) rigid_ok++;
     }
     g_interp_on = (installed == INTERP_CORE_SITES);
+    int cloth_mt_ok = g_interp_on && patch_cloth_mt_dt("interp");
+    d1_log("[interp] cloth MT dt override: %s", cloth_mt_ok ? "patched" : "stock");
+    g_cloth_interp_ok = 0;
+    if (cloth_mt_ok && !getenv("D1_NO_CLOTH_INTERP")) {
+        int all_ok = 1;
+        for (unsigned i = 0; i < sizeof k_cloth_interp_sites / sizeof *k_cloth_interp_sites; i++) {
+            u64 va = EB + k_cloth_interp_sites[i].va;
+            if (!d1_module_by_addr(va) ||
+                memcmp((const void*)va, k_cloth_interp_sites[i].pinned, k_cloth_interp_sites[i].len) != 0) {
+                all_ok = 0;
+                break;
+            }
+        }
+        if (all_ok) {
+            unsigned hooked_n = 0;
+            for (unsigned i = 0; i < sizeof k_cloth_interp_sites / sizeof *k_cloth_interp_sites; i++)
+                if (install_site(&k_cloth_interp_sites[i])) hooked_n++;
+            g_cloth_interp_ok = (hooked_n == sizeof k_cloth_interp_sites / sizeof *k_cloth_interp_sites);
+        }
+    }
+    d1_log("[interp] cloth 30 Hz + VB interpolation: %s", g_cloth_interp_ok ? "on" : "off");
     if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");

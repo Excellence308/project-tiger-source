@@ -716,7 +716,12 @@ static void boot(void) {
     put_image(0x74BB24, "", 9);
     put_image(0xACBB04, "", 8);
     put_image(0xECD1DF - EB, "", 5);  // the backdrop tick call
+    put_image(VA_CLOTH_MT_DT, k_cloth_mt_dt_orig, sizeof k_cloth_mt_dt_orig);
+    put_sites(k_cloth_interp_sites, COUNT(k_cloth_interp_sites));
     assert(d1_interp_boot() && g_phase2_fp_ok && hooked(k_sites, INTERP_CORE_SITES) == INTERP_CORE_SITES);
+    assert(memcmp((const void*)(EB + VA_CLOTH_MT_DT), k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch) == 0 &&
+           tracked(EB + VA_CLOTH_MT_DT));
+    assert(g_cloth_interp_ok && hooked(k_cloth_interp_sites, COUNT(k_cloth_interp_sites)) == COUNT(k_cloth_interp_sites));
     // The gate's sleep call is redirected, and its page noted for sealing, only when the gate is hooked.
     const u8* call = (const u8*)(EB + GATE_RETURN - 5);
     int redirected = memcmp(call, gate_loop + 5, 5) != 0;
