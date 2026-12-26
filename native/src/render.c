@@ -249,9 +249,8 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
             ShaderEnt* c0 = g_content[i].e;
             if (g_content[i].h == ch && c0->stage == stage && c0->key == key && c0->link == link && c0->dwords == n &&
                 c0->fdwords == fn && c0->status != ST_FAIL) {
-                ShaderEnt keep = *e;
                 memcpy(e, c0, offsetof(ShaderEnt, module));
-                e->addr = keep.addr; e->fetch = keep.fetch;
+                e->addr = addr; e->fetch = fetch;
                 e->dead = 0;
                 e->canon = c0->canon ? c0->canon : c0;
                 code_samples(addr, n, e->chk, 16);
@@ -280,10 +279,6 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
         e->spirv = out.spirv;
         e->spirv_words = out.spirv_words;
         out.spirv = NULL;
-        memcpy(e->images, out.images, sizeof e->images);
-        memcpy(e->samplers, out.samplers, sizeof e->samplers);
-        e->nimages = out.nimages;
-        e->nsamplers = out.nsamplers;
         e->outputs = out.outputs;
         e->writes_depth = out.writes_depth;
         e->kills = out.kills;
@@ -299,6 +294,26 @@ static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* us
             e->flat = malloc(out.nflat * sizeof *e->flat);
             if (e->flat) { memcpy(e->flat, out.flat, out.nflat * sizeof *e->flat); e->nflat = out.nflat; }
             else e->status = ST_FAIL;
+        }
+        // Only the translator needs room for GCN_MAX_RES of each. The table by content
+        // keeps the populated descriptors alive even after the original address is swept.
+        if (e->status != ST_FAIL && (out.nimages || out.nsamplers)) {
+            GcnResource* r = malloc((out.nimages + out.nsamplers) * sizeof *r);
+            if (!r) e->status = ST_FAIL;
+            else {
+                memcpy(r, out.images, out.nimages * sizeof *r);
+                memcpy(r + out.nimages, out.samplers, out.nsamplers * sizeof *r);
+                e->images = r;
+                e->samplers = r + out.nimages;
+                e->nimages = out.nimages;
+                e->nsamplers = out.nsamplers;
+            }
+        }
+        if (e->status == ST_FAIL) {
+            // A failed translation is never shared. The sweep frees just the entry.
+            free(e->spirv); e->spirv = NULL; e->spirv_words = 0;
+            free(e->flat); e->flat = NULL; e->nflat = 0;
+            free(e->vbuf_fmts); e->vbuf_fmts = NULL; e->nvbuf_fmts = 0;
         }
         e->flat_dwords = out.flat_dwords;
         memcpy(e->vsh, out.flat_vsharp, sizeof e->vsh);

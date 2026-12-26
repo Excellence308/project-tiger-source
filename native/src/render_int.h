@@ -15,7 +15,8 @@ typedef struct ShaderEnt {
     // translation (kept for drawing)
     uint32_t* spirv;
     size_t spirv_words;
-    GcnResource images[GCN_MAX_RES], samplers[GCN_MAX_RES];
+    // One immutable block per translation, shared with every address alias.
+    const GcnResource *images, *samplers;
     int nimages, nsamplers;
     u32 outputs;
     int writes_depth, kills;

@@ -60,15 +60,16 @@ static void check_signatures(void) {
     assert(translate(at, 0, GCN_STAGE_VS, floats, 0, 0, NULL, 0, 0, t) == a);
     assert(translate(at, 0, GCN_STAGE_VS, bytes, 0, 0, NULL, 0, 0, t) == b);
 
-    static ShaderEnt e;
+    GcnResource images[GCN_MAX_RES] = {0};
+    ShaderEnt e = {.images = images};
     u32 img[STAGE_MAX_RES][8] = {{0, 4u << 26, 0, 9u << 28}};
     u32 user[16] = {0};
     e.nimages = 1;
     u64 uint_sig = image_sig(&e, user, img);
     img[0][1] = 5u << 26;
     assert(image_sig(&e, user, img) != uint_sig);
-    e.images[0].type = 9;
-    e.images[0].is_int = 1;
+    images[0].type = 9;
+    images[0].is_int = 1;
     assert(res_sig(&e) == uint_sig);
     e.nimages = STAGE_MAX_RES;
     u64 full = image_sig(&e, user, img);
@@ -123,6 +124,7 @@ int main(void) {
     ShaderEnt* first = get(0);
     assert(first && first->status == ST_OK && first->spirv && first->spirv_words > 5);
     assert(first->spirv[0] == 0x07230203 && first->dwords == 4);
+    assert(!first->images && !first->samplers);
     assert(get(0) == first && g_ncache == 1 && g_shared == 0);
     ShaderEnt* alias = get(1);
     assert(alias && alias != first && alias->canon == first && alias->addr == (uintptr_t)program[1]);
@@ -135,6 +137,17 @@ int main(void) {
     assert(updated->spirv != first->spirv && get(0) == first && get(1) == updated);
     assert(updated->spirv_words != first->spirv_words || memcmp(updated->spirv, first->spirv, first->spirv_words * sizeof(u32)));
     assert(g_shared == 1 && g_counts[1][ST_OK] == 2);
+    // image_sample with T# in s[0:7] and S# in s[8:11]. Address aliases share
+    // both bindings, including when the first address falls out of the table.
+    const u32 sample[] = {0xf0000000u | 32u << 18 | 1u << 8, 4u | 2u << 21, 0xbf810000};
+    const u32 user[16] = {0}, cntl[32] = {0};
+    memcpy(program[0] + 16, sample, sizeof sample);
+    memcpy(program[1] + 16, sample, sizeof sample);
+    u64 a = (uintptr_t)(program[0] + 16), b = (uintptr_t)(program[1] + 16);
+    ShaderEnt* texture = translate_one(a, 0, GCN_STAGE_PS, user, 0, 0, cntl, 0, 0, ~0ull);
+    assert(texture && texture->status == ST_OK && texture->nimages == 1 && texture->nsamplers == 1);
+    ShaderEnt* copy = translate_one(b, 0, GCN_STAGE_PS, user, 0, 0, cntl, 0, 0, ~0ull);
+    assert(copy && copy->canon == texture && copy->images == texture->images && copy->samplers == texture->samplers);
     // Hours of play: the same shaders at ever new addresses. None may be refused, one in use must stay the same
     // entry, and one that comes back after being dropped must find its translation again.
     enum { LOADS = 2 * CACHE };
@@ -151,9 +164,12 @@ int main(void) {
     assert(g_swept > LOADS / 2 && g_ncache < CACHE / 4 && !g_cache_full);
     assert(get(1) == lately);
     ShaderEnt* back = get(0);
-    assert(back != first && back->canon == first && back->spirv == first->spirv && g_counts[1][ST_OK] == 2);
+    assert(back != first && back->canon == first && back->spirv == first->spirv && g_counts[1][ST_OK] == 3);
+    copy = translate_one(b, 0, GCN_STAGE_PS, user, 0, 0, cntl, 0, 0, ~0ull);
+    assert(copy && copy->canon == texture && copy->images == texture->images && copy->samplers == texture->samplers);
+    assert(copy->images[0].binding == BIND_PS_IMG && copy->images[0].ref.user == 0);
+    assert(copy->samplers[0].binding == BIND_PS_SMP && copy->samplers[0].ref.user == 8);
     // The same code blending with two colours is another translation.
-    const u32 user[16] = {0}, cntl[32] = {0};
     ShaderEnt* dual = translate_one((uintptr_t)program[0], 0, GCN_STAGE_PS, user, 0, 0, cntl, 4 | (6 << 4), 1, ~0ull);
     assert(dual && dual != first && !dual->canon && dual->link != first->link && get(0) == back);
     check_signatures();
