@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use common::{hex, inputs, Gen};
 use d1_oracle::sensor::{
-    FrameDecoder, SensorAuthority, SensorClientRef, SensorPhaseUpdate, TYPED_VALUE_TYPES,
+    FrameDecoder, SensorAuthority, SensorClientRef, SensorFrameEncoder, SensorPhaseUpdate, TYPED_VALUE_TYPES,
 };
 use d1_oracle::ObjectOracle;
 use d1_rsat::schema::Schemas;
@@ -113,8 +113,14 @@ fn base(phase: i8) -> SensorPhaseUpdate {
 }
 
 /// Compare one whole frame: bytes, stamp bit, and both decoders' reading of it.
-fn compare_frame(s: &Schemas, fd: &mut FrameDecoder, p: &SensorPhaseUpdate, case: &str) {
-    let want = p.encode().unwrap_or_else(|e| panic!("oracle frame {case}: {e}"));
+fn compare_frame(
+    s: &Schemas,
+    enc: &mut SensorFrameEncoder,
+    fd: &mut FrameDecoder,
+    p: &SensorPhaseUpdate,
+    case: &str,
+) {
+    let want = enc.encode_phase(p).unwrap_or_else(|e| panic!("oracle frame {case}: {e}"));
     let got = native_frame(p).encode(s).unwrap_or_else(|e| panic!("native frame {case}: {e}"));
     assert_eq!(hex(&got.bytes), hex(&want), "{case}: frame bytes");
     assert_eq!(Some(got.stamp_bit as usize), d1_oracle::sensor::known_stamp_bit(&want), "{case}: stamp bit");
@@ -208,17 +214,18 @@ fn every_fixture_value_matches_the_client() {
 #[test]
 fn whole_frames_match_the_hosts_frames() {
     let Some(s) = inputs() else { return };
+    let mut enc = SensorFrameEncoder::new();
     let mut fd = FrameDecoder::new().unwrap();
     let mut cases = 0;
     for phase in [-1i8, 3, 4, 6, 14] {
-        compare_frame(s, &mut fd, &base(phase), &format!("audited phase {phase}"));
+        compare_frame(s, &mut enc, &mut fd, &base(phase), &format!("audited phase {phase}"));
         cases += 1;
     }
     let mut p = base(3);
     p.tail = Some((0, 0xC2DA_CAF7));
-    compare_frame(s, &mut fd, &p, "audited tail fix");
+    compare_frame(s, &mut enc, &mut fd, &p, "audited tail fix");
     p.authority = Some(SensorAuthority::all_to_with(14, 1, false));
-    compare_frame(s, &mut fd, &p, "authority, unapplied");
+    compare_frame(s, &mut enc, &mut fd, &p, "authority, unapplied");
     cases += 2;
 
     // Value-less clients (A only, A and B, B only), then valued ones of native types.
@@ -237,7 +244,7 @@ fn whole_frames_match_the_hosts_frames() {
             b_value: None,
         });
     }
-    compare_frame(s, &mut fd, &p, "value-less clients");
+    compare_frame(s, &mut enc, &mut fd, &p, "value-less clients");
     for (i, tag) in [0x8080_0463u32, 0x8080_071E, 0x8080_29A1].into_iter().enumerate() {
         p.clients.push(SensorClientRef {
             name_hash: 0x2FE7_DBE6,
@@ -249,7 +256,7 @@ fn whole_frames_match_the_hosts_frames() {
             b_value: Some((0x8080_0463, g.image(0x8080_0463, false))),
         });
     }
-    compare_frame(s, &mut fd, &p, "valued A and B clients");
+    compare_frame(s, &mut enc, &mut fd, &p, "valued A and B clients");
     cases += 2;
 
     // Every fixture list must be fully native; do not filter away unsupported schemas.
@@ -275,7 +282,7 @@ fn whole_frames_match_the_hosts_frames() {
     let mut fixture_frames = 0;
     let expected = native_lists.len();
     for (name, p) in native_lists {
-        compare_frame(s, &mut fd, &p, &name);
+        compare_frame(s, &mut enc, &mut fd, &p, &name);
         fixture_frames += 1;
         eprintln!("fixture frame {fixture_frames}/{expected}: {name}, identical");
     }
@@ -293,11 +300,13 @@ fn whole_frames_match_the_hosts_frames() {
 #[test]
 fn explicitly_empty_fixture_lists_are_also_native() {
     let Some(s)=inputs() else {return};
-    let mut fd=FrameDecoder::new().unwrap();
+    let mut enc = SensorFrameEncoder::new();
+    let mut fd = FrameDecoder::new().unwrap();
     let mut cases=0;
     for (name,clients,authority) in sensor_lists().into_iter().filter(|(_,c,_)| c.is_empty()) {
         let mut p=base(6);p.clients=clients;p.authority=authority;
-        compare_frame(s,&mut fd,&p,&name);cases+=1;
+        compare_frame(s, &mut enc, &mut fd, &p, &name);
+        cases += 1;
     }
     assert!(cases>=1,"the empty cinematic sensor-list fixture was omitted");
     eprintln!("{cases} explicitly empty fixture lists byte-identical");

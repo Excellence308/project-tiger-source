@@ -3,5 +3,6 @@ build/
 *.o
 *.dll
 /d1native
+/d1native-dev
 /gcndis
 /gcnxlate

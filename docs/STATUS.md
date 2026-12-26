@@ -24,7 +24,7 @@ release.
 For testers, in plain words:
 
 - You can start the story missions from the launcher, on the Test server. Most of them load.
-- Fifteen of them have been finished by testers, and so have two strikes: The Devils' Lair and The Summoning Pits (Our servers, 23 December, server log).
+- Twenty-three of them have been finished by testers (counted in the table below on 26 December), and so have two strikes: The Devils' Lair and The Summoning Pits (Our servers, 23 December, server log).
 - Most of the others stall at an early objective, or at the last one. The table below says where.
 - Eight missions used to crash as they loaded. They start now, and their waypoint markers are back since 0.1.29 (#1191). Seen in the game on 19 December for two of them (187 and The Coming War, hosted lab run, build 56578). A crash in The Coming War after a short walk was reported before this and has not been checked again.
 - Playing together (beta, 0.1.29): on Our servers players share one server, see each other in the roster, invite each other from the game's own menu and launch missions as a fireteam (#1180, #1187, #1189). Seen in the game on 19 December (build 56578, emulator 6b5caa71): two games, each through its own connection to the hosted server, both on one PC, played Restoration together. Not seen yet: two separate PCs, finishing a mission together, orbs, and meeting others in public areas or the Tower. Progress made there stays there.
@@ -66,9 +66,9 @@ For testers, in plain words:
 | The Wakening (211) | completes (played by a tester) | Ends on Our servers (again on 23 December, server log). Doors in the Temple of Crota and The World's Grave stay shut; a tester teleported through them. Few enemies before the boss; some of the last fight's enemies could stay in their spawn room (changed in #1627, not yet seen in game). |
 | Restoration (166) | completes (played by a tester) | A tester finished it with the native Linux build in December. Before that, the player started in A Guardian Rises' boss area and "Mission Complete" came after two to three minutes whatever the player did. |
 | The Dark Within (168) | completes (played by a tester) | Ends after the final-room Wizard dies (tester, Our servers, 0.1.19, 14 December) since kills are passed on to the mission's steps (#891, #894). The tester's note on enemies spawning at wrong times or places stands. |
-| The Warmind (170) | completes (played by a tester) | Ends on Our servers (22 December, server log). |
+| The Warmind (170) | completes (played by a tester) | Ends on Our servers (22 December, server log). The Fallen device can be shot again (#1914, seen in a lab run started at that step; not on Our servers yet). |
 | The Last Array (172) | completes (played by a tester) | Ends on Our servers (22 December, two runs; again on 23 December with the enemies and steps of #1548: all eight groups at Skywatch appeared and were beaten, server log, closes #924). |
-| The Dark Beyond (174) | completes (played by a tester) | Ends on Our servers (23 December, tester and server log): the first objective advances and all nine steps ran (#921). |
+| The Dark Beyond (174) | completes (played by a tester) | Ends on Our servers (23 December, tester and server log): the first objective advances and all nine steps ran (#921). The great gate now stays shut until the Ghost has opened it (#1918, seen in a lab run started at that step; not on Our servers yet). |
 | The World's Grave (176) | completes (played by a tester) | Ends on Our servers (23 December, server log). Earlier notes: doors on the way stay shut (testers went through them) and the object to scan at the end was missing. |
 | The Sword of Crota (178) | completes (played by a tester) | Ended once on Our servers on 23 December (server log). On 24 December it stopped for another tester at "Slaughter the Hive": the enemies at the overlook appeared only after the player had run past. A fix is being made. |
 | Chamber of Night (180) | completes (played by a tester) | Ends on Our servers (23 December, server log). The earlier findings (enemies short of the room, the Ogre's door late, no objective after it) have not been checked again one by one. |
@@ -81,7 +81,7 @@ For testers, in plain words:
 | Queen's Ransom (218) | plays partly: stalls at skolas' capture | The Vex platforms work for a tester (23 December). The mission did not notice when Skolas was beaten; fixed in #1683 and seen in our lab (he is captured and the mission ends), not yet on Our servers. |
 | Wolves' Gambit (223) | completes (played by a tester) | Ends on Our servers (24 December, tester and server log). It could start in the wrong place until #1714. |
 | The Coming War (235) | plays partly: stalls at a closed door | Ended once on Our servers on 22 December (server log). On 24 December two players stood before a door near the start that did not open; the cause is not known. |
-| Scourge of Winter (191) | plays partly: stalls in the thieves' den | A tester stopped here on 23 December: two groups of the last wave stood where they were placed, and there were no waypoint markers. The groups have their recorded orders since #1686; the markers come with #1689. Not yet played again. |
+| Scourge of Winter (191) | completes (played by a tester) | Ends on Our servers (26 December, tester and server log), in about eight minutes and with waypoint markers. It stalled in the thieves' den on 23 December; the groups got their recorded orders with #1686 and the markers with #1689. |
 | Exclusion Zone (196) | plays partly: stalls at the first door | No interact prompt. |
 | The Buried City (198) | completes (played by a tester) | Ends on Our servers (24 December, server log). |
 | The Garden's Spire (200) | completes (played by a tester) | Ends on Our servers (24 December, server log). Earlier the scan terminal had no prompt. |

@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The item each story mission gives, once per character, for its Tower trade (rewards/mission_items.rs). Hand-made.
+# evidence: two sources, one source, or inferred. Rows are in story order: the mission bucket holds ten, the rest wait.
+# Not listed, because a sale trades the row's item for them: Speaker's Writ (Dead Ghost), Arms Requisition (Shard of the
+# Shrine; guides also give it in Chamber of Night, not granted there), Crucible Request (Vex Carapace).
+# activities (normal,heroic)	token	name	evidence	source
+168,169	1455055448	Warping Claws	one	public guide: the mission end gives it
+172,173	1455055453	Ancient Recording	one	public guide: heavy weapon at the Gunsmith; the vendor data sells only heavy weapons for it
+174,175	3813849666	Dead Ghost	two sources	public guide and wiki: handed to the Speaker for his writ
+176,177	3813849664	Graven Codex	two sources	two public guides
+178,179	3813849671	Blade Shards	two sources	two public guides
+182,183	3813849669	Shard of the Shrine	two sources	public guide and wiki: handed to the Vanguard for a requisition
+184,185	100134274	Goblin's Eye	one	public guide
+187,188	100134273	Radiolaria	one	public guide
+189,190	100134278	Archival Files	two sources	two public guides
+193,194	100134276	Martian Navcore	inferred	from the item's own description; public guide names the ship reward
+196,197	4187908030	Deployment Orders	two sources	two public guides
+198,199	4187908028	Warmind Cell	inferred	from the item's own description; public guide names the return to the Cryptarch
+200,201	4187908026	Ceremonial Blade	inferred	from the item's own description; public guide and wiki name the armour reward
+202,203	4187908025	Vex Carapace	one	public guide: handed to the Vanguard for a request
+204,205	4187908024	Dark Heart Fragments	one	public guide; the vendor data trades it at the Speaker

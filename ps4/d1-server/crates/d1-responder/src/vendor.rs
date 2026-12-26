@@ -628,6 +628,11 @@ pub(crate) fn spawn_as_player(f: impl FnOnce() + Send + 'static) {
 /// then write the change through to the player store (when on): `what` is the change, `removed` a
 /// destroyed instance.
 fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>) -> anyhow::Result<()> {
+    publish_marking(st, sidecar, what, removed, Vec::new())
+}
+
+/// [`publish`], marking `mission_items` given in the same save.
+fn publish_marking(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>, mission_items: Vec<u32>) -> anyhow::Result<()> {
     let account = account_payload(&st.oracle, &st.account, &st.account_instances, &st.refunds)?;
     // D1_LIGHT_FROM_GEAR: the pushed profile carries no stat override (Light follows the gear).
     let mut object = st.profile.clone();
@@ -651,6 +656,7 @@ fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Opt
         refunds: st.refunds.clone(),
         added: sidecar,
         removed,
+        mission_items,
         what: what.to_string(),
     });
     Ok(())
@@ -869,6 +875,9 @@ pub fn on_buy(req: Vec<u8>) {
             publish(st, sidecar, &format!("purchase: {what}"), None)?;
             Ok(format!("{what}; {note}"))
         })();
+        if result.is_ok() {
+            hand_out_mission_items(crate::players::current());
+        }
         match result {
             Ok(what) => tracing::warn!("      ⭐⭐ VENDOR PURCHASE APPLIED: {what}; pushes written"),
             Err(e) => tracing::warn!("      ⛔ vendor purchase NOT applied: {e}"),
@@ -1763,6 +1772,99 @@ fn opened_engrams(profile: &[u8]) -> Vec<(usize, u64, u16)> {
             (soid != 0).then_some((at, soid, sealed))
         })
         .collect()
+}
+
+/// The story mission items ([`crate::rewards::mission_items`]) `who`'s completed missions owe and this character was
+/// never given, delivered as `give` does. Run at sign-on (missions finished earlier), after a completion, and after a
+/// sale (a full bucket has room again). Nothing with `D1_REWARDS` off.
+pub fn hand_out_mission_items(who: Option<crate::player_store::Identity>) {
+    #[cfg(test)]
+    if crate::player_store::TEST_STORE.with(|t| t.get()).is_some() {
+        HAND_OUTS.with(|h| h.borrow_mut().push(mission_items_due()));
+    }
+    if !crate::rewards::enabled() {
+        return;
+    }
+    std::thread::spawn(move || {
+        crate::players::run_as(who, || {
+            for attempt in 0..REPAIR_ATTEMPTS {
+                if attempt > 0 {
+                    std::thread::sleep(REPAIR_RETRY);
+                }
+                match mission_items_step() {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(e) => {
+                        tracing::warn!("      ⛔ mission items not given: {e:#}");
+                        return;
+                    }
+                }
+            }
+            tracing::warn!("      mission items not given: no profile or purchase state yet (D1_VENDOR_SALES)");
+        })
+    });
+}
+
+// Tests: what was due at each `hand_out_mission_items` on this thread's test store.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HAND_OUTS: std::cell::RefCell<Vec<Vec<u32>>> = Default::default();
+}
+
+/// The mission items the current player's record still owes.
+fn mission_items_due() -> Vec<u32> {
+    use crate::rewards::mission_items::{due, given, ATTR_GIVEN};
+    crate::player_store::view(|s| due(|a| s.chr().completions.contains_key(&a), &given(s.chr().attributes.get(ATTR_GIVEN)))).unwrap_or_default()
+}
+
+/// One attempt of [`hand_out_mission_items`]; `false` when it is too early.
+fn mission_items_step() -> anyhow::Result<bool> {
+    use crate::rewards::mission_items::hand_out;
+    if mission_items_due().is_empty() {
+        return Ok(true);
+    }
+    if !crate::player_store::view(|s| s.chr().profile_object.is_some() || s.chr().profile.is_some()).unwrap_or(false) {
+        return Ok(false);
+    }
+    crate::player_store::wait_for_push_taken();
+    let _own = between_ops();
+    let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let Some(st) = guard.as_mut() else { return Ok(false) };
+    sync_from_store(st)?;
+    // Read again under the lock: another run may have given them meanwhile.
+    let due = mission_items_due();
+    let before = Snapshot::of(st);
+    let (mut marked, mut new) = (Vec::new(), 0);
+    for token in due {
+        let done = with_wire_store(st, |w, _| {
+            let chr = w.character.id;
+            hand_out(w, crate::tables::tables(), chr, token).map_err(|e| e.to_string())
+        });
+        match done {
+            Ok(gave) => {
+                marked.push(token);
+                new += usize::from(gave);
+            }
+            Err(e) => tracing::warn!("      mission item {token} waits: {e:#}"),
+        }
+    }
+    if marked.is_empty() {
+        return Ok(true);
+    }
+    if new > 0 {
+        // The mark goes inside the commit: the item and the mark reach the disk together, or neither does.
+        if let Err(e) = publish_marking(st, None, &format!("mission items {marked:?}"), None, marked.clone()) {
+            before.restore(st);
+            return Err(e);
+        }
+        tracing::warn!("      ⭐⭐ mission items given: {new} ({marked:?})");
+    } else {
+        let store = crate::player_store::current_store().ok_or_else(|| anyhow::anyhow!("the player store went away"))?;
+        let mut s = store.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+        s.mark_mission_items(&marked);
+        s.save("mission items already held")?;
+    }
+    Ok(true)
 }
 
 /// The activity index of A Guardian Rises (hash 0x6e0dae89) in the record's completions.

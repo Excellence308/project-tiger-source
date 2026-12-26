@@ -8247,6 +8247,7 @@ mod items_before_profile_tests {
                     refunds: Vec::new(),
                     added: Some((0x903, b"vendor".to_vec())),
                     removed: None,
+                    mission_items: Vec::new(),
                     what: "test".into(),
                 });
                 s.put_item(0x904, b"deleted before it was sent");

@@ -114,7 +114,7 @@ class PlatformTests(unittest.TestCase):
         self.p = m.d1_platform
         server = ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
         m.PORT = self.port = server.server_address[1]
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
@@ -199,15 +199,29 @@ class PlatformTests(unittest.TestCase):
         body = {"characterId": CHARACTER, "membershipType": 2, "itemId": str(SPARE), "itemReferenceHash": OTHER_RIFLE, "stackSize": 1}
         commands = []
 
-        def server(change):
-            while not control.exists() or not control.read_text().endswith("\n"):
-                time.sleep(0.02)
-            commands.append(control.read_text())
-            control.unlink()
-            record = json.loads(store.read_text())
-            change(record["account"])
-            store.with_suffix(".new").write_text(json.dumps(record))
-            store.with_suffix(".new").replace(store)
+        def transfer(*changes, **extra):
+            # Simulate the responder at the point where control() waits for it.
+            # No change means the server never takes the command. A no-op
+            # change means it took the command without moving the item.
+            pending = iter(changes)
+
+            def take(_seconds):
+                change = next(pending, None)
+                if change is None:
+                    return
+                commands.append(control.read_text())
+                control.unlink()
+                record = json.loads(store.read_text())
+                change(record["account"])
+                store.with_suffix(".new").write_text(json.dumps(record))
+                store.with_suffix(".new").replace(store)
+
+            with mock.patch.object(self.m, "time", wraps=time) as clock, mock.patch.object(self.p, "time", wraps=time) as platform_clock:
+                platform_clock.sleep.return_value = None
+                clock.sleep.side_effect = take
+                answer = self.call("/D1/Platform/Destiny/TransferItem/", dict(body, **extra))[1]
+            self.assertIsNone(next(pending, None))
+            return answer
 
         def into(a):
             a["slots"]["21"], a["slot_instances"]["21"] = [2, 1], SPARE
@@ -216,35 +230,22 @@ class PlatformTests(unittest.TestCase):
             del a["slots"]["20"], a["slot_instances"]["20"]
         for change, extra in ((into, {"transferToVault": True}), (out, {"transferToVault": False, "itemId": str(STORED)}),
                               (lambda a: a["slots"].update({"60": [3, 2]}), {"transferToVault": True, "itemId": "0", "itemReferenceHash": HELMET, "stackSize": 2})):
-            thread = threading.Thread(target=server, args=(change,), daemon=True)
-            thread.start()
-            answer = self.call("/D1/Platform/Destiny/TransferItem/", dict(body, **extra))[1]
-            thread.join(15)
+            answer = transfer(change, **extra)
             self.assertEqual(answer["ErrorCode"], 1, answer)
         self.assertEqual(commands, ["transfer 0x502 to-vault\n", "transfer 0x503 from-vault\n", "transfer 3 to-vault 2\n"])
         # the server moves from one stack a time: the rest is asked for again, and what is not there is not reported as moved
-        def stacks(*changes):
-            for change in changes:
-                server(change)
         for changes, message in (((lambda a: a["slots"].update({"61": [3, 3]}), lambda a: a["slots"].update({"62": [3, 1]})), None),
                                  ((lambda a: a["slots"].update({"63": [3, 1]}), lambda a: None), "only 1 of 4")):
             del commands[:]
-            thread = threading.Thread(target=stacks, args=changes, daemon=True)
-            thread.start()
-            answer = self.call("/D1/Platform/Destiny/TransferItem/", dict(body, transferToVault=True, itemId="0", itemReferenceHash=HELMET, stackSize=4))[1]
-            thread.join(15)
+            answer = transfer(*changes, transferToVault=True, itemId="0", itemReferenceHash=HELMET, stackSize=4)
             self.assertEqual(commands, ["transfer 3 to-vault 4\n", f"transfer 3 to-vault {3 if message else 1}\n"])
             self.assertIn(message or "Ok", answer["Message"])
         # taken, but not done by the server: never reported as moved
-        with mock.patch.object(self.p, "time"):
-            thread = threading.Thread(target=server, args=(lambda a: None,), daemon=True)
-            thread.start()
-            self.assertIn("not moved so far", self.call("/D1/Platform/Destiny/TransferItem/", dict(body, transferToVault=True, itemId=str(WORN)))[1]["Message"])
+        self.assertIn("not moved so far", transfer(lambda a: None, transferToVault=True, itemId=str(WORN))["Message"])
         # never read: our own line is taken back, the game's lines in the same file stay
         control = Path(self.tmp.name) / "control.txt"
         control.write_text("checkpoint 7\n")
-        with mock.patch.object(self.p, "time"):
-            self.assertIn("did not answer", self.call("/D1/Platform/Destiny/TransferItem/", dict(body, transferToVault=True))[1]["Message"])
+        self.assertIn("did not answer", transfer(transferToVault=True)["Message"])
         self.assertEqual([f.name for f in Path(self.tmp.name).glob("control.*")], ["control.txt"])
         self.assertEqual(control.read_text(), "checkpoint 7\n")
         control.unlink()

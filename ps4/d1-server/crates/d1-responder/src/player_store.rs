@@ -849,6 +849,8 @@ pub struct VendorCommit {
     pub refunds: Vec<Refund>,
     pub added: Option<(u64, Vec<u8>)>,
     pub removed: Option<u64>,
+    /// Mission item tokens this change gives (`rewards::mission_items`): marked given in the same save as the item.
+    pub mission_items: Vec<u32>,
     pub what: String,
 }
 
@@ -1018,6 +1020,7 @@ impl Store {
         c.checkpoints.clear();
         c.lockouts.clear();
         c.next_activity = None;
+        c.attributes.remove(crate::rewards::mission_items::ATTR_GIVEN);
     }
 
     /// A 501 answered with no look thread (the D1_INV_BODY_501 path): mark created and save at once.
@@ -1192,6 +1195,7 @@ impl Store {
 
     pub fn commit_vendor(&mut self, c: VendorCommit) -> anyhow::Result<Vec<String>> {
         self.set_profile(&c.profile_payload, "vendor");
+        self.mark_mission_items(&c.mission_items);
         let events = self.adopt_object(&c.profile_payload, c.profile_object)?;
         if let Some((soid, element)) = &c.added {
             self.put_item(*soid, element);
@@ -1208,6 +1212,17 @@ impl Store {
         a.refunds = c.refunds;
         self.save(&c.what)?;
         Ok(events)
+    }
+
+    /// Note `tokens` as given to this character (`rewards::mission_items::ATTR_GIVEN`); the caller saves.
+    pub(crate) fn mark_mission_items(&mut self, tokens: &[u32]) {
+        use crate::rewards::mission_items::{given, ATTR_GIVEN};
+        if tokens.is_empty() {
+            return;
+        }
+        let mut all = given(self.chr().attributes.get(ATTR_GIVEN));
+        all.extend_from_slice(tokens);
+        self.chr_mut().attributes.insert(ATTR_GIVEN.to_string(), serde_json::json!(all));
     }
 
     /// Unlock flags: add and clear (the container holds 50). Without a served list (the
@@ -2368,6 +2383,7 @@ fn global() -> Option<&'static Mutex<Store>> {
                 }
                 start_periodic_save(cfg.save_every);
                 crate::vendor::repair_loadout_after_signon(None);
+                crate::vendor::hand_out_mission_items(None);
                 Some(Mutex::new(s))
             }
             Err(e) => {
@@ -2518,6 +2534,7 @@ fn open_other(dir: &Path, id: &Identity) -> Option<&'static Mutex<Store>> {
             // The sign-on loadout repair global() runs for the responder's own player (a held,
             // unequipped ship or primary). It runs on its own thread, after this lock is released.
             crate::vendor::repair_loadout_after_signon(Some(*id));
+            crate::vendor::hand_out_mission_items(Some(*id));
             Some(m)
         }
         Err(e) => {
@@ -7428,7 +7445,13 @@ fn played_store(cmd: &Command) -> Option<&'static Mutex<Store>> {
 
 fn run_command(cmd: Command) -> anyhow::Result<String> {
     let played = played_store(&cmd);
+    // `Complete` records the completion inside; an aside or a restored one is recorded after, and hands out there.
+    let completed = matches!(cmd, Command::Complete(_));
     let out = run_command_inner(cmd)?;
+    // A story mission's item (nested completions run as the player they are for).
+    if completed {
+        crate::vendor::hand_out_mission_items(crate::players::current());
+    }
     if let Some(m) = played {
         if let Ok(mut s) = m.lock() {
             if !s.chr().played {
@@ -8545,6 +8568,7 @@ fn run_completed(m: &Mutex<Store>, hash: u32, aside: bool) -> anyhow::Result<Str
         for e in &events {
             tracing::warn!("      💾 {e}");
         }
+        crate::vendor::hand_out_mission_items(crate::players::current());
         return Ok(format!("activity {index} ({hash:#010x}) completed aside at activity_complete (lab stand-in): {w}"));
     }
     run_command(Command::Complete(index)).map(|w| format!("activity {index} ({hash:#010x}) completed at activity_complete: {w}"))
@@ -8578,6 +8602,8 @@ fn run_recompleted(m: &Mutex<Store>, hash: u32) -> anyhow::Result<String> {
     entry.xp_after = xp;
     entry.revision = revision;
     s.save(&format!("activity {index} completion restored"))?;
+    drop(s);
+    crate::vendor::hand_out_mission_items(crate::players::current());
     Ok(format!("activity {index} ({hash:#010x}) recompleted: {w}"))
 }
 
@@ -10960,6 +10986,7 @@ mod tests {
             refunds: Vec::new(),
             added: None,
             removed: None,
+            mission_items: Vec::new(),
             what: "equip".into(),
         });
         let stored = || m.lock().unwrap().chr().profile.clone();
@@ -11000,6 +11027,7 @@ mod tests {
             refunds: Vec::new(),
             added: None,
             removed: None,
+            mission_items: Vec::new(),
             what: "vault move".into(),
         })
         .unwrap();
@@ -11945,6 +11973,78 @@ mod tests {
 
     /// A tester's re-created Guardian kept the earlier one's finished A Guardian Rises and level 40
     /// (17 December 2026): the hosted pick gate then sent a new Guardian to orbit.
+    /// The two ways a mission finished in the game reaches the store (the activity host's `completed` line, and a
+    /// scripted `grant`) hand out once the completion is in the record.
+    #[test]
+    fn a_mission_finished_in_the_game_hands_out_its_item() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let rewards = std::env::var_os("D1_REWARDS");
+        std::env::set_var("D1_REWARDS", "1");
+        let hash = crate::tables::tables().activities[&172].hash;
+        for scripted_grant in [false, true] {
+            let d = tempdir("mission-item");
+            std::env::set_var("D1_PROFILE_PUSH_FILE", d.0.join("profile-push.bin"));
+            let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+            // Decoded already, so no codec is asked for the fixture's payload.
+            m.lock().unwrap().chr_mut().profile_object = Some(profile_object());
+            TEST_STORE.with(|t| t.set(Some(m)));
+            crate::vendor::HAND_OUTS.with(|h| h.borrow_mut().clear());
+            let done = if scripted_grant {
+                let who = format!("{:#018x}", m.lock().unwrap().identity().character);
+                let hash = format!("{hash:#010x}");
+                run_grant(m, &crate::rewards::remote::parse(&[&who, &hash, "completed", "source=script"]).unwrap())
+            } else {
+                run_completed(m, hash, false)
+            };
+            TEST_STORE.with(|t| t.set(None));
+            std::env::remove_var("D1_PROFILE_PUSH_FILE");
+            done.unwrap_or_else(|e| panic!("grant {scripted_grant}: {e:#}"));
+            let due = crate::vendor::HAND_OUTS.with(|h| h.borrow().clone());
+            assert_eq!(due, [[1_455_055_453]], "grant: {scripted_grant}");
+        }
+        match rewards {
+            Some(v) => std::env::set_var("D1_REWARDS", v),
+            None => std::env::remove_var("D1_REWARDS"),
+        }
+    }
+
+    /// A save between the hand-out and its commit keeps neither the item nor the mark; the commit keeps both.
+    #[test]
+    fn a_mission_item_and_its_mark_are_saved_together() {
+        use crate::rewards::mission_items::{hand_out, ATTR_GIVEN};
+        let token = 1_455_055_453;
+        let d = tempdir("mission-mark");
+        let mut s = open(&d.0, &lab_sources());
+        let mut w = crate::social_hooks::wire_store(Default::default(), Default::default(), profile_object(), 1);
+        let chr = w.character.id;
+        hand_out(&mut w, crate::tables::tables(), chr, token).unwrap();
+        s.save("a checkpoint meanwhile").unwrap();
+        let r = open(&d.0, &lab_sources());
+        assert!(r.character_attribute(ATTR_GIVEN).is_none());
+        assert_ne!(r.chr().profile_object.as_ref(), Some(&w.profile));
+        s.commit_vendor(VendorCommit {
+            profile_payload: b"mission".to_vec(),
+            profile_object: w.profile.clone(),
+            account_payload: Vec::new(),
+            slots: s.record.account.slots.clone(),
+            slot_instances: Default::default(),
+            next_item_soid: 0x700,
+            refunds: Vec::new(),
+            added: None,
+            removed: None,
+            mission_items: vec![token],
+            what: "mission items".into(),
+        })
+        .unwrap();
+        let r = open(&d.0, &lab_sources());
+        assert_eq!(r.character_attribute(ATTR_GIVEN), Some(&serde_json::json!([token])));
+        assert_eq!(r.chr().profile_object.as_ref(), Some(&w.profile));
+    }
+
     #[test]
     fn a_created_guardian_starts_without_the_earlier_ones_missions() {
         let d = tempdir("recreate");
@@ -11955,12 +12055,14 @@ mod tests {
             s.set_checkpoint(168, "step");
             s.chr_mut().started.insert(164, 4);
             s.chr_mut().progress.insert("vanguard".into(), 10);
+            s.set_character_attribute(crate::rewards::mission_items::ATTR_GIVEN, serde_json::json!([1]));
         }
         TEST_STORE.with(|t| t.set(Some(m)));
         with("created look", |s| { s.forget_earlier_guardian(); s.save("created look")?; Ok(vec![]) });
         TEST_STORE.with(|t| t.set(None));
         let r = open(&d.0, &lab_sources());
         assert!(r.chr().completions.is_empty() && r.chr().started.is_empty() && r.chr().checkpoints.is_empty());
+        assert!(r.character_attribute(crate::rewards::mission_items::ATTR_GIVEN).is_none(), "the new one is given its own");
         assert_eq!(r.chr().progress.get("vanguard"), Some(&10), "reputation stays");
     }
 

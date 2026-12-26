@@ -25,6 +25,7 @@ pub mod grimoire;
 pub mod item_instance;
 pub mod light;
 pub mod loot;
+pub mod mission_items;
 pub mod placeholders;
 pub mod player_store_adapter;
 pub mod public_event;
