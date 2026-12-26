@@ -2,6 +2,7 @@
 # d1native - standalone loader for the Destiny 1 PS4 executable (Linux x86-64 only)
 #
 #   make                                  build ./d1native
+#   make -j6 d1native-dev                 incremental debug build without LTO or PGO
 #   make NAMES=../emulator/src/core/aerolib/aerolib.inl
 #                                         ...with readable function names in the logs
 #   ./d1native /path/to/CUSA00219         run against your own copy of the game
@@ -27,7 +28,7 @@ CFLAGS += -I$(MODS)
 
 all: d1native gcndis gcnxlate
 
-d1native: src/d1preview.h src/input_timing.h src/d1pacer.h
+d1native d1native-dev: src/d1preview.h src/input_timing.h src/d1pacer.h
 
 .PHONY: check-interp
 check-interp: build/interp_test build/preview_test build/input_latency_test build/display_pacer_test build/display_cap_test build/normalized_test build/event_queue_test build/kernel_hle_test build/render_guard_test build/stage_key_test build/audio_port_lifetime_test build/np_id_test build/sysevent_test build/swapchain_test build/video_gamma_test build/earlyz_test build/controls_replay_test build/sdl_lookup_test build/mouse_device_test build/win_compat_test build/wx_trampoline_test build/mods_glue_test
@@ -151,27 +152,40 @@ endif
 # rewritten only when the mode changes: a gen, use or plain build then recompiles everything, at the
 # same object paths (gcc names the profile files after them)
 $(shell mkdir -p build; echo '$(PGOFLAGS)' | cmp -s - build/pgo-mode || echo '$(PGOFLAGS)' > build/pgo-mode)
-OBJS := $(patsubst src/%.c,build/obj/%.o,$(SRCS)) build/obj/hle_table.o build/obj/nid_names.o build/obj/stub.o
 
-build/obj/%.o: src/%.c | build/hle_table.c
-	@mkdir -p build/obj
-	$(CC) $(CFLAGS) $(LTO) $(PGOFLAGS) -MMD -MP -c -o $@ $<
-build/obj/hle_table.o: build/hle_table.c  # no LTO: it only takes addresses (declared loosely)
-	@mkdir -p build/obj
+# Switching targets must not mix debug and optimised objects. Both builds
+# use the same generated tables and uninstrumented mod runtime.
+OBJS := $(SRCS:src/%.c=build/obj/%.o)
+DEV_OBJS := $(SRCS:src/%.c=build/dev/%.o)
+$(OBJS): build/obj/%.o: src/%.c
+$(DEV_OBJS): build/dev/%.o: src/%.c
+$(OBJS) $(DEV_OBJS): | build/hle_table.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(NATIVE_OPT) -MMD -MP -c -o $@ $<
+
+OBJS += build/obj/hle_table.o build/obj/nid_names.o build/obj/stub.o
+DEV_OBJS += build/dev/hle_table.o build/dev/nid_names.o build/dev/stub.o
+NATIVE_OPT = $(LTO) $(PGOFLAGS)
+$(DEV_OBJS) d1native-dev: private NATIVE_OPT := -Og
+
+build/obj/hle_table.o build/dev/hle_table.o: build/hle_table.c  # no LTO: it only takes addresses (declared loosely)
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
-build/obj/nid_names.o: build/hle_table.c
-	@mkdir -p build/obj
-	$(CC) $(CFLAGS) $(LTO) $(PGOFLAGS) -c -o $@ build/nid_names.c
-build/obj/stub.o: src/stub.S
-	@mkdir -p build/obj
+build/obj/nid_names.o build/dev/nid_names.o: build/hle_table.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(NATIVE_OPT) -c -o $@ build/nid_names.c
+build/obj/stub.o build/dev/stub.o: src/stub.S
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(OBJS): build/pgo-mode
 
 d1native: $(OBJS) $(MOD_OBJS)
-	$(CC) $(CFLAGS) $(LTO) $(PGOFLAGS) -o $@ $(OBJS) $(MOD_OBJS) $(LDFLAGS)
+d1native-dev: $(DEV_OBJS) $(MOD_OBJS)
+d1native d1native-dev:
+	$(CC) $(CFLAGS) $(NATIVE_OPT) -o $@ $(filter %.o,$^) $(LDFLAGS)
 
--include $(wildcard build/obj/*.d)
+-include $(wildcard build/obj/*.d build/dev/*.d)
 
 build/hle_table.c: gen_hle.py $(SRCS)
 	@mkdir -p build
@@ -221,7 +235,7 @@ fsr_test: tools/fsr_test.c src/fsr.c src/spirv.c src/fsr.h src/spirv.h
 	$(CC) $(CPPFLAGS) -O2 -g -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -o $@ tools/fsr_test.c src/fsr.c src/spirv.c -lvulkan -lm
 
 clean:
-	rm -rf build d1native gcndis gcnxlate xlate_vktest fsr_test
+	rm -rf build d1native d1native-dev gcndis gcnxlate xlate_vktest fsr_test
 
 .PHONY: all clean
 

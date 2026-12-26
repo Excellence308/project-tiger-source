@@ -68,6 +68,14 @@ work completes. Pools, descriptors, uploaded buffers and views cannot be reused 
 before their last submission completes. The synthetic sink exercises none of these lifetime
 constraints. Its order signature is not permission to parallelize command recording.
 
+## Incremental Linux builds
+
+For short edit and debug cycles, run `make -j6 d1native-dev` in this directory. It builds
+`./d1native-dev` with `-Og` and no link-time or profile-guided optimisation. The first build
+compiles the client. Later edits rebuild the affected objects and link without optimising
+the whole program again. The normal launcher still uses `./d1native`. Use that optimised
+build for performance measurements.
+
 ## Profile-guided builds
 
 The renderer's recording thread is CPU-bound, and a build optimised from a profile of real play helps it. Set
