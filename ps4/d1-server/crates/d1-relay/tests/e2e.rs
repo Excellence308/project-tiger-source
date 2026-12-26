@@ -2071,11 +2071,10 @@ async fn mapped(tag: &str) -> (Managed, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("d1relay-map-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // A port from the counter, not bind-0-then-drop: an ephemeral port freed here can be taken by
-    // another test's outgoing connection before the listener below binds it.
-    let ready_port = free_port();
+    // Keep the ready port bound from selection through startup, even when another
+    // test process is allocating ports at the same time.
+    let (l, ready_port) = tcp_listener(TARGET_LAB).await;
     tokio::spawn(async move {
-        let l = TcpListener::bind((ip(TARGET_LAB), ready_port)).await.unwrap();
         loop {
             let _ = l.accept().await;
         }
