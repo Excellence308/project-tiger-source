@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import signal
 from pathlib import Path
 import shutil
 import socket
@@ -470,6 +471,7 @@ class ProcessSupervisor(unittest.TestCase):
 
     def test_a_stale_pid_file_never_signals_an_unrelated_process(self):
         other = subprocess.Popen(['sleep', '120'])
+        self.addCleanup(other.wait, timeout=10)
         self.addCleanup(other.kill)
         self.envdir.mkdir(parents=True, exist_ok=True)
         for what, start in (('right start time, wrong command line', proc_start(other.pid)), ('wrong start time', '1')):
@@ -496,24 +498,33 @@ class ProcessSupervisor(unittest.TestCase):
             'runner and slot not adjacent': [str(self.standin), 'x', '2'],
             'runner path inside a longer argument': [str(self.standin) + '.bak', '2'],
         }
+        # Block in bash itself. A separate sleep can outlive the shell and
+        # hold a test runner's captured output open after the test finishes.
+        def runner(*args):
+            return subprocess.Popen([BASH, '-c', 'read -r _', '_', *args],
+                                    stdin=subprocess.PIPE, start_new_session=True)
+
+        def record(pid):
+            self.pidfile.write_text(f'{pid} {proc_start(pid)}\n', encoding='utf-8')
+            (self.envdir / '2.env').write_text('D1R_TESTER=talice\n', encoding='utf-8')
+
         for what, args in cases.items():
-            with self.subTest(what):
-                other = subprocess.Popen([BASH, '-c', 'sleep 100; true', '_', *args])
-                self.addCleanup(other.kill)
-                self.pidfile.write_text(f'{other.pid} {proc_start(other.pid)}\n', encoding='utf-8')
-                (self.envdir / '2.env').write_text('D1R_TESTER=talice\n', encoding='utf-8')
+            with self.subTest(what), runner(*args) as other:
+                record(other.pid)
                 self.assertEqual(self.slot('stop').returncode, 0)
-                time.sleep(0.3)
-                self.assertTrue(alive(other.pid), f'{what}: must not be signalled')
+                other.communicate(b'ok\n', timeout=10)
+                self.assertEqual(other.returncode, 0, f'{what}: must not be signalled')
                 self.assertFalse(self.pidfile.exists())
-        # the exact form is the one that is live (and gets stopped)
-        # like a real set, it leads its own process group (stop signals the group)
-        other = subprocess.Popen([BASH, '-c', 'sleep 100; true', '_', str(self.standin), '2'], start_new_session=True)
-        self.addCleanup(other.kill)
-        self.pidfile.write_text(f'{other.pid} {proc_start(other.pid)}\n', encoding='utf-8')
-        (self.envdir / '2.env').write_text('D1R_TESTER=talice\n', encoding='utf-8')
-        self.assertEqual(self.slot('stop').returncode, 0)
-        self.assertTrue(wait_for(lambda: not alive(other.pid)), 'the matching runner is stopped')
+
+        # Reap the matching child during stop. Otherwise its zombie keeps the
+        # same start time in /proc for the entire TERM grace period.
+        with runner(str(self.standin), '2') as other:
+            record(other.pid)
+            reaper = threading.Thread(target=other.wait)
+            reaper.start()
+            self.assertEqual(self.slot('stop').returncode, 0)
+            reaper.join(timeout=10)
+            self.assertEqual(other.returncode, -signal.SIGTERM, 'the matching runner is stopped')
 
     def test_the_argument_matcher_with_made_up_command_lines(self):
         def runs(*args):
@@ -560,6 +571,7 @@ class ProcessSupervisor(unittest.TestCase):
 
     def test_a_stale_pid_file_does_not_make_the_slot_busy(self):
         other = subprocess.Popen(['sleep', '120'])
+        self.addCleanup(other.wait, timeout=10)
         self.addCleanup(other.kill)
         self.envdir.mkdir(parents=True, exist_ok=True)
         self.pidfile.write_text(f'{other.pid} {proc_start(other.pid)}\n', encoding='utf-8')
