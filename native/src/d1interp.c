@@ -9,10 +9,12 @@
 //         FRAME-RATE-INDEPENDENCE-20261006.md (Phases 0, 1 and 2, re-derived for build 56578).
 //
 // Phase 0 (per-frame unit fixes when fixed-clock override 0x18DCAA4 == 0):
-//   camera director  0x8EFAB0 (sole F11 caller 0x4CCA7C): gated to simulation ticks with
-//                    dt = h * ticks_advanced (and wall-time fallback while paused/loading).
+//   camera director  0x4CCA40 (sole F11 caller 0x74D1CF; runs both director_update 0x8E3290 and
+//                    observer_update 0x8EFAB0 with get_h() saved at 0x4CCA60): gated to simulation
+//                    ticks with dt = h * ticks_advanced (and wall-time fallback while paused/loading)
+//                    so c_following_camera's spring filters and observer_update advance 1:1 on ticks.
 //   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
-//                    until 0x8EFAB0 actually runs so zero-tick frames preserve first-person mode,
+//                    until 0x4CCA40 actually runs so zero-tick frames preserve first-person mode,
 //                    FOV, and the local-player visibility filter block.
 //   cloth            0x7F2585 / 0x7F258F -> 0x7F2597: replaces constant 1/30 s with the frame's
 //                    own time share from the published frame record (+0x08).
@@ -99,7 +101,7 @@ typedef struct {
 } InterpRegs;
 
 enum HandlerId {
-    H_DIRECTOR, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
     H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
     H_TIME_BEFORE, H_TIME_AFTER, H_DIRCALL_BEFORE, H_DIRCALL_AFTER,
@@ -126,8 +128,9 @@ typedef struct {
 } InterpSite;
 
 static const InterpSite k_sites[] = {
-    {"camera director",   0x8EFAB0, K_ENTRY_SKIP, H_DIRECTOR,         6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
-    {"director call",     0x4CCA7C, K_WRAP,       H_DIRCALL_BEFORE,   5, {0xE8, 0x2F, 0x30, 0x42, 0x00},       PRE_NONE, 0},
+    {"camera director",   0x4CCA40, K_ENTRY_SKIP, H_DIRECTOR,         6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
+    {"director dt",       0x4CCA60, K_MID,        H_DIRECTOR_DT,      5, {0xC5, 0xFA, 0x11, 0x45, 0xBC},       PRE_POST_COPY, 0x4CCA65},
+    {"observer call",     0x4CCA7C, K_WRAP,       H_DIRCALL_BEFORE,   5, {0xE8, 0x2F, 0x30, 0x42, 0x00},       PRE_NONE, 0},
     {"cam vis clear",     0x74D3D4, K_MID,        H_CAM_VIS_CLEAR,    5, {0xE8, 0x97, 0x21, 0x1A, 0x00},       PRE_NONE, 0x74D3D9},
     {"fade/age 0",        0x7CE920, K_ENTRY,      H_FADE0,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56}, PRE_NONE, 0},
     {"fade/age 1",        0x7D8C30, K_ENTRY,      H_FADE1,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56}, PRE_NONE, 0},
@@ -152,6 +155,13 @@ static const InterpSite k_sites[] = {
     {"rigid call 1",     0x106E34D, K_WRAP,       H_RIGID_BEFORE,     5, {0xE8, 0xFE, 0xFA, 0x26, 0xFF},       PRE_NONE, 0},
     {"rigid blend",       0x2DDE84, K_MID,        H_RIGID_BLEND,      5, {0xC5, 0xF8, 0x28, 0x55, 0xC0},       PRE_POST_COPY, 0x2DDE89},
 };
+
+enum {
+    INTERP_CORE_SITES = 19,
+    INTERP_SKIN_SITES_END = 21,
+    INTERP_RIGID_SITES_END = 24,
+};
+_Static_assert(INTERP_RIGID_SITES_END == sizeof k_sites / sizeof *k_sites, "k_sites partition mismatch");
 
 static const InterpSite k_emitter = {
     "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
@@ -434,30 +444,27 @@ static void flush_cam_vis_clear(void) {
     if (cam) memset((void*)(cam + CAM_VIS_OFF), 0, CAM_VIS_LEN);
 }
 
-static int on_director(float* x) {
-    d1_tele_tick();
-    u32 ticks = 0;
-    float h = tick_h(&ticks);
-    u64 now = now_ns();
-    maybe_report(now);
-    if (!gptr_fast(VA_GAME_TIME_PTR, 0x10)) { flush_cam_vis_clear(); return 0; }
+static __thread int tl_dir_dt_override;
+static __thread float tl_dir_dt;
+
+static int on_director_step(u32 ticks, float h, int paused, u64 now) {
+    tl_dir_dt_override = 0;
     if (!g_dir_seen) {
         g_dir_seen = 1;
         g_dir_last_tick = ticks;
         g_dir_last_wall_ns = g_tick_advance_ns = now;
         queue_dir_run(1, 1, ticks);
-        flush_cam_vis_clear();
         return 0;
     }
     s32 delta = (s32)(ticks - g_dir_last_tick);
     if (delta == 0) {
         u64 stall_after = (u64)(3.0 * (double)h * 1e9);
-        if (!guest_paused() && now - g_tick_advance_ns < stall_after) return 1;  // skip on zero-tick frame; keep cam+0x550..0x768 intact
+        if (!paused && now - g_tick_advance_ns < stall_after) return 1;  // skip on zero-tick frame; keep cam+0x550..0x768 intact
         u64 gap = clamp_wall_gap(now - g_dir_last_wall_ns);
         g_dir_last_wall_ns = now;
         __atomic_store_n(&g_dir_stalled, 1, __ATOMIC_RELEASE);
-        set_xmm0(x, (float)((double)gap * 1e-9));
-        flush_cam_vis_clear();
+        tl_dir_dt = (float)((double)gap * 1e-9);
+        tl_dir_dt_override = 1;
         return 0;
     }
     g_tick_advance_ns = now;
@@ -467,10 +474,31 @@ static int on_director(float* x) {
     if (delta < 0 || delta > 2) { span = 1; snap = 1; }
     g_dir_last_tick = ticks;
     g_dir_last_wall_ns = now;
-    set_xmm0(x, h * (float)span);
+    tl_dir_dt = h * (float)span;
+    tl_dir_dt_override = 1;
     queue_dir_run(span, snap, ticks);
+    return 0;
+}
+
+static int on_director(void) {
+    d1_tele_tick();
+    u32 ticks = 0;
+    float h = tick_h(&ticks);
+    u64 now = now_ns();
+    maybe_report(now);
+    tl_dir_dt_override = 0;
+    if (!gptr_fast(VA_GAME_TIME_PTR, 0x10)) { flush_cam_vis_clear(); return 0; }
+    if (on_director_step(ticks, h, guest_paused(), now)) return 1;
     flush_cam_vis_clear();
     return 0;
+}
+
+// 56578: 0x4CCA5B calls get_h() and 0x4CCA60 stores xmm0 to [rbp-0x44] before
+// passing the same dt to both director_update (0x8E3290) and observer_update (0x8EFAB0).
+static void on_director_dt(float* x) {
+    if (!tl_dir_dt_override) return;
+    tl_dir_dt_override = 0;
+    set_xmm0(x, tl_dir_dt);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1761,7 +1789,8 @@ static void publish_preview_layers(void) {
 // Unified trampoline dispatcher (SysV ABI on both Linux and Windows)
 static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     switch (id) {
-    case H_DIRECTOR:         return on_director(x);
+    case H_DIRECTOR:         return on_director();
+    case H_DIRECTOR_DT:      on_director_dt(x); return 0;
     case H_CAM_VIS_CLEAR:    __atomic_store_n(&g_cam_vis_clear_pending, 1, __ATOMIC_RELEASE); return 0;
     case H_DIRCALL_BEFORE:   return 0;
     case H_DIRCALL_AFTER:    publish_dir_run(); return 0;
@@ -2017,7 +2046,7 @@ int d1_interp_boot(void) {
     g_serial_ok = d1_module_by_addr(EB + 0x74BB24) && !memcmp((const void*)(EB + 0x74BB24), s_f0, 9);
 
     // Check core Phase 0+1 sites before patching anything
-    for (unsigned i = 0; i < 18; i++) {
+    for (unsigned i = 0; i < INTERP_CORE_SITES; i++) {
         u64 va = EB + k_sites[i].va;
         if (!d1_module_by_addr(va) || memcmp((const void*)va, k_sites[i].pinned, k_sites[i].len) != 0) {
             d1_log("[interp] disabled: unexpected bytes at %s (eboot+0x%lx)", k_sites[i].name, (unsigned long)k_sites[i].va);
@@ -2025,7 +2054,7 @@ int d1_interp_boot(void) {
         }
     }
     int installed = 0;
-    for (unsigned i = 0; i < 18; i++) {
+    for (unsigned i = 0; i < INTERP_CORE_SITES; i++) {
         if (!install_site(&k_sites[i])) {  // put the earlier ones back: half of this is worse than none
             while (i--) memcpy((void*)(EB + k_sites[i].va), k_sites[i].pinned, k_sites[i].len);
             g_dir_exit_ok = 0;
@@ -2036,20 +2065,20 @@ int d1_interp_boot(void) {
     }
     int skin_ok = install_site(&k_pose_owner);
     if (skin_ok) {
-        for (unsigned i = 18; i < 20; i++)
+        for (unsigned i = INTERP_CORE_SITES; i < INTERP_SKIN_SITES_END; i++)
             if (install_site(&k_sites[i])) skin_ok++;
     }
     g_phase2_fp_ok = (skin_ok == 3);
 
     int rigid_ok = 0;
-    u64 r0 = EB + k_sites[20].va, r1 = EB + k_sites[21].va, rb = EB + k_sites[22].va;
-    if (d1_module_by_addr(r0) && !memcmp((const void*)r0, k_sites[20].pinned, 5) &&
-        d1_module_by_addr(r1) && !memcmp((const void*)r1, k_sites[21].pinned, 5) &&
-        d1_module_by_addr(rb) && !memcmp((const void*)rb, k_sites[22].pinned, 5)) {
-        for (unsigned i = 20; i < 23; i++)
+    u64 r0 = EB + k_sites[INTERP_SKIN_SITES_END].va, r1 = EB + k_sites[INTERP_SKIN_SITES_END + 1].va, rb = EB + k_sites[INTERP_SKIN_SITES_END + 2].va;
+    if (d1_module_by_addr(r0) && !memcmp((const void*)r0, k_sites[INTERP_SKIN_SITES_END].pinned, 5) &&
+        d1_module_by_addr(r1) && !memcmp((const void*)r1, k_sites[INTERP_SKIN_SITES_END + 1].pinned, 5) &&
+        d1_module_by_addr(rb) && !memcmp((const void*)rb, k_sites[INTERP_SKIN_SITES_END + 2].pinned, 5)) {
+        for (unsigned i = INTERP_SKIN_SITES_END; i < INTERP_RIGID_SITES_END; i++)
             if (install_site(&k_sites[i])) rigid_ok++;
     }
-    g_interp_on = (installed == 18);
+    g_interp_on = (installed == INTERP_CORE_SITES);
     if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
@@ -2098,7 +2127,7 @@ int d1_interp_boot(void) {
     d1_log("[interp] adaptive late extraction: %s", g_late_extract == 2 ?
            "next counter, decoupled" : g_late_extract ? "decoupled" : "off");
 #endif
-    d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/18, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
-           installed, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
+    d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/%u, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
+           installed, (unsigned)INTERP_CORE_SITES, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
     return g_interp_on;
 }

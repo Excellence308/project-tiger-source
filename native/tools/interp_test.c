@@ -242,8 +242,79 @@ static void test_trampoline_keeps_ymm(void) {
     munmap(code, 4096);
 }
 
+static void test_director_gating(void) {
+    // 0x4CCA40 runs both director_update (0x8E3290) and observer_update (0x8EFAB0)
+    // using the dt saved at 0x4CCA60. Verify the site table and tick/dt gating.
+    assert(k_sites[0].va == 0x4CCA40 && k_sites[0].id == H_DIRECTOR && k_sites[0].kind == K_ENTRY_SKIP);
+    assert(k_sites[1].va == 0x4CCA60 && k_sites[1].id == H_DIRECTOR_DT && k_sites[1].kind == K_MID);
+    assert(k_sites[2].va == 0x4CCA7C && k_sites[2].id == H_DIRCALL_BEFORE && k_sites[2].kind == K_WRAP);
+
+    g_dir_seen = 0;
+    g_dir_exit_ok = 1;
+    g_dir_run = (typeof(g_dir_run)){0};
+    g_dir_stalled = 0;
+    const float h = 1.0f / 30.0f;
+    u64 t = 1000000000ull;
+
+    // First call runs with stock dt (no override) and queues a snap tick.
+    float xmm[8] = {h};
+    assert(on_director_step(100, h, 0, t) == 0);
+    assert(g_dir_run.pending && g_dir_run.span == 1 && g_dir_run.snap == 1 && g_dir_run.tick == 100);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - h) < 1e-7f);
+    publish_dir_run();
+    assert(!g_dir_run.pending);
+
+    // Zero-tick rendered frames skip both director_update and observer_update.
+    t += 11000000ull;
+    assert(on_director_step(100, h, 0, t) == 1);
+    assert(!g_dir_run.pending && !tl_dir_dt_override && !g_dir_stalled);
+    t += 11000000ull;
+    assert(on_director_step(100, h, 0, t) == 1);
+    assert(!g_dir_run.pending && !tl_dir_dt_override && !g_dir_stalled);
+
+    // Single simulation tick runs both with dt = h and clears override after one use.
+    t += 11333333ull;
+    xmm[0] = 0.0f;
+    assert(on_director_step(101, h, 0, t) == 0);
+    assert(g_dir_run.pending && g_dir_run.span == 1 && g_dir_run.snap == 0 && g_dir_run.tick == 101);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - h) < 1e-7f && !tl_dir_dt_override);
+    xmm[0] = 0.123f;
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - 0.123f) < 1e-7f);
+    publish_dir_run();
+
+    // Two-tick catch-up passes 2*h to both director_update and observer_update.
+    t += 66666667ull;
+    xmm[0] = h;
+    assert(on_director_step(103, h, 0, t) == 0);
+    assert(g_dir_run.pending && g_dir_run.span == 2 && g_dir_run.snap == 0 && g_dir_run.tick == 103);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - 2.0f * h) < 1e-7f);
+    publish_dir_run();
+
+    // Paused zero-tick frame falls back to clamped wall time without advancing sim ticks.
+    t += 16000000ull;
+    xmm[0] = h;
+    assert(on_director_step(103, h, 1, t) == 0);
+    assert(g_dir_stalled == 1 && !g_dir_run.pending);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - 0.016f) < 1e-6f);
+
+    // Tick resumes cleanly after stall.
+    t += 17000000ull;
+    xmm[0] = 0.0f;
+    assert(on_director_step(104, h, 0, t) == 0);
+    assert(g_dir_stalled == 0 && g_dir_run.pending && g_dir_run.span == 1 && g_dir_run.snap == 0);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - h) < 1e-7f);
+    publish_dir_run();
+}
+
 int main(void) {
     test_trampoline_keeps_ymm();
+    test_director_gating();
     test_projectile();
     test_emitters();
     extract(1, OWNER, 10, 0);

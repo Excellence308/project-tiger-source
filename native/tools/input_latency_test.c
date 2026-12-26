@@ -716,7 +716,7 @@ static void boot(void) {
     put_image(0x74BB24, "", 9);
     put_image(0xACBB04, "", 8);
     put_image(0xECD1DF - EB, "", 5);  // the backdrop tick call
-    assert(d1_interp_boot() && g_phase2_fp_ok && hooked(k_sites, 18) == 18);
+    assert(d1_interp_boot() && g_phase2_fp_ok && hooked(k_sites, INTERP_CORE_SITES) == INTERP_CORE_SITES);
     // The gate's sleep call is redirected, and its page noted for sealing, only when the gate is hooked.
     const u8* call = (const u8*)(EB + GATE_RETURN - 5);
     int redirected = memcmp(call, gate_loop + 5, 5) != 0;
