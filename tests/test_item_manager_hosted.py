@@ -183,7 +183,7 @@ class ServerCase(unittest.TestCase):
         (self.root / "data").mkdir(exist_ok=True)
         os.makedirs(self.im.WORK, exist_ok=True)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.im.Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.port = self.server.server_port
@@ -596,10 +596,15 @@ class HostedServerTests(ServerCase):
         for value in (-1, 2 ** 32, "x", "1e3", 5.5, None, True, [1], {"v": 1}, "9" * 400):
             code, r = self.call("POST", "/api/xp", {"kind": "guardian", "value": value})
             self.assertEqual((code, r["ok"]), (400, False), value)
-        for value in (0, 2 ** 32 - 1, "7"):
-            code, r = self.call("POST", "/api/xp", {"kind": "guardian", "value": value})
-            self.assertEqual(code, 200, (value, r))
+        # No responder consumes this test's commands. Run all retry checks without
+        # sleeping and check exactly what the requests left in the control file.
+        with mock.patch.object(self.im, "time", wraps=time) as clock:
+            clock.sleep.return_value = None
+            for value in (0, 2 ** 32 - 1, "7"):
+                code, r = self.call("POST", "/api/xp", {"kind": "guardian", "value": value})
+                self.assertEqual(code, 200, (value, r))
         ctrl = self.root / "run" / "store-control.txt"
+        self.assertEqual(ctrl.read_text().splitlines(), ["set-xp 0", f"set-xp {2 ** 32 - 1}", "set-xp 7"])
         ctrl.write_bytes(b"x" * (64 * 1024 + 1))
         with mock.patch.object(self.im, "responder_running", lambda: True):
             with self.assertRaises(self.im.Busy):

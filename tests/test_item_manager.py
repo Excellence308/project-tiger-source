@@ -747,7 +747,7 @@ class LazyIconTests(unittest.TestCase):
             self._env(tmp)
             os.environ["D1_ITEM_MANAGER_NO_FETCH"] = "1"
             server = ThreadingHTTPServer(("127.0.0.1", 0), im.Handler)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
             item = {"content": 7, "hash": "", "name": "Test Rifle", "bucket": 2, "slot": "Primary Weapons", "tier": 5,
