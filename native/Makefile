@@ -112,14 +112,6 @@ build/interp_test build/input_latency_test build/audio_port_lifetime_test: src/d
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tools/$(@F).c -pthread -lm
 
-build/normalized_test: tools/normalized_test.c src/gcn.c src/gcn_translate.c src/spirv.c
-	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $^ -lm
-
-build/earlyz_test: tools/earlyz_test.c src/gcn.c src/gcn_translate.c src/spirv.c
-	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $^ -lm
-
 build/preview_test: tools/preview_test.c src/d1preview.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $< -lm
@@ -265,6 +257,18 @@ run-offline-xlate_vktest: xlate_vktest
 run-offline-settings_path_test: build/check/settings_path_test
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; env -i ./$< "$$tmp"
 
+# Share the translator across offline tests. Keep the platform flags and assertions
+# separate from the LTO/PGO objects linked into d1native and the standalone tools.
+TEST_XLATE := $(patsubst src/%.c,build/check/$(CHECK_PLATFORM)/%.o,$(XLATE))
+$(TEST_XLATE): build/check/$(CHECK_PLATFORM)/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG $(CHECK_WIN_FLAGS) -MMD -MP -c -o $@ $<
+-include $(TEST_XLATE:.o=.d)
+
+build/normalized_test build/earlyz_test: build/%: tools/%.c $(TEST_XLATE)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o $@ $^ -lm
+
 # Changes to embedded implementation files must rebuild the corresponding tests.
 build/check/http_body_test: src/hle_net.c
 build/check/shader_lookup_test: src/render.c
@@ -304,11 +308,11 @@ build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c
 build/check/render_guard_test: CHECK_SOURCES := src/detour.c
 build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
 build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
-build/check/shader_reuse_test: CHECK_SOURCES := $(XLATE)
 build/check/shader_reuse_test: CHECK_LIBS := -pthread
-build/check/shader_reuse_test: src/render.c src/render_int.h src/d1.h src/gcn.h src/gcn_translate.h src/spirv.h $(XLATE)
-build/check/gcn_features_test$(CHECK_SUFFIX): CHECK_SOURCES := $(XLATE)
-build/check/gcn_features_test$(CHECK_SUFFIX): src/gcn.h src/gcn_translate.h src/spirv.h $(XLATE)
+build/check/shader_reuse_test: src/render.c src/render_int.h src/d1.h
+XLATE_TESTS := build/check/shader_reuse_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)
+$(XLATE_TESTS): CHECK_SOURCES := $(TEST_XLATE)
+$(XLATE_TESTS): src/gcn.h src/gcn_translate.h src/spirv.h $(TEST_XLATE)
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_EXTRA := -DGCN_TILE_REFERENCE
 build/check/gcn_tile_test$(CHECK_SUFFIX): CHECK_SOURCES := src/gcn_tile.c
 build/check/gcn_tile_test$(CHECK_SUFFIX): src/gcn_tile.c src/gcn_tile.h
@@ -320,8 +324,6 @@ build/check/rules_test$(CHECK_SUFFIX): src/d1rules.h
 build/check/net_bind_test: src/hle_net.c src/d1.h src/d1_moved.h
 build/check/net_moved_test$(CHECK_SUFFIX): src/d1_moved.h
 build/check/net_bind_test: CHECK_LIBS := -pthread -ldl
-build/check/gcn_image_test$(CHECK_SUFFIX): CHECK_SOURCES := $(XLATE)
-build/check/gcn_image_test$(CHECK_SUFFIX): src/gcn_translate.h src/spirv.h src/gcn.h $(XLATE)
 build/check/drawq_test: CHECK_LIBS := -pthread
 build/check/drawq_test$(CHECK_SUFFIX): src/drawq.c src/drawq.h src/d1.h
 build/check/settings_path_test: CHECK_SOURCES := src/settings.c
