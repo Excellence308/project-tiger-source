@@ -67,20 +67,25 @@ default:
 .cargo_cache:
   variables:
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
   cache:
     key:
       files: [ps4/d1-server/Cargo.lock]
-      prefix: rust-workspace
+      prefix: rust-ci-linux
     paths:
       - .cargo/registry/
       - .cargo/git/
       - ps4/d1-server/target/
 
 .cargo_cache_windows:
+  variables:
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
   cache:
     key:
       files: [ps4/d1-server/Cargo.lock]
-      prefix: rust-workspace-windows
+      prefix: rust-ci-windows
     paths:
       - ps4/d1-server/target/
 
@@ -184,6 +189,8 @@ rust-package-tools-windows:
 # Left out: d1-activity-host (needs private game inputs), d1-pkg (covered above),
 # and d1-live live-process tests (a fixture process and ptrace debug registers).
 rust-workspace:
+  variables:
+    TOKIO_WORKER_THREADS: "2"
   extends: [.on_ci, .cargo_cache]
   stage: test
   needs: []
@@ -201,6 +208,8 @@ rust-workspace:
       cargo test --locked -p d1-live --lib
 
 rust-workspace-windows:
+  variables:
+    TOKIO_WORKER_THREADS: "2"
   extends: [.on_ci, .cargo_cache_windows, .windows_native]
   stage: test
   needs: []

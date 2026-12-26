@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# Keep cargo test and the package controls (cargo run) on matching profiles.
+# CI does not publish these binaries. Local debugging and releases keep their defaults.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -134,11 +140,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: rust-workspace-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
-          restore-keys: rust-workspace-
+          key: rust-ci-linux-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rust-ci-linux-
       - name: Native build dependencies for shadnet-proto and d1-oracle
         run: (sudo apt-get -o Acquire::Retries=3 update -q || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y -q protobuf-compiler libclang-dev ninja-build
       - name: Workspace tests
+        # The test harness runs several multi-threaded Tokio runtimes in parallel.
+        env:
+          TOKIO_WORKER_THREADS: "2"
         run: >-
           cargo test --locked --no-fail-fast --workspace
           --exclude d1-pkg --exclude d1-live
@@ -164,8 +173,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: rust-workspace-windows-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
-          restore-keys: rust-workspace-windows-
+          key: rust-ci-windows-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rust-ci-windows-
       - name: Native build dependencies for shadnet-proto and d1-oracle
         shell: pwsh
         run: |
@@ -182,6 +191,9 @@ jobs:
           }
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Workspace tests
+        # The test harness runs several multi-threaded Tokio runtimes in parallel.
+        env:
+          TOKIO_WORKER_THREADS: "2"
         shell: pwsh
         run: python tools/check.py --rust
       - name: d1-live library tests
@@ -352,10 +364,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: clippy-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          key: clippy-ci-linux-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
           restore-keys: |
-            clippy-
-            rust-workspace-
+            clippy-ci-linux-
+            rust-ci-linux-
       - name: Native build dependencies for shadnet-proto and d1-oracle
         run: (sudo apt-get -o Acquire::Retries=3 update -q || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y -q protobuf-compiler libclang-dev ninja-build
       - name: Clippy, warnings are errors

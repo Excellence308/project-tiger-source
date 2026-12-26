@@ -466,6 +466,23 @@ Tests that need game inputs skip in the pipeline; run them with `D1_EBOOT` and `
 [CONTRIBUTING.md](../CONTRIBUTING.md) describes. The `windows` jobs run on a Windows runner with the tools
 preinstalled; they fail at the start with a clear message if `protoc` or `LIBCLANG_PATH` is missing.
 
+### Rust checks on a shared machine
+
+The CI test jobs set both `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` to keep build
+artifacts small. This leaves debug assertions enabled. Use the same environment for a series of local
+checks if you can do without debugger symbols. Leave both unset when you need source locations in
+backtraces. Switching profiles mid-session makes Cargo rebuild dependencies.
+
+When several changes share a checkout, batch their tests in one Cargo invocation, for example
+`cargo test --locked -p d1-bap -p d1-responder` from `ps4/d1-server`. Concurrent builds sharing one
+target directory wait for its lock. Independent worktrees can build concurrently, but each compiles
+its own dependencies. Budget `CARGO_BUILD_JOBS` across the active builds and run the workspace checks
+above on the integrated change.
+
+Build jobs and running tests have separate limits. For the workspace test command, CI sets
+`TOKIO_WORKER_THREADS=2` because parallel relay tests each create their own multi-threaded runtime.
+Use `-- --test-threads=N` to limit the number of tests running at once within each test binary.
+
 ## Checking the scripts load (the deploy canary)
 
 `d1-activity-host check-scripts [--activity N|all] [--jobs N] [--budget SECS] [--worlds a,b] [--strict]`
