@@ -35,10 +35,17 @@ class TeleportDeltaSession(unittest.TestCase):
         def world_data(_schema, _request, zone, *unused, **fields):
             return json.dumps({"zone": zone, **fields}).encode()
 
+        self.report_read = threading.Event()
+
+        def read_report(_schema, body):
+            fields = json.loads(body)
+            self.report_read.set()
+            return fields
+
         for mocking in (
             patch.object(bap, "world_state_delta", side_effect=world_data),
             patch.object(bap, "activity_state", return_value=b"activity"),
-            patch.object(bap, "client_slice_record", side_effect=lambda _s, body: json.loads(body)),
+            patch.object(bap, "client_slice_record", side_effect=read_report),
             patch.object(bap, "client_slice_state", return_value="test delta"),
             patch.object(bap, "TELEPORT_SETTLE_SECONDS", 0.04),
             patch.object(bap, "log"),
@@ -56,11 +63,16 @@ class TeleportDeltaSession(unittest.TestCase):
         client = FakeClient(sock)
         client.notify(bap.AH_JOIN_REQUEST, bap.investment.encode(
             self.activity_schema, bap.JOIN_REQUEST_TYPE, {0: 7, 8: 9, 0x10: {0: PEER}}))
-        self.collect(client, 0.2)
+        self.assertTrue(self.collect(client, 5, at_least=1), "no initial world after join")
         return client
 
     def report(self, client, **fields):
+        # The handler reads the control file independently of the socket. Wait
+        # for it to read this delta before a later queue() can overtake it.
+        # The same handler finishes applying the delta before checking the file.
+        self.report_read.clear()
         client.notify(bap.AH_CLIENT_STATE, json.dumps(fields).encode())
+        self.assertTrue(self.report_read.wait(5), f"host did not read {fields}")
 
     # Windows that wait for a reply use a long duration with `until`, so they return as soon as it
     # comes; 0.02-0.15 s windows failed on slow Windows runners (#192, #200). Windows that assert
@@ -122,7 +134,6 @@ class TeleportDeltaSession(unittest.TestCase):
         # JOIN92 reported current 24 long before the host requested it again. The
         # next target/peer delta preceded current -1 while the actual load began.
         self.report(client, current=self.target, target=[112, 0x811C9DC5], state=3)
-        self.collect(client, 0.2)
         started = self.queue(client)
         self.report(client, target=self.target, peer_byte=4)
         self.report(client, current=[-1, 0x811C9DC5])
@@ -160,7 +171,6 @@ class TeleportDeltaSession(unittest.TestCase):
     def test_stale_current_does_not_finish_on_peer_only_delta(self):
         client = self.start()
         self.report(client, current=self.target, target=[112, 0x811C9DC5], state=4)
-        self.collect(client, 0.2)
         self.queue(client)
         self.report(client, peer_byte=4)
         pending = self.collect(client, 5, until=lambda world: True)
@@ -191,7 +201,6 @@ class TeleportDeltaSession(unittest.TestCase):
     def check_invalidated_target(self, invalid):
         client = self.start()
         self.report(client, current=[112, 0x811C9DC5], target=self.target, state=1)
-        self.collect(client, 0.2)
         self.queue(client)
         # Invalidate an already matched target, then send the same state-only arrival delta.
         self.report(client, target=invalid)
@@ -215,7 +224,6 @@ class TeleportDeltaSession(unittest.TestCase):
     def test_target_cache_does_not_cross_activity_host_connections(self):
         previous = self.start()
         self.report(previous, target=self.target, state=1)
-        self.collect(previous, 0.2)
         previous.sock.close()
         client = self.start()
         self.queue(client)
