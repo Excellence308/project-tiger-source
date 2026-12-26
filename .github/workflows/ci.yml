@@ -97,6 +97,10 @@ jobs:
       - run: test "${{ needs.python-windows-part.result }}" = success
 
   rust-package-tools:
+    # Both OS checks are required. Keep the matrix even when the files cannot
+    # affect Rust. Only an explicit skip from the base revision saves the build.
+    needs: inputs
+    if: always() && !cancelled()
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -106,14 +110,22 @@ jobs:
       run:
         working-directory: ps4/d1-server
     steps:
+      - name: Report unaffected package tools
+        working-directory: .  # no checkout on this path
+        if: needs.inputs.outputs.skip_rust == 'true'
+        run: echo "No Rust inputs changed"
       - uses: actions/checkout@v7
+        if: needs.inputs.outputs.skip_rust != 'true'
       - name: Package and platform tests
+        if: needs.inputs.outputs.skip_rust != 'true'
         run: cargo test --locked -p d1-pkg --bin d1-byte-scan --bin d1-platform --bin d1-pkg-header-audit
       - name: Scanner and platform controls
+        if: needs.inputs.outputs.skip_rust != 'true'
         run: |
           cargo run --locked -p d1-pkg --bin d1-byte-scan -- controls
           cargo run --locked -p d1-pkg --bin d1-platform -- controls
       - name: Synthetic tracer and gate tests
+        if: needs.inputs.outputs.skip_rust != 'true'
         run: cargo test --locked --manifest-path ../d1-trace/Cargo.toml --no-default-features
 
   # d1-activity-host's tests that need private game inputs skip themselves. Left out: d1-pkg (covered above),

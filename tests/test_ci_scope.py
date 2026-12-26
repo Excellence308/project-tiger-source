@@ -37,11 +37,29 @@ class CiScope(unittest.TestCase):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text, re.S | re.M))
         for job in SCOPE["UNREAD"]:
             self.assertIn(f"skip_{job}: ${{{{ steps.scope.outputs.skip_{job} }}}}", jobs["inputs"])
-        gated = {name: body for name, body in jobs.items() if "outputs.skip_" in body and name != "inputs"}
+        gated = {name: body for name, body in jobs.items() if re.search(r"^    if: .*outputs\.skip_", body, re.M)}
         self.assertEqual(set(gated), {"rust-workspace", "rust-workspace-windows", "clippy", "script-host", "launcher-ui", "launcher-cpp"})
         for name, body in gated.items():
             self.assertIn("needs: inputs\n    if: always() && !cancelled() && needs.inputs.outputs.skip_", body, name)
             self.assertNotIn("matrix:", body, name)  # a skipped matrix job never reports its required checks
+
+        # The package matrix must still report both names. Only skip individual
+        # steps, and run all the work if the base revision gave no decision.
+        package = jobs["rust-package-tools"]
+        self.assertIn("needs: inputs\n    if: always() && !cancelled()\n", package)
+        self.assertIn("os: [ubuntu-latest, windows-latest]", package)
+        steps = package.split("\n      - ")[1:]
+        self.assertIn("if: needs.inputs.outputs.skip_rust == 'true'", steps[0])
+        self.assertIn("working-directory: .", steps[0])
+        self.assertEqual(len(steps[1:]), 4)
+        for step in steps[1:]:
+            self.assertIn("if: needs.inputs.outputs.skip_rust != 'true'", step)
+
+    def test_package_and_tracer_changes_still_run_rust(self):
+        for path in ("ps4/d1-trace/Cargo.lock", "ps4/d1-trace/src/lib.rs",
+                     "ps4/d1-server/crates/d1-pkg/src/lib.rs", "ps4/d1-server/crates/d1-run/src/lib.rs",
+                     "ps4/capture-rig/builds.json", ".github/workflows/ci.yml"):
+            self.assertNotIn("rust", skipped("native/src/draw.c", path), path)
 
 
 if __name__ == "__main__":
