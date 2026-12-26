@@ -55,7 +55,42 @@ static int cs(const uint32_t* code, size_t n) {
     return whole;
 }
 
+static void check_flatten(void) {
+    // s_cbranch_scc1 over s_mov_b64 s[0:1], s[2:3], then s_load_dword s4, s[0:1], 0.
+    // The straight path can flatten the load. With the branch the pointer is ambiguous.
+    const uint32_t code[] = {0xbf850001, 0xbe800402, 0xc0020100, 0xbf810000};
+    GcnShaderOut out;
+    GcnShaderIn in = {.stage = GCN_STAGE_VS, .code = code + 1, .code_dwords = 3, .flatten = 1};
+    assert(!gcn_translate(&in, &out) && !out.unsupported && out.spirv_words);
+    assert(out.nflat == 1 && out.flat[0].ref.user == 2 && !out.unflat_loads);
+    gcn_translate_free(&out);
+    in.code = code;
+    in.code_dwords = 4;
+    assert(!gcn_translate(&in, &out) && !out.unsupported && out.spirv_words);
+    assert(!out.nflat && out.unflat_loads == 1);
+    gcn_translate_free(&out);
+
+    // s_swappc inlines the fetch instructions. Spill both pointer words into v255
+    // at opposite ends of the lane range, then restore them into s[0:1].
+    const uint32_t main_code[] = {0xbe802108, 0xc0020100, 0xbf810000};
+    const uint32_t fetch[] = {
+        2u << 25 | 255u << 17 | 128u << 9 | 2u,
+        2u << 25 | 255u << 17 | 191u << 9 | 3u,
+        1u << 25 | 128u << 9 | 511u,
+        1u << 25 | 1u << 17 | 191u << 9 | 511u,
+        0xbe802000,
+    };
+    in.code = main_code;
+    in.code_dwords = 3;
+    in.fetch = fetch;
+    in.fetch_dwords = sizeof fetch / sizeof *fetch;
+    assert(!gcn_translate(&in, &out) && !out.unsupported && out.spirv_words);
+    assert(out.nflat == 1 && out.flat[0].ref.user == 2);
+    gcn_translate_free(&out);
+}
+
 int main(void) {
+    check_flatten();
     enum { ALL = GCN_VS_CLIP | GCN_VS_CULL | GCN_VS_PSIZE, VEC0 = 1 << 22, VEC1 = 1 << 23, MISC = 1 << 21 };
     vs(0, ALL, 0, 0, 0, 1);                        // nothing enabled: pos1 and pos2 are not clip distances
     vs(VEC0 | 0x0b, ALL, 3, 0, 0, 1);              // three of the first four clip; pos2 is nothing

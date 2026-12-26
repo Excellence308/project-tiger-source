@@ -85,8 +85,7 @@ typedef struct {
     int emit_kill;              // 1 if PS tracks t->exported and emits SpvOpKill
     int cfg_incomplete;         // 1 if instruction cap or indirect/unhandled control flow prevents exact proof
     // SGPR spills: v_writelane/v_readlane with a constant lane act as extra scalar registers
-    SpvId lane_var[256][64];
-    Prov lane_prov[256][64];
+    struct Lane { SpvId var; Prov prov; } *lanes[256];  // 64 lanes only for registers with spills
     // interface
     SpvId push_var, iface[96];
     int niface;
@@ -1014,10 +1013,10 @@ static void do_valu(T* t, const Valu* v) {
     if (!strcmp(nm, "v_mov_b32")) { vset(t, v->dst, US(0)); return; }
     if (!strcmp(nm, "v_readlane_b32") || !strcmp(nm, "v_readfirstlane_b32")) {
         unsigned vs = v->src[0] - 256, ls = v->src[1];
-        if (nm[6] == 'l' && v->src[0] >= 256 && ls >= 128 && ls <= 191 && t->lane_var[vs][ls - 128]) {
+        if (nm[6] == 'l' && vs < 256 && ls >= 128 && ls <= 191 && t->lanes[vs] && t->lanes[vs][ls - 128].var) {
             // a spilled scalar coming back
-            sset(t, v->dst, ld(t, t->lane_var[vs][ls - 128]));
-            if (v->dst < 128) t->prov[v->dst] = t->lane_prov[vs][ls - 128];
+            sset(t, v->dst, ld(t, t->lanes[vs][ls - 128].var));
+            if (v->dst < 128) t->prov[v->dst] = t->lanes[vs][ls - 128].prov;
             return;
         }
         // otherwise our own lane's value (exact when the value is uniform; a compute shader means other lanes)
@@ -1028,9 +1027,17 @@ static void do_valu(T* t, const Valu* v) {
     if (!strcmp(nm, "v_writelane_b32")) {
         unsigned ls = v->src[1];
         if (ls >= 128 && ls <= 191) {
-            unsigned l = ls - 128;
-            st(t, reg_var(t, &t->lane_var[v->dst][l], 0), US(0));
-            t->lane_prov[v->dst][l] = v->src[0] < 128 ? t->prov[v->src[0]] : (Prov){PROV_NONE};
+            struct Lane* lanes = t->lanes[v->dst];
+            if (!lanes) {
+                lanes = t->lanes[v->dst] = calloc(64, sizeof *lanes);
+                if (!lanes) {
+                    snprintf(t->out->error, sizeof t->out->error, "out of memory for lane spills");
+                    return;
+                }
+            }
+            struct Lane* lane = &lanes[ls - 128];
+            st(t, reg_var(t, &lane->var, 0), US(0));
+            lane->prov = v->src[0] < 128 ? t->prov[v->src[0]] : (Prov){PROV_NONE};
             return;
         }
         st(t, vreg(t, v->dst), US(0));
@@ -2633,27 +2640,24 @@ static void translate_body(T* t) {
 }
 
 // ------------------------------------------------------------------------------------------
-static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct Flow* fi, struct Flow* fo);
+static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct Flow* fi, struct Flow** record);
 int gcn_translate(const GcnShaderIn* in, GcnShaderOut* out) {
-    if (!in->flatten) return translate_pass(in, out, NULL, NULL);
-    // flattening needs to know where registers are written: a first pass records it
-    struct Flow* f = calloc(1, sizeof *f);
-    if (!f) return -1;
-    int rc = translate_pass(in, out, NULL, f);
-    if (!rc) {
-        gcn_translate_free(out);
-        rc = translate_pass(in, out, f, NULL);
-    }
-    free(f);
+    struct Flow* flow = NULL;
+    int rc = translate_pass(in, out, NULL, in->flatten ? &flow : NULL);
+    if (!rc && flow) rc = translate_pass(in, out, flow, NULL);
+    free(flow);
     return rc;
 }
-static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct Flow* fi, struct Flow* fo) {
+static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct Flow* fi, struct Flow** record) {
     memset(out, 0, sizeof *out);
     T* t = calloc(1, sizeof *t);
     if (!t) return -1;
-    t->insts = calloc(MAX_INST, sizeof *t->insts);
+    // Each instruction consumes at least one word. collect() inlines the fetch program
+    // at most once and initializes each Inst before use. Cap before adding the lengths.
+    size_t cap = in->code_dwords < MAX_INST ? in->code_dwords : MAX_INST;
+    if (in->fetch) cap += in->fetch_dwords < MAX_INST - cap ? in->fetch_dwords : MAX_INST - cap;
+    t->insts = malloc((cap ? cap : 1) * sizeof *t->insts);
     t->fi = fi;
-    t->fo = fo;
     t->in = in;
     t->out = out;
     t->ps = in->stage == GCN_STAGE_PS;
@@ -2662,6 +2666,12 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
     t->earlyz_opt = !(no_ez && no_ez[0] && strcmp(no_ez, "0") != 0);
     int rc = -1;
     if (!t->insts || collect(t)) goto done;
+    // stable() only consults flow across blocks. A straight-line shader can emit
+    // its final module immediately, even with scalar load flattening enabled.
+    if (record && t->dispatch) {
+        t->fo = *record = calloc(1, sizeof *t->fo);
+        if (!t->fo) goto done;
+    }
 
     Spv* m = &t->m;
     spv_init(m);
@@ -2809,6 +2819,8 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
         spv_emit(&t->body, SpvOpSwitch, w, k);
     }
     translate_body(t);
+    if (out->error[0]) goto done;
+    if (t->fo) { rc = 0; goto done; }  // the analysis pass only needs writes and edges
     if (t->dispatch && !t->nested) {
         emitv(t, SpvOpLabel, 1, sw_merge);
         emitv(t, SpvOpBranch, 1, cont);
@@ -2887,6 +2899,7 @@ done:
     free(t->blk);
     free(t->block_of_pc);
     free(t->insts);
+    for (unsigned i = 0; i < 256; i++) if (t->lanes[i]) free(t->lanes[i]);
     free(t);
     return rc;
 }
