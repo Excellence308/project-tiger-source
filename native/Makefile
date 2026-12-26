@@ -242,8 +242,6 @@ CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
 else ifeq ($(CHECK_PLATFORM),linux)
 CHECK_SKIP := longjmp_test lock_test udp_reset_test $(CHECK_INTERP)
-# Keep the existing multi-mode and fresh-directory runners.
-check: check-interp check-settings
 else
 $(error unsupported CHECK_PLATFORM=$(CHECK_PLATFORM))
 endif
@@ -251,6 +249,11 @@ endif
 CHECK_NAMES := $(filter-out $(CHECK_SKIP),$(CHECK_TESTS))
 CHECK_RUNS := $(addprefix run-offline-,$(CHECK_NAMES))
 .PHONY: check $(CHECK_RUNS)
+ifeq ($(CHECK_PLATFORM),linux)
+# Link a small existing Vulkan test first so a missing loader fails early.
+# Leave the test run in its usual place and respect the selected test set.
+check: $(if $(filter fsr_test,$(CHECK_NAMES)),build/check/fsr_test) check-interp check-settings
+endif
 check: $(CHECK_RUNS)
 $(filter-out run-offline-xlate_vktest run-offline-settings_path_test,$(CHECK_RUNS)): run-offline-%: build/check/%$(CHECK_SUFFIX)
 	./$<
