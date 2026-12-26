@@ -396,25 +396,24 @@ impl Image {
         self.vaddr(p)
     }
 
-    /// Every occurrence of `needle` inside file-backed LOAD segments, as guest vaddrs.
+    /// Every occurrence of `needle` inside file-backed LOAD segments, including overlaps,
+    /// sorted by guest vaddr. Panics if asked to search a segment for an empty needle.
     ///
     /// Deliberately **not** a whole-file `find`: a hit in a metadata segment would be converted
     /// with the text bias and produce a plausible, wrong vaddr (ATLAS §4.1).
     pub fn find_all(&self, needle: &[u8]) -> Vec<u64> {
         let mut out = Vec::new();
+        let finder = memchr::memmem::Finder::new(needle);
         for s in self.load_segments() {
+            assert!(!needle.is_empty(), "window size must be non-zero");
             let r = s.file_range();
             let hay = &self.data[r.start..r.end.min(self.data.len())];
             let mut i = 0usize;
-            while i + needle.len() <= hay.len() {
-                match hay[i..].windows(needle.len()).position(|w| w == needle) {
-                    Some(k) => {
-                        let at = i + k;
-                        out.push(s.vaddr + at as u64);
-                        i = at + 1;
-                    }
-                    None => break,
-                }
+            // Finder::find_iter skips overlaps. Resume one byte after the match start.
+            while let Some(k) = finder.find(&hay[i..]) {
+                let at = i + k;
+                out.push(s.vaddr + at as u64);
+                i = at + 1;
             }
         }
         out.sort_unstable();
@@ -439,5 +438,50 @@ impl Image {
             .windows(PROLOGUE.len())
             .rposition(|w| w == PROLOGUE)?;
         self.vaddr(lo + k).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> Image {
+        // Adjacent file ranges, reversed virtual addresses, then matching metadata.
+        let segment = |index, p_type, vaddr| Segment {
+            index,
+            p_type,
+            flags: 0,
+            offset: index as u64 * 4,
+            vaddr,
+            filesz: 4,
+            memsz: 8,
+            align: 1,
+        };
+        Image {
+            path: PathBuf::new(),
+            data: vec![b'a'; 12],
+            segments: vec![
+                segment(0, PT_LOAD, 0x2000),
+                segment(1, PT_LOAD, 0x1000),
+                segment(2, PT_DYNAMIC, 0),
+            ],
+            funcs: OnceLock::new(),
+            sha: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn find_all_keeps_overlaps_within_each_file_backed_load() {
+        let img = image();
+        assert_eq!(img.find_all(b"aaa"), [0x1000, 0x1001, 0x2000, 0x2001]);
+        assert_eq!(img.find_all(b"aaaa"), [0x1000, 0x2000]);
+        assert!(img.find_all(b"aaaaa").is_empty());
+        assert!(img.find_all(b"b").is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "window size must be non-zero")]
+    fn find_all_rejects_empty_needles() {
+        image().find_all(b"");
     }
 }

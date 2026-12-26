@@ -246,6 +246,7 @@ dependencies = [
  "clap",
  "d1-build",
  "iced-x86",
+ "memchr",
  "serde",
  "serde_json",
  "sha1",

@@ -14,6 +14,7 @@ d1-build = { path = "../d1-build" } # GPL-2.0-or-later, this workspace (build re
 # and nothing sourced from AGPL-3.0 or unlicensed prior art).
 anyhow.workspace = true            # MIT OR Apache-2.0
 clap.workspace = true              # MIT OR Apache-2.0
+memchr = "2"                       # Unlicense OR MIT (LOAD segment searches)
 serde.workspace = true             # MIT OR Apache-2.0
 serde_json.workspace = true        # MIT OR Apache-2.0
 sha2 = "0.10"                      # MIT OR Apache-2.0  (build-identity gate)

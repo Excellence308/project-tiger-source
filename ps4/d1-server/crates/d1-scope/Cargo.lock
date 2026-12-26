@@ -859,13 +859,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "d1-build"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "d1-eboot"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "d1-build",
  "iced-x86",
+ "memchr",
  "serde",
  "serde_json",
  "sha1",
