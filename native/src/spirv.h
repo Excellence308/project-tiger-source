@@ -21,6 +21,9 @@ void spv_init(Spv* m);
 void spv_free(Spv* m);
 // The finished module as words; caller frees.
 uint32_t* spv_finish(Spv* m, size_t* nwords);
+// Append separately emitted function variables and instructions directly to the
+// finished module. Both word buffers are borrowed and remain owned by the caller.
+uint32_t* spv_finish_function(Spv* m, size_t* nwords, const SpvWords* vars, const SpvWords* body);
 
 SpvId spv_id(Spv* m);
 void spv_emit(SpvWords* s, uint32_t op, const uint32_t* operands, int n);

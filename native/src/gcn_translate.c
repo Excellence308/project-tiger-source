@@ -2867,18 +2867,8 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
     SpvWords* f = &m->funcs;
     SPV_OP(f, SpvOpFunction, t->t_void, fn, 0, spv_func_type0(m, t->t_void));
     SPV_OP(f, SpvOpLabel, entry_label);
-    // append raw words
-    for (size_t i = 0; i < t->vars.n; i++) {
-        if (f->n == f->cap) { f->cap = f->cap ? f->cap * 2 : 256; f->w = realloc(f->w, f->cap * 4); }
-        f->w[f->n++] = t->vars.w[i];
-    }
-    for (size_t i = 0; i < t->body.n; i++) {
-        if (f->n == f->cap) { f->cap = f->cap ? f->cap * 2 : 256; f->w = realloc(f->w, f->cap * 4); }
-        f->w[f->n++] = t->body.w[i];
-    }
-    spv_emit0(f, SpvOpFunctionEnd);
-
-    out->spirv = spv_finish(m, &out->spirv_words);
+    spv_emit0(&t->body, SpvOpFunctionEnd);
+    out->spirv = spv_finish_function(m, &out->spirv_words, &t->vars, &t->body);
     rc = 0;
 done:
     spv_free(&t->m);
