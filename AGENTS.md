@@ -30,10 +30,13 @@ rules. These are the ones agents break.
 - **Keep licence headers.** New PS4 source files carry the SPDX header their neighbours use.
 
 Before pushing, run the tests for what you changed (see [CONTRIBUTING.md](CONTRIBUTING.md)) and the
-conventions check:
+conventions check. Compare against the PR target. With a fork at `origin` and the project at
+`upstream`, fetch `upstream/main` and pass the base explicitly. A stale fork can make this check
+scan thousands of unrelated changes. If the project is at `origin`, use `origin` in both commands.
 
 ```sh
-python3 .github/scripts/check_pr.py --title "area: summary"
+git fetch upstream main
+python3 .github/scripts/check_pr.py --base upstream/main --title "area: summary"
 ```
 
 Pull request titles read `area: summary`. Fill in every section of

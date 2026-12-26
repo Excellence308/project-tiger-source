@@ -45,9 +45,13 @@ apart, change it, test it, and turn the change into a pull request.
    Run the optional d1-live process tests separately with matching `D1_GUEST_SYMBOLS` and permission for the
    tracing helper to trace its sibling fixture. See [the CI split](docs/TESTING.md). CI has no game files, so those
    tests skip there.
-4. Run the conventions check, `python3 .github/scripts/check_pr.py --title "area: summary"`, then fill in
-   the template: the change, what you ran (skips and failures included), and what you saw in the game, if
-   anything. Run an analysis tool's controls before citing its output, and don't claim in-game behaviour
+4. Run the conventions check against the branch your pull request targets. If `origin` is your fork and
+   `upstream` is the project, run `git fetch upstream main`, then
+   `python3 .github/scripts/check_pr.py --base upstream/main --title "area: summary"`.
+   The default `origin/main` works for a direct clone but can include unrelated changes when a fork
+   falls behind. `python3 tools/check.py` also accepts `--base upstream/main`.
+5. Fill in the template with the change, what you ran (skips and failures included), and what you
+   saw in the game, if anything. Run an analysis tool's controls before citing its output, and don't claim in-game behaviour
    from unit tests or static exports alone. Working with an AI agent? Point it at [AGENTS.md](AGENTS.md).
 
 Never include game files, extracted assets, firmware, credentials, keys, account records, personal paths
