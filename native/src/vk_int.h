@@ -86,6 +86,16 @@ int d1vk_dual_src_blend(void);  // the dualSrcBlend device feature is on
 int d1vk_vs_features(void);      // GCN_VS_*: what vertex shaders may output besides position and parameters
 int d1vk_storage_write(void);    // D1_COMPUTE=1 and shaderStorageImageWriteWithoutFormat
 int d1vk_feedback_loop(void);    // D1_FEEDBACK_LOOP=1 and VK_EXT_attachment_feedback_loop_layout
+int d1vk_eds3(void);             // VK_EXT_extended_dynamic_state3 (color blend + write mask)
+int d1vk_gpl(void);              // VK_EXT_graphics_pipeline_library (fast linking + independent interp)
+#ifdef VK_EXT_extended_dynamic_state3
+typedef struct {
+    PFN_vkCmdSetColorBlendEnableEXT color_blend_enable;
+    PFN_vkCmdSetColorBlendEquationEXT color_blend_equation;
+    PFN_vkCmdSetColorWriteMaskEXT color_write_mask;
+} D1VkEds3Fns;
+void d1vk_eds3_fns(D1VkEds3Fns* out);
+#endif
 // a switch that is off unless set: unset, empty and 0 are off
 static inline int d1_switch(const char* name) {
     const char* e = getenv(name);
