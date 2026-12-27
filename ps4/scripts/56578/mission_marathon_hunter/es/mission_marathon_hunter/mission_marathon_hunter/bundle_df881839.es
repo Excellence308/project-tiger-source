@@ -111,7 +111,7 @@ def squad_gone(sq):
     if sq == sq_final_anchors02:
         return cw_5.gone(sq_final_anchors02, "sq_final_anchors02", false, "")
     if sq == sq_final_anchor_cloud01:
-        return cw_6.gone(sq_final_anchor_cloud01, "sq_final_anchor_cloud01", false, "")
+        return cw_6.skip("sq_final_anchor_cloud01")
     if sq == sq_final_tevis_ambush02a:
         return cw_7.gone(sq_final_tevis_ambush02a, "sq_final_tevis_ambush02a", false, "")
     if sq == sq_final_tevis_ambush02b:
@@ -144,7 +144,6 @@ script carry_clock():
         held = cw_1.observe(sq_final_tevis_ambush01b, "sq_final_tevis_ambush01b", false, "") or held
         held = cw_4.observe(sq_final_anchors01, "sq_final_anchors01", false, "") or held
         held = cw_5.observe(sq_final_anchors02, "sq_final_anchors02", false, "") or held
-        held = cw_6.observe(sq_final_anchor_cloud01, "sq_final_anchor_cloud01", false, "") or held
         held = cw_7.observe(sq_final_tevis_ambush02a, "sq_final_tevis_ambush02a", false, "") or held
         held = cw_8.observe(sq_final_tevis_ambush02b, "sq_final_tevis_ambush02b", false, "") or held
         held = cw_11.observe(sq_final_tevis_ambush03, "sq_final_tevis_ambush03", true, "in the last fight of this world, before its end") or held
@@ -157,13 +156,12 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_marathon_hunter: no squad report from the game yet in this world: waits hold")
-        if cw_0.pending() or cw_1.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending():
-            if idle_after([sq_final_tevis_ambush01a, sq_final_tevis_ambush01b, sq_final_anchors01, sq_final_anchors02, sq_final_anchor_cloud01, sq_final_tevis_ambush02a, sq_final_tevis_ambush02b, sq_final_tevis_ambush03, sq_final_anchors03_right, sq_final_anchors03_mid, sq_final_anchors03_left, sq_final_anchors04], []) > 0:
+        if cw_0.pending() or cw_1.pending() or cw_4.pending() or cw_5.pending() or cw_7.pending() or cw_8.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending():
+            if idle_after([sq_final_tevis_ambush01a, sq_final_tevis_ambush01b, sq_final_anchors01, sq_final_anchors02, sq_final_tevis_ambush02a, sq_final_tevis_ambush02b, sq_final_tevis_ambush03, sq_final_anchors03_right, sq_final_anchors03_mid, sq_final_anchors03_left, sq_final_anchors04], []) > 0:
                 cw_0.give_up("sq_final_tevis_ambush01a", sq_final_tevis_ambush01a, false)
                 cw_1.give_up("sq_final_tevis_ambush01b", sq_final_tevis_ambush01b, false)
                 cw_4.give_up("sq_final_anchors01", sq_final_anchors01, false)
                 cw_5.give_up("sq_final_anchors02", sq_final_anchors02, false)
-                cw_6.give_up("sq_final_anchor_cloud01", sq_final_anchor_cloud01, true)
                 cw_7.give_up("sq_final_tevis_ambush02a", sq_final_tevis_ambush02a, true)
                 cw_8.give_up("sq_final_tevis_ambush02b", sq_final_tevis_ambush02b, false)
                 cw_11.give_up("sq_final_tevis_ambush03", sq_final_tevis_ambush03, false)
@@ -174,8 +172,6 @@ script carry_clock():
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == sq_final_anchor_cloud01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_final_tevis_ambush02a:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_final_anchors04:
@@ -203,8 +199,6 @@ def squad_still(sq):
         return cw_4.still_for()
     if sq == sq_final_anchors02:
         return cw_5.still_for()
-    if sq == sq_final_anchor_cloud01:
-        return cw_6.still_for()
     if sq == sq_final_tevis_ambush02a:
         return cw_7.still_for()
     if sq == sq_final_tevis_ambush02b:

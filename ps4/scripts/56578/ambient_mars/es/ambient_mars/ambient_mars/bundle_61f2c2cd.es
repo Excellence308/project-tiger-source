@@ -35,6 +35,37 @@ script sc_patrol_beacons():
     patrol_beacons[0].create()
     patrol_beacons[1].create()
     patrol_beacons[2].create()
+bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make 5 squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [cloud_d_dropship_encounter, pf_cloud_dunes_vex, pf_cloud_pressure_a, pf_cloud_pressure_b, pf_cloud_pressure_c, pf_dropship_cmd_a, pf_dropship_cmd_c, pf_dropship_dunes_cabal, pf_dropship_trenchmid, pf_simple_cmd_b, pf_simple_gate_bridge, pf_simple_gate_low, pf_simple_trenchleft1, pf_simple_trenchright1]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > 5:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(6)
+        for group in [cloud_d_dropship_encounter, pf_cloud_dunes_vex, pf_cloud_pressure_a, pf_cloud_pressure_b, pf_cloud_pressure_c, pf_dropship_cmd_a, pf_dropship_cmd_c, pf_dropship_dunes_cabal, pf_dropship_trenchmid, pf_simple_cmd_b, pf_simple_gate_bridge, pf_simple_gate_low, pf_simple_trenchleft1, pf_simple_trenchright1]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
 
 @startup()
 script sc_ambient():
@@ -66,103 +97,132 @@ script sc_ambient():
     sc_pf_simple_gate_low.wake()
     sc_pf_simple_trenchleft1.wake()
     sc_pf_simple_trenchright1.wake()
+    sc_makes_room.wake()
 
 script sc_cloud_d_dropship_encounter():
     sleep_until_timeout(cloud_d_dropship_encounter.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     cloud_d_dropship_encounter.start()
     while true:
-        sleep_until(cloud_d_dropship_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and cloud_d_dropship_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         cloud_d_dropship_encounter.start()
 
 script sc_pf_cloud_dunes_vex():
     sleep_until_timeout(pf_cloud_dunes_vex.reached(), 35)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_cloud_dunes_vex.start()
     while true:
-        sleep_until(pf_cloud_dunes_vex.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_cloud_dunes_vex.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_cloud_dunes_vex.start()
 
 script sc_pf_cloud_pressure_a():
     sleep_until_timeout(pf_cloud_pressure_a.reached(), 50)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_cloud_pressure_a.start()
     while true:
-        sleep_until(pf_cloud_pressure_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_cloud_pressure_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_cloud_pressure_a.start()
 
 script sc_pf_cloud_pressure_b():
     sleep_until_timeout(pf_cloud_pressure_b.reached(), 65)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_cloud_pressure_b.start()
     while true:
-        sleep_until(pf_cloud_pressure_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_cloud_pressure_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_cloud_pressure_b.start()
 
 script sc_pf_cloud_pressure_c():
     sleep_until_timeout(pf_cloud_pressure_c.reached(), 80)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_cloud_pressure_c.start()
     while true:
-        sleep_until(pf_cloud_pressure_c.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_cloud_pressure_c.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_cloud_pressure_c.start()
 
 script sc_pf_dropship_cmd_a():
     sleep_until_timeout(pf_dropship_cmd_a.reached(), 95)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_dropship_cmd_a.start()
     while true:
-        sleep_until(pf_dropship_cmd_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_dropship_cmd_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_dropship_cmd_a.start()
 
 script sc_pf_dropship_cmd_c():
     sleep_until_timeout(pf_dropship_cmd_c.reached(), 110)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_dropship_cmd_c.start()
     while true:
-        sleep_until(pf_dropship_cmd_c.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_dropship_cmd_c.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_dropship_cmd_c.start()
 
 script sc_pf_dropship_dunes_cabal():
     sleep_until_timeout(pf_dropship_dunes_cabal.reached(), 125)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_dropship_dunes_cabal.start()
     while true:
-        sleep_until(pf_dropship_dunes_cabal.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_dropship_dunes_cabal.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_dropship_dunes_cabal.start()
 
 script sc_pf_dropship_trenchmid():
     sleep_until_timeout(pf_dropship_trenchmid.reached(), 140)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_dropship_trenchmid.start()
     while true:
-        sleep_until(pf_dropship_trenchmid.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_dropship_trenchmid.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_dropship_trenchmid.start()
 
 script sc_pf_simple_cmd_b():
     sleep_until_timeout(pf_simple_cmd_b.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_cmd_b.start()
     while true:
-        sleep_until(pf_simple_cmd_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_cmd_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_cmd_b.start()
 
 script sc_pf_simple_gate_bridge():
     sleep_until_timeout(pf_simple_gate_bridge.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_gate_bridge.start()
     while true:
-        sleep_until(pf_simple_gate_bridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_gate_bridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_gate_bridge.start()
 
 script sc_pf_simple_gate_low():
     sleep_until_timeout(pf_simple_gate_low.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_gate_low.start()
     while true:
-        sleep_until(pf_simple_gate_low.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_gate_low.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_gate_low.start()
 
 script sc_pf_simple_trenchleft1():
     sleep_until_timeout(pf_simple_trenchleft1.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_trenchleft1.start()
     while true:
-        sleep_until(pf_simple_trenchleft1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_trenchleft1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_trenchleft1.start()
 
 script sc_pf_simple_trenchright1():
     sleep_until_timeout(pf_simple_trenchright1.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_trenchright1.start()
     while true:
-        sleep_until(pf_simple_trenchright1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_trenchright1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_trenchright1.start()
 
 # objects a recording of the original has from the moment the area loads: made when it first does

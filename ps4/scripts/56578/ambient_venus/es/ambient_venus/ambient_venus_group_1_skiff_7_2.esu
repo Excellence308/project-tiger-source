@@ -20,6 +20,7 @@ player_monitor _player_monitor bind(_trigger_volume)
 squad_member _dropship_squad__pilot
 control_point_set _dropship_entry_path
 control_point_set _dropship_exit_path
+bool away = false  # it made room for a public event
 
 def arm():
     for sq in _squad:
@@ -52,10 +53,14 @@ def ship_is_flying():
 
 # The ship flies in, lets the squads out all at once and flies off.
 def start():
+    away = false
     _dropship_squad__pilot.place()
     _dropship_squad__pilot.execute(cs_ship_comes())
     sleep(2)
     sleep_until_timeout(not ship_is_flying(), 40)
+    if away:  # a public event came in between
+        _dropship_squad__pilot.remove()
+        return
     for sq in _squad:
         _dropship_squad__pilot.drop_squad(sq)
     sleep(2)
@@ -66,7 +71,23 @@ def start():
     sleep_until_timeout(not ship_is_flying(), 40)
     _dropship_squad__pilot.remove()
 
+def size():
+    return 1
+
+def leaves():
+    away = true
+    for sq in _squad:
+        sq.activate_temperament("temper_despawn")
+
+def is_gone():
+    if away:
+        for sq in _squad:
+            sq.remove()
+            sq.deactivate_temperament("temper_despawn")
+
 def back():
+    if away:
+        return not reached()
     for sq in _squad:
         if not sq.held_down(120):
             return false

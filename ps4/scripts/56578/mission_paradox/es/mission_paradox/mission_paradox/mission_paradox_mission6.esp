@@ -11,6 +11,7 @@
 
 mission_paradox_objective kill_boss_objective
 encounter_handle bundle_f9440ab9
+encounter_handle mission_paradox  # recorded sequences
 
 script init(): pass
 
@@ -20,3 +21,10 @@ script main():
     kill_boss_objective.announce()
     sleep_until(bundle_f9440ab9.boss_dead())
     kill_boss_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_boss_objective.seq_is_done())
+    mission_paradox.dialog_110_sequence.cue_start()
+# end of recorded sequences

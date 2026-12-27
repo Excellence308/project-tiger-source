@@ -4,8 +4,8 @@
 # Phase 3, phase02: the majors. The party reads the scan codes
 # (pt_temp_scan_codes01), the door opens (o_auto_door02), and when the party
 # reaches the dialogue volume (pt_dialog_70, the capture has it at 452 s) the
-# two majors and the phase's own squads come; the objective ends when they are
-# down. Our reading of the rows: the phase has two kill points
+# first major and the phase's own squads come; the objective ends when they are
+# down (not the Servitor of the second one, who stands in a later room). Our reading of the rows: the phase has two kill points
 # (ap_kill_major01 and ap_kill_major02) and the encounter two major squads.
 
 cosmo_portal_2_objective obj_r1_s2_strike2_phase02_m1

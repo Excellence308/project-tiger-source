@@ -28,6 +28,7 @@ mission_souvenir_objective lens_get_key_objective
 mission_souvenir_objective lens_summon_bridge_objective
 mission_souvenir_carry carry_hive
 encounter_handle bundle_b6cb0732
+encounter_handle bundle_2879c98c  # recorded sequences
 
 script init(): pass
 
@@ -51,3 +52,11 @@ script main():
     bundle_b6cb0732.open_recorded_2()
     end_trigger.reset()
     sleep_until(end_trigger.is_triggered())
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(lens_get_key_objective.seq_is_up())
+    bundle_2879c98c.mnm_svr_010_060_sequence.cue_start()
+    bundle_2879c98c.mnm_svr_010_090_sequence.cue_start()
+# end of recorded sequences

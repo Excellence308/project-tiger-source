@@ -39,4 +39,9 @@ script seq_cue_1():
     sleep_until(o_door.get_device_position() == 1)
     sleep(3.7)
     bundle_9ed3bc2b.md_vn06_020_20.cue_stop()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_kill_captain.seq_is_done())
+    bundle_9ed3bc2b.venus_m06_music_cue2.cue_mask(15)
 # end of recorded sequences

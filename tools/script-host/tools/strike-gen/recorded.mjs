@@ -169,6 +169,12 @@ const indices = (rows, bundle, name) => {
   return out;
 };
 
+// Areas whose make_area() the root calls as the mission starts, when the area isn't loaded: that call makes nothing, the rows stay
+// `present: false` and the way stays free. Made by the areas' own threads (from 26 December) they shut the way on; the runs of Our
+// servers that got past the spot, before and since: The Wakening's Strength 7 of 8 and 2 of 4, The Buried City's atrium 6 of 7 and
+// 0 of 3. That the original has them made, at 1, is recorded; why ours then shut the way is open.
+const BY_ROOT = new Set(["act_moon_m7_selection enc_strength_m7", "act_mars_m03_penthouse enc_atrium_m03"]);
+
 // AT_AREA and AREA_OBJECTS: a bundle's make_area(), run by the bundle's own startup thread (the activity bundle's: by the root's)
 function applyArea(top, variant, sites, rows, files, missions) {
   const dir = path.join(top, variant);
@@ -217,6 +223,12 @@ function applyArea(top, variant, sites, rows, files, missions) {
         if (startup) return atStart(root, startup[1], ["    make_area()"]);
         return `${root.replace(/\n+$/, "")}\n\n@startup()\nscript sc_recorded():\n    make_area()\n`;
       });
+      continue;
+    }
+    if (BY_ROOT.has(`${variant} ${path.basename(file, ".es")}`)) {
+      const call = `${path.basename(file, ".es")}.make_area()`;
+      edit(file, (text) => text.replace(/\n+@startup\(\)\nscript sc_area\(\):\n {4}make_area\(\)\n/, "\n"));
+      edit(main, (root) => (root.includes(call) ? root : `${declare(root, `encounter_handle ${path.basename(file, ".es")}`, path.basename(file, ".es")).replace(/\n+$/, "")}\n\n@startup()\nscript sc_recorded():\n    ${call}\n`));
       continue;
     }
     // The bundle's own startup thread, not a call from the root: a hard wipe starts the bundle's script again with its rows as the

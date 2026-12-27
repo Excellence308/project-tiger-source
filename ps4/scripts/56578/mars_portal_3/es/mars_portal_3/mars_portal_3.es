@@ -39,6 +39,7 @@ mars_portal_3_mission6 phase_end
 
 # doors of the activity's own bundle that no phase holds (stand-in: opened at the start, never shut)
 object o_lowergarden_door
+encounter_handle bundle_26b38439  # recorded sequences
 
 @startup()
 script ss_mars_portal_3():
@@ -46,3 +47,10 @@ script ss_mars_portal_3():
     o_lowergarden_door.create()
     o_lowergarden_door.set_device_position(1)
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_26b38439.mss03_030_070_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

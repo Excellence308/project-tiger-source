@@ -24,6 +24,7 @@ sequence seq_d_o4_40  # recorded sequences
 sequence seq_d_o4_45  # recorded sequences
 sequence seq_d_o5_10  # recorded sequences
 sequence seq_d_o5_20  # recorded sequences
+sequence seq_m_ascent  # recorded sequences
 
 def arm_squad(sq):
     pass

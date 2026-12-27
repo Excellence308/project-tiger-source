@@ -37,8 +37,22 @@ moon_portal_2_mission3 phase02
 moon_portal_2_mission4 phase03
 moon_portal_2_mission5 phase04
 moon_portal_2_mission6 phase05
+encounter_handle bundle_62b032e4  # recorded sequences
 
 @startup()
 script ss_moon_portal_2():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    sleep(0.6)
+    bundle_62b032e4.mns01_040_030_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_62b032e4.seq_music_ascent.cue_start()
+# end of recorded sequences

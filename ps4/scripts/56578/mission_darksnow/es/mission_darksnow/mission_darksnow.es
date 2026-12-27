@@ -56,12 +56,7 @@ mission_darksnow_mission5 goto_airfield_phase
 mission_darksnow_mission6 exfil_airfield_phase
 mission_darksnow_mission7 outro_cine_airfield_phase
 
-# flags every player holds for the whole activity (recorded; no name found for them)
-activity_flag player1_activity_flag
-
 @startup()
 script ss_mission_darksnow():
     print("script startup")
-    player1_activity_flag.import_only_bind("0x7C8FE02D")
-    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

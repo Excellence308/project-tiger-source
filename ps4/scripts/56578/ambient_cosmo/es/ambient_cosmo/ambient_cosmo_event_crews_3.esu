@@ -159,6 +159,8 @@ def run():
     sleep(20)
     while going and number < 3:
         pf_point[site].mark()
+        sleep(1)  # the marker hangs on it, and the game has to have it first
+        pf_preset.po_event_dropship_multipoint.nav_point_activate(pf_point[site].o_event_dropship_beacon_pt)
         land()
         if number == 0:
             pf_preset.po_event_dropship_multipoint.progress_activate(0, 3)
@@ -175,6 +177,7 @@ def run():
         else:
             pf_preset.seq_glimmer_update_wave_generic.start()
             going = fight(60)
+        pf_preset.po_event_dropship_multipoint.nav_point_clear()
         pf_point[site].over(not going or number == 2)
         if going:
             crews = crews + 1
@@ -191,6 +194,9 @@ def run():
         sleep(8)
     pf_preset.po_event_dropship_multipoint.clear()
     sleep(30)  # open value, ours: whoever is left goes when the fight is long over
+    for point in pf_point:
+        point.fades()
+    sleep(6)
     for point in pf_point:
         point.clear()
     turn = turn + 1

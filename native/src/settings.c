@@ -224,14 +224,40 @@ const char* d1_cvar_key_token(u16 sc) {
     return buf;
 }
 
+// Declarative key token aliases (lowercase, whitespace normalized to '_').
+static const struct { const char* tok; u16 code; } k_cvar_key_aliases[] = {
+    {"return", 40}, {"esc", 41},
+    {"control", 224}, {"ctrl", 224}, {"lcontrol", 224}, {"left_ctrl", 224}, {"lctrl", 224},
+    {"rcontrol", 228}, {"right_ctrl", 228}, {"rctrl", 228},
+    {"shift", 225}, {"lshift", 225}, {"rshift", 229},
+    {"alt", 226}, {"lalt", 226}, {"ralt", 230},
+    {"tilde", 53}, {"backquote", 53},
+    {"up_arrow", 82}, {"down_arrow", 81}, {"left_arrow", 80}, {"right_arrow", 79},
+    {"lmb", D1_BIND_LMB}, {"mouse1", D1_BIND_LMB},
+    {"rmb", D1_BIND_RMB}, {"mouse2", D1_BIND_RMB},
+    {"mmb", D1_BIND_MMB}, {"mouse3", D1_BIND_MMB},
+    {"mouse4", D1_BIND_MB4}, {"extra_mouse_button_1", D1_BIND_MB4},
+    {"mouse5", D1_BIND_MB5}, {"extra_mouse_button_2", D1_BIND_MB5},
+};
+
 u16 d1_cvar_parse_key(const char* tok) {
     if (!tok) return 0;
     while (*tok && isspace((unsigned char)*tok)) tok++;
     char s[48];
     size_t n = 0;
-    while (tok[n] && !isspace((unsigned char)tok[n]) && n + 1 < sizeof s) {
-        s[n] = (char)tolower((unsigned char)tok[n]);
-        n++;
+    int prev_space = 0;
+    for (const char* p = tok; *p && n + 1 < sizeof s; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (isspace(ch)) {
+            prev_space = 1;
+            continue;
+        }
+        if (prev_space && n > 0) {
+            s[n++] = '_';
+            if (n + 1 >= sizeof s) break;
+        }
+        prev_space = 0;
+        s[n++] = (char)tolower(ch);
     }
     s[n] = 0;
     if (!n || !strcmp(s, "unused") || !strcmp(s, "none")) return 0;
@@ -256,25 +282,8 @@ u16 d1_cvar_parse_key(const char* tok) {
     }
     for (unsigned i = 0; i < sizeof k_cvar_keys / sizeof *k_cvar_keys; i++)
         if (!strcmp(s, k_cvar_keys[i].tok)) return k_cvar_keys[i].code;
-    // Common Destiny 2 / user aliases
-    if (!strcmp(s, "return")) return 40;
-    if (!strcmp(s, "esc")) return 41;
-    if (!strcmp(s, "lcontrol") || !strcmp(s, "left_ctrl") || !strcmp(s, "lctrl")) return 224;
-    if (!strcmp(s, "rcontrol") || !strcmp(s, "right_ctrl") || !strcmp(s, "rctrl")) return 228;
-    if (!strcmp(s, "lshift")) return 225;
-    if (!strcmp(s, "rshift")) return 229;
-    if (!strcmp(s, "lalt")) return 226;
-    if (!strcmp(s, "ralt")) return 230;
-    if (!strcmp(s, "tilde") || !strcmp(s, "backquote")) return 53;
-    if (!strcmp(s, "up_arrow")) return 82;
-    if (!strcmp(s, "down_arrow")) return 81;
-    if (!strcmp(s, "left_arrow")) return 80;
-    if (!strcmp(s, "right_arrow")) return 79;
-    if (!strcmp(s, "lmb") || !strcmp(s, "mouse1")) return D1_BIND_LMB;
-    if (!strcmp(s, "rmb") || !strcmp(s, "mouse2")) return D1_BIND_RMB;
-    if (!strcmp(s, "mmb") || !strcmp(s, "mouse3")) return D1_BIND_MMB;
-    if (!strcmp(s, "mouse4") || !strcmp(s, "extra_mouse_button_1")) return D1_BIND_MB4;
-    if (!strcmp(s, "mouse5") || !strcmp(s, "extra_mouse_button_2")) return D1_BIND_MB5;
+    for (unsigned i = 0; i < sizeof k_cvar_key_aliases / sizeof *k_cvar_key_aliases; i++)
+        if (!strcmp(s, k_cvar_key_aliases[i].tok)) return k_cvar_key_aliases[i].code;
     return 0;
 }
 
@@ -299,20 +308,40 @@ static int cvar_canonical_action(const char* name) {
     return -1;
 }
 
+static int is_key_bindings_ns(const char* ns) {
+    return !strcmp(ns, "key_bindings") || !strcmp(ns, "key bindings");
+}
+
+// Declarative mapping from alternate/legacy cvar names to canonical D1 actions.
+static const struct { const char* name; int act; } k_cvar_aliases[] = {
+    {"toggle_crouch", D1_KEY_CROUCH},
+    {"hold_sprint", D1_KEY_SPRINT},
+    {"hold_zoom", D1_KEY_AIM},
+    {"toggle_zoom", D1_KEY_AIM},
+    {"charged_melee", D1_KEY_MELEE},
+    {"uncharged_melee", D1_KEY_MELEE},
+    {"melee_charged", D1_KEY_MELEE},
+    {"melee_uncharged", D1_KEY_MELEE},
+    {"special_weapon", D1_KEY_SWITCH},
+    {"switch_weapons", D1_KEY_SWITCH},
+    {"ui_open_start_menu_settings_top", D1_KEY_MENU},
+    {"ui_gamepad_button_back", D1_KEY_GHOST},
+    {"ui_abort_activity", D1_KEY_ORBIT},
+    {"vehicle_fire_primary", D1_KEY_VEH_FIRE},
+    {"vehicle_secondary_fire", D1_KEY_VEH_BOOST},
+    {"vehicle_fire_secondary", D1_KEY_VEH_BOOST},
+    {"vehicle_jump", D1_KEY_VEH_EXIT},
+    {"vehicle_honk", D1_KEY_VEH_HORN},
+    {"sparrow_horn", D1_KEY_VEH_HORN},
+    {"sword_light_attack", D1_KEY_SWORD_LIGHT},
+    {"sword_heavy_attack", D1_KEY_SWORD_HEAVY},
+    {"sword_block", D1_KEY_SWORD_BLOCK},
+    {"guard", D1_KEY_SWORD_BLOCK},
+};
+
 static int cvar_alias_action(const char* name) {
-    // Destiny 2 fallback aliases mapped to the corresponding D1 action only when the canonical
-    // cvar was not set and the alias carries a non-empty binding (never unbinding via "unused").
-    if (!strcmp(name, "toggle_crouch")) return D1_KEY_CROUCH;
-    if (!strcmp(name, "hold_sprint")) return D1_KEY_SPRINT;
-    if (!strcmp(name, "charged_melee") || !strcmp(name, "uncharged_melee")) return D1_KEY_MELEE;
-    if (!strcmp(name, "special_weapon") || !strcmp(name, "switch_weapons")) return D1_KEY_SWITCH;
-    if (!strcmp(name, "ui_open_start_menu_settings_top")) return D1_KEY_MENU;
-    if (!strcmp(name, "vehicle_fire_primary")) return D1_KEY_VEH_FIRE;
-    if (!strcmp(name, "vehicle_secondary_fire") || !strcmp(name, "vehicle_fire_secondary")) return D1_KEY_VEH_BOOST;
-    if (!strcmp(name, "sparrow_horn")) return D1_KEY_VEH_HORN;
-    if (!strcmp(name, "sword_light_attack")) return D1_KEY_SWORD_LIGHT;
-    if (!strcmp(name, "sword_heavy_attack")) return D1_KEY_SWORD_HEAVY;
-    if (!strcmp(name, "sword_block") || !strcmp(name, "guard")) return D1_KEY_SWORD_BLOCK;
+    for (unsigned i = 0; i < sizeof k_cvar_aliases / sizeof *k_cvar_aliases; i++)
+        if (!strcmp(name, k_cvar_aliases[i].name)) return k_cvar_aliases[i].act;
     return -1;
 }
 
@@ -358,6 +387,8 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
     if (!path || !*path) return 0;
     FILE* f = fopen(path, "r");
     if (!f) return 0;
+    // A canonical line, even an unbound one, beats an alias whatever the line order (so a key the player
+    // removed stays removed); of several aliases the last bound one wins.
     char line[512];
     int saw_open = 0, saw_close = 0, in_keys = 0, loaded = 0;
     u8 seen_canonical[D1_NACT] = {0};
@@ -367,7 +398,7 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
         if (strstr(line, "<namespace")) {
             char ns[64] = "";
             if (xml_extract_attr(line, "name", ns, sizeof ns))
-                in_keys = !strcmp(ns, "key_bindings");
+                in_keys = is_key_bindings_ns(ns);
             continue;
         }
         if (strstr(line, "</namespace")) { in_keys = 0; continue; }
@@ -388,18 +419,12 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
         } else {
             k0 = d1_cvar_parse_key(val);
         }
-        if (canon >= 0) {
-            keys[act][0] = k0;
-            keys[act][1] = k1;
-            seen_canonical[act] = 1;
-            *follow &= ~(1ull << act);
-            loaded++;
-        } else if (!seen_canonical[act] && (k0 || k1)) {
-            keys[act][0] = k0;
-            keys[act][1] = k1;
-            *follow &= ~(1ull << act);
-            loaded++;
-        }
+        if (canon < 0 && (!(k0 || k1) || seen_canonical[act])) continue;
+        keys[act][0] = k0;
+        keys[act][1] = k1;
+        if (canon >= 0) seen_canonical[act] = 1;
+        *follow &= ~(1ull << act);
+        loaded++;
     }
     fclose(f);
     return (saw_open && saw_close) ? loaded : 0;
@@ -488,7 +513,7 @@ int d1_cvars_save(const char* path) {
         while (fgets(line, sizeof line, old)) {
             if (strstr(line, "<namespace")) {
                 char ns[64] = "";
-                if (xml_extract_attr(line, "name", ns, sizeof ns) && !strcmp(ns, "key_bindings"))
+                if (xml_extract_attr(line, "name", ns, sizeof ns) && is_key_bindings_ns(ns))
                     in_keys = 1;
             } else if (in_keys && strstr(line, "</namespace")) {
                 saw_ns_end = 1;
@@ -520,7 +545,7 @@ int d1_cvars_save(const char* path) {
             if (strstr(line, "<namespace")) {
                 char ns[64] = "";
                 if (xml_extract_attr(line, "name", ns, sizeof ns))
-                    in_keys = !strcmp(ns, "key_bindings");
+                    in_keys = is_key_bindings_ns(ns);
                 fputs(line, f);
                 continue;
             }

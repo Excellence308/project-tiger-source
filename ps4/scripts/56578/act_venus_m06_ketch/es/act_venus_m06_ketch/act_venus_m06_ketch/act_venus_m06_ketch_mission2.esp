@@ -64,5 +64,12 @@ script seq_cue_2():
 @startup()
 script seq_cue_3():
     sleep_until(pf_infiltrate_ketch.seq_is_done())
+    bundle_9ed3bc2b.venus_m06_music_cue2.cue_mask(3)
+    bundle_9ed3bc2b.venus_m06_music_cue2.cue_start()
     bundle_9ed3bc2b.md_vn06_010_50.cue_stop()
+
+@startup()
+script seq_cue_4():
+    sleep_until(bundle_9ed3bc2b.venus_m06_music_cue2.is_done())
+    bundle_9ed3bc2b.md_vn06_020_60.cue_start()
 # end of recorded sequences

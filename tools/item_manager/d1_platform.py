@@ -181,16 +181,33 @@ def character_of(m, rec, key):
     return c, m.decode(m.PROFILE_TAG, base64.b64decode(c["profile"]), "profile", m.PROFILE_BYTES)
 
 
-def element_of(m, rec, soid):
-    """The stored element of an instance. The vault's items are listed under the character that held them."""
-    for c in rec.get("characters", {}).values():
-        for it in c.get("items", []):
-            if int(it["soid"], 16) == soid:
-                try:
-                    return m.decode(m.ITEM_TAG, base64.b64decode(it["element"]), "item", m.ELEMENT_BYTES)
-                except m.Refused:
-                    return None
-    return None
+def element_lookup(m, rec):
+    """Look up instances for one response. Vault items stay under the character that held them."""
+    def stored_items():
+        for c in rec.get("characters", {}).values():
+            yield from c.get("items", [])
+
+    remaining = stored_items()
+    first = {}
+
+    def element_of(soid):
+        if not soid:
+            return None
+        # Resume the scan only as far as needed, keeping the first match across all characters.
+        if soid not in first:
+            for item in remaining:
+                inst = int(item["soid"], 16)
+                first.setdefault(inst, item)
+                if inst == soid:
+                    break
+            else:
+                return None
+        try:
+            return m.decode(m.ITEM_TAG, base64.b64decode(first[soid]["element"]), "item", m.ELEMENT_BYTES)
+        except m.Refused:
+            return None
+
+    return element_of
 
 
 def currencies(m, rec, obj):
@@ -213,6 +230,7 @@ def by_bucket(rows):
 def character_inventory(m, rec, key):
     t = tables(m)
     _, obj = character_of(m, rec, key)
+    element_of = element_lookup(m, rec)
     worn = set(m.equipped(obj)) - {0}
     mine = m.guardian_class(obj)
     equippable, other = [], []
@@ -229,7 +247,7 @@ def character_inventory(m, rec, key):
             except m.Refused:
                 can = False
             locked = bool(obj[m.SLOTS + 32 * slot + LOCK_AT] & 1)
-            row = item_row(m, t, content, inst, qty, element_of(m, rec, inst) if inst else None,
+            row = item_row(m, t, content, inst, qty, element_of(inst),
                            equipped=inst in worn, locked=locked, can_equip=can)
             (equippable if bucket in m.EQUIP_INDEX else other).append((t["buckets"][bucket], row))
     return {"buckets": {"Invisible": [], "Item": by_bucket(other), "Equippable": by_bucket(equippable)},
@@ -240,6 +258,7 @@ def vault(m, rec):
     t = tables(m)
     account = rec.get("account", {})
     slots, instances = account.get("slots", {}), account.get("slot_instances", {})
+    element_of = element_lookup(m, rec)
     rows = []
     for bucket, bucket_hash in VAULT.items():
         first, count, _ = m.BUCKETS[bucket]
@@ -248,7 +267,7 @@ def vault(m, rec):
             if not held or held[0] == 0xFFFF:
                 continue
             inst = int(instances.get(str(slot), 0))
-            rows.append((bucket_hash, item_row(m, t, held[0], inst, held[1], element_of(m, rec, inst) if inst else None, vault=True)))
+            rows.append((bucket_hash, item_row(m, t, held[0], inst, held[1], element_of(inst), vault=True)))
     return {"buckets": by_bucket(rows)}
 
 

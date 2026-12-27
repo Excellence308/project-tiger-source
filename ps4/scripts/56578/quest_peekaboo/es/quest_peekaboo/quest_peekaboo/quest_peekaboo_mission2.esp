@@ -10,6 +10,7 @@
 quest_peekaboo_objective kill_taken_objective
 nav_point tunnel_nav_point
 encounter_handle bundle_e4ae268a
+encounter_handle quest_peekaboo  # recorded sequences
 
 script init(): pass
 
@@ -22,3 +23,10 @@ script main():
     sleep_until(bundle_e4ae268a.attack_cleared())
     kill_taken_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     kill_taken_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_taken_objective.seq_is_done())
+    quest_peekaboo.dialog_20_13_sequence.cue_start()
+# end of recorded sequences

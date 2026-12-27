@@ -73,6 +73,10 @@ script sc_gone():
             cover.delete_object()
             cover.set_device_position(0)
 
-# The next event may use the place again: whoever is still there goes.
+# The next event may use the place again: whoever is still there goes, and fades away.
+def fades():
+    sq_event_dropship_troops.activate_temperament("temper_despawn")
+
 def clear():
     sq_event_dropship_troops.remove()
+    sq_event_dropship_troops.deactivate_temperament("temper_despawn")

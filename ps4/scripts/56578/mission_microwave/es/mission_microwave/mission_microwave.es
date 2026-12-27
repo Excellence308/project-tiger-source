@@ -42,7 +42,9 @@
 mission_microwave_mission1 airfield_phase
 mission_microwave_mission2 base_entrance_phase
 mission_microwave_mission3 base_boss_phase
+sequence dialog_20_20_sequence  # recorded sequences
 sequence dialog_20_30_sequence  # recorded sequences
+sequence dialog_20_sequence  # recorded sequences
 
 @startup()
 script ss_mission_microwave():
