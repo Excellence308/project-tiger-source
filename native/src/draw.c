@@ -109,7 +109,7 @@ typedef struct {
 } PipeKey;
 _Static_assert(sizeof(PipeKey) % 8 == 0, "PipeKey is hashed as 64-bit words");
 
-typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; } Garbage;
+typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkPipeline pipe; } Garbage;
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cb;
@@ -140,6 +140,10 @@ static struct {
     VkFence fence;
     int recording, rendering;
     int fb;  // D1_FEEDBACK_LOOP
+    int eds3_ok, gpl_ok;
+#ifdef VK_EXT_extended_dynamic_state3
+    D1VkEds3Fns eds3;
+#endif
     VkDescriptorSetLayout cs_dsl;  // D1_COMPUTE: made at the first dispatch
     VkPipelineLayout cs_pl;
     VkDescriptorSet cs_set;
@@ -161,8 +165,10 @@ static struct {
     Garbage garbage[1024];  // released by the current batch's targets
     int ngarbage;
     // pipelines
-    struct PipeEnt { PipeKey key; VkPipeline p; u32 h; int used; struct PipeJob* job; } *pt;  // open-addressed hash table
+    struct PipeEnt { PipeKey key; VkPipeline p; u32 h; int used; struct PipeJob* job; struct PipeJob* lto_job; } *pt;  // open-addressed hash table
     u64 pipe_async, pipe_cached, pipe_skips, pipe_sync;
+    _Atomic u64 gpl_fast_links, gpl_fast_link_ns, gpl_lto_queued, gpl_lto_upgrades, gpl_lto_hits;
+    _Atomic u64 gpl_pre_libs, gpl_fs_libs, gpl_fo_libs, gpl_fallbacks;
     u32 pcap;
     int npipes, pipes_saved;
     VkPipelineCache pcache;
@@ -564,6 +570,10 @@ static void slot_retire(Slot* sl) {
     vkResetCommandPool(D.dev, sl->pool, 0);
     vkResetDescriptorPool(D.dev, sl->dpool, 0);
     for (int i = 0; i < sl->ngarbage; i++) {
+        if (sl->garbage[i].pipe) {
+            if (vkDestroyPipeline) vkDestroyPipeline(D.dev, sl->garbage[i].pipe, NULL);
+            continue;
+        }
         vkDestroyImageView(D.dev, sl->garbage[i].view, NULL);
         vkDestroyImage(D.dev, sl->garbage[i].img, NULL);
         vkFreeMemory(D.dev, sl->garbage[i].mem, NULL);
@@ -2008,10 +2018,7 @@ static Target* find_target(u64 addr) {
 static void retire_image(VkImage img, VkDeviceMemory mem, VkImageView view) {
     if (!img && !view) return;
     if (D.ngarbage < 1024) {
-        D.garbage[D.ngarbage].img = img;
-        D.garbage[D.ngarbage].mem = mem;
-        D.garbage[D.ngarbage].view = view;
-        D.ngarbage++;
+        D.garbage[D.ngarbage++] = (Garbage){.img = img, .mem = mem, .view = view};
     }
 }
 
@@ -2053,10 +2060,12 @@ static int make_image(Target* t) {
 }
 static void retire_view(VkImageView v) {
     if (v && D.ngarbage < 1024) {
-        D.garbage[D.ngarbage].img = VK_NULL_HANDLE;
-        D.garbage[D.ngarbage].mem = VK_NULL_HANDLE;
-        D.garbage[D.ngarbage].view = v;
-        D.ngarbage++;
+        D.garbage[D.ngarbage++] = (Garbage){.view = v};
+    }
+}
+static void retire_pipe(VkPipeline p) {
+    if (p && D.ngarbage < 1024) {
+        D.garbage[D.ngarbage++] = (Garbage){.pipe = p};
     }
 }
 static void retire_swz(Target* t) {
@@ -2701,6 +2710,60 @@ static int pipe_grow(void) {
     return 1;
 }
 
+static u32 blend_state_word(u32 b, int dual) {
+    if (!(b & (1u << 30))) return 0;
+    u32 v = b & 0x40001fffu;
+    if (b & (1u << 29)) v |= b & 0x3fff0000u;
+    if (dual) v |= PIPE_DUAL_SRC;
+    return v;
+}
+
+static void fill_blend_att(VkPipelineColorBlendAttachmentState* a, u32 b, u32 wmask, int dual) {
+    memset(a, 0, sizeof *a);
+    a->colorWriteMask = wmask & 0xfu;
+    if (b & (1u << 30)) {
+        a->blendEnable = 1;
+        a->srcColorBlendFactor = bf(b & 0x1f, dual);
+        a->colorBlendOp = BLEND_OP[((b >> 5) & 7) < 5 ? (b >> 5) & 7 : 0];
+        a->dstColorBlendFactor = bf((b >> 8) & 0x1f, dual);
+        if (b & (1u << 29)) {
+            a->srcAlphaBlendFactor = bf((b >> 16) & 0x1f, dual);
+            a->alphaBlendOp = BLEND_OP[((b >> 21) & 7) < 5 ? (b >> 21) & 7 : 0];
+            a->dstAlphaBlendFactor = bf((b >> 24) & 0x1f, dual);
+        } else {
+            a->srcAlphaBlendFactor = a->srcColorBlendFactor;
+            a->alphaBlendOp = a->colorBlendOp;
+            a->dstAlphaBlendFactor = a->dstColorBlendFactor;
+        }
+        if (a->colorBlendOp == VK_BLEND_OP_MIN || a->colorBlendOp == VK_BLEND_OP_MAX)
+            a->srcColorBlendFactor = a->dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        if (a->alphaBlendOp == VK_BLEND_OP_MIN || a->alphaBlendOp == VK_BLEND_OP_MAX)
+            a->srcAlphaBlendFactor = a->dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
+}
+
+#ifdef VK_EXT_extended_dynamic_state3
+static void fill_blend_eq(VkColorBlendEquationEXT* eq, u32 b) {
+    if (b & (1u << 30)) {
+        VkPipelineColorBlendAttachmentState a;
+        fill_blend_att(&a, b, 0xfu, !!(b & PIPE_DUAL_SRC));
+        eq->srcColorBlendFactor = a.srcColorBlendFactor;
+        eq->dstColorBlendFactor = a.dstColorBlendFactor;
+        eq->colorBlendOp = a.colorBlendOp;
+        eq->srcAlphaBlendFactor = a.srcAlphaBlendFactor;
+        eq->dstAlphaBlendFactor = a.dstAlphaBlendFactor;
+        eq->alphaBlendOp = a.alphaBlendOp;
+    } else {
+        eq->srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        eq->dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        eq->colorBlendOp = VK_BLEND_OP_ADD;
+        eq->srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        eq->dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        eq->alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+}
+#endif
+
 static VkResult create_pipeline(const PipeKey* k, VkPipelineCreateFlags flags, VkPipeline* out) {
     VkPipelineShaderStageCreateInfo st[3];
     int ns = 0;
@@ -2720,44 +2783,32 @@ static VkResult create_pipeline(const PipeKey* k, VkPipelineCreateFlags flags, V
     u32 ncolor = 0;
     for (int i = 0; i < 8; i++)
         if (k->color[i]) ncolor = i + 1;
+    u32 cc_mode = (k->color_control >> 4) & 7;
+    int dual = !!(k->color_control & PIPE_DUAL_SRC);
     for (u32 i = 0; i < ncolor; i++) {
-        u32 b = k->blend[i];
-        VkPipelineColorBlendAttachmentState* a = &cba[i];
-        memset(a, 0, sizeof *a);
-        a->colorWriteMask = (k->target_mask >> (i * 4)) & 0xf;
-        if (((k->color_control >> 4) & 7) == 0) a->colorWriteMask = 0;
-        if (b & (1u << 30)) {
-            int dual = !!(k->color_control & PIPE_DUAL_SRC);
-            a->blendEnable = 1;
-            a->srcColorBlendFactor = bf(b & 0x1f, dual);
-            a->colorBlendOp = BLEND_OP[((b >> 5) & 7) < 5 ? (b >> 5) & 7 : 0];
-            a->dstColorBlendFactor = bf((b >> 8) & 0x1f, dual);
-            if (b & (1u << 29)) {
-                a->srcAlphaBlendFactor = bf((b >> 16) & 0x1f, dual);
-                a->alphaBlendOp = BLEND_OP[((b >> 21) & 7) < 5 ? (b >> 21) & 7 : 0];
-                a->dstAlphaBlendFactor = bf((b >> 24) & 0x1f, dual);
-            } else {
-                a->srcAlphaBlendFactor = a->srcColorBlendFactor;
-                a->alphaBlendOp = a->colorBlendOp;
-                a->dstAlphaBlendFactor = a->dstColorBlendFactor;
-            }
-            if (a->colorBlendOp == VK_BLEND_OP_MIN || a->colorBlendOp == VK_BLEND_OP_MAX)
-                a->srcColorBlendFactor = a->dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
-            if (a->alphaBlendOp == VK_BLEND_OP_MIN || a->alphaBlendOp == VK_BLEND_OP_MAX)
-                a->srcAlphaBlendFactor = a->dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        }
+        if (D.eds3_ok) memset(&cba[i], 0, sizeof cba[i]);
+        else fill_blend_att(&cba[i], k->blend[i], cc_mode == 0 ? 0u : (k->target_mask >> (i * 4)), dual);
     }
     VkPipelineColorBlendStateCreateInfo cbs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-                                               .attachmentCount = ncolor, .pAttachments = cba};
-    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE,
-                            VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
-                            VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
-                            VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-                            VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                            VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_BOUNDS};
-    // the last two only where the depth bounds test is available
-    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0,
-                                            sizeof dyn / sizeof *dyn - (d1vk_depth_bounds() ? 0 : 2), dyn};
+                                               .attachmentCount = ncolor, .pAttachments = ncolor ? cba : NULL};
+    VkDynamicState dyn[21] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE,
+                              VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+                              VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+                              VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+                              VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    u32 ndyn = 16;
+    if (d1vk_depth_bounds()) {
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;
+    }
+#ifdef VK_EXT_extended_dynamic_state3
+    if (D.eds3_ok) {
+        dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
+    }
+#endif
+    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, ndyn, dyn};
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, ncolor, k->color, k->depth,
                                         k->depth == VK_FORMAT_D32_SFLOAT_S8_UINT ? k->depth : VK_FORMAT_UNDEFINED};
 #ifdef VK_EXT_attachment_feedback_loop_layout
@@ -2773,7 +2824,7 @@ static VkResult create_pipeline(const PipeKey* k, VkPipelineCreateFlags flags, V
     VkResult r = vkCreateGraphicsPipelines(D.dev, D.pcache, 1, &gp, NULL, out);
     if (r && r != VK_PIPELINE_COMPILE_REQUIRED) {
         static int warned;
-        if (warned++ < 8) d1_log("[draw] pipeline creation failed: %d", r);
+        if (__atomic_fetch_add(&warned, 1, __ATOMIC_RELAXED) < 8) d1_log("[draw] pipeline creation failed: %d", r);
     }
     if (r) *out = VK_NULL_HANDLE;
     return r;
@@ -2781,56 +2832,617 @@ static VkResult create_pipeline(const PipeKey* k, VkPipelineCreateFlags flags, V
 
 // Pipelines the driver hasn't compiled before are built on worker threads: the draws that need
 // one are skipped until it is ready (a frame or a few), instead of the whole game stopping while
-// the driver compiles. Ones already in the pipeline cache are made at once.
+// the driver compiles. Ones already in the pipeline cache are made at once. When GPL is active,
+// stage libraries (vertex input, pre-rasterization, fragment shader, fragment output) are cached
+// independently and fast-linked on demand, with optional background LTO upgrades.
 // D1_SYNC_PIPELINES=1: build every pipeline right away (the old way).
 // D1_PIPE_WAIT=1: the draw waits for the worker instead of being skipped (a hitch, no missing draws).
-struct PipeJob { PipeKey key; VkPipeline p; int done; struct PipeJob* next; };
+struct PipeJob {
+    PipeKey key;
+    VkPipeline p;
+    VkPipeline libs[4];  // GPL: {vi, pre, fs, fo} for fast-link -> LTO upgrade
+    _Atomic int done;
+    u8 gpl_mode;         // 0 = monolithic, 1 = GPL stage build + fast-link, 2 = GPL async LTO upgrade
+    u8 lto_done;         // 1 if gpl_mode == 1 already returned a cached LTO pipeline
+    struct PipeJob* next;
+};
 static pthread_mutex_t g_pj_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pj_c = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_bg_c = PTHREAD_COND_INITIALIZER;
 static struct PipeJob *g_pj_head, *g_pj_tail;
+static struct PipeJob *g_lto_head, *g_lto_tail;
 static pthread_cond_t g_pj_done = PTHREAD_COND_INITIALIZER;
-static int g_pj_queued;
+static int g_pj_queued, g_urgent_workers, g_lto_active;
+
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+enum { GPL_BUCKETS = 4096 };
+typedef struct GplPreEnt {
+    VkShaderModule vs, gs;
+    int building;
+    VkPipeline lib;
+    struct GplPreEnt* next;
+} GplPreEnt;
+typedef struct GplFsEnt {
+    VkShaderModule ps;
+    u8 ds_fb_bit;
+    int building;
+    VkPipeline lib;
+    struct GplFsEnt* next;
+} GplFsEnt;
+typedef struct {
+    VkFormat color[8];
+    VkFormat depth;
+    u32 blend[8];
+    u32 target_mask;
+    u32 color_control;
+} GplFoKey;
+typedef struct GplFoEnt {
+    GplFoKey key;
+    int building;
+    VkPipeline lib;
+    struct GplFoEnt* next;
+} GplFoEnt;
+// Cached stage libraries are kept alive for the device lifetime because Vulkan requires every
+// source library referenced by a linked pipeline to outlive that linked pipeline.
+static struct {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    VkPipeline vi[3];
+    GplPreEnt* pre[GPL_BUCKETS];
+    GplFsEnt* fs[GPL_BUCKETS];
+    GplFoEnt* fo[GPL_BUCKETS];
+} g_gpl = {.m = PTHREAD_MUTEX_INITIALIZER, .c = PTHREAD_COND_INITIALIZER};
+
+static u64 gpl_hash(const void* data, size_t n) {
+    u64 h = 1469598103934665603ull;
+    const u8* p = (const u8*)data;
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
+    return h ^ (h >> 33);
+}
+
+static VkPipeline gpl_create_vi(u32 topo_class) {
+    static const VkPrimitiveTopology classes[3] = {
+        VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    VkPipelineVertexInputStateCreateInfo vis = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ias = {
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, classes[topo_class < 3 ? topo_class : 2]};
+    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE};
+    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkGraphicsPipelineLibraryCreateInfoEXT lci = {
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, NULL,
+        VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT};
+    VkGraphicsPipelineCreateInfo gp = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &lci,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT,
+        .pVertexInputState = &vis,
+        .pInputAssemblyState = &ias,
+        .pDynamicState = &dys,
+    };
+    VkPipeline lib = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(D.dev, D.pcache, 1, &gp, NULL, &lib);
+    return r == VK_SUCCESS ? lib : VK_NULL_HANDLE;
+}
+
+static VkPipeline gpl_create_pre(VkShaderModule vs, VkShaderModule gs, VkPipelineCreateFlags extra) {
+    VkPipelineShaderStageCreateInfo st[2];
+    u32 ns = 0;
+    st[ns++] = (VkPipelineShaderStageCreateInfo){
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main"};
+    if (gs)
+        st[ns++] = (VkPipelineShaderStageCreateInfo){
+            VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_GEOMETRY_BIT, gs, "main"};
+    VkPipelineViewportStateCreateInfo vps = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .lineWidth = 1,
+        .depthBiasEnable = VK_TRUE};
+    VkDynamicState dyn[5] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
+                             VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS};
+    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 5, dyn};
+    VkGraphicsPipelineLibraryCreateInfoEXT lci = {
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, NULL,
+        VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, &lci};
+    VkGraphicsPipelineCreateInfo gp = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &ri,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT | extra,
+        .stageCount = ns,
+        .pStages = st,
+        .pViewportState = &vps,
+        .pRasterizationState = &rs,
+        .pDynamicState = &dys,
+        .layout = D.pl,
+    };
+    VkPipeline lib = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(D.dev, D.pcache, 1, &gp, NULL, &lib);
+    return r == VK_SUCCESS ? lib : VK_NULL_HANDLE;
+}
+
+static VkPipeline gpl_create_fs(VkShaderModule ps, u8 ds_fb_bit, VkPipelineCreateFlags extra) {
+    VkPipelineShaderStageCreateInfo st = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, ps, "main"};
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = 1};
+    VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkDynamicState dyn[10] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+                              VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+                              VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                              VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+                              VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_BOUNDS};
+    u32 ndyn = d1vk_depth_bounds() ? 10 : 8;
+    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, ndyn, dyn};
+    VkGraphicsPipelineLibraryCreateInfoEXT lci = {
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, NULL,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, &lci};
+    VkPipelineCreateFlags flags =
+        VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT | extra;
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    if (D.fb && ds_fb_bit) flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+#else
+    (void)ds_fb_bit;
+#endif
+    VkGraphicsPipelineCreateInfo gp = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &ri,
+        .flags = flags,
+        .stageCount = ps ? 1u : 0u,
+        .pStages = ps ? &st : NULL,
+        .pMultisampleState = &ms,
+        .pDepthStencilState = &ds,
+        .pDynamicState = &dys,
+        .layout = D.pl,
+    };
+    VkPipeline lib = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(D.dev, D.pcache, 1, &gp, NULL, &lib);
+    return r == VK_SUCCESS ? lib : VK_NULL_HANDLE;
+}
+
+static VkPipeline gpl_create_fo(const GplFoKey* fk) {
+    VkPipelineMultisampleStateCreateInfo ms = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = 1};
+    VkPipelineColorBlendAttachmentState cba[8];
+    u32 ncolor = 0;
+    for (int i = 0; i < 8; i++)
+        if (fk->color[i]) ncolor = i + 1;
+    u32 cc_mode = (fk->color_control >> 4) & 7;
+    int dual = !!(fk->color_control & PIPE_DUAL_SRC);
+    for (u32 i = 0; i < ncolor; i++) {
+        if (D.eds3_ok) memset(&cba[i], 0, sizeof cba[i]);
+        else fill_blend_att(&cba[i], fk->blend[i], cc_mode == 0 ? 0u : (fk->target_mask >> (i * 4)), dual);
+    }
+    VkPipelineColorBlendStateCreateInfo cbs = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = ncolor,
+        .pAttachments = ncolor ? cba : NULL};
+    VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+    u32 ndyn = 1;
+#ifdef VK_EXT_extended_dynamic_state3
+    if (D.eds3_ok) {
+        dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
+    }
+#endif
+    VkPipelineDynamicStateCreateInfo dys = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, ndyn, dyn};
+    VkGraphicsPipelineLibraryCreateInfoEXT lci = {
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, NULL,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT};
+    VkPipelineRenderingCreateInfo ri = {
+        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, &lci, 0, ncolor, fk->color, fk->depth,
+        fk->depth == VK_FORMAT_D32_SFLOAT_S8_UINT ? fk->depth : VK_FORMAT_UNDEFINED};
+    VkPipelineCreateFlags flags =
+        VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT;
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    if (D.fb) {
+        if (fk->color_control & PIPE_FB_COLOR) flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+        if (fk->color_control & PIPE_FB_DEPTH) flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    }
+#endif
+    VkGraphicsPipelineCreateInfo gp = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &ri,
+        .flags = flags,
+        .pMultisampleState = &ms,
+        .pColorBlendState = &cbs,
+        .pDynamicState = &dys,
+    };
+    VkPipeline lib = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(D.dev, D.pcache, 1, &gp, NULL, &lib);
+    return r == VK_SUCCESS ? lib : VK_NULL_HANDLE;
+}
+
+static VkPipeline gpl_get_vi(u32 topo_class) {
+    u32 tc = topo_class < 3 ? topo_class : 2;
+    pthread_mutex_lock(&g_gpl.m);
+    VkPipeline lib = g_gpl.vi[tc];
+    if (!lib) {
+        pthread_mutex_unlock(&g_gpl.m);
+        VkPipeline built = gpl_create_vi(tc);
+        pthread_mutex_lock(&g_gpl.m);
+        if (!g_gpl.vi[tc]) g_gpl.vi[tc] = built;
+        else if (built && vkDestroyPipeline) vkDestroyPipeline(D.dev, built, NULL);
+        lib = g_gpl.vi[tc];
+    }
+    pthread_mutex_unlock(&g_gpl.m);
+    return lib;
+}
+
+// mode: 0 = build or wait, 1 = cache-probe only (no compile/wait), 2 = build or return NULL if another worker is building
+static VkPipeline gpl_get_pre(VkShaderModule vs, VkShaderModule gs, int mode) {
+    u64 kvals[2] = {(uintptr_t)vs, (uintptr_t)gs};
+    u32 b = (u32)(gpl_hash(kvals, sizeof kvals) & (GPL_BUCKETS - 1));
+    pthread_mutex_lock(&g_gpl.m);
+    for (;;) {
+        GplPreEnt* e = g_gpl.pre[b];
+        while (e && (e->vs != vs || e->gs != gs)) e = e->next;
+        if (e) {
+            if (!e->building) {
+                VkPipeline lib = e->lib;
+                pthread_mutex_unlock(&g_gpl.m);
+                return lib;
+            }
+            if (mode != 0) {
+                pthread_mutex_unlock(&g_gpl.m);
+                return VK_NULL_HANDLE;
+            }
+            pthread_cond_wait(&g_gpl.c, &g_gpl.m);
+            continue;
+        }
+        if (mode == 1) {
+            pthread_mutex_unlock(&g_gpl.m);
+            if (!d1vk_cache_control()) return VK_NULL_HANDLE;
+            VkPipeline built = gpl_create_pre(vs, gs, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT);
+            if (!built) return VK_NULL_HANDLE;
+            pthread_mutex_lock(&g_gpl.m);
+            GplPreEnt* cur = g_gpl.pre[b];
+            while (cur && (cur->vs != vs || cur->gs != gs)) cur = cur->next;
+            if (cur) {
+                VkPipeline lib = !cur->building ? cur->lib : VK_NULL_HANDLE;
+                pthread_mutex_unlock(&g_gpl.m);
+                if (vkDestroyPipeline) vkDestroyPipeline(D.dev, built, NULL);
+                return lib;
+            }
+            cur = calloc(1, sizeof *cur);
+            if (!cur) {
+                pthread_mutex_unlock(&g_gpl.m);
+                if (vkDestroyPipeline) vkDestroyPipeline(D.dev, built, NULL);
+                return VK_NULL_HANDLE;
+            }
+            *cur = (GplPreEnt){.vs = vs, .gs = gs, .lib = built, .next = g_gpl.pre[b]};
+            g_gpl.pre[b] = cur;
+            atomic_fetch_add_explicit(&D.gpl_pre_libs, 1, memory_order_relaxed);
+            pthread_mutex_unlock(&g_gpl.m);
+            return built;
+        }
+        e = calloc(1, sizeof *e);
+        if (!e) {
+            pthread_mutex_unlock(&g_gpl.m);
+            return VK_NULL_HANDLE;
+        }
+        *e = (GplPreEnt){.vs = vs, .gs = gs, .building = 1, .next = g_gpl.pre[b]};
+        g_gpl.pre[b] = e;
+        pthread_mutex_unlock(&g_gpl.m);
+        VkPipeline built = gpl_create_pre(vs, gs, 0);
+        pthread_mutex_lock(&g_gpl.m);
+        if (built) {
+            e->lib = built;
+            e->building = 0;
+            atomic_fetch_add_explicit(&D.gpl_pre_libs, 1, memory_order_relaxed);
+        } else {
+            GplPreEnt** pp = &g_gpl.pre[b];
+            while (*pp && *pp != e) pp = &(*pp)->next;
+            if (*pp == e) *pp = e->next;
+            free(e);
+        }
+        pthread_cond_broadcast(&g_gpl.c);
+        pthread_mutex_unlock(&g_gpl.m);
+        return built;
+    }
+}
+
+static VkPipeline gpl_get_fs(VkShaderModule ps, u8 ds_fb_bit, int probe_only) {
+    u64 kvals[2] = {(uintptr_t)ps, ds_fb_bit};
+    u32 b = (u32)(gpl_hash(kvals, sizeof kvals) & (GPL_BUCKETS - 1));
+    pthread_mutex_lock(&g_gpl.m);
+    for (;;) {
+        GplFsEnt* e = g_gpl.fs[b];
+        while (e && (e->ps != ps || e->ds_fb_bit != ds_fb_bit)) e = e->next;
+        if (e) {
+            if (!e->building) {
+                VkPipeline lib = e->lib;
+                pthread_mutex_unlock(&g_gpl.m);
+                return lib;
+            }
+            if (probe_only) {
+                pthread_mutex_unlock(&g_gpl.m);
+                return VK_NULL_HANDLE;
+            }
+            pthread_cond_wait(&g_gpl.c, &g_gpl.m);
+            continue;
+        }
+        if (probe_only) {
+            pthread_mutex_unlock(&g_gpl.m);
+            if (!d1vk_cache_control()) return VK_NULL_HANDLE;
+            VkPipeline built = gpl_create_fs(ps, ds_fb_bit, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT);
+            if (!built) return VK_NULL_HANDLE;
+            pthread_mutex_lock(&g_gpl.m);
+            GplFsEnt* cur = g_gpl.fs[b];
+            while (cur && (cur->ps != ps || cur->ds_fb_bit != ds_fb_bit)) cur = cur->next;
+            if (cur) {
+                VkPipeline lib = !cur->building ? cur->lib : VK_NULL_HANDLE;
+                pthread_mutex_unlock(&g_gpl.m);
+                if (vkDestroyPipeline) vkDestroyPipeline(D.dev, built, NULL);
+                return lib;
+            }
+            cur = calloc(1, sizeof *cur);
+            if (!cur) {
+                pthread_mutex_unlock(&g_gpl.m);
+                if (vkDestroyPipeline) vkDestroyPipeline(D.dev, built, NULL);
+                return VK_NULL_HANDLE;
+            }
+            *cur = (GplFsEnt){.ps = ps, .ds_fb_bit = ds_fb_bit, .lib = built, .next = g_gpl.fs[b]};
+            g_gpl.fs[b] = cur;
+            atomic_fetch_add_explicit(&D.gpl_fs_libs, 1, memory_order_relaxed);
+            pthread_mutex_unlock(&g_gpl.m);
+            return built;
+        }
+        e = calloc(1, sizeof *e);
+        if (!e) {
+            pthread_mutex_unlock(&g_gpl.m);
+            return VK_NULL_HANDLE;
+        }
+        *e = (GplFsEnt){.ps = ps, .ds_fb_bit = ds_fb_bit, .building = 1, .next = g_gpl.fs[b]};
+        g_gpl.fs[b] = e;
+        pthread_mutex_unlock(&g_gpl.m);
+        VkPipeline built = gpl_create_fs(ps, ds_fb_bit, 0);
+        pthread_mutex_lock(&g_gpl.m);
+        if (built) {
+            e->lib = built;
+            e->building = 0;
+            atomic_fetch_add_explicit(&D.gpl_fs_libs, 1, memory_order_relaxed);
+        } else {
+            GplFsEnt** pp = &g_gpl.fs[b];
+            while (*pp && *pp != e) pp = &(*pp)->next;
+            if (*pp == e) *pp = e->next;
+            free(e);
+        }
+        pthread_cond_broadcast(&g_gpl.c);
+        pthread_mutex_unlock(&g_gpl.m);
+        return built;
+    }
+}
+
+static VkPipeline gpl_get_fo(const PipeKey* k) {
+    GplFoKey fk;
+    memset(&fk, 0, sizeof fk);
+    memcpy(fk.color, k->color, sizeof fk.color);
+    fk.depth = k->depth;
+    if (D.eds3_ok) {
+        fk.color_control = k->color_control & (PIPE_FB_COLOR | PIPE_FB_DEPTH);
+    } else {
+        memcpy(fk.blend, k->blend, sizeof fk.blend);
+        fk.target_mask = k->target_mask;
+        fk.color_control = k->color_control;
+    }
+    u32 b = (u32)(gpl_hash(&fk, sizeof fk) & (GPL_BUCKETS - 1));
+    pthread_mutex_lock(&g_gpl.m);
+    for (;;) {
+        GplFoEnt* e = g_gpl.fo[b];
+        while (e && memcmp(&e->key, &fk, sizeof fk)) e = e->next;
+        if (e) {
+            if (!e->building) {
+                VkPipeline lib = e->lib;
+                pthread_mutex_unlock(&g_gpl.m);
+                return lib;
+            }
+            pthread_cond_wait(&g_gpl.c, &g_gpl.m);
+            continue;
+        }
+        e = calloc(1, sizeof *e);
+        if (!e) {
+            pthread_mutex_unlock(&g_gpl.m);
+            return VK_NULL_HANDLE;
+        }
+        *e = (GplFoEnt){.key = fk, .building = 1, .next = g_gpl.fo[b]};
+        g_gpl.fo[b] = e;
+        pthread_mutex_unlock(&g_gpl.m);
+        VkPipeline built = gpl_create_fo(&fk);
+        pthread_mutex_lock(&g_gpl.m);
+        if (built) {
+            e->lib = built;
+            e->building = 0;
+            atomic_fetch_add_explicit(&D.gpl_fo_libs, 1, memory_order_relaxed);
+        } else {
+            GplFoEnt** pp = &g_gpl.fo[b];
+            while (*pp && *pp != e) pp = &(*pp)->next;
+            if (*pp == e) *pp = e->next;
+            free(e);
+        }
+        pthread_cond_broadcast(&g_gpl.c);
+        pthread_mutex_unlock(&g_gpl.m);
+        return built;
+    }
+}
+
+static int gpl_try_get_cached_libs(const PipeKey* k, VkPipeline libs[4]) {
+    u8 ds_fb_bit = (u8)(D.fb && (k->color_control & PIPE_FB_DEPTH));
+    VkPipeline pre = gpl_get_pre((VkShaderModule)k->vs, (VkShaderModule)k->gs, 1);
+    if (!pre) return 0;
+    VkPipeline fs = gpl_get_fs((VkShaderModule)k->ps, ds_fb_bit, 1);
+    if (!fs) return 0;
+    VkPipeline vi = gpl_get_vi(k->topo_class);
+    VkPipeline fo = gpl_get_fo(k);
+    if (!vi || !fo) return 0;
+    libs[0] = vi;
+    libs[1] = pre;
+    libs[2] = fs;
+    libs[3] = fo;
+    return 1;
+}
+
+static int gpl_ensure_libs(const PipeKey* k, VkPipeline libs[4]) {
+    u8 ds_fb_bit = (u8)(D.fb && (k->color_control & PIPE_FB_DEPTH));
+    VkPipeline vi = gpl_get_vi(k->topo_class);
+    VkPipeline fo = gpl_get_fo(k);
+    // If another worker is already compiling pre_lib(vs), build fs_lib(ps) in parallel first.
+    VkPipeline pre = gpl_get_pre((VkShaderModule)k->vs, (VkShaderModule)k->gs, 2);
+    VkPipeline fs = gpl_get_fs((VkShaderModule)k->ps, ds_fb_bit, 0);
+    if (!pre) pre = gpl_get_pre((VkShaderModule)k->vs, (VkShaderModule)k->gs, 0);
+    if (!vi || !pre || !fs || !fo) return 0;
+    libs[0] = vi;
+    libs[1] = pre;
+    libs[2] = fs;
+    libs[3] = fo;
+    return 1;
+}
+
+static VkResult gpl_link_pipeline(const VkPipeline libs[4], u32 color_control, VkPipelineCreateFlags flags, VkPipeline* out) {
+    VkPipelineLibraryCreateInfoKHR lci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
+        .libraryCount = 4,
+        .pLibraries = libs,
+    };
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    if (color_control & PIPE_FB_COLOR) flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    if (color_control & PIPE_FB_DEPTH) flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+#else
+    (void)color_control;
+#endif
+    VkGraphicsPipelineCreateInfo gp = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &lci,
+        .flags = flags,
+        .layout = D.pl,
+    };
+    *out = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(D.dev, D.pcache, 1, &gp, NULL, out);
+    if (r && r != VK_PIPELINE_COMPILE_REQUIRED) {
+        static int warned;
+        if (__atomic_fetch_add(&warned, 1, __ATOMIC_RELAXED) < 8)
+            d1_log("[draw] GPL pipeline link failed (flags=0x%x): %d", (unsigned)flags, r);
+        *out = VK_NULL_HANDLE;
+    }
+    return r;
+}
+#endif
+
 static void* pipe_worker(void* arg) {
-    (void)arg;
-    pthread_setname_np(pthread_self(), "d1 pipelines");
+    int wid = (int)(intptr_t)arg;
+    int is_bg_worker = (wid >= g_urgent_workers);
+    pthread_setname_np(pthread_self(), is_bg_worker ? "d1 pipe bg" : "d1 pipelines");
     for (;;) {
         pthread_mutex_lock(&g_pj_m);
-        while (!g_pj_head) pthread_cond_wait(&g_pj_c, &g_pj_m);
-        struct PipeJob* j = g_pj_head;
-        g_pj_head = j->next;
-        if (!g_pj_head) g_pj_tail = NULL;
-        g_pj_queued--;
+        struct PipeJob* j = NULL;
+        int is_lto = 0;
+        for (;;) {
+            if (g_pj_head) {
+                j = g_pj_head;
+                g_pj_head = j->next;
+                if (!g_pj_head) g_pj_tail = NULL;
+                g_pj_queued--;
+                break;
+            }
+            if (is_bg_worker && g_lto_head && g_lto_active < 1) {
+                j = g_lto_head;
+                g_lto_head = j->next;
+                if (!g_lto_head) g_lto_tail = NULL;
+                g_lto_active++;
+                is_lto = 1;
+                break;
+            }
+            pthread_cond_wait(is_bg_worker ? &g_bg_c : &g_pj_c, &g_pj_m);
+        }
         pthread_mutex_unlock(&g_pj_m);
-        VkPipeline p;
+        VkPipeline p = VK_NULL_HANDLE;
+        (void)is_lto;
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+        if (j->gpl_mode == 2) {
+            gpl_link_pipeline(j->libs, j->key.color_control,
+                              VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT, &p);
+            j->p = p;
+            atomic_store_explicit(&j->done, 1, memory_order_release);
+            if (is_lto) {
+                pthread_mutex_lock(&g_pj_m);
+                g_lto_active--;
+                if (g_lto_head && !g_pj_head) pthread_cond_signal(&g_bg_c);
+                pthread_mutex_unlock(&g_pj_m);
+            }
+            continue;
+        }
+        if (j->gpl_mode == 1) {
+            if (gpl_ensure_libs(&j->key, j->libs)) {
+                VkResult r = VK_PIPELINE_COMPILE_REQUIRED;
+                if (d1vk_cache_control())
+                    r = gpl_link_pipeline(j->libs, j->key.color_control,
+                                          VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT |
+                                              VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+                                          &p);
+                if (r == VK_SUCCESS && p) {
+                    j->lto_done = 1;
+                    atomic_fetch_add_explicit(&D.gpl_lto_hits, 1, memory_order_relaxed);
+                } else {
+                    u64 fl0 = now_ns();
+                    r = gpl_link_pipeline(j->libs, j->key.color_control, 0, &p);
+                    if (r == VK_SUCCESS && p) {
+                        atomic_fetch_add_explicit(&D.gpl_fast_links, 1, memory_order_relaxed);
+                        atomic_fetch_add_explicit(&D.gpl_fast_link_ns, now_ns() - fl0, memory_order_relaxed);
+                    }
+                }
+            }
+            if (!p) {
+                atomic_fetch_add_explicit(&D.gpl_fallbacks, 1, memory_order_relaxed);
+                j->lto_done = 1;
+                create_pipeline(&j->key, 0, &p);
+            }
+            j->p = p;
+            pthread_mutex_lock(&g_pj_m);
+            atomic_store_explicit(&j->done, 1, memory_order_release);
+            pthread_cond_broadcast(&g_pj_done);
+            pthread_mutex_unlock(&g_pj_m);
+            continue;
+        }
+#endif
         create_pipeline(&j->key, 0, &p);
         j->p = p;
         pthread_mutex_lock(&g_pj_m);
-        __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
+        atomic_store_explicit(&j->done, 1, memory_order_release);
         pthread_cond_broadcast(&g_pj_done);
         pthread_mutex_unlock(&g_pj_m);
     }
     return NULL;
 }
-static int pipe_async(void) {
-    static int on = -1;
-    if (on >= 0) return on;
-    on = getenv("D1_SYNC_PIPELINES") == NULL;
-    if (!on) { d1_log("[draw] D1_SYNC_PIPELINES: pipelines are built when first needed, on the GPU thread (old way)"); return on; }
+static pthread_once_t g_pipe_async_once = PTHREAD_ONCE_INIT;
+static int g_pipe_async_on;
+static void pipe_async_init(void) {
+    if (getenv("D1_SYNC_PIPELINES") != NULL) {
+        d1_log("[draw] D1_SYNC_PIPELINES: pipelines are built when first needed, on the GPU thread (old way)");
+        g_pipe_async_on = 0;
+        return;
+    }
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     int n = ncpu > 6 ? (int)(ncpu - 4) : 2;
+    if (n < 2) n = 2;
     if (n > 4) n = 4;
+    g_urgent_workers = n >= 4 ? 2 : 1;
     int started = 0;
     for (int i = 0; i < n; i++) {
         pthread_t th;
-        if (pthread_create(&th, NULL, pipe_worker, NULL) == 0) {
+        if (pthread_create(&th, NULL, pipe_worker, (void*)(intptr_t)i) == 0) {
             pthread_detach(th);
             started++;
         }
     }
-    if (!started) on = 0;
+    g_pipe_async_on = started > 0;
     d1_log("[draw] new pipelines are built on %d worker threads%s", started,
            d1vk_cache_control() ? "; cached ones at once" : " (this driver can't tell cached ones apart: all go to the workers)");
-    return on;
+}
+static int pipe_async(void) {
+    pthread_once(&g_pipe_async_once, pipe_async_init);
+    return g_pipe_async_on;
 }
 static int g_pipe_pending;  // set by get_pipeline when the pipeline is still being built
 // 1 once the job is finished; 0 at once when draws are not to wait for it
@@ -2839,43 +3451,118 @@ static int pipe_wait(const struct PipeJob* j) {
     if (on < 0) { const char* e = getenv("D1_PIPE_WAIT"); on = e && *e == '1'; }
     if (!on) return 0;
     pthread_mutex_lock(&g_pj_m);
-    while (!j->done) pthread_cond_wait(&g_pj_done, &g_pj_m);
+    while (!atomic_load_explicit(&j->done, memory_order_acquire)) pthread_cond_wait(&g_pj_done, &g_pj_m);
     pthread_mutex_unlock(&g_pj_m);
     return 1;
 }
+static PipeKey g_pipe_last_k;
+static VkPipeline g_pipe_last_p;
+static void gpl_queue_lto(struct PipeEnt* slot, const PipeKey* k, const VkPipeline libs[4]) {
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+    if (!slot || slot->lto_job || !D.gpl_ok) return;
+    struct PipeJob* lj = calloc(1, sizeof *lj);
+    if (!lj) return;
+    lj->key = *k;
+    memcpy(lj->libs, libs, sizeof lj->libs);
+    lj->gpl_mode = 2;
+    pthread_mutex_lock(&g_pj_m);
+    if (g_lto_tail) g_lto_tail->next = lj;
+    else g_lto_head = lj;
+    g_lto_tail = lj;
+    pthread_cond_signal(&g_bg_c);
+    pthread_mutex_unlock(&g_pj_m);
+    slot->lto_job = lj;
+    atomic_fetch_add_explicit(&D.gpl_lto_queued, 1, memory_order_relaxed);
+#else
+    (void)slot; (void)k; (void)libs;
+#endif
+}
+static void pipe_try_lto_upgrade(struct PipeEnt* slot) {
+    struct PipeJob* lj = slot->lto_job;
+    if (__builtin_expect(!lj, 1)) return;
+    if (!atomic_load_explicit(&lj->done, memory_order_acquire)) return;
+    VkPipeline lto_p = lj->p;
+    slot->lto_job = NULL;
+    free(lj);
+    if (lto_p) {
+        if (slot->p) {
+            if (g_pipe_last_p == slot->p) g_pipe_last_p = VK_NULL_HANDLE;
+            retire_pipe(slot->p);
+        }
+        slot->p = lto_p;
+        atomic_fetch_add_explicit(&D.gpl_lto_upgrades, 1, memory_order_relaxed);
+    }
+}
 static VkPipeline get_pipeline(const PipeKey* k) {
-    static PipeKey last_k;
-    static VkPipeline last_p;
     g_pipe_pending = 0;
-    if (last_p && !memcmp(&last_k, k, sizeof *k)) return last_p;
+    if (g_pipe_last_p && !memcmp(&g_pipe_last_k, k, sizeof *k)) return g_pipe_last_p;
     if ((u32)(D.npipes + 1) * 2 > D.pcap && !pipe_grow()) return VK_NULL_HANDLE;
     u32 h = key_hash(k);
     struct PipeEnt* slot = pipe_slot(k, h);
     if (slot->used) {
         if (slot->job) {
-            if (!__atomic_load_n(&slot->job->done, __ATOMIC_ACQUIRE) && !pipe_wait(slot->job)) { g_pipe_pending = 1; return VK_NULL_HANDLE; }
-            slot->p = slot->job->p;
-            free(slot->job);
+            if (!atomic_load_explicit(&slot->job->done, memory_order_acquire) && !pipe_wait(slot->job)) {
+                g_pipe_pending = 1;
+                return VK_NULL_HANDLE;
+            }
+            struct PipeJob* j = slot->job;
+            slot->p = j->p;
+            int need_lto = (j->gpl_mode == 1 && !j->lto_done && slot->p != VK_NULL_HANDLE);
+            VkPipeline libs[4] = {0};
+            if (need_lto) memcpy(libs, j->libs, sizeof libs);
+            free(j);
             slot->job = NULL;
+            if (need_lto) gpl_queue_lto(slot, k, libs);
         }
-        last_k = *k; last_p = slot->p;
+        pipe_try_lto_upgrade(slot);
+        if (!slot->lto_job) { g_pipe_last_k = *k; g_pipe_last_p = slot->p; }
         return slot->p;
     }
-    slot->key = *k; slot->h = h; slot->used = 1; slot->p = VK_NULL_HANDLE; slot->job = NULL;
+    slot->key = *k; slot->h = h; slot->used = 1; slot->p = VK_NULL_HANDLE; slot->job = NULL; slot->lto_job = NULL;
     D.npipes++;
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+    if (D.gpl_ok && !g_cap_on) {
+        VkPipeline libs[4];
+        if (gpl_try_get_cached_libs(k, libs)) {
+            if (d1vk_cache_control() &&
+                gpl_link_pipeline(libs, k->color_control,
+                                  VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT |
+                                      VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+                                  &slot->p) == VK_SUCCESS && slot->p) {
+                atomic_fetch_add_explicit(&D.gpl_lto_hits, 1, memory_order_relaxed);
+                D.pipe_cached++;
+                g_pipe_last_k = *k; g_pipe_last_p = slot->p;
+                return slot->p;
+            }
+            u64 fl0 = now_ns();
+            if (gpl_link_pipeline(libs, k->color_control, 0, &slot->p) == VK_SUCCESS && slot->p) {
+                atomic_fetch_add_explicit(&D.gpl_fast_links, 1, memory_order_relaxed);
+                atomic_fetch_add_explicit(&D.gpl_fast_link_ns, now_ns() - fl0, memory_order_relaxed);
+                if (pipe_async()) gpl_queue_lto(slot, k, libs);
+                else { g_pipe_last_k = *k; g_pipe_last_p = slot->p; }
+                return slot->p;
+            }
+            atomic_fetch_add_explicit(&D.gpl_fallbacks, 1, memory_order_relaxed);
+        }
+    }
+#endif
     if (pipe_async()) {
-        if (d1vk_cache_control() && create_pipeline(k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &slot->p) == VK_SUCCESS) {
+        if (d1vk_cache_control() && !(D.gpl_ok && !g_cap_on) &&
+            create_pipeline(k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &slot->p) == VK_SUCCESS) {
             D.pipe_cached++;
+            g_pipe_last_k = *k; g_pipe_last_p = slot->p;
             return slot->p;
         }
         struct PipeJob* j = calloc(1, sizeof *j);
         if (j) {
             j->key = *k;
+            j->gpl_mode = (u8)(D.gpl_ok && !g_cap_on);
             pthread_mutex_lock(&g_pj_m);
             if (g_pj_tail) g_pj_tail->next = j; else g_pj_head = j;
             g_pj_tail = j;
             g_pj_queued++;
             pthread_cond_signal(&g_pj_c);
+            pthread_cond_signal(&g_bg_c);
             pthread_mutex_unlock(&g_pj_m);
             slot->job = j;
             D.pipe_async++;
@@ -2884,8 +3571,36 @@ static VkPipeline get_pipeline(const PipeKey* k) {
             return VK_NULL_HANDLE;
         }
     }
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+    if (D.gpl_ok && !g_cap_on) {
+        VkPipeline libs[4];
+        if (gpl_ensure_libs(k, libs)) {
+            VkResult r = VK_PIPELINE_COMPILE_REQUIRED;
+            if (d1vk_cache_control())
+                r = gpl_link_pipeline(libs, k->color_control,
+                                      VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT |
+                                          VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+                                      &slot->p);
+            if (r == VK_SUCCESS && slot->p) {
+                atomic_fetch_add_explicit(&D.gpl_lto_hits, 1, memory_order_relaxed);
+            } else {
+                u64 fl0 = now_ns();
+                r = gpl_link_pipeline(libs, k->color_control, 0, &slot->p);
+                if (r == VK_SUCCESS && slot->p) {
+                    atomic_fetch_add_explicit(&D.gpl_fast_links, 1, memory_order_relaxed);
+                    atomic_fetch_add_explicit(&D.gpl_fast_link_ns, now_ns() - fl0, memory_order_relaxed);
+                }
+            }
+        }
+        if (!slot->p) {
+            atomic_fetch_add_explicit(&D.gpl_fallbacks, 1, memory_order_relaxed);
+            create_pipeline(k, 0, &slot->p);
+        }
+    } else
+#endif
     create_pipeline(k, 0, &slot->p);
     D.pipe_sync++;
+    g_pipe_last_k = *k; g_pipe_last_p = slot->p;
     return slot->p;
 }
 
@@ -4155,8 +4870,19 @@ typedef struct {
     u32 cull, front, topo, restart, dte, dwe, dcop, dbt, sten;
     float dlo, dhi, bias[3], blend_const[4];
     u32 sop[2][4], cmask[2], wmask[2], ref[2];
+    u32 eds3_tmask;
+    u32 eds3_blend[8];
+    u8 eds3_ncolor;
 } DynState;
 static DynState g_dyn;
+#ifdef VK_EXT_extended_dynamic_state3
+static struct {
+    u8 wmask_valid, en_valid, eq_valid;
+    u8 en_bits;
+    u32 tmask;
+    u32 eq[8];
+} g_eds3_cb;
+#endif
 static int g_dyn_ok;
 static u64 g_dyn_sets, g_dyn_skips;
 static void dyn_apply(const DynState* n) {
@@ -4188,6 +4914,56 @@ static void dyn_apply(const DynState* n) {
         if (CH(ref[f])) { vkCmdSetStencilReference(D.cb, face, n->ref[f]); g_dyn_sets++; }
     }
 #undef CH
+#ifdef VK_EXT_extended_dynamic_state3
+    if (D.eds3_ok) {
+        if (all) memset(&g_eds3_cb, 0, sizeof g_eds3_cb);
+        u32 nc = n->eds3_ncolor;
+        if (nc > 0) {
+            u8 need = (u8)((1u << nc) - 1u);
+            u32 cmask = (nc == 8) ? ~0u : ((1u << (nc * 4)) - 1u);
+            if ((g_eds3_cb.wmask_valid & need) != need || ((g_eds3_cb.tmask ^ n->eds3_tmask) & cmask) != 0) {
+                VkColorComponentFlags masks[8];
+                for (u32 i = 0; i < nc; i++)
+                    masks[i] = (VkColorComponentFlags)((n->eds3_tmask >> (i * 4)) & 0xfu);
+                D.eds3.color_write_mask(D.cb, 0, nc, masks);
+                g_eds3_cb.tmask = (g_eds3_cb.tmask & ~cmask) | (n->eds3_tmask & cmask);
+                g_eds3_cb.wmask_valid |= need;
+                g_dyn_sets++;
+            }
+            u8 en_bits = 0;
+            for (u32 i = 0; i < nc; i++)
+                if (n->eds3_blend[i] & (1u << 30)) en_bits |= (u8)(1u << i);
+            if ((g_eds3_cb.en_valid & need) != need || ((g_eds3_cb.en_bits ^ en_bits) & need) != 0) {
+                VkBool32 enables[8];
+                for (u32 i = 0; i < nc; i++)
+                    enables[i] = (en_bits & (1u << i)) ? VK_TRUE : VK_FALSE;
+                D.eds3.color_blend_enable(D.cb, 0, nc, enables);
+                g_eds3_cb.en_bits = (u8)((g_eds3_cb.en_bits & ~need) | (en_bits & need));
+                g_eds3_cb.en_valid |= need;
+                g_dyn_sets++;
+            }
+            int eq_diff = (g_eds3_cb.eq_valid & need) != need;
+            if (!eq_diff) {
+                for (u32 i = 0; i < nc; i++) {
+                    if ((en_bits & (1u << i)) && g_eds3_cb.eq[i] != n->eds3_blend[i]) {
+                        eq_diff = 1;
+                        break;
+                    }
+                }
+            }
+            if (eq_diff) {
+                VkColorBlendEquationEXT eqs[8];
+                for (u32 i = 0; i < nc; i++) {
+                    fill_blend_eq(&eqs[i], n->eds3_blend[i]);
+                    g_eds3_cb.eq[i] = n->eds3_blend[i];
+                }
+                D.eds3.color_blend_equation(D.cb, 0, nc, eqs);
+                g_eds3_cb.eq_valid |= need;
+                g_dyn_sets++;
+            }
+        }
+    }
+#endif
     // depth bounds keep their old values while the test is off: remember the ones last set
     float dlo = o->dlo, dhi = o->dhi;
     *o = *n;
@@ -4654,10 +5430,22 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
     }
     memcpy(k.color, cfmt, sizeof cfmt);
     k.depth = dep ? dep->fmt : VK_FORMAT_UNDEFINED;
-    for (int i = 0; i < 8; i++) k.blend[i] = col[i] ? ctx[0x1E0 + i] : 0;
-    k.target_mask = tmask;
-    k.color_control = ctx[0x202] & 0x70;
-    if (pm && d1vk_dual_src_blend() && gcn_blend_second(ctx, ps->outputs)) k.color_control |= PIPE_DUAL_SRC;  // as render.c translated it
+    int dual = pm && d1vk_dual_src_blend() && gcn_blend_second(ctx, ps->outputs);  // as render.c translated it
+    u32 dyn_blend[8] = {0};
+    u32 dyn_tmask = 0;
+    u8 dyn_ncolor = 0;
+    for (int i = 0; i < 8; i++) {
+        if (!col[i]) continue;
+        dyn_ncolor = (u8)(i + 1);
+        dyn_tmask |= (cc_mode == 0 ? 0u : (tmask & (0xfu << (i * 4))));
+        dyn_blend[i] = blend_state_word(ctx[0x1E0 + i], dual);
+    }
+    if (!D.eds3_ok) {
+        for (int i = 0; i < 8; i++) k.blend[i] = col[i] ? ctx[0x1E0 + i] : 0;
+        k.target_mask = tmask;
+        k.color_control = ctx[0x202] & 0x70;
+        if (dual) k.color_control |= PIPE_DUAL_SRC;
+    }
     k.topo_class = topo_class;
     if (D.fb) {  // before the pipeline is asked for, so that none is built that no draw uses
         const u32* in = m ? m->data : NULL;
@@ -4991,6 +5779,9 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
                 }
             }
         }
+        n.eds3_ncolor = dyn_ncolor;
+        n.eds3_tmask = dyn_tmask;
+        if (dyn_ncolor) memcpy(n.eds3_blend, dyn_blend, sizeof dyn_blend);
     }
     {
         Slot* sl = &D.slot[D.cur];
@@ -5199,16 +5990,22 @@ static void* pcache_write(void* npipes) {
 }
 // On a thread of its own: the file grows to tens of MB, and the caller records the frame.
 static void pcache_save(void) {
-    if (!D.pcache || D.npipes == __atomic_load_n(&D.pipes_saved, __ATOMIC_RELAXED)) return;
+    int ver = D.npipes + (int)atomic_load_explicit(&D.gpl_lto_upgrades, memory_order_relaxed);
+    if (!D.pcache || ver == __atomic_load_n(&D.pipes_saved, __ATOMIC_RELAXED)) return;
     if (__atomic_exchange_n(&pcache_busy, 1, __ATOMIC_ACQUIRE)) return;
     pthread_t t;
-    if (pthread_create(&t, NULL, pcache_write, (void*)(intptr_t)D.npipes)) __atomic_store_n(&pcache_busy, 0, __ATOMIC_RELEASE);
+    if (pthread_create(&t, NULL, pcache_write, (void*)(intptr_t)ver)) __atomic_store_n(&pcache_busy, 0, __ATOMIC_RELEASE);
     else pthread_detach(t);
 }
 
 int d1_draw_init(void) {
     D.dev = d1vk_device();
     D.fb = d1vk_feedback_loop();
+    D.eds3_ok = d1vk_eds3();
+#ifdef VK_EXT_extended_dynamic_state3
+    if (D.eds3_ok) d1vk_eds3_fns(&D.eds3);
+#endif
+    D.gpl_ok = d1vk_gpl();
     D.merge_passes = !env_on("D1_NO_PASS_MERGE");
     for (int i = 0; i < NSLOT; i++) {
         Slot* sl = &D.slot[i];
@@ -5368,7 +6165,10 @@ int d1_draw_init(void) {
     get_sampler(sdefault);
     d1vk_geo_init(D.tl != VK_NULL_HANDLE);
     D.ok = 1;
-    d1_log("[draw] draw execution ready (textures %s)", D.tex_on ? "read from game memory" : "off: grey stand-ins");
+    d1_log("[draw] draw execution ready (textures %s, eds3 %s, gpl %s)",
+           D.tex_on ? "read from game memory" : "off: grey stand-ins",
+           D.eds3_ok ? "on" : "off",
+           D.gpl_ok ? "on" : "off");
     return 0;
 }
 
@@ -5388,6 +6188,20 @@ void d1_draw_stats(void) {
     d1_log("[draw] command-processor writes put in order through the upload ring: %lu", D.cp_staged);
     d1_log("[draw] pipelines: %lu built on worker threads, %lu taken from the driver's cache at once, %lu built on the GPU thread; %lu draws skipped while theirs was being built",
            D.pipe_async, D.pipe_cached, D.pipe_sync, D.pipe_skips);
+    if (D.gpl_ok || atomic_load_explicit(&D.gpl_fast_links, memory_order_relaxed) ||
+        atomic_load_explicit(&D.gpl_lto_hits, memory_order_relaxed)) {
+        u64 fl = atomic_load_explicit(&D.gpl_fast_links, memory_order_relaxed);
+        u64 fl_ns = atomic_load_explicit(&D.gpl_fast_link_ns, memory_order_relaxed);
+        d1_log("[draw] GPL: %lu fast-links (%.2f ms total, %.3f ms avg), %lu LTO cache hits, %lu/%lu LTO upgrades done/queued; libs (pre=%lu fs=%lu fo=%lu); %lu fallbacks",
+               (unsigned long)fl, fl_ns / 1e6, fl ? (fl_ns / 1e6) / (double)fl : 0.0,
+               (unsigned long)atomic_load_explicit(&D.gpl_lto_hits, memory_order_relaxed),
+               (unsigned long)atomic_load_explicit(&D.gpl_lto_upgrades, memory_order_relaxed),
+               (unsigned long)atomic_load_explicit(&D.gpl_lto_queued, memory_order_relaxed),
+               (unsigned long)atomic_load_explicit(&D.gpl_pre_libs, memory_order_relaxed),
+               (unsigned long)atomic_load_explicit(&D.gpl_fs_libs, memory_order_relaxed),
+               (unsigned long)atomic_load_explicit(&D.gpl_fo_libs, memory_order_relaxed),
+               (unsigned long)atomic_load_explicit(&D.gpl_fallbacks, memory_order_relaxed));
+    }
     d1_log("[draw] texture bindings: %lu new descriptor sets, %lu reused from the draw before, %lu found by content, %lu batches ended early (sets used up), %lu (texture staging full); %lu barriers saved between DMA copies; %lu target rows copied for 1D reads; %lu draws with the depth bounds test; %lu depth/stencil clears limited to a scissor rectangle; %lu depth buffers grown to their colour targets",
            D.ds_new, D.ds_reuse, D.ds_cached, D.ds_full, D.tex_short_flushes, D.dma_bar_saved, D.tex_row_copies, D.depth_bounds_draws, D.partial_clears, D.depth_grown);
     d1_log("[draw] fixed-function state: %lu driver calls, %lu draws needed none; table-dump lookups: %lu found by index, %lu needed the full search",
