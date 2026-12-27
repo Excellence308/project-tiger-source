@@ -711,14 +711,57 @@ confirm_contained() { # $1 = run folder; waits 120 s, up to 540 while the emulat
     die "the emulator did not confirm its contained network in $t s and was stopped; see $run/emulator.log"
 }
 
-# Progress as the game logs it, polled (no tail -F, so no orphan to clean up).
+# One watcher for cleanup to stop. Keep a byte offset instead of recounting the whole log.
 watch_progress() { # $1 = emulator log
-    ( local n=0 m
-      while kill -0 "$EMU_PID" 2>/dev/null; do
-          m="$(wc -l < "$1" 2>/dev/null || echo 0)"
-          if (( m > n )); then tail -n +$((n + 1)) "$1" | grep -oE "(Entering state '[^']*'|for reason 'error\.[a-z_]+')" || true; n="$m"; fi
-          sleep 2
-      done ) &
+    python3 -I - "$1" "$EMU_PID" "$$" <<'PY' &
+import os, re, sys, time
+
+path, emulator, launcher = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+progress = re.compile(rb"Entering state '[^'\n]*'|for reason 'error\.[a-z_]+'")
+block = 64 * 1024
+previous = None
+offset, partial, suffix = 0, b"", b""
+while os.getppid() == launcher:
+    try:
+        os.kill(emulator, 0)
+    except OSError:
+        break
+    try:
+        with open(path, "rb", buffering=0) as log:
+            current = os.fstat(log.fileno())
+            # The same file can be truncated and grow past our offset between polls.
+            # Check a short suffix on changes, without reading anything when idle.
+            same = previous is not None and os.path.samestat(previous, current) and current.st_size >= offset
+            if same and (current.st_size != offset or current.st_mtime_ns != previous.st_mtime_ns):
+                log.seek(offset - len(suffix))
+                same = log.read(len(suffix)) == suffix
+            if not same:
+                offset, partial, suffix = 0, b"", b""
+            previous = current
+            log.seek(offset)
+            while offset < current.st_size:
+                chunk = log.read(min(block, current.st_size - offset))
+                if not chunk:
+                    break
+                offset += len(chunk)
+                suffix = (suffix + chunk[-64:])[-64:]
+                data = partial + chunk
+                end = data.rfind(b"\n") + 1
+                # Wait for complete lines. On an oversized line drain complete
+                # matches and keep one block of overlap for a split token.
+                keep = max(end, len(data) - block)
+                if b"Entering state '" in data or b"for reason 'error." in data:
+                    for match in progress.finditer(data, 0, end if keep == end else len(data)):
+                        sys.stdout.buffer.write(match[0] + b"\n")
+                        keep = max(keep, match.end())
+                partial = data[keep:]
+            sys.stdout.buffer.flush()
+    except FileNotFoundError:
+        previous = None
+    except OSError:
+        pass  # Log temporarily unreadable. Retry from the last successful read.
+    time.sleep(2)
+PY
     pids+=($!)
 }
 
