@@ -44,6 +44,10 @@
 //   rigid objects    0x1056B28 / 0x106E34D -> 0x2DDE84 inside 0x2DDE50: blends world quat
 //                    ([rbp-0x40]) and pos/scale ([rbp-0x30]) keyed by full 32-bit sobject handle
 //                    before the engine composes the 4x4 instance matrix.
+//   dynamic lights   0x1063699 (sole caller of 0x860BC0 in deferred_lights_renderer 0x1063518):
+//                    blends mode 3/4 world-space light Xform (quat + pos/scale) on the packet's
+//                    stashed (tick, alpha) before shadow-view setup (0x7F50A0) and deferred light
+//                    draw (0x7F5260), skipping first-person projected lights (0x860DA2).
 //
 // Off unless D1_NATIVE_INTERP=1 or "Interpolated rendering" in F10 (d1rate.c decides).
 #define _GNU_SOURCE
@@ -112,6 +116,7 @@ enum HandlerId {
     H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
+    H_LIGHT_BEFORE, H_LIGHT_AFTER, H_LIGHT_FP_PROJ,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
     H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
     H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
@@ -180,6 +185,18 @@ static const InterpSite k_emitter = {
     {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
 };
 
+// Build 56578: deferred_lights_renderer (0x1063518) extracts each visible dynamic light
+// once per (packet, slot) under the atomic bitmask at 0x1063643 by calling 0x860BC0 at its
+// sole call site 0x1063699 (before publishing completion at 0x10636AC, before 0x7F50A0
+// builds dynamic light shadow views at 0x10637A3, and before 0x7F5260 draws the light).
+// Modes 3 and 4 write a 32-byte world-space Xform into slot_entry->extracted (+0x10).
+// Mode 3 with callback bit 1 (0x860DA2) already projects FP weapon lights through the
+// interpolated views and is left untouched.
+static const InterpSite k_light_sites[] = {
+    {"deferred light",    0x1063699, K_WRAP, H_LIGHT_BEFORE,  5, {0xE8, 0x22, 0xD5, 0x7F, 0xFF},             PRE_NONE, 0},
+    {"deferred light FP", 0x860DA2,  K_MID,  H_LIGHT_FP_PROJ, 7, {0x41, 0x8B, 0x8F, 0x58, 0xFC, 0x01, 0x00}, PRE_POST_COPY, 0x860DA9},
+};
+
 // Build 56578: true 30 Hz decoupled Havok Cloth + dynamic VB interpolation.
 // cloth_fn (0x7F24D0) runs every render packet while the character rig and collision capsules
 // advance at 30 Hz. Gate transferMotion (0x7F2767) and the MT cloth worker (0x84D710) to 30 Hz
@@ -245,6 +262,7 @@ static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_la
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
+static u64 c_light_blends, c_light_snaps;
 static u64 c_cloth_steps, c_cloth_interps, c_cloth_snaps;
 static u64 g_report_last_ns;
 static int g_mouse_refresh;
@@ -332,12 +350,14 @@ static void maybe_report(u64 now) {
     u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
+    u64 lb = cnt_take(&c_light_blends), ls = cnt_take(&c_light_snaps);
     u64 cl_s = cnt_take(&c_cloth_steps), cl_i = cnt_take(&c_cloth_interps), cl_n = cnt_take(&c_cloth_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu light %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
            (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs,
+           (unsigned long)lb, (unsigned long)ls,
            (unsigned long)cl_s, (unsigned long)cl_i, (unsigned long)cl_n,
            (unsigned long)cnt_take(&c_pose_misses),
            (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
@@ -2291,6 +2311,140 @@ static void on_rigid_blend(InterpRegs* r) {
     rigid_slot_step(&g_rigid[idx], handle, xf, tick_now, alpha);
 }
 
+// Dynamic deferred light transform interpolation (build 56578: 0x1063699 -> 0x860BC0).
+// Keeps vehicle- and object-attached deferred lights (e.g. Sparrow boost thruster light,
+// headlights, abilities) and their shadow views (0x7F50A0) phase-locked with the interpolated
+// skinned/rigid/cloth geometry on the packet's stashed (tick, alpha).
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u8 varying;
+    u8 scale_varying;
+    u32 handle;
+    u32 last_tick;
+    u32 prev_tick;
+    Xform prev;
+    Xform cur;
+} LightSlot;
+
+static LightSlot g_lights[MAX_SLOTS];
+static __thread struct {
+    u64 slot_entry;
+    u64 light_def;
+    u64 packet;
+    int fp_proj;
+} tl_light;
+
+static int light_slot_step(LightSlot* s, u32 handle, Xform* xf, u32 tick_now, float alpha) {
+    if (!xform_finite(xf)) return 0;
+    spin_lock(&s->lock);
+    s32 dtick = (s32)(tick_now - s->last_tick);
+    if (s->valid && dtick < 0 && dtick >= -2) {
+        spin_unlock(&s->lock);
+        return 0;
+    }
+    if (!s->valid || s->handle != handle || dtick < -2 || dtick > 2) {
+        s->valid = 1;
+        s->quarantine = 0;
+        s->varying = 0;
+        s->scale_varying = 0;
+        s->handle = handle;
+        s->prev_tick = s->last_tick = tick_now;
+        s->prev = s->cur = *xf;
+        cnt_add(&c_light_snaps, 1);
+        spin_unlock(&s->lock);
+        return 0;
+    }
+    if (dtick == 0) {
+        float dx = xf->ps[0] - s->cur.ps[0];
+        float dy = xf->ps[1] - s->cur.ps[1];
+        float dz = xf->ps[2] - s->cur.ps[2];
+        if (dx * dx + dy * dy + dz * dz > 1e-8f) {
+            s->varying = 1;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            spin_unlock(&s->lock);
+            return 0;
+        }
+        if (fabsf(xf->ps[3] - s->cur.ps[3]) > 1e-5f) s->scale_varying = 1;
+    } else {
+        if (pos_jumped(s->cur.ps, xf->ps, (u32)dtick, 7.5f)) {
+            s->quarantine = 1;
+            s->varying = 0;
+            s->scale_varying = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            cnt_add(&c_light_snaps, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->varying = 0;
+            s->scale_varying = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else if (s->varying) {
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = tick_now;
+            s->prev = s->cur;
+            s->cur = *xf;
+        }
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    int blended = 0;
+    if (span > 0 && span <= 2 && !s->quarantine && !s->varying && alpha >= 0.0f && alpha < 1.0f) {
+        float t = ((float)span - 1.0f + alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            float live_scale = xf->ps[3];
+            blend_xform(&s->prev, &s->cur, t, xf);
+            if (s->scale_varying) xf->ps[3] = live_scale;
+            cnt_add(&c_light_blends, 1);
+            blended = 1;
+        }
+    }
+    spin_unlock(&s->lock);
+    return blended;
+}
+
+static void on_light_before(const InterpRegs* r) {
+    tl_light.slot_entry = r->rsi;
+    tl_light.light_def  = r->rdx;
+    tl_light.packet     = r->rcx;
+    tl_light.fp_proj    = 0;
+}
+
+static void on_light_after(void) {
+    u64 slot_entry = tl_light.slot_entry;
+    u64 light_def  = tl_light.light_def;
+    u64 packet     = tl_light.packet;
+    int fp_proj    = tl_light.fp_proj;
+    tl_light = (typeof(tl_light)){0};
+    if (fp_proj || !slot_entry || !light_def || !packet) return;
+    if (!d1_mem_valid(light_def + 0x20, 4) || !d1_mem_valid(slot_entry, 0x18)) return;
+    u32 mode = 0;
+    memcpy(&mode, (const void*)(light_def + 0x20), 4);
+    if (mode != 3u && mode != 4u) return;
+    u32 handle = 0;
+    u64 extracted = 0;
+    memcpy(&handle,    (const void*)slot_entry, 4);
+    memcpy(&extracted, (const void*)(slot_entry + 0x10), 8);
+    if (handle == UINT32_MAX || !extracted || !d1_mem_valid(extracted, 0x24)) return;
+    float active = 0.0f;
+    memcpy(&active, (const void*)(extracted + 0x20), 4);
+    if (!(active > 0.0f)) return;
+    u32 seq = 0;
+    if (!packet_serial(packet, &seq)) return;
+    const PktStash* timing = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+    u32 tick_now = __atomic_load_n(&timing->tick_now, __ATOMIC_RELAXED);
+    u32 bits = __atomic_load_n(&timing->alpha_bits, __ATOMIC_RELAXED);
+    float alpha = 1.0f;
+    memcpy(&alpha, &bits, sizeof alpha);
+    if (__atomic_load_n(&timing->packet, __ATOMIC_ACQUIRE) != packet) return;
+    light_slot_step(&g_lights[handle & (MAX_SLOTS - 1u)], handle, (Xform*)extracted, tick_now, alpha);
+}
+
 // ------------------------------------------------------------------------------------------
 // X5 selects the backdrop buffer for packet+0x1fc19 at 0x7ecbdc. Publish
 // the UI's latest complete layout just before that selection. The original
@@ -2420,6 +2574,9 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;
     case H_EMITTER:         on_emitter(r); return 0;
     case H_RIGID_BLEND:      on_rigid_blend(r); return 0;
+    case H_LIGHT_BEFORE:     on_light_before(r); return 0;
+    case H_LIGHT_AFTER:      on_light_after(); return 0;
+    case H_LIGHT_FP_PROJ:    tl_light.fp_proj = 1; return 0;
     default:                 return 0;
     }
 }
@@ -2590,6 +2747,23 @@ static int install_cloth_interp(void) {
     return patch_cloth_mt_dt("interp");  // its bytes were checked above
 }
 
+// Both dynamic light hooks or neither: rolls back cleanly on opt-out, byte mismatch, or alloc failure.
+static int install_light_interp(void) {
+    if (getenv("D1_NO_LIGHT_INTERP")) return 0;
+    const unsigned n = sizeof k_light_sites / sizeof *k_light_sites;
+    for (unsigned i = 0; i < n; i++) {
+        u64 va = EB + k_light_sites[i].va;
+        if (!d1_module_by_addr(va) || memcmp((const void*)va, k_light_sites[i].pinned, k_light_sites[i].len) != 0)
+            return 0;
+    }
+    for (unsigned i = 0; i < n; i++)
+        if (!install_site(&k_light_sites[i])) {
+            while (i--) memcpy((void*)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len);
+            return 0;
+        }
+    return 1;
+}
+
 int d1_interp_enabled(void) { return g_interp_on; }
 
 void d1_cloth_tick_boot(void) {
@@ -2657,6 +2831,8 @@ int d1_interp_boot(void) {
     if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
+    int light_ok = g_interp_on && install_light_interp();
+    d1_log("[interp] dynamic light interpolation: %s", light_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
     int preview_ok = 0;
     if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&
