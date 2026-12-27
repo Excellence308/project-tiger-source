@@ -61,7 +61,7 @@
 // D1_CLOTH_FIX=0 leaves the cloth step at 1/30 s when the simulation runs at the frame rate.
 // D1_FLIP_IMMEDIATE=0 presents on a 60 Hz timer as before, instead of as each frame arrives.
 // D1_PRESENT_PACE=1..3 paces capped non-FIFO presents (default 0: off; also in F10; only with interpolation).
-// D1_PACER_SLEEP=1 yields part of the guest's 3 ms busy-spin in the capped outer display loop (default off).
+// D1_PACER_SLEEP=0 disables yielding part of the guest's 3 ms busy-spin in the capped outer display loop (default on for immediate flips).
 #define _GNU_SOURCE
 #include <math.h>
 #include <pthread.h>
@@ -815,20 +815,28 @@ static u64 adaptive_deadline(PresentPacer* p, u64 now, u64 period, u64 budget) {
 
     u64 due = p->deadline + period;
     u64 aim = now + p->margin;
-    if (aim > due) {
+    if (now > due) {
         // Limit the latency cost of an isolated spike. Never wait on a late frame.
-        u64 rise = aim - due;
+        u64 rise = now - due;
         u64 max_rise = budget / 2;
         if (max_rise > PACE_MAX_RISE_NS) max_rise = PACE_MAX_RISE_NS;
         p->deadline = due + (rise < max_rise ? rise : max_rise);
         return due;
     }
-    // Release slack smoothly while arrivals fluctuate, faster once quiet.
+    if (aim >= due) {
+        // On-time within the jitter margin band: hold phase without ratcheting upward.
+        p->deadline = due;
+        return due;
+    }
+    // Release slack on a wall-clock time constant (~0.53 s, faster once quiet).
     // Drop excess phase immediately after a shift to a lighter workload.
     if (due - now > budget) due = now + budget;
     u64 quiet = budget / 64;
     if (quiet > PACE_QUIET_MARGIN_NS) quiet = PACE_QUIET_MARGIN_NS;
-    p->deadline = due - (due - aim) / (p->margin < quiet ? 16 : 32);
+    u64 drain_div = ((u64)PACE_DRAIN_TAU_NS + period / 2) / period;
+    if (drain_div < 16) drain_div = 16;
+    if (drain_div > 32) drain_div = 32;
+    p->deadline = due - (due - aim) / (p->margin < quiet ? drain_div / 2 : drain_div);
     return p->deadline;
 }
 
@@ -979,14 +987,14 @@ static const float pacer_scale = 1000.0f;
 
 static void install_pacer_sleep(void) {
     const char* e = getenv("D1_PACER_SLEEP");
-    if (!e || strcmp(e, "1") || !d1_flip_immediate()) return;
+    if ((e && !strcmp(e, "0")) || !d1_flip_immediate()) return;
     if (code_is(0x5945A6, pacer_clock, sizeof pacer_clock) &&
         code_is(0x594AFC, pacer_divide, sizeof pacer_divide) &&
         code_is(0x163EA68, (const u8*)&pacer_scale, sizeof pacer_scale) &&
         code_is(0x594BC6, pacer_spin, sizeof pacer_spin) && code_is(0x594C27, pacer_poll, sizeof pacer_poll) &&
         d1_detour(0x5945C7, pacer_clock + sizeof pacer_clock - 7, 7, on_pacer_clock) &&
         d1_detour(0x594BCE, pacer_spin + 8, 5, on_pacer_spin))
-        d1_log("[rate] capped outer timer yields before final %u us spin (D1_PACER_SLEEP=1)", PACER_SPIN_US);
+        d1_log("[rate] capped outer timer yields before final %u us spin (D1_PACER_SLEEP=0 to disable)", PACER_SPIN_US);
     else
         d1_log("[rate] outer timer hook unavailable, keeping guest spin");
 }
