@@ -324,6 +324,102 @@ static void test_director_gating(void) {
     publish_dir_run();
 }
 
+static void test_world_controller_gating(void) {
+    // 0x7520A2 is the sole caller of world_controller_update (0x767E70) in F0.
+    // Gated via K_CALL_SKIP so zero-tick high-FPS frames skip 0x767E70 while
+    // sim-tick frames stay 1:1 with 0x302C80 (sim queue) and 0x4E3370 (cinematics).
+    assert(k_world_controller.va == 0x7520A2 && k_world_controller.id == H_WORLD_CTRL &&
+           k_world_controller.kind == K_CALL_SKIP);
+
+    g_wc_seen = 0;
+    g_wc_last_tick_ns = g_wc_last_run_ns = 0;
+    cnt_take(&c_wc_runs);
+    cnt_take(&c_wc_skips);
+    const float h = 1.0f / 30.0f;
+    u64 t = 1000000000ull;
+
+    // Early bootflow (sim clock not active yet): first call runs, then paces at 30 Hz wall time.
+    assert(on_world_controller_step(0, h, t) == 0);
+    for (int i = 0; i < 7; i++) {
+        t += 4166667ull;  // 240 FPS
+        assert(on_world_controller_step(0, h, t) == 1);
+    }
+    t += 4200000ull;  // > 33.33 ms since first run
+    assert(on_world_controller_step(0, h, t) == 0);
+
+    // Active simulation clock at 240 FPS: sim_tick == 1 runs, intermediate zero-tick frames skip.
+    t += 10000000ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+    for (int i = 0; i < 7; i++) {
+        t += 4166667ull;
+        assert(on_world_controller_step(0, h, t) == 1);
+    }
+    // Slight jitter past 1*h (e.g. 40 ms < 2*h) still waits for the next sim tick.
+    t += 11000000ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    // Next sim tick arrives and runs immediately.
+    t += 2000000ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+
+    // Catch-up (due == 2): two back-to-back sim_tick == 1 calls both run 1:1 with 0x302C80.
+    t += 66666667ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+    assert(on_world_controller_step(1, h, t) == 0);
+
+    // Sim clock pauses or transitions (> 2*h without sim_tick): falls back to 30 Hz wall pacing.
+    t += 50000000ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    t += 20000000ull;  // 70 ms > 2*h
+    assert(on_world_controller_step(0, h, t) == 0);
+    t += 10000000ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    t += 24000000ull;  // 34 ms >= h
+    assert(on_world_controller_step(0, h, t) == 0);
+
+    // Resumes 1:1 lockstep immediately once sim_tick returns.
+    t += 5000000ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+    t += 4166667ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    assert(cnt_take(&c_wc_runs) == 9 && cnt_take(&c_wc_skips) == 18);
+}
+
+// Opt-out, unexpected bytes, and near-alloc failure all leave the game's code unchanged.
+static void test_world_controller_install(void) {
+    const u64 page = 0x752000;
+    assert(mmap((void*)(uintptr_t)(EB + page), 0x1000, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED);
+    u8* site = (u8*)(uintptr_t)(EB + k_world_controller.va);
+    memcpy(site, k_world_controller.pinned, k_world_controller.len);
+    static u8 before[0x1000];
+    memcpy(before, (void*)(uintptr_t)(EB + page), 0x1000);
+    g_test_module = 1;
+
+    // D1_NO_WC_GATE=1 skips install without touching code or allocating trampolines.
+    setenv("D1_NO_WC_GATE", "1", 1);
+    g_test_allocs = 10;
+    assert(!install_world_controller_gate() && g_test_allocs == 10);
+    assert(!memcmp(before, (void*)(uintptr_t)(EB + page), 0x1000));
+    unsetenv("D1_NO_WC_GATE");
+
+    // Byte mismatch skips install cleanly without allocating.
+    site[0] = 0x90;
+    g_test_allocs = 10;
+    assert(!install_world_controller_gate() && g_test_allocs == 10);
+    site[0] = k_world_controller.pinned[0];
+
+    // Near-alloc failure leaves the call site unchanged.
+    g_test_allocs = 0;
+    assert(!install_world_controller_gate() && g_test_allocs == -1);
+    assert(!memcmp(before, (void*)(uintptr_t)(EB + page), 0x1000));
+
+    // Normal install hooks the 5-byte call site with a rel32 jump.
+    g_test_allocs = 100;
+    assert(install_world_controller_gate() && site[0] == 0xE9 &&
+           memcmp(site, k_world_controller.pinned, k_world_controller.len) != 0);
+    g_test_module = 0;
+}
+
 static void test_cloth_dt(void) {
     static u8 pkt[PKT_ACCEPTED + 8];
     u64 addr = (u64)(uintptr_t)pkt;
@@ -498,6 +594,431 @@ static void test_cloth_interp(void) {
     assert(fabsf(vb[0] - 50.0f) < 1e-6f && cnt_take(&c_cloth_snaps) == 1);
 }
 
+static void test_deferred_lights(void) {
+    memset(g_lights, 0, sizeof g_lights);
+    memset(g_pkt_stash, 0, sizeof g_pkt_stash);
+    cnt_take(&c_light_blends);
+    cnt_take(&c_light_snaps);
+
+    const u8 rec[0x38] = {0};
+    const u64 pkt = 0x50000;
+    struct {
+        u32 handle;
+        u32 type;
+        u64 pad;
+        u64 extracted;
+    } slot_entry = {0};
+    struct {
+        u8 pad[0x20];
+        u32 mode;
+    } light_def = {0};
+    struct {
+        Xform xf;
+        float active;
+    } ext = {0};
+
+    // 1. Sparrow boost scenario (mode 3): 0.85 m/tick forward, thruster light 0.70 m behind Guardian.
+    // Un-interpolated light at tick T would sit +0.15 m in front of the interpolated Guardian at alpha=0.
+    // With deferred light interpolation, relative offset stays exactly -0.70 m at every alpha.
+    const u32 boost_handle = 0x00020042u;
+    light_def.mode = 3;
+    slot_entry.handle = boost_handle;
+    slot_entry.extracted = (u64)(uintptr_t)&ext;
+
+    // Tick 100 (seed)
+    pkt_stash_put(pkt, rec, 100, 0.0f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {10.0f - 0.70f, 0.0f, 1.0f, 2.5f}};
+    ext.active = 1.0f;
+    InterpRegs r = {.rsi = (u64)(uintptr_t)&slot_entry, .rdx = (u64)(uintptr_t)&light_def, .rcx = pkt};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 9.30f) < 1e-6f && cnt_take(&c_light_snaps) == 1);
+
+    // Tick 101 across due==1 (alpha=0.0) and due==0 (alpha=0.25, 0.50, 0.75)
+    const float alphas[4] = {0.0f, 0.25f, 0.50f, 0.75f};
+    for (int i = 0; i < 4; i++) {
+        pkt_stash_put(pkt, rec, 101, alphas[i], &identity);
+        ext.xf = (Xform){{0, 0, 0, 1}, {10.85f - 0.70f, 0.0f, 1.0f, 2.5f}};
+        ext.active = 1.0f;
+        on_light_before(&r);
+        on_light_after();
+        float guardian_x = 10.0f + 0.85f * alphas[i];
+        float expected_light_x = guardian_x - 0.70f;
+        assert(fabsf(ext.xf.ps[0] - expected_light_x) < 1e-5f);
+        assert(ext.xf.ps[0] < guardian_x - 0.69f);
+    }
+    assert(cnt_take(&c_light_blends) == 4);
+
+    // 2. Pulsing thruster scale (ps[3] changes on due==0) keeps live scale while still blending position.
+    pkt_stash_put(pkt, rec, 101, 0.50f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {10.85f - 0.70f, 0.0f, 1.0f, 3.1f}};
+    ext.active = 1.0f;
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - (10.0f + 0.85f * 0.50f - 0.70f)) < 1e-5f);
+    assert(fabsf(ext.xf.ps[3] - 3.1f) < 1e-6f);
+    assert(cnt_take(&c_light_blends) == 1);
+
+    // 3. Mode 4 (animated dynamic light) also interpolates.
+    const u32 anim_handle = 0x00020043u;
+    light_def.mode = 4;
+    slot_entry.handle = anim_handle;
+    pkt_stash_put(pkt, rec, 100, 0.0f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    ext.active = 1.0f;
+    on_light_before(&r);
+    on_light_after();
+    pkt_stash_put(pkt, rec, 101, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {2.0f, 0.0f, 0.0f, 1.0f}};
+    ext.active = 1.0f;
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 1.0f) < 1e-6f);
+
+    // 4. Static modes (1, 2), culled lights (active <= 0), and FP-projected lights (0x860DA2) are untouched.
+    light_def.mode = 1;
+    ext.xf = (Xform){{0, 0, 0, 1}, {9.0f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    light_def.mode = 2;
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    light_def.mode = 3;
+    ext.active = -1.0f;
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    ext.active = 1.0f;
+    on_light_before(&r);
+    tl_light.fp_proj = 1;
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    // 5. Out-of-order late packet (dtick == -1) does not evict newer tick state.
+    slot_entry.handle = boost_handle;
+    pkt_stash_put(pkt, rec, 100, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {50.0f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 50.0f);
+
+    // 6. Idle gap (boost turned off for 10 ticks, then back on) resets cleanly and blends on next tick.
+    pkt_stash_put(pkt, rec, 111, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {30.0f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 30.0f) < 1e-6f);
+    pkt_stash_put(pkt, rec, 112, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {30.85f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 30.425f) < 1e-5f);
+
+    // 7. Single-tick teleport (> 7.5 m) quarantines cleanly without smearing across the cut.
+    pkt_stash_put(pkt, rec, 113, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {100.0f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 100.0f) < 1e-6f);
+    pkt_stash_put(pkt, rec, 114, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {100.85f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 100.85f) < 1e-6f);  // quarantine tick holds live pose
+    pkt_stash_put(pkt, rec, 115, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {101.70f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 101.275f) < 1e-5f);  // blends smoothly again
+
+    // 8. A light whose 3D position already varies within due==0 is left untouched.
+    const u32 var_handle = 0x00020044u;
+    slot_entry.handle = var_handle;
+    pkt_stash_put(pkt, rec, 120, 0.0f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {1.0f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    pkt_stash_put(pkt, rec, 120, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {1.25f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 1.25f) < 1e-6f);
+    pkt_stash_put(pkt, rec, 121, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {1.50f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 1.50f) < 1e-6f);
+}
+
+// D1_NO_LIGHT_INTERP opt-out, byte mismatch, and partial-install failure all leave both sites untouched.
+static void test_light_install(void) {
+    const unsigned n = sizeof k_light_sites / sizeof *k_light_sites;
+    const u64 pages[] = {0x1063000, 0x860000};
+    for (int i = 0; i < 2; i++)
+        assert(mmap((void*)(uintptr_t)(EB + pages[i]), 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED);
+    for (unsigned i = 0; i < n; i++)
+        memcpy((void*)(uintptr_t)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len);
+    static u8 before[2][0x1000];
+    for (int i = 0; i < 2; i++) memcpy(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000);
+    g_test_module = 1;
+
+    // 1. Opt-out leaves both sites untouched without consuming any allocations.
+    setenv("D1_NO_LIGHT_INTERP", "1", 1);
+    g_test_allocs = 10;
+    assert(!install_light_interp() && g_test_allocs == 10);
+    for (int i = 0; i < 2; i++) assert(!memcmp(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000));
+    unsetenv("D1_NO_LIGHT_INTERP");
+
+    // 2. Byte mismatch on the second site prevents hooking the first.
+    *(u8*)(uintptr_t)(EB + k_light_sites[1].va) ^= 0xFF;
+    g_test_allocs = 10;
+    assert(!install_light_interp() && g_test_allocs == 10);
+    assert(!memcmp(before[0], (void*)(uintptr_t)(EB + pages[0]), 0x1000));
+    *(u8*)(uintptr_t)(EB + k_light_sites[1].va) ^= 0xFF;
+
+    // 3. Partial-install failure rolls back the first site completely.
+    g_test_allocs = 1;
+    assert(!install_light_interp() && g_test_allocs == -1);
+    for (int i = 0; i < 2; i++) assert(!memcmp(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000));
+
+    // 4. Normal install patches both sites.
+    g_test_allocs = 10;
+    assert(install_light_interp());
+    for (unsigned i = 0; i < n; i++)
+        assert(memcmp((void*)(uintptr_t)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len) != 0);
+    g_test_module = 0;
+}
+
+static void test_shader_time_and_wind_gust(void) {
+    const float h = 1.0f / 30.0f;
+    ShaderTimeState st = {0};
+    u64 now = 1000000000ull;
+    const u64 dt100 = 10000000ull; // 10 ms (100 FPS)
+
+    // Normal 100 FPS advance: strictly monotonic.
+    float t0 = 100.0f * h + shader_time_step(&st, 100, h, 0.25f, 0, now);
+    now += dt100;
+    float t1 = 100.0f * h + shader_time_step(&st, 100, h, 0.55f, 0, now);
+    now += dt100;
+    float t2 = 100.0f * h + shader_time_step(&st, 100, h, 0.85f, 0, now);
+    assert(t1 > t0 && t2 > t1);
+
+    // Race B: kept_fraction wrapped (0.15) BEFORE sim_tick incremented (still 100).
+    // Shader time must NEVER go backwards!
+    now += dt100;
+    float t3 = 100.0f * h + shader_time_step(&st, 100, h, 0.15f, 0, now);
+    assert(t3 >= t2 && t3 <= 101.0f * h + 1e-5f);
+    now += dt100;
+    float t4 = 101.0f * h + shader_time_step(&st, 101, h, 0.45f, 0, now);
+    assert(t4 >= t3);
+
+    // Race A: sim_tick incremented (102) BEFORE kept_fraction wrapped (still 0.90).
+    // Must advance smoothly by ~wall time rather than spiking +1 tick early.
+    now += dt100;
+    float t5 = 102.0f * h + shader_time_step(&st, 102, h, 0.90f, 0, now);
+    assert(t5 >= t4 && (t5 - t4) < 0.025f);
+    now += dt100;
+    float t6 = 102.0f * h + shader_time_step(&st, 102, h, 0.35f, 0, now);
+    assert(t6 >= t5);
+
+    // Pause / stall must hold continuous time instead of snapping backwards to integer tick.
+    now += dt100;
+    float t7 = 102.0f * h + shader_time_step(&st, 102, h, 0.0f, 1, now);
+    assert(t7 >= t6 - 1e-6f);
+
+    // Map reset (large negative tick jump) snaps cleanly to the new timeline.
+    now += dt100;
+    float t_reset = 5.0f * h + shader_time_step(&st, 5, h, 0.25f, 0, now);
+    assert(fabsf(t_reset - 5.25f * h) < 1e-5f);
+
+    // Wrap helper keeps cyclic shader timers in [0, period).
+    assert(fabsf(wrap_time_add(0.95f, 0.10f, 1.0f) - 0.05f) < 1e-5f);
+    assert(fabsf(wrap_time_add(28799.98f, 0.05f, 28800.0f) - 0.03f) < 1e-3f);
+
+    // SpeedTree::CWind::Gust threshold scaling:
+    //  - 30 FPS (dt = 1/30): exact PS4 stock threshold (dt * freq * 0.01).
+    //  - 100 FPS (dt = 1/100): scaled by 30 * dt = 0.3x so gusts/sec matches 30 Hz.
+    //  - Negative or zero dt: always < rand_val (suppresses spurious 99.9% gust bug).
+    float freq = 0.5f;
+    float th30 = wind_gust_threshold(1.0f / 30.0f, freq, 0.0f);
+    assert(fabsf(th30 - (1.0f / 30.0f) * freq * 0.01f) < 1e-7f);
+    float th100 = wind_gust_threshold(0.01f, freq, 0.0f);
+    assert(fabsf(th100 - 0.01f * freq * 0.01f * 0.3f) < 1e-7f);
+    float r_neg = -0.015f;
+    assert(wind_gust_threshold(-0.025f, freq, r_neg) < r_neg);
+    assert(wind_gust_threshold(0.0f, freq, 0.0f) < 0.0f);
+static void test_wall_clock_alpha(void) {
+    const float h = 1.0f / 30.0f;
+    const u64 ms = 1000000ull;
+    WallAlphaState st = {0};
+    u64 t0 = 10000000000ull;
+
+    // Anchor tick 100 at t0 with kept_fraction = 0.05.
+    wall_alpha_anchor(&st, 100, 0.05f, t0);
+
+    // Pre-sleep vs post-sleep extract_begin() hold: 8 ms sleep after Game:Main wrote raw_kf=0.05
+    // must advance pkt_alpha by +8 ms / 33.33 ms = +0.24 (total ~0.29), matching post-sleep wall time.
+    float a0 = wall_alpha_eval(&st, 100, h, 1.0f, 0.05f, 0, 0, 1, t0 + 1 * ms);
+    float a1 = wall_alpha_eval(&st, 100, h, 1.0f, 0.05f, 0, 0, 1, t0 + 9 * ms);
+    assert(fabsf(a0 - 0.08f) < 0.01f);
+    assert(fabsf(a1 - 0.32f) < 0.01f);
+    assert(a1 > a0);
+
+    // Monotonic advancement across a 30 Hz boundary even when kept_fraction wraps early (Race B).
+    float a2 = wall_alpha_eval(&st, 100, h, 1.0f, 0.02f, 0, 0, 1, t0 + 32 * ms);
+    assert(a2 >= 0.99f && a2 <= 1.0f);
+    // sim_tick advances to 101 BEFORE publish_dir_run anchors 101: wall phase stays smooth.
+    float a3 = wall_alpha_eval(&st, 101, h, 1.0f, 0.02f, 0, 0, 1, t0 + 34 * ms);
+    assert(a3 >= 0.0f && a3 < 0.15f);
+    assert(101.0 + a3 >= 100.0 + a2 - 1e-6);
+
+    // Anchor tick 101 and test slow-mo (time_scale = 0.5).
+    wall_alpha_anchor(&st, 101, 0.10f, t0 + 35 * ms);
+    float as0 = wall_alpha_eval(&st, 101, h, 0.5f, 0.10f, 0, 0, 1, t0 + 35 * ms);
+    float as1 = wall_alpha_eval(&st, 101, h, 0.5f, 0.10f, 0, 0, 1, t0 + 45 * ms);
+    assert(fabsf((as1 - as0) - 0.15f) < 0.01f);
+
+    // Pause (paused=1 or time_scale=0) freezes wall advancement cleanly.
+    float ap0 = wall_alpha_eval(&st, 101, h, 1.0f, 0.10f, 1, 0, 1, t0 + 55 * ms);
+    float ap1 = wall_alpha_eval(&st, 101, h, 1.0f, 0.10f, 1, 0, 1, t0 + 75 * ms);
+    assert(fabsf(ap0 - as1) < 1e-5f && fabsf(ap1 - ap0) < 1e-5f);
+
+    // REC_LAST == 0 or stalled -> 1.0f and resets monotonic state cleanly.
+    assert(wall_alpha_eval(&st, 101, h, 1.0f, 0.25f, 0, 0, 0, t0 + 80 * ms) == 1.0f);
+    assert(!st.valid);
+    assert(wall_alpha_eval(&st, 101, h, 1.0f, 0.25f, 0, 1, 1, t0 + 85 * ms) == 1.0f);
+    assert(!st.valid);
+
+    // Fallback without anchor (Race A: sim_tick incremented before kept_fraction wrapped).
+    WallAlphaState st2 = {0};
+    float f0 = wall_alpha_eval(&st2, 200, h, 1.0f, 0.75f, 0, 0, 1, t0);
+    float f1 = wall_alpha_eval(&st2, 201, h, 1.0f, 0.90f, 0, 0, 1, t0 + 10 * ms);
+    assert(fabsf(f0 - 0.75f) < 1e-5f);
+    assert(f1 >= 0.0f && f1 < 0.20f); // advanced smoothly by ~0.30 ticks, not +1.15
+
+    // Steady extract_begin() wait phase offset: 100 FPS (10 ms/frame) with 8 ms extract sleep.
+    // Without subtracting steady-state phase_lag_ns, frame 4 (t_main=30 ms, t_wake=38 ms) clamps
+    // early to 1.00 before tick 101 publishes; with phase_lag_ns it sweeps [0.05..0.95] cleanly.
+    WallAlphaState st3 = {0};
+    u64 base = 20000000000ull;
+    double prev_cont = 0.0;
+    u32 sim_tick = 500;
+    double acc = 0.05;
+    wall_alpha_anchor(&st3, sim_tick, (float)acc, base);
+    for (int f = 0; f < 10; f++) {
+        u64 t_main = base + (u64)f * 10 * ms;
+        if (f > 0) {
+            acc += 10.0 / (1000.0 / 30.0);
+            if (acc >= 1.0) {
+                acc -= 1.0;
+                sim_tick++;
+                wall_alpha_anchor(&st3, sim_tick, (float)acc, t_main);
+            }
+        }
+        // Simulate one skipped extract (wait=0) at f==6 and steady 8 ms wait on all other frames.
+        u64 wait_ns = (f == 6) ? 0ull : 8 * ms;
+        u64 t_wake = t_main + wait_ns;
+        wall_alpha_note_wait(&st3, wait_ns, h);
+        float a = wall_alpha_eval(&st3, sim_tick, h, 1.0f, (float)acc, 0, 0, 1, t_wake);
+        assert(a >= 0.0f && a < 0.99f); // zero early 1.0 plateau across all 10 frames / 3 ticks
+        double cont = (double)sim_tick + (double)a;
+        if (f > 0) {
+            assert(cont >= prev_cont - 1e-6); // strictly monotonic even on wait=0 skip frame
+            if (f != 6 && f != 7) {
+                double step = cont - prev_cont;
+                assert(fabs(step - 0.30) < 0.02); // uniform 10 ms / 33.33 ms = 0.30 tick steps
+            }
+        }
+        prev_cont = cont;
+    }
+    // Decays smoothly back to 0 when extract turns off.
+    for (int i = 0; i < 120; i++) wall_alpha_note_wait(&st3, 0, h);
+    assert(st3.phase_lag_ns == 0.0);
+
+    // Coherent packed view phase publication for rigid_alpha.
+    atomic_store_explicit(&g_view_phase_packed, pack_view_phase(300, 0.625f), memory_order_release);
+    atomic_store_explicit(&g_view_phase_valid, 1, memory_order_release);
+    u32 pt = 0;
+    float pa = 0.0f;
+    assert(load_view_phase(300, &pt, &pa) && pt == 300 && fabsf(pa - 0.625f) < 1e-6f);
+    assert(load_view_phase(301, &pt, &pa) && pt == 300 && fabsf(pa - 0.625f) < 1e-6f);
+    assert(!load_view_phase(305, &pt, &pa)); // stale >1 tick rejected cleanly
+    atomic_store_explicit(&g_view_phase_valid, 0, memory_order_release);
+}
+
+static void test_third_person_orbit_late_latch(void) {
+    const float k_half_pi = 1.57079632679f;
+    CamPose cam = {
+        .pos = {7.0f, 20.0f, 2.0f},
+        .fwd = {1.0f, 0.0f, 0.0f},
+        .up  = {0.0f, 0.0f, 1.0f},
+        .fov = 1.2f,
+        .pivot = {10.0f, 20.0f, 2.0f},
+        .arm_len = 3.0f,
+        .col_frac = 1.0f,
+        .has_pivot = 1,
+    };
+
+    // 90-degree yaw orbit around pivot: camera moves to (10, 17, 2) and looks along +Y.
+    CamPose orb = cam;
+    rotate_cam_late_3p(&orb, k_half_pi, 0.0f);
+    float exp_fwd[3] = {0.0f, 1.0f, 0.0f};
+    float exp_pos[3] = {10.0f, 17.0f, 2.0f};
+    near3(orb.fwd, exp_fwd);
+    near3(orb.pos, exp_pos);
+
+    // Pitch orbit maintains constant arm radius (3.0 m) and keeps camera aimed at pivot.
+    CamPose pitched = cam;
+    assert(rotate_cam_late_3p(&pitched, 0.0f, 0.5f) == 1);
+    float arm[3] = {pitched.pos[0] - pitched.pivot[0], pitched.pos[1] - pitched.pivot[1],
+                    pitched.pos[2] - pitched.pivot[2]};
+    assert(fabsf(sqrtf(dot3(arm, arm)) - 3.0f) < 1e-5f);
+    float dot_aim = dot3(arm, pitched.fwd) / 3.0f;
+    assert(fabsf(dot_aim - (-1.0f)) < 1e-4f);
+
+    // Collision pullback safety (col_frac < 0.95): large flick clamped so camera cannot swing into wall.
+    CamPose tight = cam;
+    tight.pos[0] = 8.8f; // pulled in to 1.2 m
+    tight.arm_len = 1.2f;
+    tight.col_frac = 0.4f;
+    rotate_cam_late_3p(&tight, 2.5f, 0.0f);
+    float yaw_applied = atan2f(tight.fwd[1], tight.fwd[0]);
+    assert(fabsf(yaw_applied - 0.65f) < 1e-4f);
+    float tarm[3] = {tight.pos[0] - tight.pivot[0], tight.pos[1] - tight.pivot[1],
+                     tight.pos[2] - tight.pivot[2]};
+    assert(fabsf(sqrtf(dot3(tarm, tarm)) - 1.2f) < 1e-4f);
+
+    // 3P blend_mouse_cam: rotating prev around prev.pivot eliminates double-counting and snap-back.
+    CamPose cur = cam;
+    rotate_cam_late_3p(&cur, 0.8f, -0.25f);
+    for (int sub = 0; sub <= 4; sub++) {
+        CamPose out;
+        blend_mouse_cam(&cam, &cur, sub * 0.25f, 0.8f, -0.25f, &out);
+        near3(out.fwd, cur.fwd);
+        near3(out.up, cur.up);
+        near3(out.pos, cur.pos);
+    }
+
+    // A camera already steeper than the 3P limit must not jump back to it.
+    CamPose steep = cam;
+    rotate_cam_late(&steep, 0.0f, 1.45f);
+    CamPose held = steep;
+    assert(rotate_cam_late_3p(&held, 0.0f, 0.01f) == 0);
+    near3(held.fwd, steep.fwd);
+
+    // An observer update without the 3P join drops the pivot; one with it keeps it.
+    g_obs_pivot.valid = g_obs_seen = 1;
+    obs_update_done();
+    assert(obs_pivot_active());
+    obs_update_done();
+    assert(!obs_pivot_active());
+}
+
 #ifdef __linux__
 static void* cui_sync_worker(void* arg) {
     u64 pkt = (u64)(uintptr_t)arg;
@@ -535,6 +1056,13 @@ static void test_hud_projection_sync(void) {
     hud_target_step(&slot, 99, other, 13, 0.25f);
     assert(fabsf(other[0] - (-5.0f)) < 1e-5f);
 
+    // A new timeline (ticks start again) starts fresh; a slightly late draw changes nothing.
+    float late[3] = {-4.0f, 3.0f, 1.0f};
+    hud_target_step(&slot, 99, late, 12, 0.25f);
+    assert(slot.last_tick == 13);
+    hud_target_step(&slot, 99, late, 2, 0.25f);
+    assert(slot.last_tick == 2 && fabsf(late[0] + 4.0f) < 1e-5f);
+
 #ifdef __linux__
     // X4 CUI sync waits for X2 view completion and skips non-world packets cleanly.
     static u8 fake_pkt[0x20000];
@@ -563,16 +1091,34 @@ static void test_hud_projection_sync(void) {
     assert(cnt_take(&c_hud_waits) == 0);
     x2_view_invalidate(pkt);
     assert(atomic_load_explicit(&g_x2_done_packet, memory_order_acquire) == 0);
+
+    // A helper job inside the counter gate must not wait: X2 may wait for that gate.
+    tl_in_world_flip = 1;
+    on_cui_x4_before(pkt);
+    tl_in_world_flip = 0;
+    assert(cnt_take(&c_hud_waits) == 0);
+
+    // Eight waits in a row that run out switch the wait off.
+    for (int i = 0; i < 8; i++) on_cui_x4_before(pkt);
+    assert(cnt_take(&c_hud_waits) == 8 && !atomic_load(&g_x4_sync));
+    on_cui_x4_before(pkt);
+    assert(cnt_take(&c_hud_waits) == 0);
+    atomic_store(&g_x4_sync, 1);
+    atomic_store(&g_x4_misses, 0);
 #endif
 }
 
 int main(void) {
     test_trampoline_keeps_ymm();
     test_director_gating();
+    test_world_controller_gating();
+    test_world_controller_install();
     test_cloth_dt();
     test_cloth_interp();
     test_cloth_fallback();
     test_cloth_install();
+    test_deferred_lights();
+    test_light_install();
     test_projectile();
     test_emitters();
     extract(1, OWNER, 10, 0);
@@ -622,7 +1168,10 @@ int main(void) {
     cnt_take(&c_pose_misses);
     test_swipes();
     test_capped_fp_alignment();
+    test_shader_time_and_wind_gust();
+    test_wall_clock_alpha();
+    test_third_person_orbit_late_latch();
     test_hud_projection_sync();
-    puts("rigid, particle attachment, pose ownership, packet reuse, ADS, HUD sync and swipe interpolation passed");
+    puts("rigid, particle attachment, pose ownership, packet reuse, ADS, wall-alpha, 3P orbit, HUD sync and swipe interpolation passed");
     return 0;
 }

@@ -517,10 +517,13 @@ static int sword_uses(u16 code) {
     return 0;
 }
 
-// An on-foot key keeps its on-foot meaning on a vehicle or with a sword, unless it has another one there:
-// any vehicle action's key on a vehicle; a sword action's key for the gun's own Fire, Aim and Melee.
+// On a vehicle, only actions live in D1_CTX_VEH (movement, look, menu/Ghost/Orbit, emotes, R3,
+// and the dedicated vehicle binds) run: on-foot combat binds (Grenade Q, Melee C, Super F,
+// Reload R, Crouch Ctrl, Interact E, Jump Space, etc.) never leak into vehicle controls.
+// With a sword or relic, on-foot actions stay live except Fire/Aim/Melee when a sword bind owns the key.
 static int on_foot_taken(int a, u16 code, int in_veh, int armed, int in_sword) {
-    if (in_veh) return !(d1_actions[a].ctx & D1_CTX_VEH) && veh_uses(code, armed);
+    (void)armed;
+    if (in_veh) return !(d1_actions[a].ctx & D1_CTX_VEH);
     return in_sword && d1_actions[a].ctx == D1_CTX_FOOT && sword_uses(code);
 }
 
@@ -536,21 +539,26 @@ static void veh_dtap_reset(void) {
     g_veh_dtap_pulse_until[0] = g_veh_dtap_pulse_until[1] = 0;
 }
 
-// Vehicle side-dodge helper: when a dodge bind shares its key with the corresponding steer key
-// (Destiny 2 default: A / D), a double-tap within 260 ms pulses L1 / R1 for 90 ms (~3 sim ticks)
-// so single taps steer smoothly. Dedicated dodge keys (e.g. Q / C / Mouse 4) trigger immediately.
+// Vehicle side-dodge helper (Destiny 2 PC behavior):
+// - Double-tapping the player's Move left / Move right key within 260 ms ALWAYS pulses
+//   L1 / R1 for 90 ms (~3 sim ticks), regardless of whether a dedicated dodge key is bound.
+// - Any dedicated key bound to Vehicle dodge left / right (distinct from Move left / right)
+//   triggers L1 / R1 immediately on a single press.
 static int veh_dodge_down(int dir, const bool* k, int n, u32 mb, u64 now) {
     int act = dir ? D1_KEY_VEH_DODGE_R : D1_KEY_VEH_DODGE_L;
     int steer = dir ? D1_KEY_RIGHT : D1_KEY_LEFT;
-    int shared_down = 0, direct_down = 0;
+    int steer_down = 0, direct_down = 0;
+    for (int j = 0; j < 2; j++) {
+        u16 sc = g_set.keys[steer][j];
+        if (sc) steer_down |= bind_down(sc, k, n, mb, 0);
+    }
     for (int j = 0; j < 2; j++) {
         u16 code = g_set.keys[act][j];
         if (!code) continue;
-        int is_shared = (code == g_set.keys[steer][0] || code == g_set.keys[steer][1]);
-        if (is_shared) shared_down |= bind_down(code, k, n, mb, 0);
-        else direct_down |= bind_down(code, k, n, mb, 0);
+        int is_steer = (code == g_set.keys[steer][0] || code == g_set.keys[steer][1]);
+        if (!is_steer) direct_down |= bind_down(code, k, n, mb, 0);
     }
-    if (shared_down && !g_veh_dtap_prev[dir]) {
+    if (steer_down && !g_veh_dtap_prev[dir]) {
         if (g_veh_dtap_last_ms[dir] && now >= g_veh_dtap_last_ms[dir] &&
             (now - g_veh_dtap_last_ms[dir]) <= 260) {
             g_veh_dtap_pulse_until[dir] = now + 90;
@@ -559,7 +567,7 @@ static int veh_dodge_down(int dir, const bool* k, int n, u32 mb, u64 now) {
             g_veh_dtap_last_ms[dir] = now;
         }
     }
-    g_veh_dtap_prev[dir] = shared_down;
+    g_veh_dtap_prev[dir] = steer_down;
     return direct_down || (now < g_veh_dtap_pulse_until[dir]);
 }
 
@@ -632,7 +640,7 @@ static void queue_wheel_bind(u16 wbind, u32 steps) {
         default: break;
         }
     }
-    if (!matched) {
+    if (!matched && !in_veh) {
         g_kbm_tap_seq[D1_ACT_SWITCH] += steps;
         pad_btn |= B_TRIANGLE;
     }
@@ -806,13 +814,15 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
             }
         }
 
-        u16 tri = d1_spare_key(SPARE_TRIANGLE);
-        if (tri && tri < n && k[tri] && !(in_veh && veh_uses(tri, armed))) { gp->actions |= (1u << D1_ACT_SWITCH); kbm_used = 1; }
-        if (g_set.mouse) {
-            if ((mb & 8) && !any_action_uses_bind(D1_BIND_MB4, in_veh, armed, in_sword)) gp->actions |= (1u << D1_ACT_RELOAD);
-            if ((mb & 16) && !any_action_uses_bind(D1_BIND_MB5, in_veh, armed, in_sword)) gp->actions |= (1u << D1_ACT_CROUCH);
+        if (!in_veh) {
+            u16 tri = d1_spare_key(SPARE_TRIANGLE);
+            if (tri && tri < n && k[tri]) { gp->actions |= (1u << D1_ACT_SWITCH); kbm_used = 1; }
+            if (g_set.mouse) {
+                if ((mb & 8) && !any_action_uses_bind(D1_BIND_MB4, in_veh, armed, in_sword)) gp->actions |= (1u << D1_ACT_RELOAD);
+                if ((mb & 16) && !any_action_uses_bind(D1_BIND_MB5, in_veh, armed, in_sword)) gp->actions |= (1u << D1_ACT_CROUCH);
+            }
         }
-        // Exit, Reload, Interact and Mouse 4 all press square on a vehicle.
+        // Exit vehicle held since before mounting is ignored until let go so it does not immediately dismount.
         if (in_veh && !g_was_veh) g_veh_sq_stale = 1;
         g_was_veh = in_veh;
         if (!(gp->actions & (1u << D1_ACT_RELOAD))) g_veh_sq_stale = 0;

@@ -256,19 +256,18 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 | Vehicle primary fire | your Fire key (left mouse button) | R2 |
 | Vehicle boost | your Aim key (right mouse button) | L2 |
 | Vehicle brake / roll | your Sprint key (Left Shift), on unarmed vehicles | R2 |
-| Vehicle dodge left | double-tap your move-left key (A) | L1 |
-| Vehicle dodge right | double-tap your move-right key (D) | R1 |
-| Exit vehicle | your Jump and Interact keys (Space, E) | square |
-| Sparrow horn | H and your Crouch key (Left Ctrl) | circle |
+| Vehicle dodge left | optional extra key (double-tap Move left always dodges) | L1 |
+| Vehicle dodge right | optional extra key (double-tap Move right always dodges) | R1 |
+| Exit vehicle | your Jump key (Space); with none that can be held, your Interact or Reload key | square |
+| Sparrow horn | F | circle |
 | Sword light attack | your Fire key (left mouse button) | R1 |
 | Sword heavy attack | your Aim key (right mouse button) | R2 |
 | Sword block | your Melee key (C) | L2 |
 
 The vehicle rows apply while you ride, the sword rows while you hold a sword or relic. Until you set one of them in
-F10, it follows the key you have for the action named in its row, and it never takes a key you move with (other than
-the two dodges). Your other keys keep doing what
-they do on foot unless a row above has them there: R still leaves a vehicle when held, Q and C still dodge on one,
-and on an armed vehicle Sprint stays L3.
+F10, it follows the key you have for the action named in its row, and it never takes a key you move with. While riding
+a vehicle, on-foot combat keys (Q, C, R, E, Left Ctrl, 1-3, and Super on F) do not leak into vehicle controls; double-tapping your
+Move left / Move right keys always side-dodges like Destiny 2 PC, even when the optional dodge keys are unbound.
 
 **Shortcuts** are keys too, changed in the same place (F10 > Controls > Shortcuts) and saved in `settings.ini`:
 
@@ -296,13 +295,13 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
 - **Controls**: every action's two keys: click one and press the new key (Esc cancels), right-click
   clears it, "Restore default keys" puts the layout back. A key already on another action that is used at the same time (on foot,
   on a vehicle, with a sword) moves.
-  **Buttons in the game's prompts** (above the keys): pictures of your keys and of the mouse, such as
-  "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Last used* follows
+  **Button prompt icons** (above the keys): pictures of your keys and of the mouse, such as
+  "Hold E to ..." and a left click for Select in menus, or the controller's icons. *Auto (last used)* follows
   whichever you touched last; prompts in menus change at once, ones in the world the next time they
   appear. The other two keep to the keyboard and mouse or to the controller.
   Icons with no key of their own keep the controller's picture.
   The Project Tiger launcher's "Keyboard keys in the game's prompts" (Controls) decides when it starts
-  d1native: off is the controller's buttons, on is the choice made here (*Last used* if that was the
+  d1native: off is the controller's buttons, on is the choice made here (*Auto (last used)* if that was the
   controller). `D1_KBM_PROMPTS=0` or `1` does the same by hand.
 - **Overlay**: a stats box in the top-right corner: FPS, or FPS, frame times, 1% low, the game's
   ticks per second, the frame rate and a graph of the last 240 frame times (0 to 50 ms, with a line
@@ -373,16 +372,21 @@ everything works as with it off.
 
 - `D1_SIM_FPS=60`: simulate 60 ticks a second instead of 30.
 - `D1_LATE_LATCH=0`: don't turn the drawn view by the mouse motion the next tick hasn't taken yet.
+- `D1_LATE_LATCH_3P=0`: the same for third-person cameras only (the Tower, swords, Sparrows, supers), which turn around the Guardian.
+- `D1_WALL_ALPHA=0`: place each frame between two ticks by the game's own fraction, not by the clock since the last tick.
 - `D1_PRESENT_PACE=1..3` (default `0`, off; also "Even frame pacing" in F10 while interpolation is on, from the next launch): pace capped, non-FIFO presents (`1` early, `2` deadline,
   `3` adaptive). A frame is never held past one capped period after the previous one.
 - `D1_PACER_SLEEP=1` (default off): sleep through part of the 3 ms busy-spin of the capped outer display loop.
 - `D1_MOUSE_REFRESH=1` (default off; also in F10 while interpolation is on, from the next launch): when capped with late latching, read the pending mouse again at the
   first-person view switch.
 - `D1_LATE_EXTRACT=1` or `2` (Linux, default off): defer the split-path view build to sample the camera
-  later (`2` aims at the next counter check, `1` at the slower of two recent frames). It spins at most 2 ms per view.
+  later (`2` aims at the next counter check, `1` at the slower of two recent frames). The view's job thread sleeps for it, at most 25 ms or one simulation tick per view.
 - `D1_SUBMIT_WAKE=1` (Linux, default off): recheck the submit counter on graphics interrupts.
+- `D1_HUD_PROJ_SYNC=0`: enemy names and health bars keep their tick positions, and (Linux) the HUD job doesn't wait for the frame's camera.
 - `D1_NO_EMITTER_INTERP=1`: particle attachments keep their tick positions (for A/B).
 - `D1_NO_CLOTH_INTERP=1`: cloth is not held to the simulation's 30 steps a second and blended between them; it runs as before (for A/B).
+- `D1_NO_WIND_FIX=1`: material time may step back at a tick and tree wind gusts are rolled every rendered frame, as before (for A/B).
+- `D1_NO_WC_GATE=1`: `world_controller_update` is not gated to simulation ticks; it runs every rendered frame as before (for A/B).
 - `D1_CLOTH_TICK_DT=1` (default off; only without interpolation): the cloth solver steps by the tick's length too, not by its own 1/30 s.
 
 The `[interp]` lines at start say which hooks went in. `make check-interp` runs the pose, preview,
