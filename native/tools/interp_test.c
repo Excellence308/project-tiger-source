@@ -791,6 +791,66 @@ static void test_light_install(void) {
     g_test_module = 0;
 }
 
+static void test_shader_time_and_wind_gust(void) {
+    const float h = 1.0f / 30.0f;
+    ShaderTimeState st = {0};
+    u64 now = 1000000000ull;
+    const u64 dt100 = 10000000ull; // 10 ms (100 FPS)
+
+    // Normal 100 FPS advance: strictly monotonic.
+    float t0 = 100.0f * h + shader_time_step(&st, 100, h, 0.25f, 0, now);
+    now += dt100;
+    float t1 = 100.0f * h + shader_time_step(&st, 100, h, 0.55f, 0, now);
+    now += dt100;
+    float t2 = 100.0f * h + shader_time_step(&st, 100, h, 0.85f, 0, now);
+    assert(t1 > t0 && t2 > t1);
+
+    // Race B: kept_fraction wrapped (0.15) BEFORE sim_tick incremented (still 100).
+    // Shader time must NEVER go backwards!
+    now += dt100;
+    float t3 = 100.0f * h + shader_time_step(&st, 100, h, 0.15f, 0, now);
+    assert(t3 >= t2 && t3 <= 101.0f * h + 1e-5f);
+    now += dt100;
+    float t4 = 101.0f * h + shader_time_step(&st, 101, h, 0.45f, 0, now);
+    assert(t4 >= t3);
+
+    // Race A: sim_tick incremented (102) BEFORE kept_fraction wrapped (still 0.90).
+    // Must advance smoothly by ~wall time rather than spiking +1 tick early.
+    now += dt100;
+    float t5 = 102.0f * h + shader_time_step(&st, 102, h, 0.90f, 0, now);
+    assert(t5 >= t4 && (t5 - t4) < 0.025f);
+    now += dt100;
+    float t6 = 102.0f * h + shader_time_step(&st, 102, h, 0.35f, 0, now);
+    assert(t6 >= t5);
+
+    // Pause / stall must hold continuous time instead of snapping backwards to integer tick.
+    now += dt100;
+    float t7 = 102.0f * h + shader_time_step(&st, 102, h, 0.0f, 1, now);
+    assert(t7 >= t6 - 1e-6f);
+
+    // Map reset (large negative tick jump) snaps cleanly to the new timeline.
+    now += dt100;
+    float t_reset = 5.0f * h + shader_time_step(&st, 5, h, 0.25f, 0, now);
+    assert(fabsf(t_reset - 5.25f * h) < 1e-5f);
+
+    // Wrap helper keeps cyclic shader timers in [0, period).
+    assert(fabsf(wrap_time_add(0.95f, 0.10f, 1.0f) - 0.05f) < 1e-5f);
+    assert(fabsf(wrap_time_add(28799.98f, 0.05f, 28800.0f) - 0.03f) < 1e-3f);
+
+    // SpeedTree::CWind::Gust threshold scaling:
+    //  - 30 FPS (dt = 1/30): exact PS4 stock threshold (dt * freq * 0.01).
+    //  - 100 FPS (dt = 1/100): scaled by 30 * dt = 0.3x so gusts/sec matches 30 Hz.
+    //  - Negative or zero dt: always < rand_val (suppresses spurious 99.9% gust bug).
+    float freq = 0.5f;
+    float th30 = wind_gust_threshold(1.0f / 30.0f, freq, 0.0f);
+    assert(fabsf(th30 - (1.0f / 30.0f) * freq * 0.01f) < 1e-7f);
+    float th100 = wind_gust_threshold(0.01f, freq, 0.0f);
+    assert(fabsf(th100 - 0.01f * freq * 0.01f * 0.3f) < 1e-7f);
+    float r_neg = -0.015f;
+    assert(wind_gust_threshold(-0.025f, freq, r_neg) < r_neg);
+    assert(wind_gust_threshold(0.0f, freq, 0.0f) < 0.0f);
+}
+
 int main(void) {
     test_trampoline_keeps_ymm();
     test_director_gating();
@@ -851,6 +911,7 @@ int main(void) {
     cnt_take(&c_pose_misses);
     test_swipes();
     test_capped_fp_alignment();
+    test_shader_time_and_wind_gust();
     puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
     return 0;
 }

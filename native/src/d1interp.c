@@ -36,7 +36,12 @@
 //                    (*0x26C70D8) for extract order, snaps on cuts/teleports/resyncs, and serves
 //                    blended pose and FOV only to the extract-path view build (0x7EBE7C /
 //                    0x7ECE89 -> 0x52CE46 / 0x52CE65 / 0x52CE71).
-//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds alpha * h to wrapped material times.
+//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds a monotonic race-free fractional
+//                    tick offset (clamped against Game:Main sim_tick/kept_fraction races and
+//                    wrap periods) so SpeedTree::CWind::Advance (0x12830) never sees negative dt.
+//   SpeedTree wind   0x13515 inside CWind::Gust (0x134B0): scales the per-frame gust threshold
+//                    by min(1, dt * 30) and suppresses gusts on dt <= 0 so gust frequency matches
+//                    retail PS4 30 Hz at any display FPS (D1_NO_WIND_FIX=1 turns off this and the monotonic offset).
 //
 // Phase 2 (world and first-person object transform interpolation at render prepare):
 //   skinned/gear     0x897FD9 (call 0x897170 for rec) inside 0x897D80 prepare, AFTER 0x495A50
@@ -66,7 +71,6 @@
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include <x86intrin.h>
 #endif
 
 #include "d1.h"
@@ -124,7 +128,7 @@ enum HandlerId {
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
     H_LAYER_WRITE_BEFORE, H_LAYER_WRITE_AFTER, H_LAYER_CLEAR_BEFORE, H_LAYER_CLEAR_AFTER,
     H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
-    H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
+    H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY, H_WIND_GUST
 };
 
 enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP, K_CALL_SKIP };
@@ -219,6 +223,15 @@ static const InterpSite k_cloth_interp_sites[] = {
     {"cloth prestep",  0x84D84F, K_CALL_SKIP, H_CLOTH_PRESTEP,  5, {0xE8, 0x7C, 0x7E, 0x4A, 0x00},       PRE_NONE, 0},
     {"cloth operator", 0x84D8B3, K_CALL_SKIP, H_CLOTH_OP,       5, {0xE8, 0x98, 0x0E, 0x51, 0x00},       PRE_NONE, 0},
     {"cloth poststep", 0x84D923, K_CALL_SKIP, H_CLOTH_POSTSTEP, 5, {0xE8, 0xC8, 0x82, 0x4A, 0x00},       PRE_NONE, 0},
+};
+
+// Build 56578: SpeedTree::CWind::Gust (0x134B0) draws r = RandomFloat(0, dt) and tests
+// dt * m_fGustFrequency * 0.01f > r at 0x1351D. Because dt cancels on both sides, gusts
+// roll once per rendered frame (3.3x too often at 100 FPS) and negative dt flips the sign
+// to ~99.9% gust probability. Replace the 8-byte `* 0.01f` at 0x13515 to scale by min(1, dt*30).
+static const InterpSite k_wind_gust = {
+    "SpeedTree wind gust", 0x13515, K_MID, H_WIND_GUST, 8,
+    {0xC5, 0xF2, 0x59, 0x0D, 0x6B, 0xBD, 0x5F, 0x01}, PRE_NONE, 0x1351D
 };
 
 static const InterpSite k_pose_owner = {
@@ -461,6 +474,13 @@ static int pos_jumped(const float a[3], const float b[3], u32 span, float limit_
     float lim = limit_per_tick * s;
     return dx * dx + dy * dy + dz * dz > lim * lim;
 }
+
+static void spin_lock(u8* lk) {
+    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
+        __builtin_ia32_pause();
+    }
+}
+static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
 
 // ------------------------------------------------------------------------------------------
 // Phase 0: Camera director tick gating + F0/F11 publication
@@ -1307,18 +1327,23 @@ static int gate_producer_matches(void) {
 // Optional X2 scheduling for the split render path. X6 waits for the previous
 // Y6, so X2..X5 can overlap that packet's counter wait. Delay only the start
 // of view extraction, before reading the camera, mouse, alpha or pose stash.
-// Keep two complete, consecutive world packets. A single hitch must never
-// create a budget. All state below is protected by g_input_lock.
+// Keep two complete, consecutive world packets plus a smoothed mode-2 cadence
+// estimate so an isolated transient producer mismatch never wipes history for
+// 2-3 frames, and slew-limit Phase 2 hold variance. Protected by g_input_lock.
 typedef struct { u64 ready, service, asleep, work, interval, production; } ExtractSample;
 static struct {
     u64 building, x2, x5;
     u64 rendering, x6, work;
     ExtractSample last, prev;
+    u64 ema_interval, ema_production, ema_ready, last_hold_ns;
+    u32 miss_streak;
     int waiting;
 } g_extract;
-static atomic_uint g_extract_event;  // bumped when the packet being waited for finishes
-// X2 runs on one of the game's job threads. It is never put to sleep: it spins, at most this long per view.
-static u64 g_extract_spin_ns = 2000000;
+static _Atomic u32 g_extract_event;  // bumped when the packet being waited for finishes
+// Maximum combined wait (Phase 1 ready wait + Phase 2 post-ready hold) per view.
+// X2 sleeps on a private CLOCK_MONOTONIC futex (0% CPU) and wakes immediately when
+// the prior packet hits READY; capped so a stall never parks a job worker for long.
+static u64 g_extract_max_wait_ns = 25000000;
 
 static int late_extract_mode(const char* env, int supported) {
     if (!supported || !env || (strcmp(env, "1") && strcmp(env, "2"))) return 0;
@@ -1357,15 +1382,25 @@ static u64 extract_slack(u64 tick, u64* interval) {
 
 enum { EXTRACT_WAIT_READY = 1, EXTRACT_WAIT_HOLD };
 
-// Entered and left with g_input_lock held. The caller keeps the deadline within the view's spin budget.
+// Entered and left with g_input_lock held. Sleeps on a private CLOCK_MONOTONIC futex
+// (0% CPU) until deadline or extract_finish() wakes it.
 static u64 extract_wait_until(u64 deadline, int phase) {
     u64 now = now_ns();
-    unsigned seen = atomic_load(&g_extract_event);
+    if (now >= deadline) return now;
+    u32 seen = atomic_load_explicit(&g_extract_event, memory_order_relaxed);
     g_extract.waiting = phase;
     pthread_mutex_unlock(&g_input_lock);
-    while (now < deadline && atomic_load(&g_extract_event) == seen) {
-        _mm_pause();
+    struct timespec until = {(time_t)(deadline / 1000000000ull), (long)(deadline % 1000000000ull)};
+    while (now < deadline && atomic_load_explicit(&g_extract_event, memory_order_acquire) == seen) {
+        long r = syscall(SYS_futex, &g_extract_event, FUTEX_WAIT_BITSET_PRIVATE, seen,
+                         &until, NULL, FUTEX_BITSET_MATCH_ANY);
+        int err = r ? errno : 0;
         now = now_ns();
+        if (r && err != EINTR && err != EAGAIN) {
+            if (err != ETIMEDOUT)
+                clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
     }
     pthread_mutex_lock(&g_input_lock);
     g_extract.waiting = 0;
@@ -1381,11 +1416,34 @@ static int late_extract_look(void) {
            !__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
 }
 
+// Bounded mutex acquire for extract_begin(): resolves brief cross-thread
+// microsecond contention on g_input_lock without dropping frames to skip_lock,
+// while timing out cleanly in 1 ms if the same thread already holds the lock.
+static int extract_lock_try(void) {
+    if (pthread_mutex_trylock(&g_input_lock) == 0) return 0;
+    struct timespec rt;
+    if (clock_gettime(CLOCK_REALTIME, &rt) != 0) return -1;
+    rt.tv_nsec += 1000000; // 1 ms bounded wait; all g_input_lock holders are non-blocking
+    if (rt.tv_nsec >= 1000000000l) {
+        rt.tv_nsec -= 1000000000l;
+        rt.tv_sec += 1;
+    }
+    return pthread_mutex_timedlock(&g_input_lock, &rt);
+}
+
+static void extract_reset_history(void) {
+    g_extract.prev = g_extract.last = (ExtractSample){0};
+    g_extract.ema_interval = g_extract.ema_production = g_extract.ema_ready = 0;
+    g_extract.last_hold_ns = 0;
+    g_extract.miss_streak = 0;
+}
+
 static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
     u64 interval, slack = extract_slack(tick, &interval);
-    // One limit for both waits: together they stay within the view's spin budget
-    // and half a simulation step.
-    u64 limit = now + (g_extract_spin_ns < tick / 2 ? g_extract_spin_ns : tick / 2);
+    // One limit for both waits: together they stay within the view's wait budget
+    // and one simulation step (covers cold start and steady state down to ~40 FPS).
+    u64 cap = g_extract_max_wait_ns < tick ? g_extract_max_wait_ns : tick;
+    u64 limit = now + cap;
     int gate_blocked = g_extract.rendering && packet != g_extract.rendering &&
                        atomic_load_explicit(&g_world_gate_packet, memory_order_acquire) == g_extract.rendering;
     if ((!slack || now < g_extract.last.ready || now - g_extract.last.ready >= tick) && !gate_blocked) {
@@ -1417,7 +1475,7 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
         if (g_extract.rendering) {
             // A blocked helper or a workload change can miss the first
             // deadline. Require fresh history before trying another wait.
-            g_extract.last = g_extract.prev = (ExtractSample){0};
+            extract_reset_history();
             return now;
         }
         if (g_extract.building != packet || !late_extract_look()) return now;
@@ -1426,16 +1484,31 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
         slack = extract_slack(tick, &interval);
         if (!slack) return now;
     }
+    if (g_extract.ema_interval > g_extract.ema_production) {
+        u64 ema_slack = g_extract.ema_interval - g_extract.ema_production;
+        if (ema_slack < slack) slack = ema_slack;
+    }
     u64 latest = g_extract.last.ready + slack;
-    u64 deadline = latest - slack / 3;
+    u64 target_hold = slack - slack / 3;
+    if (g_extract.ema_interval && g_extract.last_hold_ns) {
+        const u64 max_step = 1500000ull; // cap per-frame Phase 2 hold slew to +-1.5 ms
+        if (target_hold > g_extract.last_hold_ns + max_step)
+            target_hold = g_extract.last_hold_ns + max_step;
+        else if (target_hold + max_step < g_extract.last_hold_ns)
+            target_hold = g_extract.last_hold_ns - max_step;
+        if (target_hold > slack - slack / 3) target_hold = slack - slack / 3;
+    }
+    u64 deadline = g_extract.last.ready + target_hold;
     if (deadline > limit) deadline = limit;
+    // Also when the deadline has passed: else the slew limit could never climb past a late start.
+    g_extract.last_hold_ns = deadline - g_extract.last.ready;
     if (now >= deadline) return now;
     u64 end = extract_wait_until(deadline, EXTRACT_WAIT_HOLD);
     cnt_add(&c_extract_holds, 1);
     cnt_add(&c_extract_hold_ns, end - now);
     if (end >= latest) {
         cnt_add(&c_extract_late, 1);
-        g_extract.last = g_extract.prev = (ExtractSample){0};
+        extract_reset_history();
     }
     return end;
 }
@@ -1451,7 +1524,7 @@ static void extract_begin(u64 packet, u64 tick) {
     } else if (in_gate) {
         if (g_late_extract == 2) cnt_add(&c_extract_skip_gate, 1);
     }
-    if (pthread_mutex_trylock(&g_input_lock)) {
+    if (extract_lock_try()) {
         if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
         return;
     }
@@ -1468,9 +1541,10 @@ static void extract_begin(u64 packet, u64 tick) {
     g_extract.x2 = g_extract.x5 = 0;
     u64 end = now;
     if (overlap) end = extract_overlap(packet, now, tick);
-    else if (deadline)
-        end = extract_wait_until(deadline < now + g_extract_spin_ns ? deadline : now + g_extract_spin_ns,
-                                 EXTRACT_WAIT_READY);
+    else if (deadline) {
+        u64 cap = g_extract_max_wait_ns < tick ? g_extract_max_wait_ns : tick;
+        end = extract_wait_until(deadline < now + cap ? deadline : now + cap, EXTRACT_WAIT_READY);
+    }
     if (end > now) {
         cnt_add(&c_extract_waits, 1);
         cnt_add(&c_extract_ns, end - now);
@@ -1488,12 +1562,13 @@ static void extract_finish(u64 packet, u64 ready, u64 asleep) {
         g_extract.prev = g_extract.last;
         g_extract.last = (ExtractSample){ready, ready - g_extract.x6, asleep, g_extract.work};
     } else {
-        g_extract.prev = g_extract.last = (ExtractSample){0};
+        extract_reset_history();
     }
     g_extract.rendering = 0;
     if (g_extract.waiting) {
         if (matched && g_extract.waiting == EXTRACT_WAIT_READY) cnt_add(&c_extract_ready, 1);
-        atomic_fetch_add(&g_extract_event, 1);
+        atomic_fetch_add_explicit(&g_extract_event, 1, memory_order_release);
+        syscall(SYS_futex, &g_extract_event, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
     }
 }
 
@@ -1527,11 +1602,35 @@ static void extract_mark(u64 key, unsigned stage, u64 now) {
                        g_prior_gate.gnm_ns <= g_extract.x6 && g_extract.x6 <= tl_world_gate.begin &&
                        tl_world_gate.begin < tl_world_gate.end &&
                        tl_gate.sleep_ns <= tl_world_gate.end - tl_world_gate.begin) {
-                g_extract.last.interval = tl_world_gate.end - g_prior_gate.gnm_ns;
-                g_extract.last.production = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                u64 iv = tl_world_gate.end - g_prior_gate.gnm_ns;
+                u64 pr = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                g_extract.last.interval = iv;
+                g_extract.last.production = pr;
+                if (!g_extract.ema_interval) {
+                    g_extract.ema_interval = iv;
+                    g_extract.ema_production = pr;
+                } else {
+                    g_extract.ema_interval = (g_extract.ema_interval * 3 + iv) / 4;
+                    g_extract.ema_production = (g_extract.ema_production * 3 + pr) / 4;
+                }
+                g_extract.ema_ready = g_extract.last.ready;
+                g_extract.miss_streak = 0;
                 cnt_add(&c_extract_matched, 1);
             } else {
                 cnt_add(&c_extract_skip_prod, 1);
+                // Preserve valid smoothed cadence across isolated 1-2 frame producer
+                // mismatches instead of forcing 2-3 consecutive skip_hist frames.
+                if (g_extract.ema_interval && g_extract.miss_streak < 2 &&
+                    g_extract.last.ready > g_extract.ema_ready &&
+                    g_extract.last.ready - g_extract.ema_ready < 100000000ull) {
+                    g_extract.last.interval = g_extract.ema_interval;
+                    g_extract.last.production = g_extract.ema_production;
+                    g_extract.miss_streak++;
+                } else {
+                    g_extract.ema_interval = g_extract.ema_production = g_extract.ema_ready = 0;
+                    g_extract.last_hold_ns = 0;
+                    g_extract.miss_streak = 0;
+                }
             }
         }
     }
@@ -1656,8 +1755,8 @@ static void input_queue_record(u64 record, u32 flip) {
 
 void d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
 #ifdef __linux__
-    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30 &&
-        !pthread_mutex_trylock(&g_input_lock)) {
+    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30) {
+        pthread_mutex_lock(&g_input_lock);
         tl_world_gate.gnm_ns = gnm_ns;
         g_producer = (typeof(g_producer)){.gnm_ns = gnm_ns};
         pthread_mutex_unlock(&g_input_lock);
@@ -2054,19 +2153,132 @@ static void on_vis_after(void) {
     if (memcmp(v + 0x14, &tl_live.dof[0], 4) == 0) memcpy(v + 0x14, &tl_blend.dof[0], 4);
 }
 
+typedef struct {
+    int valid;
+    u32 last_tick;
+    double last_cont;
+    u64 last_ns;
+} ShaderTimeState;
+
+static u8 g_time_lock;
+static int g_wind_fix = 1;  // D1_NO_WIND_FIX=1: shader time and gusts as before
+static ShaderTimeState g_shader_time;
+
+static float wrap_time_add(float base, float add, float period) {
+    double v = (double)base + (double)add;
+    if (period > 0.0f) {
+        double p = (double)period;
+        if (v >= p) v = fmod(v, p);
+        else if (v < 0.0) {
+            v = fmod(v, p);
+            if (v < 0.0) v += p;
+        }
+    }
+    return (float)v;
+}
+
+// Compute a monotonic continuous fractional offset (seconds) on top of 0x82F460's integer
+// sim_tick so SpeedTree::CWind::Advance (0x12830) and shader time never step backwards when
+// X2 races Game:Main's sim_tick / kept_fraction updates or transitions into pause/stall.
+static float shader_time_step(ShaderTimeState* st, u32 sim_tick, float h, float alpha,
+                              int stalled, u64 now) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    if (!(alpha >= 0.0f)) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    double raw = (double)sim_tick + (stalled ? 0.0 : (double)alpha);
+    double cont = raw;
+    if (st->valid) {
+        s32 dtick = (s32)(sim_tick - st->last_tick);
+        if (dtick >= -1 && dtick <= 4) {
+            double wall_ticks = 0.0;
+            if (now > st->last_ns) {
+                wall_ticks = (double)(now - st->last_ns) * 1e-9 / (double)h;
+                if (wall_ticks > 2.0) wall_ticks = 2.0;
+            }
+            if (stalled) {
+                cont = st->last_cont > (double)sim_tick ? st->last_cont : (double)sim_tick;
+            } else if (dtick > 0 && raw > st->last_cont + wall_ticks + 0.50 && wall_ticks < 0.75) {
+                // sim_tick bumped before kept_fraction() wrapped from ~0.85..0.99 to ~0.05:
+                // advance smoothly by elapsed wall time instead of leaping +1 tick early.
+                double est = st->last_cont + wall_ticks;
+                double lo = (double)sim_tick;
+                double hi = (double)sim_tick + 0.999;
+                if (est < lo) est = lo;
+                if (est > hi) est = hi;
+                cont = est > st->last_cont ? est : st->last_cont;
+            } else if (raw < st->last_cont) {
+                // kept_fraction() wrapped before sim_tick incremented, or REC_LAST dropped:
+                // never step shader time backwards (negative dt breaks SpeedTree::CWind).
+                double cap = (double)sim_tick + 1.0;
+                double est = st->last_cont + (wall_ticks < 0.5 ? wall_ticks : 0.5);
+                cont = est < cap ? est : cap;
+                if (cont < st->last_cont) cont = st->last_cont;
+            }
+        }
+    }
+    st->valid = 1;
+    st->last_tick = sim_tick;
+    st->last_cont = cont;
+    st->last_ns = now;
+    double delta_ticks = cont - (double)sim_tick;
+    if (delta_ticks < 0.0) delta_ticks = 0.0;
+    if (delta_ticks > 2.0) delta_ticks = 2.0;
+    return (float)(delta_ticks * (double)h);
+}
+
+static float wind_gust_threshold(float dt, float freq, float rand_val) {
+    if (!(dt > 0.0f) || !(freq > 0.0f) || !isfinite(dt) || !isfinite(freq))
+        return isfinite(rand_val) ? rand_val - 1.0f : -1.0f;
+    float scale = dt * 30.0f;
+    if (scale > 1.0f) scale = 1.0f;
+    return dt * freq * 0.01f * scale;
+}
+
+static void on_wind_gust(const InterpRegs* r, float* x) {
+    if (!r->rbx || !d1_mem_valid(r->rbx + 0x500, 0x34)) {
+        x[8] = x[0] - 1.0f;
+        return;
+    }
+    float freq = 0.0f, dt = 0.0f;
+    memcpy(&freq, (const void*)(r->rbx + 0x500), 4);
+    memcpy(&dt, (const void*)(r->rbx + 0x530), 4);
+    x[8] = wind_gust_threshold(dt, freq, x[0]);
+}
+
 static __thread u64 tl_time_block;
 static void on_time_after(void) {
-    if (!tl_time_block || !d1_mem_valid(tl_time_block + TIME_WRAP_A, 16)) { tl_time_block = 0; return; }
-    if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) { tl_time_block = 0; return; }
-    const u8* rec = frame_record();
-    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
-    float add = alpha * tick_h(NULL);
+    if (!tl_time_block || !d1_mem_valid(tl_time_block, TIME_WRAP_D + 4)) { tl_time_block = 0; return; }
     u8* t = (u8*)tl_time_block;
-    float a, b, c, d;
+    u32 sim_tick = 0;
+    float h = 0.0f, a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+    memcpy(&sim_tick, t, 4);
+    memcpy(&h, t + 4, 4);
     memcpy(&a, t + TIME_WRAP_A, 4); memcpy(&b, t + TIME_WRAP_B, 4);
     memcpy(&c, t + TIME_WRAP_C, 4); memcpy(&d, t + TIME_WRAP_D, 4);
+    int dir_stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
+    if (!g_wind_fix && dir_stalled) { tl_time_block = 0; return; }
+    if (g_wind_fix && !sim_tick && a == 0.0f && b == 0.0f && c == 0.0f) {
+        spin_lock(&g_time_lock);
+        g_shader_time.valid = 0;
+        spin_unlock(&g_time_lock);
+        tl_time_block = 0;
+        return;
+    }
+    if (!(h > 0.001f && h < 0.1f)) h = tick_h(NULL);
+    int stalled = dir_stalled || guest_paused();
+    const u8* rec = frame_record();
+    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
+    u64 now = now_ns();
+    float add = alpha * tick_h(NULL);
+    if (g_wind_fix) {
+        spin_lock(&g_time_lock);
+        add = shader_time_step(&g_shader_time, sim_tick, h, alpha, stalled, now);
+        spin_unlock(&g_time_lock);
+    }
     int d_eq_a = memcmp(&a, &d, 4) == 0;
-    a += add; b += add; c += add;
+    a = wrap_time_add(a, add, g_wind_fix ? 28800.0f : 0.0f);
+    b = wrap_time_add(b, add, g_wind_fix ? 420.0f : 0.0f);
+    c = wrap_time_add(c, add, g_wind_fix ? 1.0f : 0.0f);
     memcpy(t + TIME_WRAP_A, &a, 4); memcpy(t + TIME_WRAP_B, &b, 4); memcpy(t + TIME_WRAP_C, &c, 4);
     if (d_eq_a) memcpy(t + TIME_WRAP_D, &a, 4);
     tl_time_block = 0;
@@ -2091,13 +2303,6 @@ typedef struct {
 
 static SkinSlot g_skin[MAX_SLOTS];
 static SkinSlot g_fp_twin[MAX_SLOTS];
-
-static void spin_lock(u8* lk) {
-    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
-        __builtin_ia32_pause();
-    }
-}
-static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
 
 static float rigid_alpha(u32* ticks_out) {
     tick_h(ticks_out);
@@ -2605,6 +2810,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_CLOTH_OP:         return tl_cloth_skip ? 1 : 0;
     case H_CLOTH_POSTSTEP:   return on_cloth_poststep(r);
     case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
+    case H_WIND_GUST:        on_wind_gust(r, x); return 0;
     case H_VIEW_BEFORE:      on_view_before(r); return 0;
     case H_X2_VIEW_BEFORE:
 #ifdef __linux__
@@ -2984,6 +3190,9 @@ int d1_interp_boot(void) {
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
     int light_ok = g_interp_on && install_light_interp();
     d1_log("[interp] dynamic light interpolation: %s", light_ok ? "on" : "off");
+    g_wind_fix = !getenv("D1_NO_WIND_FIX");
+    int wind_ok = g_interp_on && g_wind_fix && install_site(&k_wind_gust);
+    d1_log("[interp] SpeedTree wind gust pacing: %s", wind_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
     int preview_ok = 0;
     if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&
