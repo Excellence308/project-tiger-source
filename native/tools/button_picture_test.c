@@ -80,10 +80,10 @@ int main(void) {
     g_set.keys[D1_KEY_VEH_FIRE][0] = D1_BIND_LMB;
     g_set.keys[D1_KEY_VEH_BOOST][0] = D1_BIND_RMB;
     g_set.keys[D1_KEY_VEH_BRAKE][0] = 225; // Left Shift
-    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 4; // A
-    g_set.keys[D1_KEY_VEH_DODGE_R][0] = 7; // D
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 0; // optional (double-tap A always dodges)
+    g_set.keys[D1_KEY_VEH_DODGE_R][0] = 0; // optional (double-tap D always dodges)
     g_set.keys[D1_KEY_VEH_EXIT][0] = 44;   // Space
-    g_set.keys[D1_KEY_VEH_HORN][0] = 11;   // H
+    g_set.keys[D1_KEY_VEH_HORN][0] = 9;    // F
     g_set.keys[D1_KEY_SWORD_LIGHT][0] = D1_BIND_LMB;
     g_set.keys[D1_KEY_SWORD_HEAVY][0] = D1_BIND_RMB;
     g_set.keys[D1_KEY_SWORD_BLOCK][0] = 6; // C
@@ -107,11 +107,19 @@ int main(void) {
     // Vehicle (unarmed Sparrow 0x20, armed vehicle 0x10) and Sword (0x80) prompt labels.
     mock_menu = 0;
     mock_veh_ctx = 0x20;
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 0;
+    g_set.keys[D1_KEY_VEH_DODGE_R][0] = 0;
     icon_label(IC_L2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "RMB"));
     icon_label(IC_R2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Shift"));
-    icon_label(IC_CIRCLE, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "H"));
+    icon_label(IC_CIRCLE, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "F"));
     icon_label(IC_L1, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "A"));
     icon_label(IC_R1, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "D"));
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 20; // Q
+    g_set.keys[D1_KEY_VEH_DODGE_R][0] = 8;  // E
+    icon_label(IC_L1, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Q"));
+    icon_label(IC_R1, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "E"));
+    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 0;
+    g_set.keys[D1_KEY_VEH_DODGE_R][0] = 0;
     mock_veh_ctx = 0x10;
     icon_label(IC_R2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "LMB"));
     mock_veh_ctx = 0x80;

@@ -171,10 +171,18 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         break;
     // With the mouse on, menus change tabs with Left/Right, not with the grenade and melee keys (input.c).
     case IC_L1:
-        action_label(tabs ? A_LEFT : in_veh ? D1_KEY_VEH_DODGE_L : A_GRENADE, 0, out, n);
+        if (tabs) action_label(A_LEFT, 0, out, n);
+        else if (in_veh) {
+            action_label(D1_KEY_VEH_DODGE_L, 0, out, n);
+            if (!out[0]) action_label(A_LEFT, 0, out, n);
+        } else action_label(A_GRENADE, 0, out, n);
         break;
     case IC_R1:
-        action_label(tabs ? A_RIGHT : in_veh ? D1_KEY_VEH_DODGE_R : (in_sword ? D1_KEY_SWORD_LIGHT : A_MELEE), 0, out, n);
+        if (tabs) action_label(A_RIGHT, 0, out, n);
+        else if (in_veh) {
+            action_label(D1_KEY_VEH_DODGE_R, 0, out, n);
+            if (!out[0]) action_label(A_RIGHT, 0, out, n);
+        } else action_label(in_sword ? D1_KEY_SWORD_LIGHT : A_MELEE, 0, out, n);
         break;
     case IC_OPTIONS: action_label(A_MENU, 0, out, n); break;
     case IC_RSTICK: if (g_set.mouse) snprintf(out, n, "Mouse"); break;

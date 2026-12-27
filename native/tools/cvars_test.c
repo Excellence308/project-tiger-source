@@ -35,10 +35,12 @@ int main(void) {
     assert(g_set.keys[D1_KEY_VEH_FIRE][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_FIRE][1] == 0);
     assert(g_set.keys[D1_KEY_VEH_BOOST][0] == D1_BIND_RMB && g_set.keys[D1_KEY_VEH_BOOST][1] == 0);
     assert(g_set.keys[D1_KEY_VEH_BRAKE][0] == 225 && g_set.keys[D1_KEY_VEH_BRAKE][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 4 && g_set.keys[D1_KEY_VEH_DODGE_L][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_DODGE_R][0] == 7 && g_set.keys[D1_KEY_VEH_DODGE_R][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 8);
-    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11 && g_set.keys[D1_KEY_VEH_HORN][1] == 224);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_L][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_R][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_R][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9 && g_set.keys[D1_KEY_VEH_HORN][1] == 0);
+    // Sparrow horn (VEH context) shares F with on-foot Super without conflict.
+    assert(g_set.keys[D1_KEY_SUPER][0] == 9 && g_set.keys[D1_KEY_VEH_HORN][0] == 9);
     assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_SWORD_LIGHT][1] == 0);
     assert(g_set.keys[D1_KEY_SWORD_HEAVY][0] == D1_BIND_RMB && g_set.keys[D1_KEY_SWORD_HEAVY][1] == 0);
     assert(g_set.keys[D1_KEY_SWORD_BLOCK][0] == 6 && g_set.keys[D1_KEY_SWORD_BLOCK][1] == 0);
@@ -58,7 +60,7 @@ int main(void) {
         assert(strstr(readme, a->name) != NULL);
         if (a->ctx == D1_CTX_HOT) continue;
         assert(a->ctx == D1_CTX_VEH || a->ctx == D1_CTX_SWORD);
-        assert((a->from[0] || a->from[1]) && (g_set.follow >> i & 1));
+        assert(g_set.follow >> i & 1);
     }
     d1_keys_follow();
     for (int i = 0; i < D1_NACT; i++)
@@ -70,20 +72,36 @@ int main(void) {
     d1_keys_bind(D1_KEY_VEH_HORN, 0, D1_BIND_LMB);
     assert(g_set.keys[D1_KEY_FIRE][1] == D1_BIND_LMB && g_set.keys[D1_KEY_SWORD_LIGHT][1] == D1_BIND_LMB);
     assert(g_set.keys[D1_KEY_VEH_FIRE][0] == 0 && g_set.keys[D1_KEY_VEH_FIRE][1] == 0);
-    d1_keys_bind(D1_KEY_FWD, 0, 8);  // E: off Interact, and so off Exit, which goes on following
-    assert(!g_set.keys[D1_KEY_INTERACT][0] && !g_set.keys[D1_KEY_VEH_EXIT][1]);
+    d1_keys_bind(D1_KEY_FWD, 0, 8);  // E: off Interact, Exit still follows Jump (Space only)
+    assert(!g_set.keys[D1_KEY_INTERACT][0] && g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && !g_set.keys[D1_KEY_VEH_EXIT][1]);
     assert(g_set.follow >> D1_KEY_VEH_EXIT & 1);
-
-    // The horn's own H gives way to Exit, and comes back when H is free: it goes on following.
+    // Secondary Jump bind (e.g. Wheel Down) does not leak into Exit vehicle slot 2.
+    d1_keys_bind(D1_KEY_JUMP, 1, D1_BIND_MWD);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
+    // Binding Vehicle dodge left/right to A/D never steals Move left/right (nor unbinding them).
     d1_settings_default_keys();
-    d1_keys_bind(D1_KEY_JUMP, 0, 11);
-    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 11 && !g_set.keys[D1_KEY_VEH_HORN][0]);
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 4);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 7);
+    assert(g_set.keys[D1_KEY_LEFT][0] == 4 && g_set.keys[D1_KEY_RIGHT][0] == 7);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 4 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 7);
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 0);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 0);
+    assert(g_set.keys[D1_KEY_LEFT][0] == 4 && g_set.keys[D1_KEY_RIGHT][0] == 7);
+
+    // The horn's own F gives way to Exit or a live-everywhere bind, and comes back when F is free;
+    // binding on-foot Grenade to F does NOT conflict with Sparrow horn.
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_GRENADE, 0, 9);
+    assert(g_set.keys[D1_KEY_GRENADE][0] == 9 && g_set.keys[D1_KEY_VEH_HORN][0] == 9);
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_JUMP, 0, 9);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 9 && !g_set.keys[D1_KEY_VEH_HORN][0]);
     d1_keys_bind(D1_KEY_JUMP, 0, 44);
-    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11);
-    d1_keys_bind(D1_KEY_MENU, 1, 11);  // an action live everywhere
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9);
+    d1_keys_bind(D1_KEY_MENU, 1, 9);  // an action live everywhere
     assert(!g_set.keys[D1_KEY_VEH_HORN][0] && (g_set.follow >> D1_KEY_VEH_HORN & 1));
     d1_keys_bind(D1_KEY_MENU, 1, 0);
-    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9);
 
     // Restore default keys also drops the other names' lines from a kept file.
     char alias_xml[256];
@@ -93,12 +111,12 @@ int main(void) {
     fputs("<cvars>\n<namespace name=\"key_bindings\">\n<cvar name=\"sword_light_attack\" value=\"g!unused\" />\n"
           "<cvar name=\"sparrow_horn\" value=\"j!unused\" />\n</namespace>\n</cvars>\n", af);
     fclose(af);
-    assert(d1_cvars_load(alias_xml) == 1 && g_set.keys[D1_KEY_SWORD_LIGHT][0] == 10);
+    assert(d1_cvars_load(alias_xml) == 1 && g_set.keys[D1_KEY_SWORD_LIGHT][0] == 10 && g_set.keys[D1_KEY_VEH_HORN][0] == 13);
     d1_settings_default_keys();
     assert(d1_cvars_save(alias_xml) == 0);
     d1_settings_default_keys();
     d1_cvars_load(alias_xml);
-    assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_HORN][0] == 11);
+    assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_HORN][0] == 9);
     unlink(alias_xml);
     d1_settings_default_keys();
 
@@ -115,7 +133,7 @@ int main(void) {
     fclose(of);
     d1_settings_load();
     assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 22 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 9);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 0);
     assert(g_set.keys[D1_KEY_SWORD_BLOCK][0] == 8);  // set explicitly: kept
     g_set.volume = 70;
     d1_keys_bind(D1_KEY_JUMP, 1, 10);

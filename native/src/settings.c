@@ -68,10 +68,10 @@ const D1Action d1_actions[D1_NACT] = {
     {"Vehicle primary fire","vehicle_primary_fire",              B_R2,          0,      0, {D1_BIND_LMB, 0}, VEH, {D1_KEY_FIRE, D1_KEY_FIRE}},   // Left Mouse Button
     {"Vehicle boost",       "vehicle_boost",                     B_L2,          0,      0, {D1_BIND_RMB, 0}, VEH, {D1_KEY_AIM, D1_KEY_AIM}},   // Right Mouse Button
     {"Vehicle brake / roll","vehicle_brake",                     B_R2,          0,      0, {225, 0}, VEH, {D1_KEY_SPRINT, D1_KEY_SPRINT}},           // Left Shift
-    {"Vehicle dodge left",  "vehicle_dodge_left",                B_L1,          0,      0, {4, 0}, VEH, {D1_KEY_LEFT, D1_KEY_LEFT}},             // A (double-tap)
-    {"Vehicle dodge right", "vehicle_dodge_right",               B_R1,          0,      0, {7, 0}, VEH, {D1_KEY_RIGHT, D1_KEY_RIGHT}},             // D (double-tap)
-    {"Exit vehicle",        "vehicle_exit",                      B_SQUARE,      0,      0, {44, 8}, VEH, {D1_KEY_JUMP, D1_KEY_INTERACT}},            // Space, E
-    {"Sparrow horn",        "vehicle_horn",                      B_CIRCLE,      0,      0, {11, 224}, VEH, {0, D1_KEY_CROUCH}},          // H, Left Ctrl
+    {"Vehicle dodge left",  "vehicle_dodge_left",                B_L1,          0,      0, {0, 0}, VEH, {0, 0}},                                  // optional key (double-tap Move left always dodges)
+    {"Vehicle dodge right", "vehicle_dodge_right",               B_R1,          0,      0, {0, 0}, VEH, {0, 0}},                                  // optional key (double-tap Move right always dodges)
+    {"Exit vehicle",        "vehicle_exit",                      B_SQUARE,      0,      0, {44, 0}, VEH, {D1_KEY_JUMP, 0}},                       // Space
+    {"Sparrow horn",        "vehicle_horn",                      B_CIRCLE,      0,      0, {9, 0}, VEH, {0, 0}},                                  // F (D2 SRL vehicle_honk; VEH context never conflicts with on-foot Super/Grenade)
     {"Sword light attack",  "light_attack",                      B_R1,          0,      0, {D1_BIND_LMB, 0}, SWD, {D1_KEY_FIRE, D1_KEY_FIRE}},   // Left Mouse Button
     {"Sword heavy attack",  "heavy_attack",                      B_R2,          0,      0, {D1_BIND_RMB, 0}, SWD, {D1_KEY_AIM, D1_KEY_AIM}},   // Right Mouse Button
     {"Sword block",         "block",                             B_L2,          0,      0, {6, 0}, SWD, {D1_KEY_MELEE, D1_KEY_MELEE}},             // C
@@ -95,7 +95,7 @@ void d1_settings_default_keys(void) {
     for (int i = 0; i < D1_NACT; i++) {
         g_set.keys[i][0] = d1_actions[i].def[0];
         g_set.keys[i][1] = d1_actions[i].def[1];
-        if (d1_actions[i].from[0] || d1_actions[i].from[1]) g_set.follow |= 1ull << i;
+        if (d1_actions[i].ctx == D1_CTX_VEH || d1_actions[i].ctx == D1_CTX_SWORD) g_set.follow |= 1ull << i;
     }
 }
 int d1_key_moves(u16 code) {
@@ -132,11 +132,11 @@ void d1_keys_follow(void) {
         for (int k = 0; k < 2; k++) {
             int src = ac->from[k], same = ac->from[0] == ac->from[1];
             u16 code = !src ? ac->def[k] : same ? g_set.keys[src][k] : g_set.keys[src][0] ? g_set.keys[src][0] : g_set.keys[src][1];
-            // a key the player moves with is not taken; the dodges are taps of the steering keys themselves
-            if (src != D1_KEY_LEFT && src != D1_KEY_RIGHT && d1_key_moves(code)) code = 0;
-            // nor is a default of its own (the horn's H) that anything else live on a vehicle has
+            // a key the player moves with is not taken by vehicle/sword followers
+            if (d1_key_moves(code)) code = 0;
+            // nor is a default of its own (the horn's F) that anything else live in the same context has
             for (int i = 0; !src && code && i < D1_NACT; i++)
-                if (i != a && d1_actions[i].ctx != D1_CTX_SWORD && d1_actions[i].ctx != D1_CTX_HOT && (g_set.keys[i][0] == code || g_set.keys[i][1] == code)) code = 0;
+                if (i != a && (d1_actions[i].ctx & ac->ctx) && (g_set.keys[i][0] == code || g_set.keys[i][1] == code)) code = 0;
             g_set.keys[a][k] = code;
         }
     }
@@ -153,6 +153,10 @@ void d1_keys_bind(int a, int slot, u16 code) {
     for (int pass = 0; code && pass < 2; pass++) {
         for (int i = 0; i < D1_NACT; i++) {
             if (!(d1_actions[i].ctx & d1_actions[a].ctx) || (int)(g_set.follow >> i & 1) != pass) continue;
+            // Binding Vehicle dodge left/right to the corresponding Move left/right key must never
+            // steal steering (double-tap Move left/right always dodges without unbinding movement).
+            if ((a == D1_KEY_VEH_DODGE_L && i == D1_KEY_LEFT) ||
+                (a == D1_KEY_VEH_DODGE_R && i == D1_KEY_RIGHT)) continue;
             for (int k = 0; k < 2; k++)
                 // (a follower of the action just bound has the key because of it, and keeps it)
                 if (g_set.keys[i][k] == code && !(pass && a && d1_actions[i].from[k] == a)) {
