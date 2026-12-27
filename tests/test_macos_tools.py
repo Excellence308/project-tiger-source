@@ -353,6 +353,7 @@ class OldMacOsTests(unittest.TestCase):
         said = {"-productVersion": "15.7.7", "machdep.cpu.brand_string": "Apple M2", "hw.memsize": str(16 * 1024 ** 3)}
         run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, said[cmd[-1]] + "\n", "")
         with mock.patch.object(L, "MAC", True), mock.patch.object(L.subprocess, "run", run), \
+                mock.patch.object(L.platform, "platform", return_value="macOS-15.7.7-arm64"), \
                 mock.patch.object(L.platform, "machine", return_value="arm64"):
             files = dict(L.report_files(None, {}))
         for line in ("os: macOS 15.7.7 (arm64)", "cpu: Apple M2", "ram: 16 GB"):
