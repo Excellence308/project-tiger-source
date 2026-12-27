@@ -113,6 +113,7 @@ enum HandlerId {
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
+    H_LAYER_WRITE_BEFORE, H_LAYER_WRITE_AFTER, H_LAYER_CLEAR_BEFORE, H_LAYER_CLEAR_AFTER,
     H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
     H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
 };
@@ -203,8 +204,21 @@ static const InterpSite k_pose_owner = {
 static const InterpSite k_preview_copy = {
     "UI preview", 0xACD2A3, K_WRAP, H_PREVIEW_BEFORE, 5, {0xE8, 0x18, 0xD5, 0x7D, 0x00}, PRE_NONE, 0
 };
+// Build 56578: X6 uploads backdrop vertices at 0x7ED636 (call 0x833940) and binds/draws them
+// at 0x80DA7F (call 0x833ae0) on the same render thread. Publishing the 2-slot buffer (0x834080)
+// on X6 right before 0x833940 keeps producer and consumer strictly serialized on X6 so pipelined
+// packets at high FPS can never overwrite an in-flight slot (0x8340c4..0x834103 zeroes handles to -1).
 static const InterpSite k_layer_select = {
-    "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
+    "UI backdrop", 0x7ED636, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0x05, 0x63, 0x04, 0x00}, PRE_NONE, 0
+};
+// Build 56578: 0x980885 is the sole call to 0xACD2F0 (c_cui_manager::update writing backdrop
+// quads to VA_PREVIEW_SCENE in 3 non-atomic phases). Snapshot after it returns so X6 never reads
+// torn positions/tints/textures, and serialize 0xACD210's empty-list clear with X6's publish.
+static const InterpSite k_layer_write = {
+    "UI backdrop write", 0x980885, K_WRAP, H_LAYER_WRITE_BEFORE, 5, {0xE8, 0x66, 0xCA, 0x14, 0x00}, PRE_NONE, 0
+};
+static const InterpSite k_layer_clear = {
+    "UI backdrop clear", 0xACD210, K_WRAP, H_LAYER_CLEAR_BEFORE, 5, {0xE8, 0x6B, 0x6E, 0xD6, 0xFF}, PRE_NONE, 0
 };
 #ifdef __linux__
 // Build 56578. Late-extraction hooks, optional and independent of interpolation.
@@ -2292,18 +2306,67 @@ static void on_rigid_blend(InterpRegs* r) {
 }
 
 // ------------------------------------------------------------------------------------------
-// X5 selects the backdrop buffer for packet+0x1fc19 at 0x7ecbdc. Publish
-// the UI's latest complete layout just before that selection. The original
-// writer packs the vertices and flips buffers, so the prior packet retains
-// its own positions, tints and texture IDs until the next handoff.
-static void publish_preview_layers(void) {
-    if (!(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
-        !*(const u8*)(EB + VA_PREVIEW_READY) || !*(const u64*)(EB + VA_LAYER_STATE)) return;
-    D1PreviewLayers layers;
-    if (!d1_preview_layers((const u8*)(EB + VA_PREVIEW_SCENE), &layers)) return;
+// X6 uploads backdrop vertices at 0x7ED636 (0x833940) and draws them at
+// 0x80DA7F (0x833ae0) sequentially on the same thread. Capture complete
+// backdrop layouts right after Game:Main finishes 0xACD2F0 (0x980885),
+// publish on X6 right before 0x833940, update packet+0x1FC19 to the fresh
+// slot index, and serialize against the stock empty-list clear at 0xACD210.
+static u8 g_layer_snap_lock;
+static D1PreviewLayerSnap g_layer_snap;
+static int g_layer_snap_valid;
+static int g_layer_write_hook_ok;
+static u8 g_layer_pub_lock;
+static D1PreviewLayerSnap g_layer_pub;
+static int g_layer_pub_valid;
+
+static void on_layer_write_after(void) {
+    D1PreviewLayerSnap tmp;
+    if (!d1_preview_layers_copy((const u8*)(EB + VA_PREVIEW_SCENE), &tmp)) return;
+    spin_lock(&g_layer_snap_lock);
+    g_layer_snap = tmp;
+    g_layer_snap_valid = 1;
+    spin_unlock(&g_layer_snap_lock);
+}
+
+static void on_layer_clear_before(void) {
+    spin_lock(&g_layer_pub_lock);
+}
+
+static void on_layer_clear_after(void) {
+    g_layer_pub_valid = 0;
+    spin_unlock(&g_layer_pub_lock);
+}
+
+static void publish_preview_layers(u64 packet) {
+    if (!packet || !(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
+        !*(const u8*)(EB + VA_PREVIEW_READY)) return;
+    u64 state = *(const u64*)(EB + VA_LAYER_STATE);
+    if (!state) return;
+    D1PreviewLayerSnap snap;
+    int have = 0;
+    if (g_layer_write_hook_ok) {
+        spin_lock(&g_layer_snap_lock);
+        if (g_layer_snap_valid) {
+            snap = g_layer_snap;
+            have = 1;
+        }
+        spin_unlock(&g_layer_snap_lock);
+    } else {
+        have = d1_preview_layers_copy((const u8*)(EB + VA_PREVIEW_SCENE), &snap);
+    }
+    if (!have) return;
     typedef PS4_SYSV_ABI void (*Publish)(u32, const void*, const void*, const void*);
     Publish publish = (Publish)(uintptr_t)(EB + VA_LAYER_PUBLISH);
-    publish(layers.count, layers.positions, layers.tints, layers.textures);
+    spin_lock(&g_layer_pub_lock);
+    u8 read_idx = *(const u8*)(state + 0x21);
+    if (read_idx == 0xFFu || !g_layer_pub_valid || !d1_preview_layers_same(&snap, &g_layer_pub)) {
+        publish(snap.count, snap.positions, snap.tints, snap.textures);
+        g_layer_pub = snap;
+        g_layer_pub_valid = 1;
+        read_idx = *(const u8*)(state + 0x21);
+    }
+    *(u8*)(packet + 0x1FC19) = read_idx;
+    spin_unlock(&g_layer_pub_lock);
 }
 
 // Unified trampoline dispatcher (SysV ABI on both Linux and Windows)
@@ -2392,9 +2455,13 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
         tl_gate.label = tl_gate.record = 0;
 #endif
         return 0;
-    case H_VIEW_FP:          on_view_fp(); return 0;
-    case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
-    case H_LAYER_AFTER:      return 0;
+    case H_VIEW_FP:            on_view_fp(); return 0;
+    case H_LAYER_BEFORE:       publish_preview_layers(r->rdi); return 0;
+    case H_LAYER_AFTER:        return 0;
+    case H_LAYER_WRITE_BEFORE: return 0;
+    case H_LAYER_WRITE_AFTER:  on_layer_write_after(); return 0;
+    case H_LAYER_CLEAR_BEFORE: on_layer_clear_before(); return 0;
+    case H_LAYER_CLEAR_AFTER:  on_layer_clear_after(); return 0;
     case H_PREVIEW_BEFORE:
         tl_preview_copy = r->rdi == EB + VA_MAIN_VIEW && r->rsi == EB + VA_PREVIEW_SCENE + 0x590 && r->rdx == 0x404;
         return 0;
@@ -2546,13 +2613,19 @@ static int install_gate_sleep(void) {
 #endif
 
 static int install_preview_layers(void) {
-    // Move only the nonempty F10 publish to X5. Keep the stock enable,
+    // Move only the nonempty F10 publish to X6. Keep the stock enable,
     // clear and teardown paths. Publishing twice would recycle an in-flight
-    // buffer on every tick. Validate both sites before disabling the old call.
+    // buffer on every tick. Validate all sites before disabling the old call.
     u8* tick = (u8*)(EB + 0xACD1DF);
     static const u8 call[] = {0xE8, 0x9C, 0x6E, 0xD6, 0xFF}; // call 0x834080
     if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
+        !d1_module_by_addr(EB + k_layer_write.va) ||
+        memcmp((const void*)(EB + k_layer_write.va), k_layer_write.pinned, k_layer_write.len) ||
+        !d1_module_by_addr(EB + k_layer_clear.va) ||
+        memcmp((const void*)(EB + k_layer_clear.va), k_layer_clear.pinned, k_layer_clear.len) ||
         !install_site(&k_layer_select)) return 0;
+    g_layer_write_hook_ok = install_site(&k_layer_write);
+    install_site(&k_layer_clear);
     memset(tick, 0x90, sizeof call);
     d1_detour_track_code((u64)tick, sizeof call);
     return 1;

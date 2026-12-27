@@ -15,6 +15,13 @@ typedef struct {
     uint32_t count;
 } D1PreviewLayers;
 
+typedef struct {
+    _Alignas(16) uint8_t positions[16 * 4 * 16];
+    _Alignas(16) uint8_t tints[16 * 16];
+    uint32_t textures[16];
+    uint32_t count;
+} D1PreviewLayerSnap;
+
 static inline int d1_preview_layers(const uint8_t* scene, D1PreviewLayers* out) {
     uint64_t vertices, tints, count;
     memcpy(&vertices, scene + 0xdc0, sizeof vertices);
@@ -27,6 +34,26 @@ static inline int d1_preview_layers(const uint8_t* scene, D1PreviewLayers* out) 
     out->textures = scene + 0xef0;
     out->count = (uint32_t)count;
     return 1;
+}
+
+static inline int d1_preview_layers_copy(const uint8_t* scene, D1PreviewLayerSnap* out) {
+    D1PreviewLayers layers;
+    if (!d1_preview_layers(scene, &layers)) return 0;
+    out->count = layers.count;
+    if (layers.count) {
+        memcpy(out->positions, layers.positions, (size_t)layers.count * 4 * 16);
+        memcpy(out->tints, layers.tints, (size_t)layers.count * 16);
+        memcpy(out->textures, layers.textures, (size_t)layers.count * 4);
+    }
+    return 1;
+}
+
+static inline int d1_preview_layers_same(const D1PreviewLayerSnap* a, const D1PreviewLayerSnap* b) {
+    if (a->count != b->count) return 0;
+    if (!a->count) return 1;
+    return !memcmp(a->positions, b->positions, (size_t)a->count * 4 * 16) &&
+           !memcmp(a->tints, b->tints, (size_t)a->count * 16) &&
+           !memcmp(a->textures, b->textures, (size_t)a->count * 4);
 }
 
 // Only edit the extracted view. The scene's cached matrix must stay intact
