@@ -853,10 +853,14 @@ def ensure_names(say=print):
 
 def reload_items():
     """Read the item list again (after the names were downloaded)."""
-    ITEMS.clear()
-    ITEMS.update(load_items())
-    NAMES_STATUS["names"] = any(i["name"] for i in ITEMS.values())
-    return {"items": len(ITEMS), "named": sum(1 for i in ITEMS.values() if i["name"])}
+    global ITEMS, _ITEMS_GZIP
+    items = load_items()
+    named = sum(1 for i in items.values() if i["name"])
+    with _ITEMS_LOCK:
+        ITEMS = items  # A concurrent /api/items can finish reading the previous list.
+        _ITEMS_GZIP = None
+        NAMES_STATUS["names"] = bool(named)
+    return {"items": len(items), "named": named}
 
 
 # Icons come from Bungie's public site on first use and are kept in ICONS. With no internet the page shows
@@ -1018,6 +1022,24 @@ def load_items():
 
 
 ITEMS = {}
+_ITEMS_GZIP = None
+_ITEMS_LOCK = threading.Lock()
+
+
+def _items_json():
+    # The page asks for missing icons lazily and shows the item's letters if that fails.
+    rows = [dict(i, icon=i["icon_file"], banner=i.get("banner_file", "")) for i in ITEMS.values()]
+    rows.sort(key=lambda i: (999 if i["bucket"] is None else i["bucket"], -i["tier"], i["name"]))
+    return json.dumps(rows).encode()
+
+
+def _items_gzip():
+    """Keep only the compressed catalog for this session, until the next reload."""
+    global _ITEMS_GZIP
+    with _ITEMS_LOCK:
+        if _ITEMS_GZIP is None:
+            _ITEMS_GZIP = gzip.compress(_items_json(), compresslevel=1, mtime=0)
+        return _ITEMS_GZIP
 
 
 # ── the store ───────────────────────────────────────────────────────────────────────────────
@@ -2353,6 +2375,30 @@ def validate_post(path, body):
         raise BadRequest("bad " + key)
 
 
+def _items_encoding(headers):
+    """Prefer gzip over the relay when offered. Identity is the fallback unless excluded (RFC 9110 §12.5.3)."""
+    weights = {}
+    for field in headers.get_all("Accept-Encoding", []):
+        for entry in field.lower().split(","):
+            coding, sep, param = entry.partition(";")
+            coding = coding.strip()
+            if coding == "x-gzip":
+                coding = "gzip"
+            if coding not in ("gzip", "identity", "*"):
+                continue
+            quality = 1
+            if sep:
+                match = re.fullmatch(r"q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", param.strip())
+                quality = float(match[1]) if match else 0
+            weights[coding] = min(quality, weights.get(coding, 1))  # Honour a refusal even across repeated fields.
+    compressed = weights.get("gzip", weights.get("*", 0))
+    if compressed and compressed >= weights.get("identity", 0):
+        return "gzip"
+    if weights.get("identity", weights.get("*", 1)):
+        return "identity"
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 60 if HOSTED else None  # a stalled client does not hold a hosted thread for ever
 
@@ -2369,6 +2415,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
+
+    def _send_items(self):
+        headers = {"Vary": "Accept-Encoding"} if HOSTED else {}
+        encoding = _items_encoding(self.headers) if HOSTED else "identity"
+        if encoding is None:
+            return self._send(406, b"", headers=headers)
+        if encoding == "gzip":
+            headers["Content-Encoding"] = "gzip"
+            return self._send(200, _items_gzip(), headers=headers)
+        return self._send(200, _items_json(), headers=headers)
 
     def _refuse(self, code, body):
         """Answer a request that is refused before its body was read. What was sent is read and dropped first (up to
@@ -2450,10 +2506,11 @@ class Handler(BaseHTTPRequestHandler):
                     out = d1_platform.get(sys.modules[__name__], self.path)
                 return self._send(200, out)
             if self.path == "/api/items":
-                # An icon not yet on disk is fetched when the page asks for it (lazy_icon); the page
-                # shows the item's letters if that fails.
-                rows = [dict(i, icon=i["icon_file"], banner=i.get("banner_file", "")) for i in ITEMS.values()]
-                return self._send(200, sorted(rows, key=lambda i: (999 if i["bucket"] is None else i["bucket"], -i["tier"], i["name"])))
+                try:
+                    return self._send_items()
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True  # The page went away. Don't try a second response.
+                    return
             if self.path == "/api/guardian":
                 with LOCK:
                     out = guardian()
@@ -2616,10 +2673,9 @@ def main():
     # Names and descriptions are downloaded once, on the first start (--check only with --fetch).
     if "--check" not in sys.argv or "--fetch" in sys.argv:
         ensure_names()
-    ITEMS.update(load_items())
-    NAMES_STATUS["names"] = any(i["name"] for i in ITEMS.values())
+    loaded = reload_items()
     if "--check" not in sys.argv:
-        print(f"{len(ITEMS)} items, {sum(1 for i in ITEMS.values() if i['name'])} named")
+        print(f"{loaded['items']} items, {loaded['named']} named")
     if "--check" in sys.argv:
         check_report()
         return
