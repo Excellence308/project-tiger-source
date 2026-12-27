@@ -206,13 +206,17 @@ int main(void) {
     assert(d1_prompts_button(IC_TRIANGLE | IC_CUTOUT_DARK) == -1);
     g_set.prompts = 0;
     mock_menu = 1;
-    // Menus change tabs with Left/Right.
+    // Menus change tabs with Left/Right, Dismantle/Discard/Abandon with F, Compare (R2) with Q, Show Damage Types (L2) with E.
     icon_label(IC_L1, 1, lbl, sizeof lbl); assert(!strcmp(lbl, "A"));
     icon_label(IC_R1, 1, lbl, sizeof lbl); assert(!strcmp(lbl, "D"));
+    icon_label(IC_SQUARE, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "F"));
+    icon_label(IC_R2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Q"));
+    icon_label(IC_L2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "E"));
     // Not in a sentence, and not without the mouse.
     icon_label(IC_L1, 0, lbl, sizeof lbl); assert(strcmp(lbl, "A"));
     g_set.mouse = 0;
     icon_label(IC_L1, 1, lbl, sizeof lbl); assert(strcmp(lbl, "A"));
+    icon_label(IC_SQUARE, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "E"));
     g_set.mouse = 1;
 
     // Vehicle (unarmed Sparrow 0x20, armed vehicle 0x10) and Sword (0x80) prompt labels.

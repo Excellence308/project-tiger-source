@@ -12,9 +12,10 @@ int d1_mem_valid(u64 a, u64 n) {
     return a >= base && a - base <= sizeof program && n <= sizeof program - (a - base);
 }
 void d1_log(const char* fmt, ...) { (void)fmt; }
-static int flatten_on, direct_on, vs_features;
+static int flatten_on, direct_on, dyn_vbuf_on, vs_features;
 int d1_draw_flatten(void) { return flatten_on; }
 int d1_draw_direct_vsharp(void) { return direct_on; }
+int d1_draw_dynamic_vbuf_fmt(void) { return dyn_vbuf_on; }
 int d1_vk_enabled(void) { return 0; }
 int d1vk_min_lod(void) { return 1; }
 int d1vk_vs_features(void) { return vs_features; }
@@ -71,6 +72,17 @@ static void check_signatures(void) {
     assert(translate(at, 0, GCN_STAGE_VS, floats, 0, 0, NULL, 0, 0, 0, t) == a);
     assert(translate(at, 0, GCN_STAGE_VS, bytes, 0, 0, NULL, 0, 0, 0, t) == b);
 
+    // With dynamic_vbuf_fmt enabled, different V# formats share one translation with zero vbuf_fmts keys.
+    const u32 dyn_code[] = {0xE0000000u | 3u << 18 | 1u << 13, 0x80u << 24 | 1u << 8, 0xbf810000};
+    memcpy(program[1] + 32, dyn_code, sizeof dyn_code);
+    u64 at_dyn = (uintptr_t)(program[1] + 32);
+    dyn_vbuf_on = 1;
+    ShaderEnt* da = translate(at_dyn, 0, GCN_STAGE_VS, floats, 0, 0, NULL, 0, 0, 0, t);
+    assert(da && da->status == ST_OK && da->nvbuf_fmts == 0);
+    ShaderEnt* db = translate(at_dyn, 0, GCN_STAGE_VS, bytes, 0, 0, NULL, 0, 0, 0, t);
+    assert(db == da);
+    dyn_vbuf_on = 0;
+
     GcnResource images[GCN_MAX_RES] = {0};
     ShaderEnt e = {.images = images};
     u32 img[STAGE_MAX_RES][8] = {{0, 4u << 26, 0, 9u << 28}};
@@ -106,14 +118,14 @@ static void check_shader_in(void) {
     u32 code[1] = {0}, fetch[1] = {0}, cntl[32], extra[4] = {8, 4, 2, 0x99};
     for (int i = 0; i < 32; i++) cntl[i] = 100 + (u32)i;
     DescCtx dc = {0};
-    flatten_on = direct_on = 1;
+    flatten_on = direct_on = dyn_vbuf_on = 1;
     vs_features = 7;
     GcnShaderIn p = shader_in(GCN_STAGE_PS, code, 11, fetch, 12, 13, 14, cntl, 32, 5 | (6 << 4), 1, 0, NULL, &dc);
     assert(p.stage == GCN_STAGE_PS && p.code == code && p.code_dwords == 11 && p.fetch == fetch && p.fetch_dwords == 12);
     assert(p.ps_input_ena == 13 && p.ps_input_addr == 14 && !memcmp(p.ps_input_cntl, cntl, sizeof cntl));
     assert(p.desc == desc_value && p.desc_ctx == &dc && p.image_binding_base == BIND_PS_IMG && p.sampler_binding_base == BIND_PS_SMP);
     assert(d1_colf_key(5 | (6 << 4)) && p.col_format == d1_colf_key(5 | (6 << 4)));
-    assert(p.flatten == 1 && p.direct_vsharp == 1 && p.dual_src == 1 && p.no_min_lod == 0);
+    assert(p.flatten == 1 && p.direct_vsharp == 1 && p.dynamic_vbuf_fmt == 1 && p.dual_src == 1 && p.no_min_lod == 0);
     // Active slots 0..n_interp-1 are copied and stale slots >= n_interp are zeroed.
     GcnShaderIn p5 = shader_in(GCN_STAGE_PS, code, 11, NULL, 0, 13, 14, cntl, 5, 0, 0, 0, NULL, &dc);
     for (int i = 0; i < 32; i++) assert(p5.ps_input_cntl[i] == (i < 5 ? cntl[i] : 0u));
@@ -122,12 +134,12 @@ static void check_shader_in(void) {
     GcnShaderIn pclamp = shader_in(GCN_STAGE_PS, code, 11, NULL, 0, 13, 14, cntl, 40, 0, 0, 0, NULL, &dc);
     assert(!memcmp(pclamp.ps_input_cntl, cntl, sizeof cntl));
     GcnShaderIn v = shader_in(GCN_STAGE_VS, code, 1, NULL, 0, 0, 0, NULL, 0, 5, 0, 0x400001, NULL, &dc);
-    assert(v.vs_out_cntl == 0x400001 && v.vs_features == 7 && !v.col_format && v.flatten == 1 && v.direct_vsharp == 1);
+    assert(v.vs_out_cntl == 0x400001 && v.vs_features == 7 && !v.col_format && v.flatten == 1 && v.direct_vsharp == 1 && v.dynamic_vbuf_fmt == 1);
     assert(v.image_binding_base == BIND_VS_IMG && v.sampler_binding_base == BIND_VS_SMP);
     GcnShaderIn c = shader_in(GCN_STAGE_CS, code, 1, NULL, 0, 0, 0, NULL, 0, 0, 0, 0, extra, &dc);
-    assert(c.cs_size[0] == 8 && c.cs_size[1] == 4 && c.cs_size[2] == 2 && c.cs_rsrc2 == 0x99 && !c.flatten && !c.direct_vsharp);
+    assert(c.cs_size[0] == 8 && c.cs_size[1] == 4 && c.cs_size[2] == 2 && c.cs_rsrc2 == 0x99 && !c.flatten && !c.direct_vsharp && !c.dynamic_vbuf_fmt);
     assert(c.image_binding_base == BIND_CS_IMG && c.sampler_binding_base == BIND_CS_SMP);
-    flatten_on = direct_on = 0;
+    flatten_on = direct_on = dyn_vbuf_on = 0;
     vs_features = 0;
 }
 

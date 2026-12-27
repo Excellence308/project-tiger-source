@@ -235,7 +235,7 @@ clean:
 # add a build rule for extra sources or a run rule for a special fixture. longjmp_test
 # requires a private libc.prx. lock_test and udp_reset_test check Win32 semantics.
 CHECK_TESTS := $(notdir $(basename $(wildcard tools/*test.c)))
-DRAW_TESTS := pass_merge_test direct_vsharp_test copy_spare_test tex_evict_test
+DRAW_TESTS := pass_merge_test direct_vsharp_test copy_spare_test tex_evict_test eds3_gpl_test
 # run by check-interp and check-settings on Linux, with rules of their own above
 CHECK_INTERP := audio_port_lifetime_test controls_replay_test display_cap_test display_pacer_test earlyz_test event_queue_test input_latency_test interp_test \
     kernel_hle_test mods_glue_test mouse_device_test normalized_test np_id_test preview_test sysevent_test render_guard_test sdl_lookup_test settings_test stage_key_test swapchain_test video_gamma_test win_compat_test wx_trampoline_test
