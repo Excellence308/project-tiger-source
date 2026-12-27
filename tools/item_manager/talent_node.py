@@ -12,6 +12,7 @@
 # and perks (+0x798) are rebuilt from the active nodes (d1-character-fixup.py peer --grid G --active).
 # Prints one JSON line: {"ok", "grid", "active", "changed", "error"?}.
 import argparse
+from collections import OrderedDict
 import hashlib
 import json
 import os
@@ -31,6 +32,10 @@ GRID_AT, NODES_AT, NODE_BYTES = 0x58, 0x5A, 36
 FIXUP = os.path.join(m.REPO, "tools", "ps4_setup", "d1-character-fixup.py")
 SERVER_DIR = os.path.join(m.REPO, "ps4", "d1-server")
 SETS_CACHE = os.path.join(m.WORK, "grid-sets.json")
+_HOT_SETS = OrderedDict()
+_SETS_LOCK = threading.Lock()
+_HOT_ROWS = 32
+_MAX_ROW_BYTES = 4096
 KEPT = os.path.join(m.WORK, "talent-kept")  # fixed at import: a call's m.WORK is a scratch folder
 PEER_TAG = "0x808017FD"
 SUBCLASS_TABLE = os.path.join(m.REPO, "ps4", "fixtures", "56578", "items", "subclass-grid.tsv")
@@ -148,31 +153,72 @@ def ornament_of(grid, active):
     return {"has": True, "plug": None, "plugs": plugs}
 
 
+def _sets_version(path, st):
+    return path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _hot_set(path, key):
+    with _SETS_LOCK:
+        entry = _HOT_SETS.get(key)
+        if entry is None:
+            return None
+        version, row = entry
+        try:
+            current = _sets_version(path, os.stat(path))
+        except OSError:
+            current = None
+        if version != current:
+            del _HOT_SETS[key]
+            return None
+        _HOT_SETS.move_to_end(key)
+    return json.loads(row)
+
+
+def _remember_set(key, version, s):
+    # Keep only recently requested rows. JSON gives each caller fresh lists (including nested
+    # rolls), and the default ASCII encoding lets us bound the retained payload in bytes.
+    row = json.dumps(s)
+    if len(row) > _MAX_ROW_BYTES:
+        return
+    with _SETS_LOCK:
+        _HOT_SETS[key] = version, row
+        _HOT_SETS.move_to_end(key)
+        if len(_HOT_SETS) > _HOT_ROWS:
+            _HOT_SETS.popitem(last=False)
+
+
 def sets_of(grid):
+    path, key = SETS_CACHE, str(grid)
+    hot = _hot_set(path, key)
+    if hot is not None:
+        return hot
     cache = {}
     try:
-        with open(SETS_CACHE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
+            # A concurrent writer can replace the path while we read. Tag the file we opened.
+            version = _sets_version(path, os.fstat(f.fileno()))
             loaded = json.load(f)
         if isinstance(loaded, dict):
             cache = loaded
     except (OSError, ValueError):  # missing, truncated or corrupt: rebuilt below, never fatal
         pass
-    s = cache.get(str(grid))
+    s = cache.get(key)
     if isinstance(s, dict) and "sets" in s and "no_set" in s and "rolls" in s:
+        _remember_set(key, version, s)
         return s
-    r = subprocess.run([sys.executable, "-I", grids.TOOL, str(grid), "--sets"], env=grids._env(),
+    r = subprocess.run([sys.executable, "-I", grids.TOOL, key, "--sets"], env=grids._env(),
                        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode:
         raise RuntimeError(f"d1-talent-grid.py {grid} --sets: {(r.stderr or r.stdout).strip()[-200:]}")
     s = json.loads(r.stdout)
-    cache[str(grid)] = s
+    cache[key] = s
     try:  # atomic: a reader never sees a half-written file
-        os.makedirs(os.path.dirname(SETS_CACHE), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix="grid-sets-", suffix=".tmp", dir=os.path.dirname(SETS_CACHE))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="grid-sets-", suffix=".tmp", dir=os.path.dirname(path))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(cache, f)
-            os.replace(tmp, SETS_CACHE)
+            os.replace(tmp, path)
         except BaseException:
             try:
                 os.remove(tmp)
