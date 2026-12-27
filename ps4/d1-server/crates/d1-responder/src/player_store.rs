@@ -45,7 +45,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -380,8 +380,11 @@ pub fn sidecar(path: &Path, ext: &str) -> PathBuf {
 /// hand edit gone wrong) is moved aside to `<path>.corrupt-<unix>` and `<path>.prev` is read
 /// instead; the second value says so. A leftover `.tmp` (a crash before the rename) is ignored.
 pub fn read_json_recovering(path: &Path) -> anyhow::Result<(Value, Option<String>)> {
-    let bytes = std::fs::read(path)?;
-    match serde_json::from_slice::<Value>(&bytes) {
+    parse_json_recovering(path, &std::fs::read(path)?)
+}
+
+fn parse_json_recovering(path: &Path, bytes: &[u8]) -> anyhow::Result<(Value, Option<String>)> {
+    match serde_json::from_slice::<Value>(bytes) {
         Ok(v) => Ok((v, None)),
         Err(e) => {
             let prev = sidecar(path, "prev");
@@ -2531,27 +2534,56 @@ fn others() -> Vec<&'static Mutex<Store>> {
     other_stores().lock().map(|m| m.values().copied().collect()).unwrap_or_default()
 }
 
+struct IdentitySnapshot {
+    bytes: Vec<u8>,
+    players: BTreeMap<String, Identity>,
+}
+
+struct IdentityCache(Mutex<Option<Arc<IdentitySnapshot>>>);
+
+static FILED: IdentityCache = IdentityCache(Mutex::new(None));
+
+// Retain just one file and its decoded map. Larger stores still work, uncached.
+const MAX_CACHED_IDENTITY_BYTES: usize = 8 * 1024 * 1024;
+
+impl IdentityCache {
+    fn read(&self, dir: &Path) -> Option<Arc<IdentitySnapshot>> {
+        // A grant must see this read, even after a same-size edit or a concurrent replacement.
+        // Only the bytes determine the map. Keep file I/O, comparison and parsing outside the lock.
+        let path = dir.join("identities.json");
+        let bytes = std::fs::read(&path).ok()?;
+        let last = self.0.lock().ok().and_then(|slot| slot.clone());
+        if let Some(hit) = last.filter(|s| s.bytes == bytes) {
+            return Some(hit);
+        }
+
+        let (v, recovered) = parse_json_recovering(&path, &bytes).ok()?;
+        let ids: Identities = serde_json::from_value(v).ok()?;
+        let current = Arc::new(IdentitySnapshot { bytes, players: ids.players });
+        // A recovered map belongs to .prev, never to the broken bytes we just read.
+        if recovered.is_none() && current.bytes.capacity() <= MAX_CACHED_IDENTITY_BYTES {
+            let _old = self.0.lock().ok().and_then(|mut slot| slot.replace(current.clone()));
+        }
+        Some(current)
+    }
+}
+
 /// The player `identities.json` in `dir` files under exactly this identity (account, character
 /// and profile), if any.
 pub fn filed_player(dir: &Path, id: &Identity) -> Option<String> {
-    let (v, _) = read_json_recovering(&dir.join("identities.json")).ok()?;
-    let ids: Identities = serde_json::from_value(v).ok()?;
-    ids.players.into_iter().find(|(_, i)| i == id).map(|(p, _)| p)
+    FILED.read(dir)?.players.iter().find_map(|(p, i)| (i == id).then(|| p.clone()))
 }
 
 /// The player filed with this account and character (a grant's identity names both), if any.
 pub fn filed_identity(dir: &Path, account: u64, character: u64) -> Option<Identity> {
-    let (v, _) = read_json_recovering(&dir.join("identities.json")).ok()?;
-    let ids: Identities = serde_json::from_value(v).ok()?;
-    ids.players.into_values().find(|i| i.account == account && i.named_by(character))
+    FILED.read(dir)?.players.values().find(|i| i.account == account && i.named_by(character)).copied()
 }
 
 /// The filed player whose character (or profile, [`Identity::named_by`]) is `character` (a grant
 /// that names only a key), if exactly one.
 pub fn filed_character(dir: &Path, character: u64) -> Option<Identity> {
-    let (v, _) = read_json_recovering(&dir.join("identities.json")).ok()?;
-    let ids: Identities = serde_json::from_value(v).ok()?;
-    let mut found = ids.players.into_values().filter(|i| i.named_by(character));
+    let ids = FILED.read(dir)?;
+    let mut found = ids.players.values().copied().filter(|i| i.named_by(character));
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
@@ -11577,6 +11609,105 @@ mod tests {
     }
 
     // ── identity ──
+
+    #[test]
+    fn a_grant_follows_same_size_edits_and_removal() {
+        use crate::rewards::remote::GrantTarget;
+        let d = tempdir("filed-grant");
+        let other = tempdir("filed-other");
+        let a = identity_for(&d.0, "one", Identity::allocated(1)).unwrap();
+        let b = identity_for(&other.0, "two", Identity::allocated(2)).unwrap();
+        let own = Identity::allocated(0);
+        let primary = Mutex::new(Store::in_memory(own, &Sources::default()));
+        let store = Mutex::new(Store::in_memory(a, &Sources::default()));
+        let open = |id: &Identity| (*id == a).then_some(&store);
+        let target = GrantTarget::Key(a.profile);
+        let grant = || target_store_in(&target, &primary, own, Some(&d.0), true, &open);
+        assert_eq!(grant().unwrap().1, Some(a));
+        assert_eq!(filed_player(&other.0, &a), None);
+        assert_eq!(grant().unwrap().1, Some(a));
+
+        let path = d.0.join("identities.json");
+        let before = std::fs::metadata(&path).unwrap();
+        let changed = std::fs::read(other.0.join("identities.json")).unwrap();
+        assert_eq!(changed.len() as u64, before.len());
+        std::fs::write(&path, changed).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(before.modified().unwrap()).unwrap();
+        assert!(grant().is_err());
+        assert_eq!(filed_identity(&d.0, a.account, a.character), None);
+        assert_eq!(filed_identity(&d.0, b.account, b.profile), Some(b));
+        assert_eq!(filed_player(&d.0, &b).as_deref(), Some("two"));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(filed_character(&d.0, b.profile), None);
+    }
+
+    #[test]
+    fn filed_lookups_recover_bad_json_once_but_never_cache_it() {
+        let d = tempdir("filed-recovery");
+        let path = d.0.join("identities.json");
+        let prev = sidecar(&path, "prev");
+        let a = identity_for(&d.0, "one", Identity::allocated(1)).unwrap();
+        std::fs::rename(&path, &prev).unwrap();
+        let b = identity_for(&d.0, "two", Identity::allocated(2)).unwrap();
+        assert_eq!(filed_character(&d.0, b.character), Some(b));
+
+        std::fs::write(&path, b"{}").unwrap();
+        assert_eq!(filed_character(&d.0, a.character), None, "valid JSON of the wrong shape");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(filed_character(&d.0, a.character), Some(a), "read .prev");
+        assert!(!path.exists(), "the bad file was moved aside");
+        assert_eq!(filed_character(&d.0, a.character), None, "missing primary");
+        std::fs::write(&path, b"{").unwrap();
+        std::fs::write(prev, b"?").unwrap();
+        assert_eq!(filed_character(&d.0, a.character), None, "same bad bytes, unreadable .prev");
+        assert_eq!(std::fs::read(path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn filed_lookups_take_the_first_name_but_require_a_unique_bare_key() {
+        let d = tempdir("filed-ambiguous");
+        let a = Identity::allocated(1);
+        let b = Identity { account: a.account, profile: a.character, ..Identity::allocated(2) };
+        let c = Identity::allocated(3);
+        let players = BTreeMap::from([("z".into(), c), ("c".into(), c), ("b".into(), b), ("a".into(), a)]);
+        let ids = Identities { schema: 1, allocated: 4, players };
+        std::fs::write(d.0.join("identities.json"), serde_json::to_vec(&ids).unwrap()).unwrap();
+        assert_eq!(filed_player(&d.0, &c).as_deref(), Some("c"));
+        assert_eq!(filed_identity(&d.0, a.account, a.character), Some(a));
+        assert_eq!(filed_character(&d.0, c.profile), None, "two names for one identity");
+        assert_eq!(filed_character(&d.0, a.character), None, "also another player's profile");
+        assert_eq!(filed_character(&d.0, b.character), Some(b));
+    }
+
+    #[test]
+    fn only_one_bounded_identity_snapshot_survives_its_readers() {
+        let d = tempdir("filed-cache");
+        let cache = IdentityCache(Mutex::new(None));
+        let a = identity_for(&d.0, "one", Identity::allocated(0)).unwrap();
+        let first = cache.read(&d.0).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.read(&d.0).unwrap()));
+        let old = Arc::downgrade(&first);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let b = identity_for(&d.0, "two", a).unwrap();
+                assert_eq!(cache.read(&d.0).unwrap().players["two"], b);
+            });
+            assert_eq!(cache.read(&d.0).unwrap().players["one"], a);
+        });
+        assert_eq!(first.players.len(), 1, "a reader keeps its original view");
+        assert_eq!(cache.read(&d.0).unwrap().players.len(), 2);
+        drop(first);
+        assert!(old.upgrade().is_none());
+
+        let path = d.0.join("identities.json");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.resize(MAX_CACHED_IDENTITY_BYTES + 1, b' ');
+        std::fs::write(path, bytes).unwrap();
+        let large = cache.read(&d.0).unwrap();
+        assert_eq!(large.players["one"], a);
+        assert_eq!(Arc::strong_count(&large), 1, "oversized files are read without retention");
+    }
 
     /// Stream O3: each player has its own push files beside the knob's, and a record is opened
     /// only for a player `identities.json` files under that exact identity.
