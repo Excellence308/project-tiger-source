@@ -19,6 +19,7 @@
 // - d1_draw_precomp_spirv(): consumes a malloc-allocated SPIR-V stage binary (takes ownership).
 extern int d1_draw_gpl_ready(void);
 extern void d1_draw_precomp_spirv(int stage, u32* spirv, size_t words);
+extern void d1_draw_precomp_spirv_lo(int stage, u32* spirv, size_t words);
 
 // Boot-time entry point (call before d1_detour_seal()):
 // Byte-pins all build 56578 seams all-or-nothing, installs detours (rolling back cleanly on

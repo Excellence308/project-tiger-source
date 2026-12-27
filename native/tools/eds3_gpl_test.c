@@ -419,6 +419,46 @@ static void test_gpl_fast_link_and_lto(void) {
     assert(atomic_load(&m_pre_builds) == pre_before + 1);
     assert(atomic_load(&m_fs_builds) == fs_before + 1);
     assert(atomic_load(&m_stage_destroyed) == 0);
+
+    // 9. 2-tier precomp queue (d1_draw_precomp_spirv_lo) and bg worker concurrency throttling:
+    //    - Active urgent draw pauses bg workers (limit 0).
+    //    - Loading / low-draw screen (< 500 draws) unlocks g_bg_workers_max (<= 6).
+    //    - Active gameplay (>= 500 draws) caps precomp to min(g_bg_workers_max, 3) and LTO to 1.
+    //    - Secondary-tier shaders drain cleanly via d1_draw_precomp_spirv_lo().
+    pthread_mutex_lock(&g_pj_m);
+    int saved_max = g_bg_workers_max;
+    int saved_urgent = g_urgent_active;
+    u64 saved_fdraws = atomic_load_explicit(&g_frame_draws, memory_order_relaxed);
+    g_bg_workers_max = 6;
+    g_urgent_active = 1;
+    atomic_store_explicit(&g_frame_draws, 0, memory_order_relaxed);
+    assert(pipe_bg_limit_locked(0) == 0);
+    assert(pipe_bg_limit_locked(1) == 0);
+    g_urgent_active = 0;
+    assert(pipe_bg_limit_locked(0) == 6);
+    assert(pipe_bg_limit_locked(1) == 6);
+    atomic_store_explicit(&g_frame_draws, 2000, memory_order_relaxed);
+    assert(pipe_bg_limit_locked(0) == 3);
+    assert(pipe_bg_limit_locked(1) == 1);
+    g_bg_workers_max = 2;
+    assert(pipe_bg_limit_locked(0) == 2);
+    assert(pipe_bg_limit_locked(1) == 1);
+    g_bg_workers_max = saved_max;
+    g_urgent_active = saved_urgent;
+    atomic_store_explicit(&g_frame_draws, saved_fdraws, memory_order_relaxed);
+    pthread_mutex_unlock(&g_pj_m);
+
+    u64 pps_lo_before = atomic_load(&D.gpl_precomp_ps);
+    int fs_lo_before = atomic_load(&m_fs_builds);
+    u32 ps_lo_spv[4] = {0x07230203u, 0x00010500u, 0x00D1D100u, 0x4444u};
+    u32* pb_lo = malloc(sizeof ps_lo_spv);
+    assert(pb_lo);
+    memcpy(pb_lo, ps_lo_spv, sizeof ps_lo_spv);
+    d1_draw_precomp_spirv_lo(GCN_STAGE_PS, pb_lo, 4);
+    for (int i = 0; i < 10000 && atomic_load(&D.gpl_precomp_ps) < pps_lo_before + 1; i++)
+        usleep(100);
+    assert(atomic_load(&D.gpl_precomp_ps) == pps_lo_before + 1);
+    assert(atomic_load(&m_fs_builds) == fs_lo_before + 1);
 #endif
 }
 

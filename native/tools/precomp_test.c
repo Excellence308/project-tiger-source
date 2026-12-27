@@ -75,6 +75,7 @@ static _Atomic int g_mock_gpl_ready;
 
 typedef struct {
     int stage;
+    int tier; // 0 = primary (d1_draw_precomp_spirv), 1 = secondary (d1_draw_precomp_spirv_lo)
     u32* spirv;
     size_t words;
 } SubmittedSpirv;
@@ -87,17 +88,25 @@ int d1_draw_gpl_ready(void) {
     return atomic_load_explicit(&g_mock_gpl_ready, memory_order_acquire);
 }
 
-void d1_draw_precomp_spirv(int stage, u32* spirv, size_t words) {
+static void record_submitted(int stage, int tier, u32* spirv, size_t words) {
     assert(spirv != NULL);
     assert(words >= 5);
     assert(spirv[0] == 0x07230203u); // SPIR-V magic
     pthread_mutex_lock(&g_sub_lock);
     if (g_n_sub < (int)(sizeof(g_sub) / sizeof(g_sub[0]))) {
-        g_sub[g_n_sub++] = (SubmittedSpirv){stage, spirv, words};
+        g_sub[g_n_sub++] = (SubmittedSpirv){stage, tier, spirv, words};
     } else {
         free(spirv);
     }
     pthread_mutex_unlock(&g_sub_lock);
+}
+
+void d1_draw_precomp_spirv(int stage, u32* spirv, size_t words) {
+    record_submitted(stage, 0, spirv, words);
+}
+
+void d1_draw_precomp_spirv_lo(int stage, u32* spirv, size_t words) {
+    record_submitted(stage, 1, spirv, words);
 }
 
 static void clear_submitted(void) {
@@ -681,8 +690,11 @@ static void test_multi_order_b_and_builtin_table(void) {
     pthread_mutex_lock(&g_sub_lock);
     assert(g_n_sub == 2);
     int saw_cube_loc2 = 0, saw_3d_loc5 = 0;
+    int n_tier0 = 0, n_tier1 = 0;
     for (int i = 0; i < g_n_sub; i++) {
         assert(g_sub[i].stage == GCN_STAGE_PS);
+        if (g_sub[i].tier == 0) n_tier0++;
+        else n_tier1++;
         if (spirv_has_type_image_dim(g_sub[i].spirv, g_sub[i].words, SPV_DIM_CUBE) &&
             spirv_has_input_location(g_sub[i].spirv, g_sub[i].words, 2u))
             saw_cube_loc2 = 1;
@@ -692,6 +704,32 @@ static void test_multi_order_b_and_builtin_table(void) {
     }
     pthread_mutex_unlock(&g_sub_lock);
     assert(saw_cube_loc2 && saw_3d_loc5);
+    assert(n_tier0 == 1 && n_tier1 == 1); // first (stage, code) variant primary, second routed to _lo!
+
+    // Package PS with n_in == 0 and n_usage > 0 defers briefly for technique pairing, then falls
+    // back if no technique claims it (so standalone fullscreen/resolve shaders are still precompiled).
+    clear_submitted();
+    D1PrecompStats st_u0, st_u1;
+    d1_precomp_get_stats(&st_u0);
+    static const u32 k_ps_u_code[] = {
+        0x7E000281u,              // v_mov_b32 v0, 1 (distinct bytecode from k_ps_solo_code)
+        0xF800080Fu, 0x00000000u, // exp mrt0, v0, v0, v0, v0 done
+        0xBF810000u,              // s_endpgm
+    };
+    u64 ps_u_code_va = alloc_code(&a, k_ps_u_code, sizeof(k_ps_u_code) / 4);
+    u64 ps_u_va = arena_alloc(&a, 0x80, 16);
+    u8* ps_u = (u8*)(uintptr_t)ps_u_va;
+    ps_u[0x03] = 1; // n_usage = 1, n_in = 0
+    write_pgm(ps_u, ps_u_code_va);
+    write_u32(ps_u + 0x1c, 0x4u);
+    ps_u[0x3c + 0] = 0x00; ps_u[0x3c + 1] = 0; ps_u[0x3c + 2] = 0; ps_u[0x3c + 3] = 1;
+    d1_precomp_on_ps(ps_u_va, 0);
+    d1_precomp_drain();
+    d1_precomp_get_stats(&st_u1);
+    assert(st_u1.ps_fallback == st_u0.ps_fallback + 1);
+    pthread_mutex_lock(&g_sub_lock);
+    assert(g_n_sub == 1 && g_sub[0].stage == GCN_STAGE_PS && g_sub[0].tier == 0);
+    pthread_mutex_unlock(&g_sub_lock);
 
     // Test builtin shader table hook (0x7e4fb6): [tbl+0x20]=vs1 paired with PS at [tbl+0x28].
     clear_submitted();

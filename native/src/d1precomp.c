@@ -21,6 +21,7 @@
 
 extern int d1vk_min_lod(void);
 extern int d1vk_vs_features(void);
+extern void d1_draw_precomp_spirv_lo(int stage, u32* spirv, size_t words) __attribute__((weak));
 
 // ---- Build 56578 guest constants (verified directly against build 56578 eboot.bin) ----
 enum {
@@ -102,6 +103,8 @@ enum {
     JOB_Q_CAP               = 8192,
     DEDUP_CAP               = 1u << 16,  // 65536 open-addressed slots
     DEDUP_LIMIT             = (DEDUP_CAP * 3u) / 4u,
+    CODE_SEEN_CAP           = 1u << 14,  // 16384 unique (stage, code) primary slots
+    CODE_SEEN_LIMIT         = (CODE_SEEN_CAP * 3u) / 4u,
     PEND_TECH_CAP           = 4096,
     PEND_VS_CAP             = 1024,
     DEFER_PS_CAP            = 256,
@@ -124,6 +127,8 @@ typedef struct {
     D1PrecompStaticTex static_tex[D1_PRECOMP_MAX_STATIC_TEX];
     u32 n_static_tex;
     u64 hash;
+    u64 code_hash;
+    u8 is_primary; // 1 for first-seen (stage, code) bytecode, 0 for secondary linkage/tex permutations
     u64 ps_hdr_va; // non-zero only for deferred standalone PS jobs
     u64 due_ns;    // monotonic release time for deferred standalone PS jobs
 } PrecompJob;
@@ -168,6 +173,8 @@ static u64 g_pend_vs_seq;
 
 static u64 g_dedup[DEDUP_CAP];
 static u32 g_dedup_count;
+static u64 g_code_seen[CODE_SEEN_CAP];
+static u32 g_code_seen_count;
 
 static pthread_t g_workers[MAX_WORKERS];
 static int g_n_workers;
@@ -502,6 +509,31 @@ static int dedup_insert_locked(u64 h) {
     return 1;
 }
 
+static u64 compute_code_hash(const PrecompJob* j) {
+    u64 h = 0xcbf29ce484222325ull;
+    h = fnv_u64(h, (u64)j->stage);
+    h = fnv_u64(h, (u64)j->code_dwords);
+    for (u32 i = 0; i < j->code_dwords; i++) h = fnv_u64(h, j->code[i]);
+    h ^= h >> 33;
+    return h ? h : 1ull;
+}
+
+static int code_seen_insert_locked(u64 h) {
+    u32 idx = (u32)(h & (CODE_SEEN_CAP - 1u));
+    for (u32 step = 0; step < CODE_SEEN_CAP; step++) {
+        u32 slot = (idx + step) & (CODE_SEEN_CAP - 1u);
+        if (g_code_seen[slot] == h) return 0; // secondary permutation of an already-seen bytecode
+        if (g_code_seen[slot] == 0) {
+            if (g_code_seen_count < CODE_SEEN_LIMIT) {
+                g_code_seen[slot] = h;
+                g_code_seen_count++;
+            }
+            return 1;
+        }
+    }
+    return 1;
+}
+
 static int enqueue_job_locked(PrecompJob* j) {
     if (!dedup_insert_locked(j->hash)) {
         atomic_fetch_add_explicit(&g_st_dedup, 1, memory_order_relaxed);
@@ -513,6 +545,8 @@ static int enqueue_job_locked(PrecompJob* j) {
         job_free(j);
         return 0;
     }
+    j->code_hash = compute_code_hash(j);
+    j->is_primary = (u8)code_seen_insert_locked(j->code_hash);
     g_q[g_q_tail] = j;
     g_q_tail = (g_q_tail + 1u) & (JOB_Q_CAP - 1u);
     g_q_count++;
@@ -904,16 +938,16 @@ void d1_precomp_on_ps(u64 ps_hdr_va, int is_builtin) {
     if (!j) return;
 
     // Immediately enqueue pure no-input, no-texture PSs (or no-input builtin PSs).
-    // Package PSs with inputs or textures belong to an s_tfx_technique arriving via
-    // 0x0d2660 that supplies exact SPI_PS_INPUT_CNTL + static T# descriptors; skipping
-    // identity-linkage fallbacks for them avoids wasted duplicate compiles.
-    // Builtin PSs (is_builtin != 0) still use the short deferral fallback.
+    // Package PSs with n_in == 0 and usage slots (e.g., standalone clear/resolve shaders with
+    // CBs/textures) have zero input linkage dependence, so defer briefly for technique pairing
+    // and fall back if no technique owns them. Package PSs with n_in > 0 always wait for their
+    // owning s_tfx_technique; builtin PSs still use the short deferral fallback.
     if (n_in == 0 && (is_builtin || n_usage == 0)) {
         pthread_mutex_lock(&g_lock);
         if (enqueue_job_locked(j))
             atomic_fetch_add_explicit(&g_st_ps_fallback, 1, memory_order_relaxed);
         pthread_mutex_unlock(&g_lock);
-    } else if (is_builtin) {
+    } else if (is_builtin || n_in == 0) {
         j->ps_hdr_va = ps_hdr_va;
         j->due_ns = mono_ns() + g_defer_ns;
         pthread_mutex_lock(&g_lock);
@@ -1242,8 +1276,11 @@ static void translate_and_submit(PrecompJob* j) {
         } else {
             u32* spirv = out.spirv;
             size_t words = out.spirv_words;
-            out.spirv = NULL; // ownership transfers to d1_draw_precomp_spirv()
-            d1_draw_precomp_spirv(j->stage, spirv, words);
+            out.spirv = NULL; // ownership transfers to d1_draw_precomp_spirv*()
+            if (!j->is_primary && d1_draw_precomp_spirv_lo)
+                d1_draw_precomp_spirv_lo(j->stage, spirv, words);
+            else
+                d1_draw_precomp_spirv(j->stage, spirv, words);
             atomic_fetch_add_explicit(&g_st_xlat_ok, 1, memory_order_relaxed);
         }
     } else {
@@ -1535,6 +1572,8 @@ void d1_precomp_reset_for_test(void) {
     g_pend_vs_seq = 0;
     memset(g_dedup, 0, sizeof g_dedup);
     g_dedup_count = 0;
+    memset(g_code_seen, 0, sizeof g_code_seen);
+    g_code_seen_count = 0;
     pthread_mutex_unlock(&g_lock);
 
     atomic_store_explicit(&g_tech_class_id, 0, memory_order_relaxed);

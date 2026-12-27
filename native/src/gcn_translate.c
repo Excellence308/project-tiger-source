@@ -76,6 +76,7 @@ typedef struct {
     // registers
     SpvId sgpr[128], vgpr[256], scc, pcvar;
     Prov prov[128];
+    uint8_t vgpr_cube[256];     // bit 0: v_cubeid_f32; bit 1: v_cubesc/tc/ma_f32 (local to basic block)
     struct Flow* fo;            // first pass: where each SGPR is written, and the branches
     const struct Flow* fi;      // second pass: that information (NULL: no check)
     int cur_i;                  // index of the instruction being translated
@@ -233,6 +234,7 @@ static void vset(T* t, unsigned i, SpvId v) {
     SpvId var = vreg(t, i);
     if (t->exec_dynamic) v = sel(t, t->t_u32, lane_active(t), v, ld(t, var));
     st(t, var, v);
+    t->vgpr_cube[i & 255] = 0;
 }
 // a lane-mask result (v_cmp, carry): this lane's bit, 0 when inactive
 static void mask_set(T* t, unsigned sd, SpvId b) {
@@ -488,9 +490,20 @@ static uint32_t vbuf_fmt_query(T* t, unsigned srsrc) {
     return fmt;
 }
 
+typedef struct {
+    unsigned srsrc, da, vaddr, vdata, dmask;
+    int is_load, gather, is_sample;
+    const char* nm;
+} MimgInferCtx;
+
+static void infer_mimg_format(const T* t, unsigned srsrc, int is_load, int gather, int is_sample,
+                              unsigned da, unsigned vaddr, unsigned vdata, unsigned dmask,
+                              const char* nm, int* out_type, int* out_is_int);
+
 // image resource for T# in s[srsrc..+8). load: a texel fetch, which Vulkan has no cube form of, so a cube is
-// declared as the 2D array of its faces (next to the cube form if the shader also samples it)
-static int image_res(T* t, unsigned srsrc, int load, int store) {
+// declared as the 2D array of its faces (next to the cube form if the shader also samples it).
+// infer_type / mctx: static GCN provenance when no live T# descriptor is available.
+static int image_res(T* t, unsigned srsrc, int load, int store, int infer_type, const MimgInferCtx* mctx) {
     GcnRef r;
     memset(&r, 0, sizeof r);
     if (!ref_of(t, srsrc, 8, &r) && !ref_of(t, srsrc, 4, &r)) return -1;
@@ -502,6 +515,14 @@ static int image_res(T* t, unsigned srsrc, int load, int store) {
         uint32_t nfmt = (d[1] >> 26) & 0xF;
         is_int = nfmt == 4 ? 1 : nfmt == 5 ? 2 : 0;  // 1 = UINT, 2 = SINT: must match the view's format
         if (type < 8) type = 9;
+    } else {
+        int it = infer_type, ii_int = 0;
+        if (mctx && (!it || mctx->is_load))
+            infer_mimg_format(t, mctx->srsrc, mctx->is_load, mctx->gather, mctx->is_sample,
+                              mctx->da, mctx->vaddr, mctx->vdata, mctx->dmask, mctx->nm,
+                              &it, &ii_int);
+        if (it) type = (uint32_t)it;
+        if (ii_int) is_int = (uint32_t)ii_int;
     }
     if (load && type == 11) type = 13;
     int i;
@@ -1010,7 +1031,14 @@ static void do_valu(T* t, const Valu* v) {
         vset(t, v->dst, r);
         return;
     }
-    if (!strcmp(nm, "v_mov_b32")) { vset(t, v->dst, US(0)); return; }
+    if (!strcmp(nm, "v_mov_b32")) {
+        uint8_t cube_src = (v->src[0] >= 256 && v->src[0] < 512 && !v->abs && !v->neg && !v->clamp && !v->omod)
+                               ? t->vgpr_cube[v->src[0] - 256]
+                               : 0;
+        vset(t, v->dst, US(0));
+        t->vgpr_cube[v->dst & 255] = cube_src;
+        return;
+    }
     if (!strcmp(nm, "v_readlane_b32") || !strcmp(nm, "v_readfirstlane_b32")) {
         unsigned vs = v->src[0] - 256, ls = v->src[1];
         if (nm[6] == 'l' && vs < 256 && ls >= 128 && ls <= 191 && t->lanes[vs] && t->lanes[vs][ls - 128].var) {
@@ -1041,8 +1069,10 @@ static void do_valu(T* t, const Valu* v) {
             return;
         }
         st(t, vreg(t, v->dst), US(0));
+        t->vgpr_cube[v->dst & 255] = 0;
         return;
     }
+    uint8_t cube_dst = 0;
     if (!strcmp(nm, "v_add_f32")) FOP2(SpvOpFAdd);
     else if (!strcmp(nm, "v_sub_f32")) FOP2(SpvOpFSub);
     else if (!strcmp(nm, "v_subrev_f32")) r = emit(t, SpvOpFSub, t->t_f32, 2, FS(1), FS(0));
@@ -1153,16 +1183,20 @@ static void do_valu(T* t, const Valu* v) {
             SpvId fy = sel(t, t->t_f32, flt0(t, y), kf(t, 3), kf(t, 2));
             SpvId fx = sel(t, t->t_f32, flt0(t, x), kf(t, 1), kf(t, 0));
             r = sel(t, t->t_f32, zm, fz, sel(t, t->t_f32, ym, fy, fx));
+            cube_dst = 1;
         } else if (k == 's') {
             SpvId sz = sel(t, t->t_f32, flt0(t, z), fneg(t, x), x);
             SpvId sx = sel(t, t->t_f32, flt0(t, x), z, fneg(t, z));
             r = sel(t, t->t_f32, zm, sz, sel(t, t->t_f32, ym, x, sx));
+            cube_dst = 2;
         } else if (k == 't') {
             SpvId ty = sel(t, t->t_f32, flt0(t, y), fneg(t, z), z);
             r = sel(t, t->t_f32, zm, fneg(t, y), sel(t, t->t_f32, ym, ty, fneg(t, y)));
+            cube_dst = 2;
         } else {
             SpvId m = sel(t, t->t_f32, zm, z, sel(t, t->t_f32, ym, y, x));
             r = emit(t, SpvOpFMul, t->t_f32, 2, kf(t, 2.0f), m);
+            cube_dst = 2;
         }
     }
     // integer ops
@@ -1260,6 +1294,7 @@ static void do_valu(T* t, const Valu* v) {
     if (!r) { unsupported(t, nm); return; }
     (void)fdst;
     vset(t, v->dst, fout(t, v, r));
+    if (cube_dst) t->vgpr_cube[v->dst & 255] = cube_dst;
 }
 
 static void decode_valu(const GcnInst* in, Valu* v) {
@@ -1588,6 +1623,607 @@ static void do_resinfo(T* t, SpvId img, uint32_t type, unsigned dmask, unsigned 
     }
 }
 
+enum { VK_UNDEF = 0, VK_INT = 1, VK_FLOAT = 2, VK_OTHER = 3 };
+
+static int str_ends_with(const char* s, const char* suf) {
+    size_t ls = strlen(s), lf = strlen(suf);
+    return ls >= lf && !strcmp(s + ls - lf, suf);
+}
+
+static int is_float_bitmask_lit(uint32_t lit) {
+    return lit == 0x7fffffffu || lit == 0x80000000u || lit == 0x7f800000u;
+}
+
+static uint8_t valu_result_kind(const Valu* v, const uint8_t kind[256]) {
+    const char* nm = v->nm;
+    if (!nm) return VK_OTHER;
+    if (!strcmp(nm, "v_mov_b32")) {
+        if (v->abs || v->neg || v->clamp || v->omod) return VK_FLOAT;
+        if (v->src[0] >= 256 && v->src[0] < 512) return kind[v->src[0] - 256];
+        if (v->src[0] >= 129 && v->src[0] <= 208) return VK_INT;
+        if (v->src[0] >= 240 && v->src[0] <= 248) return VK_FLOAT;
+        if (v->src[0] == 255) {
+            if ((v->lit & 0x7f800000u) == 0 && v->lit != 0) return VK_INT;
+            uint32_t exp = (v->lit >> 23) & 0xffu;
+            if (exp >= 0x60u && exp <= 0xa0u) return VK_FLOAT;
+        }
+        return VK_OTHER;
+    }
+    if (!strcmp(nm, "v_cndmask_b32")) {
+        uint8_t k0 = (v->src[0] >= 256 && v->src[0] < 512) ? kind[v->src[0] - 256] : VK_OTHER;
+        uint8_t k1 = (v->src[1] >= 256 && v->src[1] < 512) ? kind[v->src[1] - 256] : VK_OTHER;
+        return (k0 == k1 && (k0 == VK_INT || k0 == VK_FLOAT)) ? k0 : VK_OTHER;
+    }
+    if (!strncmp(nm, "v_cvt_i32_", 10) || !strncmp(nm, "v_cvt_u32_", 10) ||
+        !strncmp(nm, "v_cvt_rpi_i32", 13) || !strncmp(nm, "v_cvt_flr_i32", 13))
+        return VK_INT;
+    if (!strncmp(nm, "v_cvt_f32_", 10) || !strncmp(nm, "v_cvt_f16_", 10) ||
+        !strncmp(nm, "v_cvt_pkrtz_f16", 15) || !strncmp(nm, "v_cube", 6))
+        return VK_FLOAT;
+    if (str_ends_with(nm, "_f32") || str_ends_with(nm, "_f16") ||
+        !strncmp(nm, "v_rcp_", 6) || !strncmp(nm, "v_rsq_", 6) || !strncmp(nm, "v_sqrt_", 7) ||
+        !strncmp(nm, "v_exp_", 6) || !strncmp(nm, "v_log_", 6) || !strncmp(nm, "v_sin_", 6) ||
+        !strncmp(nm, "v_cos_", 6) || !strncmp(nm, "v_floor_", 8) || !strncmp(nm, "v_ceil_", 7) ||
+        !strncmp(nm, "v_trunc_", 8) || !strncmp(nm, "v_fract_", 8) || !strncmp(nm, "v_rndne_", 8))
+        return VK_FLOAT;
+    if (!strcmp(nm, "v_and_b32") || !strcmp(nm, "v_or_b32") || !strcmp(nm, "v_xor_b32")) {
+        if ((v->src[0] == 255 || v->src[1] == 255) && is_float_bitmask_lit(v->lit))
+            return VK_FLOAT;
+        return VK_INT;
+    }
+    if (str_ends_with(nm, "_i32") || str_ends_with(nm, "_u32") ||
+        str_ends_with(nm, "_u24") || str_ends_with(nm, "_i24") ||
+        !strncmp(nm, "v_bfe_", 6) || !strncmp(nm, "v_bfi_", 6) ||
+        !strncmp(nm, "v_lshr", 6) || !strncmp(nm, "v_lshl", 6) || !strncmp(nm, "v_ashr", 6) ||
+        !strncmp(nm, "v_mbcnt_", 8) || !strncmp(nm, "v_ffbh_", 7) || !strncmp(nm, "v_ffbl_", 7) ||
+        !strncmp(nm, "v_bcnt_", 7) || !strcmp(nm, "v_not_b32") || !strcmp(nm, "v_bfrev_b32"))
+        return VK_INT;
+    return VK_OTHER;
+}
+
+static int valu_writes_vgpr(const GcnInst* g, const Valu* v) {
+    if (g->enc == GCN_VOPC) return 0;
+    if (g->enc == GCN_VOP3 && g->op < 256) return 0;
+    if (v->nm && (!strcmp(v->nm, "v_readlane_b32") || !strcmp(v->nm, "v_readfirstlane_b32"))) return 0;
+    return 1;
+}
+
+static int valu_reads_dst(const Valu* v) {
+    return v->nm && (!strcmp(v->nm, "v_mac_f32") || !strcmp(v->nm, "v_mac_legacy_f32") ||
+                     !strcmp(v->nm, "v_madmk_f32") || !strcmp(v->nm, "v_madak_f32"));
+}
+
+static int valu_nsrc(const GcnInst* g) {
+    if (g->enc == GCN_VOP1) return 1;
+    if (g->enc == GCN_VOP2 || g->enc == GCN_VOPC) return 2;
+    return 3;
+}
+
+static int valu_consumer_is_int(const Valu* v) {
+    const char* nm = v->nm;
+    if (!nm) return -1;
+    if (!strcmp(nm, "v_cvt_f32_i32") || !strcmp(nm, "v_bfe_i32") ||
+        !strncmp(nm, "v_ashr", 6) || !strcmp(nm, "v_min_i32") || !strcmp(nm, "v_max_i32") ||
+        !strcmp(nm, "v_min3_i32") || !strcmp(nm, "v_max3_i32") || !strcmp(nm, "v_med3_i32"))
+        return 2;
+    if ((!strncmp(nm, "v_cmp_", 6) || !strncmp(nm, "v_cmpx_", 7)) && str_ends_with(nm, "_i32"))
+        return 2;
+    if (!strcmp(nm, "v_cvt_f32_u32") || !strncmp(nm, "v_cvt_f32_ubyte", 15) ||
+        !strcmp(nm, "v_bfe_u32") || !strcmp(nm, "v_bfi_b32") ||
+        !strncmp(nm, "v_lshr", 6) || !strncmp(nm, "v_lshl", 6) ||
+        !strcmp(nm, "v_min_u32") || !strcmp(nm, "v_max_u32") ||
+        !strcmp(nm, "v_min3_u32") || !strcmp(nm, "v_max3_u32") || !strcmp(nm, "v_med3_u32") ||
+        !strcmp(nm, "v_mul_lo_u32") || !strcmp(nm, "v_mul_u32_u24") || !strcmp(nm, "v_mad_u32_u24") ||
+        !strcmp(nm, "v_add_i32") || !strcmp(nm, "v_sub_i32") || !strcmp(nm, "v_subrev_i32") ||
+        !strcmp(nm, "v_not_b32") || !strcmp(nm, "v_bfrev_b32"))
+        return 1;
+    if ((!strncmp(nm, "v_cmp_", 6) || !strncmp(nm, "v_cmpx_", 7)) && str_ends_with(nm, "_u32"))
+        return 1;
+    if (!strcmp(nm, "v_and_b32") || !strcmp(nm, "v_or_b32") || !strcmp(nm, "v_xor_b32")) {
+        if ((v->src[0] == 255 || v->src[1] == 255) && is_float_bitmask_lit(v->lit))
+            return 0;
+        return 1;
+    }
+    if (str_ends_with(nm, "_f32") || str_ends_with(nm, "_f16") ||
+        !strncmp(nm, "v_cvt_u32_f32", 13) || !strncmp(nm, "v_cvt_i32_f32", 13) ||
+        !strncmp(nm, "v_cvt_f16_f32", 13) || !strncmp(nm, "v_cvt_pkrtz_f16", 15))
+        return 0;
+    return -1;
+}
+
+static unsigned popcount4(unsigned m) {
+    return ((m >> 0) & 1u) + ((m >> 1) & 1u) + ((m >> 2) & 1u) + ((m >> 3) & 1u);
+}
+
+static int inst_reads_vgpr(const GcnInst* g, unsigned reg) {
+    switch (g->enc) {
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOP3: case GCN_VOPC: {
+        Valu v;
+        decode_valu(g, &v);
+        if (v.nm && !strncmp(v.nm, "v_movrel", 8)) return 1;
+        int is64 = v.nm && (str_ends_with(v.nm, "_f64") || str_ends_with(v.nm, "_b64") ||
+                            str_ends_with(v.nm, "_u64") || str_ends_with(v.nm, "_i64"));
+        int ns = valu_nsrc(g);
+        for (int k = 0; k < ns; k++) {
+            if (v.src[k] == 256u + reg) return 1;
+            if (is64 && reg > 0u && v.src[k] == 256u + reg - 1u) return 1;
+        }
+        if (valu_reads_dst(&v) && v.dst == reg) return 1;
+        return 0;
+    }
+    case GCN_VINTRP:
+        return (g->w0 & 0xffu) == reg || (g->op == 1 && (((g->w0 >> 18) & 0xffu) == reg));
+    case GCN_MUBUF: case GCN_MTBUF: {
+        unsigned vaddr = g->w1 & 0xffu, vdata = (g->w1 >> 8) & 0xffu;
+        int offen = (int)((g->w0 >> 12) & 1u), idxen = (int)((g->w0 >> 13) & 1u);
+        if ((offen || idxen) && reg == vaddr) return 1;
+        if (offen && idxen && reg == vaddr + 1u) return 1;
+        const char* nm = gcn_op_name(g->enc, g->op);
+        if (nm && (strstr(nm, "store") || strstr(nm, "atomic"))) {
+            if (reg >= vdata && reg < vdata + 4u) return 1;
+        }
+        return 0;
+    }
+    case GCN_MIMG: {
+        unsigned vaddr = g->w1 & 0xffu, vdata = (g->w1 >> 8) & 0xffu;
+        if (reg >= vaddr && reg < vaddr + 10u) return 1;
+        const char* nm = gcn_op_name(g->enc, g->op);
+        if (nm && (!strncmp(nm, "image_store", 11) || !strncmp(nm, "image_atomic", 12))) {
+            unsigned n = popcount4((g->w0 >> 8) & 15u);
+            if (reg >= vdata && reg < vdata + (n ? n : 1u)) return 1;
+        }
+        return 0;
+    }
+    case GCN_EXP: {
+        unsigned en = g->w0 & 0xfu;
+        for (unsigned k = 0; k < 4u; k++)
+            if ((en & (1u << k)) && (((g->w1 >> (k * 8u)) & 0xffu) == reg)) return 1;
+        return 0;
+    }
+    case GCN_DS: {
+        unsigned addr = g->w1 & 0xffu, d0 = (g->w1 >> 8) & 0xffu, d1 = (g->w1 >> 16) & 0xffu;
+        if (reg == addr || reg == d0 || reg == d1) return 1;
+        const char* nm = gcn_op_name(g->enc, g->op);
+        if (nm && (strstr(nm, "b64") || strstr(nm, "b128") || strstr(nm, "2b32"))) {
+            unsigned w = strstr(nm, "b128") ? 4u : 2u;
+            if ((reg >= d0 && reg < d0 + w) || (reg >= d1 && reg < d1 + w)) return 1;
+        }
+        return 0;
+    }
+    default:
+        return 0;
+    }
+}
+
+static int inst_vgpr_writes(const GcnInst* g, const uint8_t kind[256],
+                            unsigned* base_out, unsigned* count_out, uint8_t* wkind_out, int* single_out) {
+    *base_out = 0; *count_out = 0; *wkind_out = VK_OTHER; *single_out = 0;
+    switch (g->enc) {
+    case GCN_VOP1: case GCN_VOP2: case GCN_VOP3: case GCN_VOPC: {
+        Valu v;
+        decode_valu(g, &v);
+        if (!valu_writes_vgpr(g, &v)) return 0;
+        *base_out = v.dst;
+        *count_out = 1;
+        *wkind_out = valu_result_kind(&v, kind);
+        *single_out = 1;
+        return 1;
+    }
+    case GCN_VINTRP:
+        *base_out = (g->w0 >> 18) & 0xffu;
+        *count_out = 1;
+        *wkind_out = VK_FLOAT;
+        *single_out = 1;
+        return 1;
+    case GCN_MUBUF: case GCN_MTBUF: {
+        const char* nm = gcn_op_name(g->enc, g->op);
+        if (!nm || !strstr(nm, "load")) return 0;
+        unsigned vdata = (g->w1 >> 8) & 0xffu;
+        unsigned n = strstr(nm, "xyzw") || strstr(nm, "x4") ? 4u
+                   : strstr(nm, "xyz") || strstr(nm, "x3") ? 3u
+                   : strstr(nm, "xy") || strstr(nm, "x2") ? 2u : 1u;
+        *base_out = vdata;
+        *count_out = n;
+        *wkind_out = strstr(nm, "format") ? VK_FLOAT : VK_OTHER;
+        *single_out = (n == 1u);
+        return 1;
+    }
+    case GCN_MIMG: {
+        const char* nm = gcn_op_name(g->enc, g->op);
+        if (nm && !strncmp(nm, "image_store", 11)) return 0;
+        unsigned vdata = (g->w1 >> 8) & 0xffu;
+        unsigned n = popcount4((g->w0 >> 8) & 15u);
+        if (!n) n = 1;
+        *base_out = vdata;
+        *count_out = n;
+        *wkind_out = (nm && !strcmp(nm, "image_get_resinfo")) ? VK_INT : VK_FLOAT;
+        *single_out = (n == 1u);
+        return 1;
+    }
+    case GCN_DS: {
+        const char* nm = gcn_op_name(g->enc, g->op);
+        if (!nm || !strstr(nm, "read")) return 0;
+        unsigned vdst = (g->w1 >> 24) & 0xffu;
+        unsigned n = strstr(nm, "b128") ? 4u : (strstr(nm, "b64") || strstr(nm, "2b32")) ? 2u : 1u;
+        *base_out = vdst;
+        *count_out = n;
+        *wkind_out = VK_OTHER;
+        *single_out = (n == 1u);
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+static int inst_writes_sgpr_range(const GcnInst* g, unsigned lo, unsigned hi) {
+    unsigned sd = 255, n = 0;
+    switch (g->enc) {
+    case GCN_SOP1: sd = (g->w0 >> 16) & 0x7fu; n = (g->op <= 3u || g->op == 5u) ? 2u : 1u; break;
+    case GCN_SOP2: sd = (g->w0 >> 16) & 0x7fu; n = 2u; break;
+    case GCN_SOPK: sd = (g->w0 >> 16) & 0x7fu; n = 1u; break;
+    case GCN_SMRD:
+        sd = (g->w0 >> 15) & 0x7fu;
+        n = g->op == 0 ? 1u : g->op == 1 ? 2u : g->op == 2 ? 4u : g->op == 3 ? 8u : g->op == 4 ? 16u : 8u;
+        break;
+    default: return 0;
+    }
+    return sd < hi && sd + n > lo;
+}
+
+static int vgpr_dead_after_mimg(const T* t, int cur_blk, int blk_end, unsigned r_z,
+                                const uint8_t kind[256]) {
+    int exec_changed = 0;
+    for (int j = t->cur_i + 1; j < blk_end; j++) {
+        const GcnInst* g = &t->insts[j].in;
+        if (inst_reads_vgpr(g, r_z)) return 0;
+        if (inst_writes_sgpr_range(g, 126u, 128u)) exec_changed = 1;
+        unsigned wb, wc; uint8_t wk; int ws;
+        if (!exec_changed && inst_vgpr_writes(g, kind, &wb, &wc, &wk, &ws) && r_z >= wb && r_z < wb + wc)
+            return 1;
+    }
+    if (cur_blk < 0 || cur_blk >= t->nblocks) return 0;
+    if (t->blk[cur_blk].term == TERM_END) return 1;
+    uint8_t vis[MAX_BLOCKS] = {0};
+    int q[MAX_BLOCKS], qh = 0, qt = 0;
+    for (int k = 0; k < t->blk[cur_blk].nsucc; k++) {
+        int s = t->blk[cur_blk].succ[k];
+        if (s >= 0 && s < t->nblocks && !vis[s]) { vis[s] = 1; q[qt++] = s; }
+    }
+    uint8_t dummy[256] = {0};
+    while (qh < qt) {
+        int sb = q[qh++];
+        int sb_end = t->blk[sb].term_i >= 0 ? t->blk[sb].term_i : t->blk[sb].end;
+        int exec_all = (int)t->blk[sb].exec_state_in.exec_all_ones;
+        int killed = 0;
+        for (int j = t->blk[sb].start; j < sb_end; j++) {
+            if (j == t->cur_i) continue;
+            const GcnInst* g = &t->insts[j].in;
+            if (inst_reads_vgpr(g, r_z)) return 0;
+            if (inst_writes_sgpr_range(g, 126u, 128u)) exec_all = 0;
+            unsigned wb, wc; uint8_t wk; int ws;
+            if (exec_all && inst_vgpr_writes(g, dummy, &wb, &wc, &wk, &ws) && r_z >= wb && r_z < wb + wc) {
+                killed = 1;
+                break;
+            }
+        }
+        if (!killed) {
+            for (int k = 0; k < t->blk[sb].nsucc; k++) {
+                int s = t->blk[sb].succ[k];
+                if (s >= 0 && s < t->nblocks && !vis[s]) { vis[s] = 1; q[qt++] = s; }
+            }
+        }
+    }
+    return 1;
+}
+
+// Static T# dimension (Dim1D/Dim3D) and numeric class (UINT/SINT) inference when no live T#
+// descriptor is available during load-time precompilation. Never overrides live desc().
+static void infer_mimg_format(const T* t, unsigned srsrc, int is_load, int gather, int is_sample,
+                              unsigned da, unsigned vaddr, unsigned vdata, unsigned dmask,
+                              const char* nm, int* out_type, int* out_is_int) {
+    if (!t->insts || t->cur_i < 0 || t->cur_i >= t->ninst) return;
+    int cur_blk = -1, blk_start = 0, blk_end = t->ninst;
+    for (int b = 0; b < t->nblocks; b++) {
+        if (t->cur_i >= t->blk[b].start && t->cur_i < t->blk[b].end) {
+            cur_blk = b;
+            blk_start = t->blk[b].start;
+            blk_end = t->blk[b].term_i >= 0 ? t->blk[b].term_i : t->blk[b].end;
+            break;
+        }
+    }
+
+    unsigned ncomp = popcount4(dmask);
+    if (!ncomp) ncomp = 1;
+
+    // 1. Static UINT/SINT inference for image_load from its first non-copy consumer in this block.
+    if (is_load && !*out_is_int) {
+        uint8_t tracked[256] = {0};
+        for (unsigned k = 0; k < ncomp && vdata + k < 256u; k++) tracked[vdata + k] = 1;
+        for (int i = t->cur_i + 1; i < blk_end; i++) {
+            const GcnInst* g = &t->insts[i].in;
+            if (g->enc == GCN_VOP1 || g->enc == GCN_VOP2 || g->enc == GCN_VOP3 || g->enc == GCN_VOPC) {
+                Valu v;
+                decode_valu(g, &v);
+                if (v.nm && !strcmp(v.nm, "v_mov_b32") && !v.abs && !v.neg && !v.clamp && !v.omod) {
+                    uint8_t tr = (v.src[0] >= 256u && v.src[0] < 512u) ? tracked[v.src[0] - 256u] : 0;
+                    tracked[v.dst & 255u] = tr;
+                    continue;
+                }
+                int reads_tr = 0;
+                int ns = valu_nsrc(g);
+                for (int k = 0; k < ns; k++)
+                    if (v.src[k] >= 256u && v.src[k] < 512u && tracked[v.src[k] - 256u]) reads_tr = 1;
+                if (valu_reads_dst(&v) && tracked[v.dst & 255u]) reads_tr = 1;
+                if (reads_tr) {
+                    if (v.nm && !strcmp(v.nm, "v_cndmask_b32")) {
+                        tracked[v.dst & 255u] = 1;
+                        continue;
+                    }
+                    int cls = valu_consumer_is_int(&v);
+                    if (cls >= 0) {
+                        *out_is_int = cls;
+                        break;
+                    }
+                }
+                if (valu_writes_vgpr(g, &v)) tracked[v.dst & 255u] = 0;
+            } else if (g->enc == GCN_EXP) {
+                unsigned en = g->w0 & 0xfu;
+                for (unsigned k = 0; k < 4u; k++) {
+                    if ((en & (1u << k)) && tracked[(g->w1 >> (k * 8u)) & 0xffu]) {
+                        *out_is_int = 0;
+                        i = blk_end;
+                        break;
+                    }
+                }
+            } else {
+                unsigned wb, wc; uint8_t wk; int ws;
+                uint8_t dummy[256] = {0};
+                if (inst_vgpr_writes(g, dummy, &wb, &wc, &wk, &ws)) {
+                    for (unsigned k = 0; k < wc && wb + k < 256u; k++) tracked[wb + k] = 0;
+                }
+            }
+        }
+    }
+
+    if (*out_type || da) return;
+
+    // 2. Static Dim1D (type 8) / Dim3D (type 10) inference from coordinate VGPR liveness & types.
+    unsigned n_prefix = 0;
+    int has_d = 0, has_tail = 0;
+    if (!is_load) {
+        const char* mods = nm + (gather ? 13 : is_sample ? 12 : strlen(nm));
+        int has_o = strstr(mods, "_o") != NULL && mods[strlen(mods) - 1] == 'o';
+        const char* cpos = strstr(mods, "_c");
+        int has_c = cpos && strncmp(cpos, "_cl", 3) != 0 && strncmp(cpos, "_cd", 3) != 0;
+        int has_b = strstr(mods, "_b") != NULL;
+        has_d = strstr(mods, "_d") != NULL || strstr(mods, "_cd") != NULL;
+        int has_l = strstr(mods, "_l") != NULL && !strstr(mods, "_lz");
+        int has_cl = strstr(mods, "_cl") != NULL;
+        has_tail = has_l || has_cl;
+        n_prefix = (unsigned)has_o + (unsigned)has_b + (unsigned)has_c + (has_d ? 4u : 0u);
+    } else {
+        has_tail = !strcmp(nm, "image_load_mip");
+    }
+    unsigned coord_va = vaddr + n_prefix;
+
+    uint8_t ever_written[256] = {0};
+    uint8_t entry_vgpr[256] = {0};
+    uint8_t from_fetch[256] = {0};
+    uint8_t kind[256] = {0};
+    uint8_t is_zero[256] = {0};
+    uint8_t s_is_zero[128] = {0};
+    uint8_t def_vmov_vgpr[256] = {0};
+    int single_def_idx[256];
+    uint8_t used_since_def[256] = {0};
+    for (int r = 0; r < 256; r++) single_def_idx[r] = -1;
+
+    if (t->ps) {
+        uint32_t ena = t->in->ps_input_addr ? t->in->ps_input_addr : t->in->ps_input_ena;
+        static const uint8_t cnt[16] = {2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        unsigned v = 0;
+        for (int b = 0; b < 8; b++) if (ena & (1u << b)) v += cnt[b];
+        for (unsigned r = 0; r < v && r < 256u; r++) { ever_written[r] = entry_vgpr[r] = 1; kind[r] = VK_FLOAT; }
+        for (int b = 8; b < 12; b++) {
+            if (!(ena & (1u << b))) continue;
+            if (v < 256u) { ever_written[v] = entry_vgpr[v] = 1; kind[v] = VK_FLOAT; v++; }
+        }
+        if ((ena & (1u << 12)) && v < 256u) { ever_written[v] = entry_vgpr[v] = 1; kind[v] = VK_INT; }
+    } else if (t->cs) {
+        ever_written[0] = ever_written[1] = ever_written[2] = 1;
+        entry_vgpr[0] = entry_vgpr[1] = entry_vgpr[2] = 1;
+        kind[0] = kind[1] = kind[2] = VK_INT;
+    } else {
+        ever_written[0] = ever_written[3] = 1;
+        entry_vgpr[0] = entry_vgpr[3] = 1;
+        kind[0] = kind[3] = VK_INT;
+    }
+
+    if (blk_start > 0) {
+        uint8_t dummy[256] = {0};
+        for (int i = 0; i < t->ninst; i++) {
+            if (i == t->cur_i) continue;
+            unsigned wb, wc; uint8_t wk; int ws;
+            if (inst_vgpr_writes(&t->insts[i].in, dummy, &wb, &wc, &wk, &ws)) {
+                for (unsigned k = 0; k < wc && wb + k < 256u; k++) {
+                    unsigned r = wb + k;
+                    if (i < blk_start || i >= blk_end) {
+                        ever_written[r] = 1;
+                        kind[r] = VK_OTHER;
+                        if (t->insts[i].fetch) from_fetch[r] = 1;
+                        else from_fetch[r] = 0;
+                    }
+                }
+            }
+        }
+    }
+    for (int i = blk_start; i < t->cur_i; i++) {
+        const GcnInst* g = &t->insts[i].in;
+        for (unsigned r = coord_va; r < coord_va + 4u && r < 256u; r++)
+            if (single_def_idx[r] >= blk_start && inst_reads_vgpr(g, r)) used_since_def[r] = 1;
+        if (g->enc == GCN_SOP1 || g->enc == GCN_SOP2 || g->enc == GCN_SOPK || g->enc == GCN_SMRD) {
+            unsigned sd = 255u, sn = 0;
+            if (g->enc == GCN_SOP1) {
+                sd = (g->w0 >> 16) & 0x7fu;
+                sn = (g->op <= 3u || g->op == 5u) ? 2u : 1u;
+                const char* snm = gcn_op_name(GCN_SOP1, g->op);
+                if (snm && !strcmp(snm, "s_mov_b32") && sd < 128u) {
+                    unsigned ss = g->w0 & 0xffu;
+                    s_is_zero[sd] = (ss == 128u || (ss == 255u && g->literal == 0u)) ? 1u
+                                  : (ss < 128u ? s_is_zero[ss] : 0u);
+                    sn = 0;
+                }
+            } else if (g->enc == GCN_SOPK) {
+                sd = (g->w0 >> 16) & 0x7fu;
+                sn = 1u;
+                const char* snm = gcn_op_name(GCN_SOPK, g->op);
+                if (snm && !strcmp(snm, "s_movk_i32") && sd < 128u) {
+                    s_is_zero[sd] = ((g->w0 & 0xffffu) == 0u) ? 1u : 0u;
+                    sn = 0;
+                }
+            } else if (g->enc == GCN_SOP2) {
+                sd = (g->w0 >> 16) & 0x7fu;
+                sn = 2u;
+            } else {
+                sd = (g->w0 >> 15) & 0x7fu;
+                sn = g->op == 0 ? 1u : g->op == 1 ? 2u : g->op == 2 ? 4u : g->op == 3 ? 8u : g->op == 4 ? 16u : 8u;
+            }
+            for (unsigned k = 0; k < sn && sd + k < 128u; k++) s_is_zero[sd + k] = 0;
+        }
+        unsigned wb, wc; uint8_t wk; int ws;
+        if (inst_vgpr_writes(g, kind, &wb, &wc, &wk, &ws)) {
+            uint8_t z = 0, mv_v = 0;
+            if (ws && (g->enc == GCN_VOP1 || g->enc == GCN_VOP3)) {
+                Valu v;
+                decode_valu(g, &v);
+                if (v.nm && !strcmp(v.nm, "v_mov_b32") && !v.abs && !v.neg && !v.clamp && !v.omod) {
+                    if (v.src[0] == 128u || (v.src[0] == 255u && v.lit == 0u)) z = 1;
+                    else if (v.src[0] < 128u) z = s_is_zero[v.src[0]];
+                    else if (v.src[0] >= 256u && v.src[0] < 512u) {
+                        z = is_zero[v.src[0] - 256u];
+                        mv_v = !z;
+                    }
+                }
+            }
+            for (unsigned k = 0; k < wc && wb + k < 256u; k++) {
+                unsigned r = wb + k;
+                ever_written[r] = 1;
+                from_fetch[r] = t->insts[i].fetch ? 1 : 0;
+                kind[r] = wk;
+                is_zero[r] = z;
+                def_vmov_vgpr[r] = mv_v;
+                single_def_idx[r] = ws ? i : -1;
+                used_since_def[r] = 0;
+            }
+        }
+    }
+
+    // Sub-rule D1: Dim1D (type 8)
+    unsigned r_need2d = has_tail ? (coord_va + 2u) : (coord_va + 1u);
+    if ((!t->ps || t->in->ps_input_ena || t->in->ps_input_addr) &&
+        coord_va < 256u && ever_written[coord_va] && (r_need2d >= 256u || !ever_written[r_need2d])) {
+        *out_type = 8;
+        return;
+    }
+    if (is_load && coord_va < 256u && r_need2d < 256u && kind[coord_va] != VK_FLOAT &&
+        (kind[r_need2d] == VK_FLOAT || (!from_fetch[coord_va] && from_fetch[r_need2d]))) {
+        *out_type = 8;
+        return;
+    }
+    if (is_load && has_tail && !t->cs && coord_va + 2u < 256u && is_zero[coord_va + 1u] &&
+        ((!t->ps && !is_zero[coord_va + 2u]) || (is_zero[coord_va] && is_zero[coord_va + 2u]))) {
+        *out_type = 8;
+        return;
+    }
+    if (!is_load && !has_tail && !has_d && coord_va + 1u < 256u &&
+        kind[coord_va] == VK_FLOAT && kind[coord_va + 1u] == VK_INT) {
+        *out_type = 8;
+        return;
+    }
+    if (is_load) {
+        unsigned max_step = has_tail ? 2u : 1u;
+        uint8_t dummy[256] = {0};
+        for (int dir = -1; dir <= 1; dir += 2) {
+            uint8_t written[256] = {0};
+            if (dir > 0) {
+                for (unsigned k = 0; k < ncomp && vdata + k < 256u; k++) written[vdata + k] = 1;
+            }
+            for (int i = t->cur_i + dir; i >= blk_start && i < blk_end; i += dir) {
+                const GcnInst* g = &t->insts[i].in;
+                if (inst_writes_sgpr_range(g, srsrc, srsrc + 8u)) break;
+                if (g->enc == GCN_MIMG) {
+                    unsigned oda = (g->w0 >> 14) & 1u;
+                    unsigned osr = ((g->w1 >> 16) & 0x1fu) * 4u;
+                    const char* onm = gcn_op_name(GCN_MIMG, g->op);
+                    if (!oda && osr == srsrc && onm) {
+                        int o_load = !strcmp(onm, "image_load") || !strcmp(onm, "image_load_mip");
+                        int o_tail = !strcmp(onm, "image_load_mip");
+                        if (o_load && o_tail == has_tail) {
+                            unsigned ova = g->w1 & 0xffu;
+                            unsigned diff = ova > coord_va ? (ova - coord_va) : (coord_va - ova);
+                            if (diff >= 1u && diff <= max_step) {
+                                unsigned ov_lo = ova > coord_va ? ova : coord_va;
+                                unsigned ov_hi = (ova < coord_va ? ova : coord_va) + (has_tail ? 2u : 1u);
+                                int overlap_clean = !(has_tail && diff == 2u && ov_lo < 256u && is_zero[ov_lo]);
+                                unsigned ovdata = (g->w1 >> 8) & 0xffu;
+                                unsigned oncomp = popcount4((g->w0 >> 8) & 15u);
+                                if (!oncomp) oncomp = 1;
+                                for (unsigned r = ov_lo; r <= ov_hi && r < 256u && overlap_clean; r++) {
+                                    if (written[r]) overlap_clean = 0;
+                                    if (dir < 0 && r >= ovdata && r < ovdata + oncomp) overlap_clean = 0;
+                                }
+                                if (overlap_clean) {
+                                    *out_type = 8;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                unsigned wb, wc; uint8_t wk; int ws;
+                if (inst_vgpr_writes(g, dummy, &wb, &wc, &wk, &ws)) {
+                    for (unsigned k = 0; k < wc && wb + k < 256u; k++) written[wb + k] = 1;
+                }
+            }
+        }
+    }
+
+    // Sub-rule D2: Dim3D (type 10) via CFG-wide dead-after-MIMG single-dst proof on coord_va + 2 (+3 if tail).
+    if (!is_load && !has_d) {
+        unsigned r_z = has_tail ? (coord_va + 3u) : (coord_va + 2u);
+        if (r_z < 256u && ever_written[coord_va] && ever_written[coord_va + 1u]) {
+            if (single_def_idx[r_z] >= blk_start && !used_since_def[r_z] &&
+                (kind[r_z] == VK_FLOAT ||
+                 (kind[r_z] == VK_OTHER && def_vmov_vgpr[r_z]) ||
+                 (has_tail && is_zero[r_z]))) {
+                if ((r_z >= vdata && r_z < vdata + ncomp) ||
+                    vgpr_dead_after_mimg(t, cur_blk, blk_end, r_z, kind)) {
+                    *out_type = 10;
+                    return;
+                }
+            } else if (blk_start > 0 && !entry_vgpr[r_z] && !from_fetch[r_z] &&
+                       single_def_idx[r_z] < 0 && !used_since_def[r_z]) {
+                int n_sdef = 0, bad = 0;
+                uint8_t dummy[256] = {0};
+                for (int i = 0; i < t->ninst; i++) {
+                    if (i == t->cur_i) continue;
+                    const GcnInst* g = &t->insts[i].in;
+                    if (inst_reads_vgpr(g, r_z)) { bad = 1; break; }
+                    unsigned wb, wc; uint8_t wk; int ws;
+                    if (inst_vgpr_writes(g, dummy, &wb, &wc, &wk, &ws) && r_z >= wb && r_z < wb + wc) {
+                        if (!ws || wk == VK_INT) { bad = 1; break; }
+                        n_sdef++;
+                    }
+                }
+                if (!bad && n_sdef > 0) {
+                    *out_type = 10;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 static void do_mimg(T* t, const GcnInst* in) {
     uint32_t d = in->w0, e = in->w1;
     const char* nm = gcn_op_name(GCN_MIMG, in->op);
@@ -1612,7 +2248,26 @@ static void do_mimg(T* t, const GcnInst* in) {
     if (d & (3u << 16)) dropped(t, "image(tfe/lwe)");
     unsigned dmask = (d >> 8) & 15, unorm = (d >> 12) & 1, da = (d >> 14) & 1;
     unsigned vaddr = e & 0xff, vdata = (e >> 8) & 0xff, srsrc = ((e >> 16) & 0x1f) * 4, ssamp = ((e >> 21) & 0x1f) * 4;
-    int ii = image_res(t, srsrc, is_load, is_store);
+    int infer_cube = 0;
+    if (!is_load && !is_store && !is_info) {
+        const char* mods = nm + (gather ? 13 : is_sample ? 12 : strlen(nm));
+        int has_o = strstr(mods, "_o") != NULL && mods[strlen(mods) - 1] == 'o';
+        const char* cpos = strstr(mods, "_c");
+        int has_c = cpos && strncmp(cpos, "_cl", 3) != 0 && strncmp(cpos, "_cd", 3) != 0;
+        int has_b = strstr(mods, "_b") != NULL;
+        int has_d = strstr(mods, "_d") != NULL || strstr(mods, "_cd") != NULL;
+        unsigned coord_va = vaddr + (unsigned)has_o + (unsigned)has_b + (unsigned)has_c + (has_d ? 4u : 0u);
+        if (coord_va + 2u < 256u && (t->vgpr_cube[coord_va + 2u] & 1u))
+            infer_cube = 1;
+    }
+    int infer_type = 0;
+    if (infer_cube) infer_type = 11;
+    else if (da && !is_info) infer_type = 13;
+    MimgInferCtx mctx = {
+        .srsrc = srsrc, .da = da, .vaddr = vaddr, .vdata = vdata, .dmask = dmask,
+        .is_load = is_load, .gather = gather, .is_sample = is_sample, .nm = nm,
+    };
+    int ii = image_res(t, srsrc, is_load, is_store, infer_type, (!is_store && !is_info) ? &mctx : NULL);
     if (ii < 0) {
         if (getenv("GCNX_DEBUG")) fprintf(stderr, "untraced T# s[%u:%u] kinds %d %d\n", srsrc, srsrc + 7, t->prov[srsrc].kind, t->prov[srsrc + 4].kind);
         unsupported(t, "image(untraced-T#)");
@@ -2550,6 +3205,7 @@ static void translate_body(T* t) {
             }
             cur = b;
             emitv(t, SpvOpLabel, 1, block_label[b]);
+            memset(t->vgpr_cube, 0, sizeof t->vgpr_cube);
             t->ended = 0;
         }
         if (t->ended) continue;  // unreachable remainder of a block

@@ -89,8 +89,234 @@ static void check_flatten(void) {
     gcn_translate_free(&out);
 }
 
+static void check_static_mimg_inference(void) {
+    // 1. Static Cube (type 11) via v_cubeid_f32 and Dim2DArray (type 13) via da=1,
+    //    with live desc() (returning 2D type 9) taking precedence.
+    {
+        const uint32_t ps_cube[] = {
+            0xc0c20100u,                                              // s_load_dwordx8 s[4:11], s[0:1], 0x00
+            0xc0860118u,                                              // s_load_dwordx4 s[12:15], s[0:1], 0x60
+            0xd2880006u, 0x04020200u,                                 // v_cubeid_f32 v6, v0, v1, v2
+            (0x3Cu << 26) | (32u << 18) | (1u << 14) | (0xfu << 8),   // image_sample da=1 v[8:11], v[4:6]
+            (3u << 21) | (1u << 16) | (8u << 8) | 4u,
+            0xf800180fu, 0x0b0a0908u,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_PS, .code = ps_cube, .code_dwords = sizeof ps_cube / 4, .ps_input_ena = 0x302};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 11);
+        gcn_translate_free(&out);
+
+        in.desc = desc;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9);
+        gcn_translate_free(&out);
+    }
+    {
+        const uint32_t ps_2darr[] = {
+            0xc0c20100u,
+            0xc0860118u,
+            (0x3Cu << 26) | (32u << 18) | (1u << 14) | (0xfu << 8),   // image_sample da=1 (no v_cubeid)
+            (3u << 21) | (1u << 16) | (8u << 8) | 4u,
+            0xf800180fu, 0x0b0a0908u,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_PS, .code = ps_2darr, .code_dwords = sizeof ps_2darr / 4, .ps_input_ena = 0x302};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 13);
+        gcn_translate_free(&out);
+    }
+
+    // 2. VS image_load unwritten v1 -> Dim1D (8), live desc overrides to 2D (9).
+    {
+        const uint32_t vs_1d[] = {
+            0xc0c20100u,
+            (0x3Cu << 26) | (0u << 18) | (0xfu << 8),
+            (1u << 16) | (8u << 8) | 0u,
+            0xf80008cfu, 0x0b0a0908u,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_VS, .code = vs_1d, .code_dwords = sizeof vs_1d / 4};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 8 && out.images[0].is_int == 0);
+        gcn_translate_free(&out);
+
+        in.desc = desc;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9);
+        gcn_translate_free(&out);
+    }
+
+    // 3. VS image_load_mip with zeroed triple (v4=0, v5=0, v6=0) -> Dim1D (8).
+    {
+        const uint32_t vs_1d_zero3[] = {
+            0xc0c20100u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 128u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 128u,
+            (0x3Fu << 25) | (6u << 17) | (1u << 9) | 128u,
+            (0x3Cu << 26) | (1u << 18) | (0xfu << 8),
+            (1u << 16) | (4u << 8) | 4u,
+            0xf80008cfu, 0x07060504u,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_VS, .code = vs_1d_zero3, .code_dwords = sizeof vs_1d_zero3 / 4};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 8 && out.images[0].is_int == 0);
+        gcn_translate_free(&out);
+    }
+
+    // 4. PS image_load UINT / SINT / float-abs consumer classification.
+    {
+        const uint32_t ps_uint[] = {
+            0xc0c20100u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 129u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 130u,
+            (0x3Cu << 26) | (0u << 18) | (0x1u << 8),
+            (1u << 16) | (8u << 8) | 4u,
+            (27u << 25) | (8u << 17) | (8u << 9) | 255u, 0x000000ffu,
+            (0x3Fu << 25) | (8u << 17) | (6u << 9) | (256u + 8u),
+            0xf800180fu, 0x08080808u,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_PS, .code = ps_uint, .code_dwords = sizeof ps_uint / 4, .ps_input_ena = 0x302};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9 && out.images[0].is_int == 1);
+        gcn_translate_free(&out);
+
+        const uint32_t ps_sint[] = {
+            0xc0c20100u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 129u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 130u,
+            (0x3Cu << 26) | (0u << 18) | (0x1u << 8),
+            (1u << 16) | (8u << 8) | 4u,
+            (0x3Fu << 25) | (8u << 17) | (5u << 9) | (256u + 8u),
+            0xf800180fu, 0x08080808u,
+            0xbf810000u,
+        };
+        in.code = ps_sint; in.code_dwords = sizeof ps_sint / 4;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9 && out.images[0].is_int == 2);
+        gcn_translate_free(&out);
+
+        const uint32_t ps_fabs[] = {
+            0xc0c20100u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 129u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 130u,
+            (0x3Cu << 26) | (0u << 18) | (0x1u << 8),
+            (1u << 16) | (8u << 8) | 4u,
+            (27u << 25) | (8u << 17) | (8u << 9) | 255u, 0x7fffffffu,
+            0xf800180fu, 0x08080808u,
+            0xbf810000u,
+        };
+        in.code = ps_fabs; in.code_dwords = sizeof ps_fabs / 4;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9 && out.images[0].is_int == 0);
+        gcn_translate_free(&out);
+    }
+
+    // 5. Multi-tap PS Dim2D image_load_mip reusing overlapping VGPRs must stay Dim2D (9).
+    {
+        const uint32_t ps_2d_reuse[] = {
+            0xc0c20100u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 129u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 130u,
+            (0x3Fu << 25) | (6u << 17) | (1u << 9) | 128u,
+            (0x3Cu << 26) | (1u << 18) | (0x1u << 8),
+            (1u << 16) | (10u << 8) | 4u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 131u,
+            (0x3Fu << 25) | (6u << 17) | (1u << 9) | 132u,
+            (0x3Fu << 25) | (7u << 17) | (1u << 9) | 128u,
+            (0x3Cu << 26) | (1u << 18) | (0x1u << 8),
+            (1u << 16) | (11u << 8) | 5u,
+            0xf800180fu, 0x0b0b0a0au,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_PS, .code = ps_2d_reuse, .code_dwords = sizeof ps_2d_reuse / 4, .ps_input_ena = 0x302};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9);
+        gcn_translate_free(&out);
+    }
+
+    // 6. PS Dim3D CFG-wide dead z (v_mov_b32 in branch, predecessor-block def) + live negative controls.
+    {
+        const uint32_t ps_3d_cfg[] = {
+            0xc0c20100u,
+            0xc0860118u,
+            (0x3Fu << 25) | (16u << 17) | (1u << 9) | 240u,
+            (0x3Fu << 25) | (8u << 17) | (1u << 9) | 128u,
+            0xbf850007u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 240u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 240u,
+            (0x3Fu << 25) | (6u << 17) | (1u << 9) | (256u + 16u),
+            (0x3Cu << 26) | (39u << 18) | (0xfu << 8),
+            (3u << 21) | (1u << 16) | (8u << 8) | 4u,
+            0xbf820001u,
+            0x7e000000u,
+            0xf800180fu, 0x08080808u,
+            0xbf810000u,
+        };
+        GcnShaderIn in = {.stage = GCN_STAGE_PS, .code = ps_3d_cfg, .code_dwords = sizeof ps_3d_cfg / 4, .ps_input_ena = 0x302};
+        GcnShaderOut out;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 10);
+        gcn_translate_free(&out);
+
+        uint32_t ps_2d_cfg_live[sizeof ps_3d_cfg / 4];
+        memcpy(ps_2d_cfg_live, ps_3d_cfg, sizeof ps_3d_cfg);
+        ps_2d_cfg_live[(sizeof ps_3d_cfg / 4) - 2] = 0x06080808u;
+        in.code = ps_2d_cfg_live;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9);
+        gcn_translate_free(&out);
+
+        const uint32_t ps_3d_pred[] = {
+            0xc0c20100u,
+            0xc0860118u,
+            (0x3Fu << 25) | (6u << 17) | (1u << 9) | 240u,
+            (0x3Fu << 25) | (8u << 17) | (1u << 9) | 128u,
+            0xbf850006u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 240u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 240u,
+            (0x3Cu << 26) | (39u << 18) | (0xfu << 8),
+            (3u << 21) | (1u << 16) | (8u << 8) | 4u,
+            0xbf820001u,
+            0x7e000000u,
+            0xf800180fu, 0x08080808u,
+            0xbf810000u,
+        };
+        in.code = ps_3d_pred; in.code_dwords = sizeof ps_3d_pred / 4;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 10);
+        gcn_translate_free(&out);
+
+        const uint32_t ps_2d_interp_p2[] = {
+            0xc0c20100u,
+            0xc0860118u,
+            (0x3Fu << 25) | (4u << 17) | (1u << 9) | 240u,
+            (0x3Fu << 25) | (5u << 17) | (1u << 9) | 240u,
+            (0x32u << 26) | (6u << 18) | (0u << 16) | (0u << 10) | (0u << 8) | 0u,
+            (0x3Cu << 26) | (32u << 18) | (0xfu << 8),
+            (3u << 21) | (1u << 16) | (8u << 8) | 4u,
+            (0x32u << 26) | (6u << 18) | (1u << 16) | (0u << 10) | (0u << 8) | 1u,
+            0xf800180fu, 0x060a0908u,
+            0xbf810000u,
+        };
+        in.code = ps_2d_interp_p2; in.code_dwords = sizeof ps_2d_interp_p2 / 4;
+        assert(!gcn_translate(&in, &out) && !out.unsupported);
+        assert(out.nimages == 1 && out.images[0].type == 9);
+        gcn_translate_free(&out);
+    }
+}
+
 int main(void) {
     check_flatten();
+    check_static_mimg_inference();
     enum { ALL = GCN_VS_CLIP | GCN_VS_CULL | GCN_VS_PSIZE, VEC0 = 1 << 22, VEC1 = 1 << 23, MISC = 1 << 21 };
     vs(0, ALL, 0, 0, 0, 1);                        // nothing enabled: pos1 and pos2 are not clip distances
     vs(VEC0 | 0x0b, ALL, 3, 0, 0, 1);              // three of the first four clip; pos2 is nothing
