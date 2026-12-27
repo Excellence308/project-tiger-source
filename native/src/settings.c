@@ -387,11 +387,11 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
     if (!path || !*path) return 0;
     FILE* f = fopen(path, "r");
     if (!f) return 0;
-    // Order-independent precedence per action: bound canonical > bound alias > canonical unused.
-    enum { PRIO_NONE = 0, PRIO_UNBOUND = 1, PRIO_ALIAS = 2, PRIO_CANON = 3 };
+    // A canonical line, even an unbound one, beats an alias whatever the line order (so a key the player
+    // removed stays removed); of several aliases the last bound one wins.
     char line[512];
     int saw_open = 0, saw_close = 0, in_keys = 0, loaded = 0;
-    u8 best_prio[D1_NACT] = {0};
+    u8 seen_canonical[D1_NACT] = {0};
     while (fgets(line, sizeof line, f)) {
         if (strstr(line, "<cvars")) saw_open = 1;
         if (strstr(line, "</cvars>")) saw_close = 1;
@@ -419,15 +419,11 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
         } else {
             k0 = d1_cvar_parse_key(val);
         }
-        u8 prio = canon >= 0 ? ((k0 || k1) ? PRIO_CANON : PRIO_UNBOUND)
-                             : ((k0 || k1) ? PRIO_ALIAS : PRIO_NONE);
-        if (!prio) continue;
-        if (prio > best_prio[act] || prio == PRIO_CANON) {
-            keys[act][0] = k0;
-            keys[act][1] = k1;
-            best_prio[act] = prio;
-            *follow &= ~(1ull << act);
-        }
+        if (canon < 0 && (!(k0 || k1) || seen_canonical[act])) continue;
+        keys[act][0] = k0;
+        keys[act][1] = k1;
+        if (canon >= 0) seen_canonical[act] = 1;
+        *follow &= ~(1ull << act);
         loaded++;
     }
     fclose(f);
@@ -564,8 +560,7 @@ int d1_cvars_save(const char* path) {
                 char name[96] = "";
                 if (xml_extract_attr(line, "name", name, sizeof name)) {
                     int act = cvar_canonical_action(name), alias = act < 0 ? cvar_alias_action(name) : -1;
-                    // Retire alias lines on save so each managed action has one authoritative canonical line.
-                    if (alias >= 0) continue;
+                    if (alias >= 0 && (g_set.follow >> alias & 1)) continue;  // it would bind the action again
                     if (act >= 0 && !written[act]) {
                         char indent[32] = "    ";
                         size_t il = 0;
