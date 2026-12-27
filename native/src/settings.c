@@ -68,10 +68,10 @@ const D1Action d1_actions[D1_NACT] = {
     {"Vehicle primary fire","vehicle_primary_fire",              B_R2,          0,      0, {D1_BIND_LMB, 0}, VEH, {D1_KEY_FIRE, D1_KEY_FIRE}},   // Left Mouse Button
     {"Vehicle boost",       "vehicle_boost",                     B_L2,          0,      0, {D1_BIND_RMB, 0}, VEH, {D1_KEY_AIM, D1_KEY_AIM}},   // Right Mouse Button
     {"Vehicle brake / roll","vehicle_brake",                     B_R2,          0,      0, {225, 0}, VEH, {D1_KEY_SPRINT, D1_KEY_SPRINT}},           // Left Shift
-    {"Vehicle dodge left",  "vehicle_dodge_left",                B_L1,          0,      0, {4, 0}, VEH, {D1_KEY_LEFT, D1_KEY_LEFT}},             // A (double-tap)
-    {"Vehicle dodge right", "vehicle_dodge_right",               B_R1,          0,      0, {7, 0}, VEH, {D1_KEY_RIGHT, D1_KEY_RIGHT}},             // D (double-tap)
-    {"Exit vehicle",        "vehicle_exit",                      B_SQUARE,      0,      0, {44, 8}, VEH, {D1_KEY_JUMP, D1_KEY_INTERACT}},            // Space, E
-    {"Sparrow horn",        "vehicle_horn",                      B_CIRCLE,      0,      0, {11, 224}, VEH, {0, D1_KEY_CROUCH}},          // H, Left Ctrl
+    {"Vehicle dodge left",  "vehicle_dodge_left",                B_L1,          0,      0, {0, 0}, VEH, {0, 0}},                                  // optional key (double-tap Move left always dodges)
+    {"Vehicle dodge right", "vehicle_dodge_right",               B_R1,          0,      0, {0, 0}, VEH, {0, 0}},                                  // optional key (double-tap Move right always dodges)
+    {"Exit vehicle",        "vehicle_exit",                      B_SQUARE,      0,      0, {44, 0}, VEH, {D1_KEY_JUMP, 0}},                       // Space
+    {"Sparrow horn",        "vehicle_horn",                      B_CIRCLE,      0,      0, {9, 0}, VEH, {0, 0}},                                  // F (D2 SRL vehicle_honk; VEH context never conflicts with on-foot Super/Grenade)
     {"Sword light attack",  "light_attack",                      B_R1,          0,      0, {D1_BIND_LMB, 0}, SWD, {D1_KEY_FIRE, D1_KEY_FIRE}},   // Left Mouse Button
     {"Sword heavy attack",  "heavy_attack",                      B_R2,          0,      0, {D1_BIND_RMB, 0}, SWD, {D1_KEY_AIM, D1_KEY_AIM}},   // Right Mouse Button
     {"Sword block",         "block",                             B_L2,          0,      0, {6, 0}, SWD, {D1_KEY_MELEE, D1_KEY_MELEE}},             // C
@@ -95,7 +95,7 @@ void d1_settings_default_keys(void) {
     for (int i = 0; i < D1_NACT; i++) {
         g_set.keys[i][0] = d1_actions[i].def[0];
         g_set.keys[i][1] = d1_actions[i].def[1];
-        if (d1_actions[i].from[0] || d1_actions[i].from[1]) g_set.follow |= 1ull << i;
+        if (d1_actions[i].ctx == D1_CTX_VEH || d1_actions[i].ctx == D1_CTX_SWORD) g_set.follow |= 1ull << i;
     }
 }
 int d1_key_moves(u16 code) {
@@ -125,6 +125,7 @@ int d1_hotkey(u16 code, int teleport_on) {
     }
     return -1;
 }
+static int holdable_key(u16 c) { return c && c != D1_BIND_MWU && c != D1_BIND_MWD; }  // the wheel only taps
 void d1_keys_follow(void) {
     for (int a = 0; a < D1_NACT; a++) {
         if (!(g_set.follow >> a & 1)) continue;
@@ -132,12 +133,23 @@ void d1_keys_follow(void) {
         for (int k = 0; k < 2; k++) {
             int src = ac->from[k], same = ac->from[0] == ac->from[1];
             u16 code = !src ? ac->def[k] : same ? g_set.keys[src][k] : g_set.keys[src][0] ? g_set.keys[src][0] : g_set.keys[src][1];
-            // a key the player moves with is not taken; the dodges are taps of the steering keys themselves
-            if (src != D1_KEY_LEFT && src != D1_KEY_RIGHT && d1_key_moves(code)) code = 0;
-            // nor is a default of its own (the horn's H) that anything else live on a vehicle has
+            // a key the player moves with is not taken by vehicle/sword followers
+            if (d1_key_moves(code)) code = 0;
+            // nor is a default of its own (the horn's F) that anything else live in the same context has
             for (int i = 0; !src && code && i < D1_NACT; i++)
-                if (i != a && d1_actions[i].ctx != D1_CTX_SWORD && d1_actions[i].ctx != D1_CTX_HOT && (g_set.keys[i][0] == code || g_set.keys[i][1] == code)) code = 0;
+                if (i != a && (d1_actions[i].ctx & ac->ctx) && (g_set.keys[i][0] == code || g_set.keys[i][1] == code)) code = 0;
             g_set.keys[a][k] = code;
+        }
+        if (a == D1_KEY_VEH_EXIT) {
+            // Never leave a vehicle with no way off: if Exit has no key that can be held (Jump cleared or on the wheel
+            // only), Jump's second key, then Interact's, then Reload's, takes over.
+            u16* e = g_set.keys[a];
+            if (!holdable_key(e[0]) && !holdable_key(e[1])) {
+                const u16 alt[] = {g_set.keys[D1_KEY_JUMP][1], g_set.keys[D1_KEY_INTERACT][0], g_set.keys[D1_KEY_INTERACT][1],
+                                   g_set.keys[D1_KEY_RELOAD][0], g_set.keys[D1_KEY_RELOAD][1]};
+                for (unsigned i = 0; i < sizeof alt / sizeof *alt; i++)
+                    if (holdable_key(alt[i]) && !d1_key_moves(alt[i])) { e[1] = alt[i]; break; }
+            }
         }
     }
 }
@@ -153,6 +165,10 @@ void d1_keys_bind(int a, int slot, u16 code) {
     for (int pass = 0; code && pass < 2; pass++) {
         for (int i = 0; i < D1_NACT; i++) {
             if (!(d1_actions[i].ctx & d1_actions[a].ctx) || (int)(g_set.follow >> i & 1) != pass) continue;
+            // Binding Vehicle dodge left/right to the corresponding Move left/right key must never
+            // steal steering (double-tap Move left/right always dodges without unbinding movement).
+            if ((a == D1_KEY_VEH_DODGE_L && i == D1_KEY_LEFT) ||
+                (a == D1_KEY_VEH_DODGE_R && i == D1_KEY_RIGHT)) continue;
             for (int k = 0; k < 2; k++)
                 // (a follower of the action just bound has the key because of it, and keeps it)
                 if (g_set.keys[i][k] == code && !(pass && a && d1_actions[i].from[k] == a)) {
@@ -224,14 +240,40 @@ const char* d1_cvar_key_token(u16 sc) {
     return buf;
 }
 
+// Declarative key token aliases (lowercase, whitespace normalized to '_').
+static const struct { const char* tok; u16 code; } k_cvar_key_aliases[] = {
+    {"return", 40}, {"esc", 41},
+    {"control", 224}, {"ctrl", 224}, {"lcontrol", 224}, {"left_ctrl", 224}, {"lctrl", 224},
+    {"rcontrol", 228}, {"right_ctrl", 228}, {"rctrl", 228},
+    {"shift", 225}, {"lshift", 225}, {"rshift", 229},
+    {"alt", 226}, {"lalt", 226}, {"ralt", 230},
+    {"tilde", 53}, {"backquote", 53},
+    {"up_arrow", 82}, {"down_arrow", 81}, {"left_arrow", 80}, {"right_arrow", 79},
+    {"lmb", D1_BIND_LMB}, {"mouse1", D1_BIND_LMB},
+    {"rmb", D1_BIND_RMB}, {"mouse2", D1_BIND_RMB},
+    {"mmb", D1_BIND_MMB}, {"mouse3", D1_BIND_MMB},
+    {"mouse4", D1_BIND_MB4}, {"extra_mouse_button_1", D1_BIND_MB4},
+    {"mouse5", D1_BIND_MB5}, {"extra_mouse_button_2", D1_BIND_MB5},
+};
+
 u16 d1_cvar_parse_key(const char* tok) {
     if (!tok) return 0;
     while (*tok && isspace((unsigned char)*tok)) tok++;
     char s[48];
     size_t n = 0;
-    while (tok[n] && !isspace((unsigned char)tok[n]) && n + 1 < sizeof s) {
-        s[n] = (char)tolower((unsigned char)tok[n]);
-        n++;
+    int prev_space = 0;
+    for (const char* p = tok; *p && n + 1 < sizeof s; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (isspace(ch)) {
+            prev_space = 1;
+            continue;
+        }
+        if (prev_space && n > 0) {
+            s[n++] = '_';
+            if (n + 1 >= sizeof s) break;
+        }
+        prev_space = 0;
+        s[n++] = (char)tolower(ch);
     }
     s[n] = 0;
     if (!n || !strcmp(s, "unused") || !strcmp(s, "none")) return 0;
@@ -256,25 +298,8 @@ u16 d1_cvar_parse_key(const char* tok) {
     }
     for (unsigned i = 0; i < sizeof k_cvar_keys / sizeof *k_cvar_keys; i++)
         if (!strcmp(s, k_cvar_keys[i].tok)) return k_cvar_keys[i].code;
-    // Common Destiny 2 / user aliases
-    if (!strcmp(s, "return")) return 40;
-    if (!strcmp(s, "esc")) return 41;
-    if (!strcmp(s, "lcontrol") || !strcmp(s, "left_ctrl") || !strcmp(s, "lctrl")) return 224;
-    if (!strcmp(s, "rcontrol") || !strcmp(s, "right_ctrl") || !strcmp(s, "rctrl")) return 228;
-    if (!strcmp(s, "lshift")) return 225;
-    if (!strcmp(s, "rshift")) return 229;
-    if (!strcmp(s, "lalt")) return 226;
-    if (!strcmp(s, "ralt")) return 230;
-    if (!strcmp(s, "tilde") || !strcmp(s, "backquote")) return 53;
-    if (!strcmp(s, "up_arrow")) return 82;
-    if (!strcmp(s, "down_arrow")) return 81;
-    if (!strcmp(s, "left_arrow")) return 80;
-    if (!strcmp(s, "right_arrow")) return 79;
-    if (!strcmp(s, "lmb") || !strcmp(s, "mouse1")) return D1_BIND_LMB;
-    if (!strcmp(s, "rmb") || !strcmp(s, "mouse2")) return D1_BIND_RMB;
-    if (!strcmp(s, "mmb") || !strcmp(s, "mouse3")) return D1_BIND_MMB;
-    if (!strcmp(s, "mouse4") || !strcmp(s, "extra_mouse_button_1")) return D1_BIND_MB4;
-    if (!strcmp(s, "mouse5") || !strcmp(s, "extra_mouse_button_2")) return D1_BIND_MB5;
+    for (unsigned i = 0; i < sizeof k_cvar_key_aliases / sizeof *k_cvar_key_aliases; i++)
+        if (!strcmp(s, k_cvar_key_aliases[i].tok)) return k_cvar_key_aliases[i].code;
     return 0;
 }
 
@@ -299,20 +324,40 @@ static int cvar_canonical_action(const char* name) {
     return -1;
 }
 
+static int is_key_bindings_ns(const char* ns) {
+    return !strcmp(ns, "key_bindings") || !strcmp(ns, "key bindings");
+}
+
+// Declarative mapping from alternate/legacy cvar names to canonical D1 actions.
+static const struct { const char* name; int act; } k_cvar_aliases[] = {
+    {"toggle_crouch", D1_KEY_CROUCH},
+    {"hold_sprint", D1_KEY_SPRINT},
+    {"hold_zoom", D1_KEY_AIM},
+    {"toggle_zoom", D1_KEY_AIM},
+    {"charged_melee", D1_KEY_MELEE},
+    {"uncharged_melee", D1_KEY_MELEE},
+    {"melee_charged", D1_KEY_MELEE},
+    {"melee_uncharged", D1_KEY_MELEE},
+    {"special_weapon", D1_KEY_SWITCH},
+    {"switch_weapons", D1_KEY_SWITCH},
+    {"ui_open_start_menu_settings_top", D1_KEY_MENU},
+    {"ui_gamepad_button_back", D1_KEY_GHOST},
+    {"ui_abort_activity", D1_KEY_ORBIT},
+    {"vehicle_fire_primary", D1_KEY_VEH_FIRE},
+    {"vehicle_secondary_fire", D1_KEY_VEH_BOOST},
+    {"vehicle_fire_secondary", D1_KEY_VEH_BOOST},
+    {"vehicle_jump", D1_KEY_VEH_EXIT},
+    {"vehicle_honk", D1_KEY_VEH_HORN},
+    {"sparrow_horn", D1_KEY_VEH_HORN},
+    {"sword_light_attack", D1_KEY_SWORD_LIGHT},
+    {"sword_heavy_attack", D1_KEY_SWORD_HEAVY},
+    {"sword_block", D1_KEY_SWORD_BLOCK},
+    {"guard", D1_KEY_SWORD_BLOCK},
+};
+
 static int cvar_alias_action(const char* name) {
-    // Destiny 2 fallback aliases mapped to the corresponding D1 action only when the canonical
-    // cvar was not set and the alias carries a non-empty binding (never unbinding via "unused").
-    if (!strcmp(name, "toggle_crouch")) return D1_KEY_CROUCH;
-    if (!strcmp(name, "hold_sprint")) return D1_KEY_SPRINT;
-    if (!strcmp(name, "charged_melee") || !strcmp(name, "uncharged_melee")) return D1_KEY_MELEE;
-    if (!strcmp(name, "special_weapon") || !strcmp(name, "switch_weapons")) return D1_KEY_SWITCH;
-    if (!strcmp(name, "ui_open_start_menu_settings_top")) return D1_KEY_MENU;
-    if (!strcmp(name, "vehicle_fire_primary")) return D1_KEY_VEH_FIRE;
-    if (!strcmp(name, "vehicle_secondary_fire") || !strcmp(name, "vehicle_fire_secondary")) return D1_KEY_VEH_BOOST;
-    if (!strcmp(name, "sparrow_horn")) return D1_KEY_VEH_HORN;
-    if (!strcmp(name, "sword_light_attack")) return D1_KEY_SWORD_LIGHT;
-    if (!strcmp(name, "sword_heavy_attack")) return D1_KEY_SWORD_HEAVY;
-    if (!strcmp(name, "sword_block") || !strcmp(name, "guard")) return D1_KEY_SWORD_BLOCK;
+    for (unsigned i = 0; i < sizeof k_cvar_aliases / sizeof *k_cvar_aliases; i++)
+        if (!strcmp(name, k_cvar_aliases[i].name)) return k_cvar_aliases[i].act;
     return -1;
 }
 
@@ -358,6 +403,8 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
     if (!path || !*path) return 0;
     FILE* f = fopen(path, "r");
     if (!f) return 0;
+    // A canonical line, even an unbound one, beats an alias whatever the line order (so a key the player
+    // removed stays removed); of several aliases the last bound one wins.
     char line[512];
     int saw_open = 0, saw_close = 0, in_keys = 0, loaded = 0;
     u8 seen_canonical[D1_NACT] = {0};
@@ -367,7 +414,7 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
         if (strstr(line, "<namespace")) {
             char ns[64] = "";
             if (xml_extract_attr(line, "name", ns, sizeof ns))
-                in_keys = !strcmp(ns, "key_bindings");
+                in_keys = is_key_bindings_ns(ns);
             continue;
         }
         if (strstr(line, "</namespace")) { in_keys = 0; continue; }
@@ -388,18 +435,12 @@ static int cvars_parse_into(const char* path, u16 keys[D1_NACT][2], u64* follow)
         } else {
             k0 = d1_cvar_parse_key(val);
         }
-        if (canon >= 0) {
-            keys[act][0] = k0;
-            keys[act][1] = k1;
-            seen_canonical[act] = 1;
-            *follow &= ~(1ull << act);
-            loaded++;
-        } else if (!seen_canonical[act] && (k0 || k1)) {
-            keys[act][0] = k0;
-            keys[act][1] = k1;
-            *follow &= ~(1ull << act);
-            loaded++;
-        }
+        if (canon < 0 && (!(k0 || k1) || seen_canonical[act])) continue;
+        keys[act][0] = k0;
+        keys[act][1] = k1;
+        if (canon >= 0) seen_canonical[act] = 1;
+        *follow &= ~(1ull << act);
+        loaded++;
     }
     fclose(f);
     return (saw_open && saw_close) ? loaded : 0;
@@ -488,7 +529,7 @@ int d1_cvars_save(const char* path) {
         while (fgets(line, sizeof line, old)) {
             if (strstr(line, "<namespace")) {
                 char ns[64] = "";
-                if (xml_extract_attr(line, "name", ns, sizeof ns) && !strcmp(ns, "key_bindings"))
+                if (xml_extract_attr(line, "name", ns, sizeof ns) && is_key_bindings_ns(ns))
                     in_keys = 1;
             } else if (in_keys && strstr(line, "</namespace")) {
                 saw_ns_end = 1;
@@ -520,7 +561,7 @@ int d1_cvars_save(const char* path) {
             if (strstr(line, "<namespace")) {
                 char ns[64] = "";
                 if (xml_extract_attr(line, "name", ns, sizeof ns))
-                    in_keys = !strcmp(ns, "key_bindings");
+                    in_keys = is_key_bindings_ns(ns);
                 fputs(line, f);
                 continue;
             }

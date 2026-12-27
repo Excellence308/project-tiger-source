@@ -65,9 +65,13 @@
 enum {
     VA_PLAYER0_INPUT   = 0x273EFE0,
     VA_LOOK_STATE_PTR  = 0x273EB28,
-    VA_VIDEO_PLAYER    = 0x274DBB8, // 0x958D30 (0x274C2C8) + 0x18F0: video skip struct (0xAC4500)
-    VA_CUI_MGR         = 0x2757090, // 0x982110: (0x275709F & ~0xF)
-    VA_CUI_INIT        = 0x2757990, // 0x982160: CUI manager initialized byte
+    VA_VIDEO_CRI_ACTIVE = 0x2692558, // CRI video active flag byte (0x33db30 / 0x33e150)
+    VA_VIDEO_CRI_PTR   = 0x2692560,  // cri video simulation globals* (+0x1B0 state in 1..5, 0x33d6f0)
+    VA_VIDEO_PLAYER    = 0x274DBB8,  // 0x958D30 (0x274C2C8) + 0x18F0: NUE dismiss struct (0xAC4500)
+    VA_CUI_MGR         = 0x2757090,  // 0x982110: (0x275709F & ~0xF)
+    VA_CUI_INIT        = 0x2757990,  // 0x982160: CUI manager initialized byte
+    VA_VIDEO_SYS       = 0x295C0A0,  // c_video_system singleton (+0x54 pending video id, -1 idle, 0x33e150)
+    VA_VIDEO_SYS_GUARD = 0x295C100,  // C++ static init guard byte for c_video_system
     CUI_WIN0_LIST_OFF  = 0xD0,      // Window 0 screen list head (stride 0x38 -> Window 1 at 0x108)
     CUI_WIN0_MASK_OFF  = 0xE0,      // Window 0 active screen-type bitmask (0x982740)
     CUI_WIN0_AUX_OFF   = 0xE8,      // Window 0 aux screen-type bitmask (0x982770)
@@ -75,17 +79,20 @@ enum {
     CUI_WIN1_MASK_OFF  = 0x118,     // Window 1 active screen-type bitmask (0xE0 + 0x38)
     CUI_WIN1_AUX_OFF   = 0x120,     // Window 1 aux screen-type bitmask (0xE8 + 0x38)
     CUI_SCREEN_NODE    = 0x510,     // list node offset inside c_screen_widget
-    CUI_SCREEN_FLAGS   = 0xA8,      // bit 0x4 = accepts input, 0x8000 = back-dismissible, 0x8000000 = covers below
+    CUI_SCREEN_FLAGS   = 0xA8,      // bits 0x3 = visible/rendered (0x98ecdb), 0x4 = accepts input, 0x8000 = back-dismissible, 0x8000000 = covers below
     CUI_SCREEN_TYPE    = 0x2D4,     // screen_type enum (0..0x29)
     CUI_SCREEN_STATE   = 0x2E0,     // bit 0x2 = closing
     CUI_SCREEN_CURSOR  = 0x398,     // non-null when screen owns a cursor widget
-    CUI_WIDGET_FLAGS   = 0x1E,      // bit 0x1 = active/visible (0x98ea88)
+    CUI_WIDGET_FLAGS   = 0x1E,      // bit 0x1 = is c_cui_widget (0x98ea88)
     CUI_WIDGET_NODE    = 0x38,      // intrusive child-list node inside c_cui_widget (0x98ea90)
     CUI_WIDGET_CHILDS  = 0x48,      // intrusive children list head inside c_cui_widget (0x98ea74)
-    CUI_WIDGET_PROPS   = 0x98,      // property table (0x994260 / 0x994290: 1=x, 2=y, 3=w, 4=h)
+    CUI_WIDGET_PROPS   = 0x98,      // property table (0x994260 / 0x994290: 0=alpha, 1=x, 2=y, 3=w, 4=h, 6=vis)
     CUI_TEXT_VT        = 0x1950BE0, // c_text_widget vtable VA (build 56578)
+    CUI_SKIP_CINE_VT   = 0x1955CE0, // cui::c_skip_cinematic_event_handler_component vtable VA (build 56578)
+    CUI_CINE_OVERLAY_VT = 0x1957A90, // cui::c_cinematic_overlay_data_component vtable VA (build 56578)
     CUI_TEXT_RICH      = 0x1B0,     // s_rich_text* list head of UTF-16 runs (0x8dc334)
     CUI_TEXT_LAYOUT    = 0x1C8,     // laid-out text bounds (+0x60..+0x6C: x0,y0,x1,y1; 0x970830)
+    CUI_VIDEO_WIDGET_VT = 0x1969550, // cui::c_video_widget vtable VA (build 56578)
     LOOK_RECORD_BIAS   = 0x20,
     LOOK_PITCH_OFFSET  = 0x3C,
     LOOK_RECENTER_OFF  = 0xE8,
@@ -325,9 +332,70 @@ static int cui_ui_blocks_gameplay(u64 mgr) {
     return (combined & k_cui_blocking_mask) != 0;
 }
 
-// Mirror of 0xAC4500 (video skip handler called from 0x959961 before CUI routing):
-// returns 1 while a skippable film/cutscene is playing at EB+0x274DBB8 so Esc routes B_CIRCLE
-// directly to PadState and skips the film from the keyboard.
+// Mirror of 0x33e150 / 0x33d6f0 (c_video_system::is_playing): returns 1 while a CRI Sofdec2
+// pre-rendered cinematic (such as the Rise of Iron prelude) is queued or playing.
+static int cui_video_playing(void) {
+    if (!d1_mem_valid(EB + VA_VIDEO_SYS_GUARD, 1) ||
+        !d1_mem_valid(EB + VA_VIDEO_SYS + 0x54, 4) ||
+        !d1_mem_valid(EB + VA_VIDEO_CRI_ACTIVE, 1) ||
+        !d1_mem_valid(EB + VA_VIDEO_CRI_PTR, 8))
+        return 0;
+    u8 inited = 0;
+    memcpy(&inited, (const void*)(EB + VA_VIDEO_SYS_GUARD), 1);
+    if (!inited) return 0;
+    u64 cri = 0;
+    memcpy(&cri, (const void*)(EB + VA_VIDEO_CRI_PTR), 8);
+    if (!cri) return 0; // c_video_system::initialize (0x33dd36) sets cri and +0x54 = -1 together
+    s32 pending_id = -1;
+    memcpy(&pending_id, (const void*)(EB + VA_VIDEO_SYS + 0x54), 4);
+    if (pending_id != -1) return 1;
+    u8 active = 0;
+    memcpy(&active, (const void*)(EB + VA_VIDEO_CRI_ACTIVE), 1);
+    if (active) return 1;
+    if (!d1_mem_valid(cri + 0x1B0, 4)) return 0;
+    u32 state = 0;
+    memcpy(&state, (const void*)(cri + 0x1B0), 4);
+    return (state - 1u) < 5u;
+}
+
+// Walk a screen's CUI component/widget tree (including non-widget components where [node+0x1E]
+// bit 0 is clear) to detect video/cinematic screens: cui::c_video_widget (EB+0x1969550),
+// cui::c_skip_cinematic_event_handler_component (EB+0x1955CE0), or
+// cui::c_cinematic_overlay_data_component (EB+0x1957A90).
+static int cui_screen_is_cinematic_rec(u64 node_obj, int depth, int* visited) {
+    if (!node_obj || depth > 14 || *visited >= 512) return 0;
+    (*visited)++;
+    if (!d1_mem_valid(node_obj, CUI_WIDGET_CHILDS + 8)) return 0;
+    u64 vt = 0;
+    memcpy(&vt, (const void*)node_obj, 8);
+    if (vt == EB + CUI_VIDEO_WIDGET_VT ||
+        vt == EB + CUI_SKIP_CINE_VT ||
+        vt == EB + CUI_CINE_OVERLAY_VT)
+        return 1;
+    u64 head = node_obj + CUI_WIDGET_CHILDS;
+    u64 node = 0;
+    memcpy(&node, (const void*)head, 8);
+    for (int i = 0; i < 128 && node && node != head; i++) {
+        if (node <= CUI_WIDGET_NODE || !d1_mem_valid(node, 8)) break;
+        u64 child = node - CUI_WIDGET_NODE;
+        if (cui_screen_is_cinematic_rec(child, depth + 1, visited))
+            return 1;
+        u64 next = 0;
+        memcpy(&next, (const void*)node, 8);
+        if (next == node) break;
+        node = next;
+    }
+    return 0;
+}
+
+static int cui_screen_is_cinematic(u64 screen) {
+    int visited = 0;
+    return cui_screen_is_cinematic_rec(screen, 0, &visited);
+}
+
+// Mirror of 0xAC4500 (new_user_experience_game_interface dismiss handler called from 0x959961
+// before CUI routing): returns 1 while a dismissible NUE prompt is active at EB+0x274DBB8 so Esc
+// routes B_CIRCLE directly to PadState.
 static int cui_video_skippable(void) {
     u64 vp = EB + VA_VIDEO_PLAYER;
     if (!d1_mem_valid(vp, 0x668)) return 0;
@@ -341,9 +409,10 @@ static int cui_video_skippable(void) {
 
 static D1MouseUiMode cui_classify_ui(u64 mgr) {
     u64 top = cui_top_input_screen(mgr);
-    if (!top) return cui_video_skippable() ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE;
+    if (!top) return (cui_video_playing() || cui_video_skippable()) ? D1_UI_MODE_PROMPT : D1_UI_MODE_NONE;
     if (cui_screen_has_cursor(top)) return D1_UI_MODE_CURSOR;
-    if (cui_video_skippable()) return D1_UI_MODE_PROMPT;
+    if (cui_video_playing() || cui_screen_is_cinematic(top) || cui_video_skippable())
+        return D1_UI_MODE_PROMPT;
     // Use Destiny 1's own blocking bitmask (0x8de9d0) so the in-game HUD is never mistaken for
     // a modal dialog or splash prompt.
     if (!cui_ui_blocks_gameplay(mgr))
@@ -590,6 +659,36 @@ static void cui_scan_text_widget(u64 w, float sx, float sy, ModalScan* sc) {
     }
 }
 
+// Mirror of 0x98ecdb..0x98edae (c_cui_widget::render): CUI skips a widget and its entire child
+// subtree when both visibility bits [w+0xA8] & 0x03 are clear or effective opacity (prop 0:
+// base * animated multiplier when mask bit 8 is set) is zero.
+static int cui_widget_visible(u64 w) {
+    if (!w || !d1_mem_valid(w + CUI_SCREEN_FLAGS, 4)) return 0;
+    u32 flags = 0;
+    memcpy(&flags, (const void*)(w + CUI_SCREEN_FLAGS), 4);
+    if ((flags & 0x03u) == 0) return 0;
+    if (!d1_mem_valid(w + CUI_WIDGET_PROPS, 16)) return 1;
+    u64 slots = 0;
+    u32 mask = 0;
+    memcpy(&slots, (const void*)(w + CUI_WIDGET_PROPS), 8);
+    memcpy(&mask, (const void*)(w + CUI_WIDGET_PROPS + 8), 4);
+    if (!slots || !d1_mem_valid(slots, 8)) return 1;
+    float alpha = 1.0f;
+    if ((mask >> 8) & 1u) {
+        u64 ptr = 0;
+        memcpy(&ptr, (const void*)slots, 8);
+        if (ptr && d1_mem_valid(ptr, 8)) {
+            float mul = 1.0f;
+            memcpy(&alpha, (const void*)ptr, 4);
+            memcpy(&mul, (const void*)(ptr + 4), 4);
+            alpha *= mul;
+        }
+    } else {
+        memcpy(&alpha, (const void*)slots, 4);
+    }
+    return !isfinite(alpha) || alpha > 0.001f;
+}
+
 static void cui_scan_widget_tree(u64 w, float ox, float oy, int depth, ModalScan* sc) {
     if (!w || depth > 16 || sc->visited >= 256 || sc->n >= MAX_MODAL_BTNS) return;
     sc->visited++;
@@ -609,7 +708,7 @@ static void cui_scan_widget_tree(u64 w, float ox, float oy, int depth, ModalScan
         if (d1_mem_valid(child + CUI_WIDGET_FLAGS, 1)) {
             u8 fl = 0;
             memcpy(&fl, (const void*)(child + CUI_WIDGET_FLAGS), 1);
-            if (fl & 0x01u) {
+            if ((fl & 0x01u) && cui_widget_visible(child)) {
                 float cx = ox + cui_widget_prop(child, 1);
                 float cy = oy + cui_widget_prop(child, 2);
                 cui_scan_widget_tree(child, cx, cy, depth + 1, sc);
@@ -874,17 +973,22 @@ static void on_cui_update(u64* r, float* x) {
     D1MouseUiMode mode = cui_classify_ui(mgr);
     refresh_ctrl_layout_flag(mgr, top);
     if (mode == D1_UI_MODE_PROMPT && top) {
-        // Probe quietly (allow_log = 0) so standalone prompts never spam the log; if >= 2 distinct
-        // clickable buttons exist (e.g. first-boot Confirm+Cancel), promote to D1_UI_MODE_MODAL.
-        cui_update_modal_buttons(top, D1_UI_MODE_MODAL, 0);
-        pthread_mutex_lock(&g_modal_mu);
-        int nb = g_modal_nbtns;
-        pthread_mutex_unlock(&g_modal_mu);
-        if (nb >= 2) {
-            mode = D1_UI_MODE_MODAL;
-            cui_update_modal_buttons(top, D1_UI_MODE_MODAL, 1);
-        } else {
+        if (cui_video_playing() || cui_screen_is_cinematic(top)) {
+            // Never promote a cinematic/video screen to D1_UI_MODE_MODAL (no modal pointer or hover box).
             cui_update_modal_buttons(0, D1_UI_MODE_PROMPT, 0);
+        } else {
+            // Probe quietly (allow_log = 0) so standalone prompts never spam the log; if >= 2 distinct
+            // clickable buttons exist (e.g. first-boot Confirm+Cancel), promote to D1_UI_MODE_MODAL.
+            cui_update_modal_buttons(top, D1_UI_MODE_MODAL, 0);
+            pthread_mutex_lock(&g_modal_mu);
+            int nb = g_modal_nbtns;
+            pthread_mutex_unlock(&g_modal_mu);
+            if (nb >= 2) {
+                mode = D1_UI_MODE_MODAL;
+                cui_update_modal_buttons(top, D1_UI_MODE_MODAL, 1);
+            } else {
+                cui_update_modal_buttons(0, D1_UI_MODE_PROMPT, 0);
+            }
         }
     } else {
         cui_update_modal_buttons(top, mode, 1);

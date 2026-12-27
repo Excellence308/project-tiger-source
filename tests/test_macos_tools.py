@@ -1,10 +1,12 @@
 import importlib.util
+import io
 import os
 import re
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -418,6 +420,91 @@ class ContainedWaitTests(unittest.TestCase):
             code = "set -euo pipefail\n" + _func(LINUX_SH.read_text(encoding="utf-8"), "emu_work") + "\n}\nemu_work .\nemu_work none\n"
             r = subprocess.run([find_bash(), "-c", code], cwd=tmp, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(r.stdout.split("\n")[:2], ["300 42", "0 0"], r.stderr)
+
+
+class LinuxProgressTests(unittest.TestCase):
+    """Drive the inline watcher one poll at a time without a launcher or emulator."""
+
+    def check_polls(self, changes):
+        watcher = _func(LINUX_SH.read_text(encoding="utf-8"), "watch_progress")
+        code = watcher.split("<<'PY' &\n", 1)[1].split("\nPY\n", 1)[0]
+        output = io.BytesIO()
+
+        def tick(seconds):
+            nonlocal expected
+            self.assertEqual(seconds, 2)
+            self.assertEqual(output.getvalue().splitlines(), expected)
+            output.seek(0)
+            output.truncate()
+            expected = next(steps, None)
+            if expected is None:
+                alive.side_effect = ProcessLookupError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "emulator.log")
+            steps = changes(log)
+            expected = next(steps)
+            with mock.patch.object(sys, "argv", ["-", str(log), "123", str(os.getppid())]), \
+                    mock.patch.object(sys, "stdout", buffer=output), mock.patch("os.kill") as alive, \
+                    mock.patch("time.sleep", tick):
+                exec(code, {})
+            alive.assert_called_with(123, 0)
+            self.assertIsNone(expected)
+
+    def test_progress_across_reads_and_polls(self):
+        def changes(log):
+            log.write_bytes(b"noise Entering state 'start' for reason 'error.a_b'\r\n"
+                            b"for reason 'error.1' for reason 'normal'\nEntering state 'par")
+            yield [b"Entering state 'start'", b"for reason 'error.a_b'"]
+            yield []  # unchanged
+            with log.open("ab") as f:
+                f.write(b"tial' for reason 'error.split'")
+            yield []
+            with log.open("ab") as f:
+                f.write(b"\n" + b"x" * (128 * 1024 - 5) + b"Entering state 'boundary'\n")
+            yield [b"Entering state 'partial'", b"for reason 'error.split'", b"Entering state 'boundary'"]
+            yield []
+
+        self.check_polls(changes)
+
+    @unittest.skipUnless(Path("/proc/self/io").is_file(), "needs Linux process I/O counters")
+    def test_idle_and_append_do_not_reread_history(self):
+        def bytes_read():
+            return int(Path("/proc/self/io").read_text().splitlines()[0].split()[1])
+
+        def changes(log):
+            log.write_bytes(b"noise\n" * 200_000)
+            yield []
+            before = bytes_read()
+            yield []
+            with log.open("ab") as f:
+                f.write(b"Entering state 'next'\n")
+            yield [b"Entering state 'next'"]
+            self.assertLess(bytes_read() - before, log.stat().st_size // 2)
+
+        self.check_polls(changes)
+
+    def test_log_appears_shrinks_is_replaced_and_disappears(self):
+        def changes(log):
+            yield []
+            log.write_bytes(b"Entering state 'first'\nEntering state 'stale")
+            yield [b"Entering state 'first'"]
+            log.write_bytes(b"'\nEntering state 'new'\nEntering st")
+            yield [b"Entering state 'new'"]
+            log.write_bytes(b"ate 'stale'\nEntering state 'regrown'\nEntering st")
+            yield [b"Entering state 'regrown'"]
+            log.rename(log.with_suffix(".old"))
+            log.write_bytes(b"ate 'stale'\nEntering state 'replacement'\nEntering state 'old")
+            yield [b"Entering state 'replacement'"]
+            log.unlink()
+            yield []
+            log.mkdir()  # temporarily unreadable as a file
+            yield []
+            log.rmdir()
+            log.write_bytes(b"'\nEntering state 'last'\n")
+            yield [b"Entering state 'last'"]
+
+        self.check_polls(changes)
 
 
 @unittest.skipUnless(find_bash(), "no bash to run d1-linux.sh / d1-mac.sh")
