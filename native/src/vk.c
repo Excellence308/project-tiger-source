@@ -1850,19 +1850,170 @@ static void ui_rect_emit(VkCommandBuffer cb, float W, float H, float x0, float y
     vkCmdDraw(cb, 4, 1, 0, 0);
 }
 
+// Premultiplied 8x8-supersampled Destiny 2 two-piece metallic chevron cursor for modal popups,
+// drawn in the Vulkan overlay so modal popups stay in relative mouse mode at exact cursor_sens.
+enum { MODAL_CUR_MAX_SZ = 96 };
+static struct {
+    int state; // 0 uninit, 1 ready, -1 unavailable
+    VkFormat fmt;
+    VkDescriptorSetLayout dsl;
+    VkPipelineLayout pl;
+    VkPipeline pipe;
+    VkDescriptorPool dp;
+    VkDescriptorSet ds;
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    u32* map;
+    int sz;
+} g_modal_cur;
+
+static int modal_pt_in_poly(float x, float y, const float (*p)[2], int n) {
+    int in = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float x0 = p[j][0], y0 = p[j][1], x1 = p[i][0], y1 = p[i][1];
+        if (((y0 > y) != (y1 > y)) && (x < (x1 - x0) * (y - y0) / (y1 - y0) + x0))
+            in = !in;
+    }
+    return in;
+}
+
+static float modal_dist_poly(float x, float y, const float (*p)[2], int n) {
+    float md = 1e9f;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+        float x0 = p[j][0], y0 = p[j][1], dx = p[i][0] - x0, dy = p[i][1] - y0;
+        float l2 = dx * dx + dy * dy;
+        float t = l2 > 0.0f ? ((x - x0) * dx + (y - y0) * dy) / l2 : 0.0f;
+        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+        float d = hypotf(x - (x0 + t * dx), y - (y0 + t * dy));
+        if (d < md) md = d;
+    }
+    return md;
+}
+
+static void render_d2_cursor_premul_rgba(u32* px, int sz) {
+    static const float main_poly[][2] = {
+        {0.10f, 0.08f}, // sharp tip (hotspot)
+        {0.78f, 0.54f}, // right wing
+        {0.39f, 0.56f}, // concave inner notch
+        {0.14f, 0.78f}, // left tail
+    };
+    static const float accent_poly[][2] = {
+        {0.18f, 0.87f},
+        {0.42f, 0.65f},
+        {0.80f, 0.64f},
+        {0.73f, 0.71f},
+        {0.45f, 0.72f},
+        {0.23f, 0.93f},
+    };
+    const float rx = 0.39f - 0.10f, ry = 0.56f - 0.08f;
+    const float outline = 0.042f;
+    const int SS = 8;
+    const float inv_sz = 1.0f / (float)sz;
+    const float inv_ss = 1.0f / (float)SS;
+    const float inv_n = 1.0f / (float)(SS * SS);
+
+    for (int y = 0; y < sz; y++) {
+        for (int x = 0; x < sz; x++) {
+            float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
+            for (int sy = 0; sy < SS; sy++) {
+                float fy = ((float)y + ((float)sy + 0.5f) * inv_ss) * inv_sz;
+                for (int sx = 0; sx < SS; sx++) {
+                    float fx = ((float)x + ((float)sx + 0.5f) * inv_ss) * inv_sz;
+                    if (modal_pt_in_poly(fx, fy, main_poly, 4)) {
+                        float side = (fx - 0.10f) * ry - (fy - 0.08f) * rx;
+                        float r = side > 0.0f ? 222.0f : 252.0f;
+                        float g = side > 0.0f ? 226.0f : 253.0f;
+                        float b = side > 0.0f ? 232.0f : 255.0f;
+                        sr += r; sg += g; sb += b; sa += 1.0f;
+                    } else if (modal_pt_in_poly(fx, fy, accent_poly, 6)) {
+                        sr += 232.0f; sg += 236.0f; sb += 241.0f; sa += 1.0f;
+                    } else {
+                        float d1 = modal_dist_poly(fx, fy, main_poly, 4);
+                        float d2 = modal_dist_poly(fx, fy, accent_poly, 6);
+                        float d = d1 < d2 ? d1 : d2;
+                        if (d < outline) {
+                            sr += 14.0f; sg += 17.0f; sb += 22.0f; sa += 1.0f;
+                        }
+                    }
+                }
+            }
+            if (sa <= 0.0f) {
+                px[y * sz + x] = 0;
+            } else {
+                u8 a = (u8)lrintf(sa * inv_n * 255.0f);
+                u8 r = (u8)lrintf(sr * inv_n);
+                u8 g = (u8)lrintf(sg * inv_n);
+                u8 b = (u8)lrintf(sb * inv_n);
+                px[y * sz + x] = ((u32)a << 24) | ((u32)b << 16) | ((u32)g << 8) | (u32)r;
+            }
+        }
+    }
+}
+
+static int modal_cur_init(int sz) {
+    if (sz < 24) sz = 24; else if (sz > MODAL_CUR_MAX_SZ) sz = MODAL_CUR_MAX_SZ;
+    if (g_modal_cur.state < 0) return 0;
+    if (g_modal_cur.state != 1 || g_modal_cur.fmt != vk.sc_format) {
+        int ok = vkCreateGraphicsPipelines && vkCmdBeginRendering && vkCmdEndRendering && vkCreateImageView;
+        if (ok && !g_modal_cur.dsl) {
+            VkDescriptorSetLayoutBinding lb = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+            VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &lb};
+            ok = !vkCreateDescriptorSetLayout(vk.dev, &dl, NULL, &g_modal_cur.dsl);
+            VkPushConstantRange pcr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+            VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &g_modal_cur.dsl, 1, &pcr};
+            ok = ok && !vkCreatePipelineLayout(vk.dev, &pli, NULL, &g_modal_cur.pl);
+            VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+            VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 1, 1, &ps};
+            ok = ok && !vkCreateDescriptorPool(vk.dev, &pi, NULL, &g_modal_cur.dp);
+            VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_modal_cur.dp, 1, &g_modal_cur.dsl};
+            ok = ok && !vkAllocateDescriptorSets(vk.dev, &ai, &g_modal_cur.ds);
+            u64 cap = (u64)MODAL_CUR_MAX_SZ * MODAL_CUR_MAX_SZ * 4;
+            VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
+            ok = ok && !vkCreateBuffer(vk.dev, &bi, NULL, &g_modal_cur.buf);
+            if (ok) {
+                VkMemoryRequirements mr;
+                vkGetBufferMemoryRequirements(vk.dev, g_modal_cur.buf, &mr);
+                u32 t = find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, t};
+                void* m = NULL;
+                ok = (t != ~0u) && !vkAllocateMemory(vk.dev, &mai, NULL, &g_modal_cur.mem) &&
+                     !vkBindBufferMemory(vk.dev, g_modal_cur.buf, g_modal_cur.mem, 0) &&
+                     !vkMapMemory(vk.dev, g_modal_cur.mem, 0, cap, 0, &m);
+                if (ok) {
+                    g_modal_cur.map = m;
+                    VkDescriptorBufferInfo dbi = {g_modal_cur.buf, 0, VK_WHOLE_SIZE};
+                    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_modal_cur.ds, 0, 0, 1,
+                                              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &dbi, NULL};
+                    vkUpdateDescriptorSets(vk.dev, 1, &w, 0, NULL);
+                }
+            }
+        }
+        if (ok && g_modal_cur.pipe) {
+            vkDestroyPipeline(vk.dev, g_modal_cur.pipe, NULL);
+            g_modal_cur.pipe = VK_NULL_HANDLE;
+        }
+        ok = ok && ui_pipeline(ui_image_fs_spirv, g_modal_cur.pl, VK_BLEND_FACTOR_ONE, &g_modal_cur.pipe);
+        g_modal_cur.fmt = vk.sc_format;
+        g_modal_cur.state = ok ? 1 : -1;
+        if (!ok) return 0;
+    }
+    if (g_modal_cur.sz != sz) {
+        render_d2_cursor_premul_rgba(g_modal_cur.map, sz);
+        g_modal_cur.sz = sz;
+    }
+    return 1;
+}
+
 static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
     if (d1_ui_open()) return 0;
     float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0, hfade = 0.0f;
-    if (!d1_mouse_modal_hover_rect(&hx0, &hy0, &hx1, &hy1, &hfade, NULL)) return 0;
-    if (hfade <= 0.001f) return 0;
-    if (hfade > 1.0f) hfade = 1.0f;
-    if (!ui_rect_init()) return 0;
-    if (!vk.sc_view[idx]) {
-        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, sc, VK_IMAGE_VIEW_TYPE_2D,
-                                    vk.sc_format, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        if (vkCreateImageView(vk.dev, &vi, NULL, &vk.sc_view[idx]) != VK_SUCCESS) return 0;
-    }
+    int have_border = d1_mouse_modal_hover_rect(&hx0, &hy0, &hx1, &hy1, &hfade, NULL) && hfade > 0.001f;
+    float mx = 0.5f, my = 0.5f;
+    int have_cur = d1_mouse_modal_cursor(&mx, &my);
+    if (!have_border && !have_cur) return 0;
     u32 W = vk.sc_extent.width, H = vk.sc_extent.height;
+    if (!W || !H) return 0;
+
     float vx0, vy0, vdw, vdh;
     if (W * 9 > H * 16) {
         vdh = (float)H; vdw = (float)H * (16.0f / 9.0f);
@@ -1871,14 +2022,45 @@ static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
         vdw = (float)W; vdh = (float)W * (9.0f / 16.0f);
         vx0 = 0.0f; vy0 = ((float)H - vdh) * 0.5f;
     }
-    float bx0 = floorf(vx0 + hx0 * vdw), by0 = floorf(vy0 + hy0 * vdh);
-    float bx1 = ceilf(vx0 + hx1 * vdw),  by1 = ceilf(vy0 + hy1 * vdh);
-    if (bx0 < 0.0f) bx0 = 0.0f;
-    if (by0 < 0.0f) by0 = 0.0f;
-    if (bx1 > (float)W) bx1 = (float)W;
-    if (by1 > (float)H) by1 = (float)H;
-    float t = (H >= 1440) ? 2.0f : 1.0f;
-    if (bx1 - bx0 <= t * 2.0f || by1 - by0 <= t * 2.0f) return 0;
+
+    float bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, t = (H >= 1440) ? 2.0f : 1.0f;
+    if (have_border) {
+        if (hfade > 1.0f) hfade = 1.0f;
+        bx0 = floorf(vx0 + hx0 * vdw); by0 = floorf(vy0 + hy0 * vdh);
+        bx1 = ceilf(vx0 + hx1 * vdw);  by1 = ceilf(vy0 + hy1 * vdh);
+        if (bx0 < 0.0f) bx0 = 0.0f;
+        if (by0 < 0.0f) by0 = 0.0f;
+        if (bx1 > (float)W) bx1 = (float)W;
+        if (by1 > (float)H) by1 = (float)H;
+        if (bx1 - bx0 <= t * 2.0f || by1 - by0 <= t * 2.0f || !ui_rect_init())
+            have_border = 0;
+    }
+
+    int cur_sz = (int)lrintf(40.0f * vdh / 1080.0f);
+    if (cur_sz < 24) cur_sz = 24; else if (cur_sz > MODAL_CUR_MAX_SZ) cur_sz = MODAL_CUR_MAX_SZ;
+    float cx0 = 0, cy0 = 0, qx0 = 0, qy0 = 0, qx1 = 0, qy1 = 0;
+    int rect_cur = 0;
+    if (have_cur) {
+        cx0 = floorf(vx0 + mx * vdw) - floorf(0.10f * (float)cur_sz + 0.5f);
+        cy0 = floorf(vy0 + my * vdh) - floorf(0.08f * (float)cur_sz + 0.5f);
+        qx0 = cx0 < 0.0f ? 0.0f : cx0;
+        qy0 = cy0 < 0.0f ? 0.0f : cy0;
+        qx1 = cx0 + (float)cur_sz; if (qx1 > (float)W) qx1 = (float)W;
+        qy1 = cy0 + (float)cur_sz; if (qy1 > (float)H) qy1 = (float)H;
+        if (qx1 <= qx0 || qy1 <= qy0 || !modal_cur_init(cur_sz)) {
+            // The pointer pipeline is unavailable (now or from the start): the OS cursor is hidden in relative
+            // mouse mode, so draw a plain arrow from rectangles instead of leaving the modal without a pointer.
+            rect_cur = qx1 > qx0 && qy1 > qy0 && ui_rect_init();
+            have_cur = 0;
+        }
+    }
+    if (!have_border && !have_cur && !rect_cur) return 0;
+
+    if (!vk.sc_view[idx]) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, sc, VK_IMAGE_VIEW_TYPE_2D,
+                                    vk.sc_format, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(vk.dev, &vi, NULL, &vk.sc_view[idx]) != VK_SUCCESS) return 0;
+    }
 
     barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -1902,14 +2084,38 @@ static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
     VkRect2D scis = {{0, 0}, {W, H}};
     vkCmdSetViewport(cb, 0, 1, &vp);
     vkCmdSetScissor(cb, 0, 1, &scis);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ui_rect.pipe);
-
-    float alpha = 1.0f - (1.0f - hfade) * (1.0f - hfade);
     float fW = (float)W, fH = (float)H;
-    ui_rect_emit(cb, fW, fH, bx0, by0, bx1, by0 + t, 0.94f, 0.96f, 0.98f, alpha);
-    ui_rect_emit(cb, fW, fH, bx0, by1 - t, bx1, by1, 0.94f, 0.96f, 0.98f, alpha);
-    ui_rect_emit(cb, fW, fH, bx0, by0 + t, bx0 + t, by1 - t, 0.94f, 0.96f, 0.98f, alpha);
-    ui_rect_emit(cb, fW, fH, bx1 - t, by0 + t, bx1, by1 - t, 0.94f, 0.96f, 0.98f, alpha);
+
+    if (have_border) {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ui_rect.pipe);
+        float alpha = 1.0f - (1.0f - hfade) * (1.0f - hfade);
+        ui_rect_emit(cb, fW, fH, bx0, by0, bx1, by0 + t, 0.94f, 0.96f, 0.98f, alpha);
+        ui_rect_emit(cb, fW, fH, bx0, by1 - t, bx1, by1, 0.94f, 0.96f, 0.98f, alpha);
+        ui_rect_emit(cb, fW, fH, bx0, by0 + t, bx0 + t, by1 - t, 0.94f, 0.96f, 0.98f, alpha);
+        ui_rect_emit(cb, fW, fH, bx1 - t, by0 + t, bx1, by1 - t, 0.94f, 0.96f, 0.98f, alpha);
+    }
+    if (have_cur) {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_modal_cur.pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_modal_cur.pl, 0, 1, &g_modal_cur.ds, 0, NULL);
+        float is_srgb = (vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB || vk.sc_format == VK_FORMAT_R8G8B8A8_SRGB) ? 1.0f : 0.0f;
+        float pc[8] = {
+            (qx0 / fW) * 2.0f - 1.0f, (qy0 / fH) * 2.0f - 1.0f,
+            (qx1 / fW) * 2.0f - 1.0f, (qy1 / fH) * 2.0f - 1.0f,
+            cx0, cy0, (float)cur_sz, is_srgb,
+        };
+        vkCmdPushConstants(cb, g_modal_cur.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+        vkCmdDraw(cb, 4, 1, 0, 0);
+    }
+    if (rect_cur) {
+        float hx = cx0 + floorf(0.10f * (float)cur_sz + 0.5f), hy = cy0 + floorf(0.08f * (float)cur_sz + 0.5f);
+        float len = 0.7f * (float)cur_sz;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ui_rect.pipe);
+        for (int pass = 0; pass < 2; pass++) {  // dark outline, then the light arrow
+            float o = pass ? 0.0f : 1.0f, c = pass ? 0.94f : 0.05f;
+            for (float yy = 0.0f; yy < len; yy += 3.0f)
+                ui_rect_emit(cb, fW, fH, hx - o, hy + yy - o, hx + 2.0f + yy * 0.55f + o, hy + yy + 3.0f + o, c, c, c + 0.02f, 1.0f);
+        }
+    }
     vkCmdEndRendering(cb);
     return 1;
 }
