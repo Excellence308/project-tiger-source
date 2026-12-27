@@ -28,9 +28,11 @@
 //! its other conditions hold against what the server serves, pays the step's rewards as a bounty's
 //! turn-in does, and after a line's last step leaves nothing held.
 //!
-//! What this does not do (next work): a step with no vendor turn-in does not end (except
-//! [`STEP_ENDS`]). Nothing in the manifest's objective definitions names an activity or a counter's
-//! source, so ending steps by playing is open. Turn-ins that carry a sale are not handled.
+//! With the same knob a step ends when the mission or strike its own text names is finished
+//! (`quest-missions.tsv`; no line's last step is one).
+//!
+//! What this does not do (next work): counted steps (kills, patrols, items) do not end. Nothing in the
+//! manifest's objective definitions names a counter's source. Turn-ins that carry a sale are not handled.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -74,13 +76,16 @@ pub fn values_enabled() -> bool {
 
 const LINES: &str = include_str!("../../../../../fixtures/56578/vendor/quest-lines.tsv");
 const TURN_INS: &str = include_str!("../../../../../fixtures/56578/vendor/quest-turnins.tsv");
+const MISSIONS: &str = include_str!("../../../../../fixtures/56578/vendor/quest-missions.tsv");
 
-/// The two generated tables, 56578.
+/// The generated tables, 56578.
 struct Quests {
     /// The unlock value index of a questline, by its hash.
     values: HashMap<u32, u16>,
     /// `(vendor, interaction)` -> `(questline hash, the step it turns in, its other conditions)`.
     turn_ins: HashMap<(u8, i16), (u32, u32, &'static str)>,
+    /// `(questline hash, step)` -> the activities whose completion ends it (any one).
+    missions: HashMap<(u32, u32), Vec<u16>>,
 }
 
 fn quests() -> &'static Quests {
@@ -93,6 +98,9 @@ fn quests() -> &'static Quests {
             values: rows(LINES).filter_map(|f| Some((hash(f.first()?)?, f.get(1)?.parse::<u16>().ok()?))).collect(),
             turn_ins: rows(TURN_INS)
                 .filter_map(|f| Some(((f.first()?.parse::<u8>().ok()?, f.get(1)?.parse::<i16>().ok()?), (hash(f.get(2)?)?, f.get(3)?.parse::<u32>().ok()?, *f.get(4)?))))
+                .collect(),
+            missions: rows(MISSIONS)
+                .filter_map(|f| Some(((hash(f.first()?)?, f.get(1)?.parse::<u32>().ok()?), f.get(2)?.split(',').filter_map(|a| a.parse().ok()).collect())))
                 .collect(),
         }
     })
@@ -234,17 +242,36 @@ pub fn grant_first(s: &mut Snapshot, template: &[u8], agr_done: bool) -> Result<
     Ok(format!("starter quest: step {n} ({content}) given as {soid:#x}"))
 }
 
-/// The swap: `activity` completed. If the character holds a step that [`STEP_ENDS`] ends with it,
-/// that item is deleted and the next step given (the freed slot is the first free one, so it is
-/// reused). `Ok(None)`: nothing to advance.
-pub fn advance(s: &mut Snapshot, activity: u16, template: &[u8]) -> Result<Option<String>, String> {
-    let class = s.class_type;
-    let Some(line) = starter_line(class) else { return Ok(None) };
-    let Some((instance, step)) = held_line(s, line) else { return Ok(None) };
-    if !STEP_ENDS.iter().any(|e| *e == (class, step, activity)) {
-        return Ok(None);
+/// The swap: `activity` completed. Every held step that [`STEP_ENDS`] or, with `missions`, its own
+/// text ends with it is deleted and the next one given (the freed slot is the first free one, so it
+/// is reused). `Ok(None)`: nothing to advance. Nothing is paid: the rewards these steps list have the
+/// amount 0, a preview of the line's (both missions of The Nightstalker's Trail list the subclass).
+pub fn advance(s: &mut Snapshot, activity: u16, missions: bool, template: &[u8]) -> Result<Option<String>, String> {
+    let steps = &crate::rewards::tables::tables().quests;
+    let starter = starter_line(s.class_type);
+    let ended: Vec<(u32, u64, u32)> = quest_slots(s)
+        .filter_map(|(content, instance)| {
+            let def = steps.get(&crate::content::item_hash(content)?)?;
+            let (line, step) = (def.questline, u32::try_from(def.position).ok()?);
+            let by_row = starter == Some(line) && STEP_ENDS.contains(&(s.class_type, step, activity));
+            let by_text = missions && quests().missions.get(&(line, step)).is_some_and(|m| m.contains(&activity));
+            (by_row || by_text).then_some((line, instance, step))
+        })
+        .collect();
+    let mut notes = Vec::new();
+    for (line, instance, step) in ended {
+        notes.push(swap(s, line, instance, step, template)?);
     }
-    swap(s, line, instance, step, template).map(Some)
+    Ok((!notes.is_empty()).then(|| notes.join("; ")))
+}
+
+/// How many quest steps name `activity`.
+fn ended_by(activity: u16) -> usize {
+    quests().missions.values().filter(|m| m.contains(&activity)).count()
+}
+
+fn has_next(line: u32, step: u32) -> bool {
+    crate::rewards::tables::tables().quests.values().any(|q| q.questline == line && q.position == step as i32 + 1)
 }
 
 /// A vendor's turn-in of a held step: its conditions checked, the step swapped, its rewards paid and
@@ -277,8 +304,7 @@ pub fn turn_in(s: &mut Snapshot, vendor: u8, a: i16, template: &[u8]) -> Result<
 
 /// The held step is deleted and the next one given; after the line's last step there is none.
 fn swap(s: &mut Snapshot, line: u32, instance: u64, step: u32, template: &[u8]) -> Result<String, String> {
-    let listed = crate::rewards::tables::tables().quests.values().any(|q| q.questline == line && q.position == step as i32 + 1);
-    let next = listed.then(|| line_step(line, step + 1)).transpose()
+    let next = has_next(line, step).then(|| line_step(line, step + 1)).transpose()
         .map_err(|e| format!("quest {line:#010x}: step {step} is held, step {} is unresolved ({e}); not advanced", step + 1))?;
     s.remove_instance(instance)?;
     let given = match next {
@@ -441,7 +467,10 @@ pub fn due() -> Option<Committed> {
 /// completion's own. The profile is adopted by the store at once and left out of the queued
 /// delivery, or the later delivery would put the older profile back.
 pub fn on_completed(activity: u16) -> Option<String> {
-    if !enabled() || !STEP_ENDS.iter().any(|e| e.2 == activity) {
+    let missions = values_enabled();
+    // One new item for each quest this completion can move on.
+    let by_text = if missions { ended_by(activity) } else { 0 };
+    if !enabled() || by_text == 0 && !STEP_ENDS.iter().any(|e| e.2 == activity) {
         return None;
     }
     let run = || -> anyhow::Result<Option<String>> {
@@ -453,9 +482,9 @@ pub fn on_completed(activity: u16) -> Option<String> {
                 }
             }
         }
-        let before = store_io::load(&[], 1)?;
+        let before = store_io::load(&[], by_text.max(1))?;
         let mut after = before.clone();
-        let Some(note) = advance(&mut after, activity, &store_io::template()).map_err(anyhow::Error::msg)? else { return Ok(None) };
+        let Some(note) = advance(&mut after, activity, missions, &store_io::template()).map_err(anyhow::Error::msg)? else { return Ok(None) };
         let c = store_io::commit(&before, &after, &note)?;
         queue(crate::players::current(), c);
         Ok(Some(note))
@@ -585,9 +614,9 @@ mod tests {
             let (old, _) = held(&s, class).unwrap();
             s.log.clear();
             // Another activity changes nothing.
-            assert_eq!(advance(&mut s, 165, &T), Ok(None));
+            assert_eq!(advance(&mut s, 165, false, &T), Ok(None));
             assert!(s.log.is_empty());
-            let what = advance(&mut s, A_GUARDIAN_RISES, &T).unwrap().unwrap();
+            let what = advance(&mut s, A_GUARDIAN_RISES, false, &T).unwrap().unwrap();
             assert!(what.contains("step 0") && what.contains("step 1"), "{what}");
             let first = crate::vendor::bucket(0x25).unwrap().0;
             let (new, step) = held(&s, class).unwrap();
@@ -601,7 +630,7 @@ mod tests {
             assert!(!s.elements.contains_key(&old));
             // Step 1 does not end with it: a second completion changes nothing.
             let done = s.clone();
-            assert_eq!(advance(&mut s, A_GUARDIAN_RISES, &T), Ok(None));
+            assert_eq!(advance(&mut s, A_GUARDIAN_RISES, false, &T), Ok(None));
             assert_eq!(s, done);
         }
     }
@@ -743,7 +772,7 @@ mod tests {
             assert_eq!(values_of(&s), [(VALUE_INDEX[class as usize], 100)]);
             // Step 0 is not turned in.
             assert_eq!(turn_in(&mut s, vendor, a, &T), Ok(None));
-            advance(&mut s, A_GUARDIAN_RISES, &T).unwrap();
+            advance(&mut s, A_GUARDIAN_RISES, false, &T).unwrap();
             assert_eq!(values_of(&s), [(VALUE_INDEX[class as usize], 200)]);
             let before = s.clone();
             let (other, other_a) = STARTER_TURN_INS[(class as usize + 1) % 3];
@@ -765,8 +794,55 @@ mod tests {
         let mut s = as_class(1);
         crate::investment::snapshot::tests::with_instance(&mut s, 7861, 0x778, vec![0; el::BYTES]);
         let before = s.clone();
-        assert_eq!(advance(&mut s, A_GUARDIAN_RISES, &T), Ok(None));
+        assert_eq!(advance(&mut s, A_GUARDIAN_RISES, false, &T), Ok(None));
         assert_eq!(s, before);
+    }
+
+    /// The Sunbreakers' Challenge: two missions, then Zavala.
+    const SUNBREAKER: u32 = 4_234_197_745;
+
+    #[test]
+    fn a_step_ends_when_the_mission_its_text_names_is_finished() {
+        let mut s = as_class(0);
+        crate::investment::snapshot::tests::with_instance(&mut s, line_step(SUNBREAKER, 0).unwrap(), 0x779, vec![0; el::BYTES]);
+        let before = s.clone();
+        assert_eq!(advance(&mut s, 264, false, &T), Ok(None), "the knob is off");
+        assert_eq!(advance(&mut s, 248, true, &T), Ok(None), "the second step's mission");
+        assert_eq!(s, before);
+        advance(&mut s, 264, true, &T).unwrap().unwrap(); // A March of Fire
+        assert_eq!(held_line(&s, SUNBREAKER).unwrap().1, 1);
+        advance(&mut s, 248, true, &T).unwrap().unwrap(); // Bound by Fire
+        assert_eq!(held_line(&s, SUNBREAKER).unwrap().1, 2);
+    }
+
+    #[test]
+    fn one_strike_moves_on_every_quest_that_names_it() {
+        let saber = 72;
+        let both: Vec<_> = quests().missions.iter().filter(|(_, m)| m.contains(&saber)).map(|(k, _)| *k).collect();
+        assert_eq!((both.len(), ended_by(saber)), (2, 2));
+        let mut s = as_class(0);
+        for (i, &(line, step)) in both.iter().enumerate() {
+            crate::investment::snapshot::tests::with_instance(&mut s, line_step(line, step).unwrap(), 0x780 + i as u64, vec![0; el::BYTES]);
+        }
+        s.minted = vec![0x9001, 0x9002];
+        advance(&mut s, saber, true, &T).unwrap().unwrap();
+        for (line, step) in both {
+            assert_eq!(held_line(&s, line).unwrap().1, step + 1, "{line:#x}");
+        }
+        assert!(s.minted.is_empty());
+    }
+
+    #[test]
+    fn every_mission_step_exists_and_names_an_activity() {
+        assert!(quests().missions.len() > 60);
+        for (&(line, step), activities) in &quests().missions {
+            // Ending a line's last step would leave nothing held, and the vendor would offer the line again.
+            assert!(line_step(line, step).is_ok() && has_next(line, step), "{line:#x} step {step}");
+            assert!(!activities.is_empty(), "{line:#x} step {step}");
+            let content = line_step(line, step).unwrap();
+            let paid = crate::tables::tables().bounties.get(&content).is_some_and(|b| b.rewards.iter().any(|r| r.1 > 0));
+            assert!(!paid, "{line:#x} step {step} lists a real reward, which `advance` does not pay");
+        }
     }
 
     #[test]

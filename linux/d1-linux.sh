@@ -977,7 +977,7 @@ EOF
     # that session gets the same store knobs as the Orbit session (ps4/profiles/full-game.env). Its tutorial files seed the store's
     # first sign-on, then the created look and the class's starting kit are applied over them.
     if [[ "$want" == mission1 ]]; then
-        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1
+        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_STORY_FRONTIER=1
         [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
     fi
     # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit or Mission 1 session, as the

@@ -216,15 +216,21 @@ pub fn serve_flags(s: &Store, list: Vec<u16>) -> Vec<u16> {
     out
 }
 
-/// Add the frontier's unlock values for the playing character to `values`; a value already there
-/// (a held quest's step) stands.
+/// Add the frontier's unlock values for the playing character to `values`. Where a held quest already
+/// has a value for the line, the further one is served (-1, finished, is the furthest): a quest held at
+/// an early step must not close what the Guardian's completions opened.
 pub fn add_values(values: &mut Vec<(u16, u32)>) {
     if !enabled() {
         return;
     }
-    for v in crate::player_store::view(|s| open_values(&progress(s))).unwrap_or_default() {
-        if !values.iter().any(|have| have.0 == v.0) {
-            values.push(v);
+    further(values, crate::player_store::view(|s| open_values(&progress(s))).unwrap_or_default());
+}
+
+fn further(values: &mut Vec<(u16, u32)>, more: Vec<(u16, u32)>) {
+    for v in more {
+        match values.iter_mut().find(|have| have.0 == v.0) {
+            Some(have) => have.1 = have.1.max(v.1), // -1 is u32::MAX here
+            None => values.push(v),
         }
     }
     values.sort_unstable();
@@ -455,6 +461,13 @@ mod tests {
         for (node, name) in [(0xacae_59ea, "King's Fall"), (0x2bb1_d9fe, "Patrol the Dreadnaught"), (0x410a_07b3, "Patrol the Plaguelands")] {
             assert!(w.selectable(&nodes, &[node]), "{name}");
         }
+    }
+
+    #[test]
+    fn a_held_early_step_does_not_take_back_what_is_finished() {
+        let mut v = vec![(982, 100), (1499, 700), (5, 200)];
+        further(&mut v, vec![(982, u32::MAX), (1499, 500), (951, u32::MAX)]);
+        assert_eq!(v, [(5, 200), (951, u32::MAX), (982, u32::MAX), (1499, 700)]);
     }
 
     #[test]
