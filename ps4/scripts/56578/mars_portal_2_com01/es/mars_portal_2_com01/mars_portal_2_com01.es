@@ -47,8 +47,22 @@ mars_portal_2_com01_mission5 phase04_tank_goto_com01
 mars_portal_2_com01_mission6 phase05_tank_commander_com01
 mars_portal_2_com01_mission7 phase06_postgame_wrapup_com01
 encounter_handle bundle_77e0c26a
+encounter_handle bundle_78ea7633  # recorded sequences
 
 @startup()
 script ss_mars_portal_2_com01():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    sleep(1)
+    bundle_78ea7633.mss02_030_020_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_78ea7633.seq_music_ascent.cue_start()
+# end of recorded sequences

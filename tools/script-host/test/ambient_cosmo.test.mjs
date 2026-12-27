@@ -13,7 +13,7 @@ import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
-import { CREWS, DRILLS, FIRST, MEET } from "../tools/story-gen/events.mjs";
+import { CREWS, DEFEND, DEPLOY, DRILLS, FIRST, MEET, TIME, WALKERS, WARSATS } from "../tools/story-gen/events.mjs";
 import { AMBIENT_WORLDS, APART, RETURN, WAIT, beaconsOf, groupsOf } from "../tools/story-gen/ambient.mjs";
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578");
@@ -146,20 +146,26 @@ it("a Skiff flies in, lets its squad out, flies off and is taken away, and comes
   }
 });
 
-for (const [world, bundlesOf] of Object.entries(DRILLS)) {
-  it(`${world}: its extraction crews come after the first wait, and beaten in time they are worth gold`, { skip: skipFor(world) }, async (t) => {
+// An area's first event: the Warsat where it has one, else the extraction crews, else the Walker.
+for (const world of new Set([DRILLS, WARSATS, WALKERS].flatMap(Object.keys))) {
+  it(`${world}: its public events come after the first wait, and done in time they are worth gold`, { skip: skipFor(world) }, async (t) => {
     const before = SHIPS_ON.map((k) => [k, process.env[k]]);
     t.after(() => before.forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v))));
     for (const k of SHIPS_ON) process.env[k] = "1";
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(bundlesPathFor(world));
     const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(SCRIPTS, world)), bundles);
-    for (const hex of Object.keys(bundlesOf)) {
+    for (const hex of new Set([DRILLS, WARSATS, WALKERS].flatMap((of) => Object.keys(of[world] ?? {})))) {
       const bundle = parseInt(hex, 16);
+      const warsat = WARSATS[world]?.[hex] !== undefined;
+      const walker = !warsat && !DRILLS[world]?.[hex];
+      const rows = bundles.bundles.find((b) => b.bundle >>> 0 === bundle).rows;
+      const nameOf = (item) => rows.find((r) => r.typeId === item.typeId && r.typeIndex === item.typeIndex);
       const { messages, session } = await run(world, bs, bundles, scripts, bundle);
       assert.deepEqual(messages.find((m) => m.type === "ready").unresolved, [], hex);
       const objective = [];
       const answers = [];
+      const seat = [];
       let now = 0;
       const later = (seconds, m) => answers.push([now + seconds * session.tickHz, { bundle, ...m }]);
       const look = (out) => {
@@ -167,12 +173,31 @@ for (const [world, bundlesOf] of Object.entries(DRILLS)) {
         for (const { item, kind, state } of out.filter((m) => m.type === "rows").flatMap((m) => m.changes)) {
           const at = { type_index: item.typeIndex };
           if (kind === "playerObjective") objective.push({ now: now / session.tickHz, ...state });
+          if (kind === "object" && state.present && state.interactable?.enabled && nameOf(item)?.name.endsWith("_countdown_ghost") && answers.every(([, m]) => m.type !== "interaction")) {
+            const monitor = nameOf(item).name.replace("o_event_countdown_ghost", "pm_event_countdown_sudden_death");
+            later(80, { type: "capturable", type_index: rows.find((r) => r.name === nameOf(item).name.replace("_ghost", "_object_spawner")).typeIndex, sense: { locked: false, lockStamp: 0, owner: -1, progressTenths: 10, resetStamp: 9 } });
+            later(20, { type: "interaction", names: [nameOf(item).nameHash] });
+            later(20, { type: "player_monitor", type_index: rows.find((r) => r.name === monitor).typeIndex, count: 1 });
+          }
           if (kind === "playerTrigger" && state.enabled) later(20, { type: "trigger", ...at });
           if (kind === "actor" && state.commandScript && state.placed) {
             const { cookie, atoms } = state.commandScript;
             later(3, { type: "actor_state", ...at, generation: state.incarnation ?? 1, cookie, pc: atoms.length, failed: false, heartbeat: 1 });
           }
           if (kind === "actor" && state.drop) later(2, { type: "actor_drop_ack", ...at, drop_id: state.drop.id, in_progress: false });
+          if (kind === "actor" && state.placed && !state.drop && nameOf(item)?.name.endsWith(".sq_tank__tank")) {
+            const squad = { type: "squad_alive", type_index: rows.find((r) => r.name === nameOf(item).name.replace("__tank", "")).typeIndex };
+            const says = (seconds, failed) => later(seconds, { type: "actor_state", ...at, generation: 1, cookie: 0, pc: 0, failed, heartbeat: 1 });
+            says(2, false);
+            later(2, { ...squad, count: 1 });
+            for (const [s, fraction] of [[40, 0.6], [60, 0.3], [80, 0.1]]) later(s, { type: "actor_health", ...at, fraction });
+            // its squad's count blinks while it stands, as it did in the game; its own health says when it falls
+            for (const [s, count] of [[50, 0], [50.5, 1]]) later(s, { ...squad, count });
+            later(90, { type: "actor_health", ...at, fraction: 0 });
+            later(90, { ...squad, count: 0 });
+            says(90, true);
+          }
+          if (kind === "passenger") seat.push(state.passenger && nameOf(state.passenger).name.split(".")[1]);
           if (kind === "squad" && state.spawnMode === 3) for (const [s, count] of [[3, 3], [40, 0]]) later(s, { type: "squad_alive", ...at, count });
         }
       };
@@ -183,9 +208,13 @@ for (const [world, bundlesOf] of Object.entries(DRILLS)) {
       }
       assert.ok(objective[0].state === 1 && Math.abs(objective[0].now - FIRST) < 1, `${hex}: announced at ${objective[0].now} s`);
       const clocks = objective.filter((o) => o.countdown?.running).map((o) => o.countdown.duration);
-      assert.deepEqual([...new Set(clocks)], [MEET, CREWS[0]], hex);
+      assert.deepEqual([...new Set(clocks)], warsat ? [DEPLOY, DEFEND] : walker ? [TIME] : [MEET, CREWS[0]], hex);
+      if (walker) assert.deepEqual(seat, ["sq_tank__tank", null], `${hex}: its Skiff brings it and lets go of it`);
+      const marks = new Set(objective.filter((o) => o.countdown?.running && o.state === 2).flatMap((o) => o.navPoints.map((p) => nameOf(p.ref)?.name.split(".").at(-1))));
+      assert.deepEqual([...marks], [warsat ? "o_event_countdown_object_spawner" : "o_event_dropship_beacon_pt"], `${hex}: what its marker hangs on`);
       const done = objective.filter((o) => o.state === 3);
       assert.deepEqual(done.map((o) => o.tier), [3], hex);
+      assert.deepEqual(objective.at(-1).navPoints, [], `${hex}: the marker goes`);
     }
   });
 }

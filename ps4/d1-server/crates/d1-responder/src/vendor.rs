@@ -1774,7 +1774,7 @@ fn opened_engrams(profile: &[u8]) -> Vec<(usize, u64, u16)> {
         .collect()
 }
 
-/// The story mission items ([`crate::rewards::mission_items`]) `who`'s completed missions owe and this character was
+/// The story mission items and the third subclass ([`crate::rewards::mission_items`]) `who`'s completed missions owe and this character was
 /// never given, delivered as `give` does. Run at sign-on (missions finished earlier), after a completion, and after a
 /// sale (a full bucket has room again). Nothing with `D1_REWARDS` off.
 pub fn hand_out_mission_items(who: Option<crate::player_store::Identity>) {
@@ -1813,13 +1813,37 @@ thread_local! {
 
 /// The mission items the current player's record still owes.
 fn mission_items_due() -> Vec<u32> {
-    use crate::rewards::mission_items::{due, given, ATTR_GIVEN};
-    crate::player_store::view(|s| due(|a| s.chr().completions.contains_key(&a), &given(s.chr().attributes.get(ATTR_GIVEN)))).unwrap_or_default()
+    use crate::rewards::mission_items::{due, given, subclasses_due, ATTR_GIVEN};
+    crate::player_store::view(|s| {
+        let (completed, given) = (|a| s.chr().completions.contains_key(&a), given(s.chr().attributes.get(ATTR_GIVEN)));
+        let mut all = due(completed, &given);
+        all.extend(subclasses_due(completed, &given));
+        all
+    })
+    .unwrap_or_default()
+}
+
+/// Put subclass `content` into the profile, not equipped, with the element `build(held element, instance)` makes from
+/// the first held one's: its new instance and element, or None when it is held already. An error changes nothing.
+fn add_subclass(
+    st: &mut State, content: u16, stored: impl Fn(u64) -> Option<Vec<u8>>, build: impl Fn(&[u8], u64) -> anyhow::Result<Vec<u8>>,
+) -> anyhow::Result<Option<(u64, Vec<u8>)>> {
+    let (first, count, _) = bucket(0x06).ok_or_else(|| anyhow::anyhow!("no subclass bucket"))?;
+    if (first..first + count).any(|s| profile_entry(&st.profile, s).0 == content) {
+        return Ok(None);
+    }
+    let (instance, mut profile) = (st.next_soid, st.profile.clone());
+    let from = crate::player_store::add_second_subclass(&mut profile, content, instance)
+        .ok_or_else(|| anyhow::anyhow!("no subclass is held, or their bucket has no free slot"))?;
+    let held = stored(from).ok_or_else(|| anyhow::anyhow!("subclass {from:#x} has no stored element"))?;
+    let element = build(&held, instance)?;
+    st.profile = profile;
+    st.next_soid += 1;
+    Ok(Some((instance, element)))
 }
 
 /// One attempt of [`hand_out_mission_items`]; `false` when it is too early.
 fn mission_items_step() -> anyhow::Result<bool> {
-    use crate::rewards::mission_items::hand_out;
     if mission_items_due().is_empty() {
         return Ok(true);
     }
@@ -1830,12 +1854,45 @@ fn mission_items_step() -> anyhow::Result<bool> {
     let _own = between_ops();
     let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     let Some(st) = guard.as_mut() else { return Ok(false) };
+    give_mission_items(st)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+pub(crate) fn give_mission_items_now() -> anyhow::Result<()> {
+    give_mission_items(&mut State {
+        sales: Default::default(), account: Default::default(), profile: vec![0; crate::progression::layout::OBJECT_BYTES], template: Vec::new(),
+        next_soid: FIRST_PURCHASE_SOID, oracle: oracle_path(), refunds: Vec::new(), account_instances: Default::default(),
+    })
+}
+
+/// Give what is due from `st`, and publish it with its marks.
+fn give_mission_items(st: &mut State) -> anyhow::Result<()> {
+    use crate::rewards::mission_items::hand_out;
     sync_from_store(st)?;
     // Read again under the lock: another run may have given them meanwhile.
     let due = mission_items_due();
     let before = Snapshot::of(st);
-    let (mut marked, mut new) = (Vec::new(), 0);
+    let (mut marked, mut new, mut subclass) = (Vec::new(), 0, None);
     for token in due {
+        if let Some((content, class)) = crate::content::item_index(token).and_then(|c| Some((c, crate::player_store::subclass_class(c)?))) {
+            if crate::player_store::guardian_class(Some(&st.profile)) != Some(class) {
+                continue;
+            }
+            let oracle = st.oracle.clone();
+            let stored = |i| crate::player_store::view(|s| s.chr().items.iter().find(|x| x.soid == i).map(|x| x.element.clone())).flatten();
+            let build = |held: &[u8], i| crate::player_store::given_subclass_element(&oracle, held, content, i, crate::player_store::subclass_levels());
+            match add_subclass(st, content, stored, build) {
+                Ok(added) => {
+                    marked.push(token);
+                    new += usize::from(added.is_some());
+                    // At most one: a Guardian has one class, and a push carries one element.
+                    subclass = added.or(subclass);
+                }
+                Err(e) => tracing::warn!("      subclass {token} waits: {e:#}"),
+            }
+            continue;
+        }
         let done = with_wire_store(st, |w, _| {
             let chr = w.character.id;
             hand_out(w, crate::tables::tables(), chr, token).map_err(|e| e.to_string())
@@ -1849,11 +1906,11 @@ fn mission_items_step() -> anyhow::Result<bool> {
         }
     }
     if marked.is_empty() {
-        return Ok(true);
+        return Ok(());
     }
     if new > 0 {
         // The mark goes inside the commit: the item and the mark reach the disk together, or neither does.
-        if let Err(e) = publish_marking(st, None, &format!("mission items {marked:?}"), None, marked.clone()) {
+        if let Err(e) = publish_marking(st, subclass, &format!("mission items {marked:?}"), None, marked.clone()) {
             before.restore(st);
             return Err(e);
         }
@@ -1864,7 +1921,7 @@ fn mission_items_step() -> anyhow::Result<bool> {
         s.mark_mission_items(&marked);
         s.save("mission items already held")?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The activity index of A Guardian Rises (hash 0x6e0dae89) in the record's completions.

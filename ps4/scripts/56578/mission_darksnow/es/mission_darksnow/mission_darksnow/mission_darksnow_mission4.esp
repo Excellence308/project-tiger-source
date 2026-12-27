@@ -25,7 +25,7 @@ script complete(): pass
 
 script main():
     reveal_trigger.reset()
-    sleep_until(reveal_trigger.is_triggered())
+    sleep_until_timeout(reveal_trigger.is_triggered(), 20)  # open value: ours; the spot lies close behind the door, and nobody should wait for it for ever
     sleep(1)
     bundle_0e747941.begin_reveal()
     sleep_until(bundle_0e747941.knight_arrived())

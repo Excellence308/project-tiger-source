@@ -3,11 +3,11 @@
 //
 // Activity flags the recordings have in every player row from the join to the end, by world. No name is known for them, so they are
 // numbers. The Black Garden's is what its valley gate asks a player for. Door filters of the two strikes name theirs (our scripts move
-// those doors themselves); what the others do is open.
+// those doors themselves); what the others do is open. Left out: The Coming War's 0x7C8FE02D. With it (from 26 December) the big door
+// before the Taken reveal stood shut in all four runs of Our servers that came there; without it the five before all got through.
 export const PLAYER_FLAGS = {
   act_mars_m07_lowergarden: ["0x530DB6CC"],
   act_moon_m4_uppercitadel: ["0x1C26B3D9"],
-  mission_darksnow: ["0x7C8FE02D"],
   mission_deja: ["0xBDD1A3EA"],
   mission_elevator: ["0x785D7FBE"],
   mission_marathon_warlock: ["0xF24FAF96"],

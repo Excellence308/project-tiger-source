@@ -27,6 +27,9 @@
 quest_peekaboo_mission1 exterior_phase
 quest_peekaboo_mission2 interior_phase
 quest_peekaboo_mission3 blackout_phase
+sequence dialog_20_10_sequence  # recorded sequences
+sequence dialog_20_13_sequence  # recorded sequences
+sequence dialog_30_10_sequence  # recorded sequences
 
 @startup()
 script ss_quest_peekaboo():

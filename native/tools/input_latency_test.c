@@ -705,6 +705,7 @@ static void boot(void) {
     put_sites(k_sites, COUNT(k_sites));
     put_sites(&k_pose_owner, 1);
     put_sites(&k_emitter, 1);
+    put_sites(k_light_sites, COUNT(k_light_sites));
     put_sites(k_flip_sites, COUNT(k_flip_sites));
     put_sites(k_extract_sites, COUNT(k_extract_sites));
     put_sites(k_gate_sites, COUNT(k_gate_sites));
@@ -723,6 +724,7 @@ static void boot(void) {
     int expect_wc = !getenv("D1_NO_WC_GATE");
     assert(g_wc_gate_ok == expect_wc && hooked(&k_world_controller, 1) == (unsigned)expect_wc &&
            tracked(EB + k_world_controller.va) == expect_wc);
+    assert(hooked(k_light_sites, COUNT(k_light_sites)) == COUNT(k_light_sites));
     assert(memcmp((const void*)(EB + VA_CLOTH_MT_DT), k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch) == 0 &&
            tracked(EB + VA_CLOTH_MT_DT));
     assert(g_cloth_interp_ok && hooked(k_cloth_interp_sites, COUNT(k_cloth_interp_sites)) == COUNT(k_cloth_interp_sites));

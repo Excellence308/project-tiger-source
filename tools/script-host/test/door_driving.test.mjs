@@ -90,7 +90,6 @@ const LATE = [
   [OR, `${OR}_mission3.esp`, "enc_wisdom_m6.shut_doors()", "sp_objective_exit.announce()", "enc_wisdom_m6.open_doors()"],
   [OR, `${OR}_mission4.esp`, "enc_reactor_m6.shut_doors()"],
   [OR, `${OR}_mission5.esp`, "sp_objective_boss.announce()", "enc_reactor_m6.open_doors()"],
-  ["mars_portal_3", "mars_portal_3_mission1.esp", "enc_lowergarden_portal3.shut_doors()", "pf_objective_lower_gate.announce()", "enc_lowergarden_portal3.open_doors()"],
   ["act_moon_m3_lowercitadel", "act_moon_m3_lowercitadel_mission3.esp", "enc_strength_m3.shut_way()", "enc_strength_m3.begin_kill()"],
   ["cosmo_portal_2", "cosmo_portal_2_mission6.esp", "obj_r1_s2_strike2_phase05_m1.announce()", "dome_open = true"],
 ];

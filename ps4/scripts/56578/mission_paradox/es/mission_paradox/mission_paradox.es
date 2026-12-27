@@ -61,6 +61,7 @@ mission_paradox_mission6 pit_boss_phase
 mission_paradox_mission7 pit_scan_phase
 mission_paradox_mission8 buffer_phase
 sequence dialog_11_sequence  # recorded sequences
+sequence dialog_110_sequence  # recorded sequences
 sequence dialog_00_sequence  # recorded sequences
 
 @startup()

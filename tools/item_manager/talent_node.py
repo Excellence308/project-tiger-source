@@ -348,4 +348,9 @@ def serve():
 
 
 if __name__ == "__main__":
-    sys.exit(serve() if sys.argv[1:] == ["serve"] else main())
+    if sys.argv[1:] == ["serve"]:
+        # The responder talks UTF-8; Windows would read the pipe in the PC's code page and garble a path with an accent.
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.exit(serve())
+    sys.exit(main())

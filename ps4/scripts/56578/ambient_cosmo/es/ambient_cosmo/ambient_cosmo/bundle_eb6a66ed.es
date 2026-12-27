@@ -27,6 +27,37 @@ static_array<object, 2> patrol_beacons
 script sc_patrol_beacons():
     patrol_beacons[0].create()
     patrol_beacons[1].create()
+bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make 5 squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [amb_dropship_crossroads, amb_dropship_patrol_tank_yard, amb_simple_far_building, amb_simple_far_building_hill, amb_simple_near_building, amb_simple_patrol_shanks_back_area, amb_simple_sniper_roof, amb_simple_tank_side]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > 5:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(6)
+        for group in [amb_dropship_crossroads, amb_dropship_patrol_tank_yard, amb_simple_far_building, amb_simple_far_building_hill, amb_simple_near_building, amb_simple_patrol_shanks_back_area, amb_simple_sniper_roof, amb_simple_tank_side]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
 
 @startup()
 script sc_ambient():
@@ -46,59 +77,76 @@ script sc_ambient():
     sc_amb_simple_patrol_shanks_back_area.wake()
     sc_amb_simple_sniper_roof.wake()
     sc_amb_simple_tank_side.wake()
+    sc_makes_room.wake()
 
 script sc_amb_dropship_crossroads():
     sleep_until_timeout(amb_dropship_crossroads.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_dropship_crossroads.start()
     while true:
-        sleep_until(amb_dropship_crossroads.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_dropship_crossroads.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_dropship_crossroads.start()
 
 script sc_amb_dropship_patrol_tank_yard():
     sleep_until_timeout(amb_dropship_patrol_tank_yard.reached(), 35)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_dropship_patrol_tank_yard.start()
     while true:
-        sleep_until(amb_dropship_patrol_tank_yard.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_dropship_patrol_tank_yard.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_dropship_patrol_tank_yard.start()
 
 script sc_amb_simple_far_building():
     sleep_until_timeout(amb_simple_far_building.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_simple_far_building.start()
     while true:
-        sleep_until(amb_simple_far_building.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_simple_far_building.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_simple_far_building.start()
 
 script sc_amb_simple_far_building_hill():
     sleep_until_timeout(amb_simple_far_building_hill.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_simple_far_building_hill.start()
     while true:
-        sleep_until(amb_simple_far_building_hill.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_simple_far_building_hill.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_simple_far_building_hill.start()
 
 script sc_amb_simple_near_building():
     sleep_until_timeout(amb_simple_near_building.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_simple_near_building.start()
     while true:
-        sleep_until(amb_simple_near_building.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_simple_near_building.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_simple_near_building.start()
 
 script sc_amb_simple_patrol_shanks_back_area():
     sleep_until_timeout(amb_simple_patrol_shanks_back_area.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_simple_patrol_shanks_back_area.start()
     while true:
-        sleep_until(amb_simple_patrol_shanks_back_area.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_simple_patrol_shanks_back_area.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_simple_patrol_shanks_back_area.start()
 
 script sc_amb_simple_sniper_roof():
     sleep_until_timeout(amb_simple_sniper_roof.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_simple_sniper_roof.start()
     while true:
-        sleep_until(amb_simple_sniper_roof.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_simple_sniper_roof.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_simple_sniper_roof.start()
 
 script sc_amb_simple_tank_side():
     sleep_until_timeout(amb_simple_tank_side.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     amb_simple_tank_side.start()
     while true:
-        sleep_until(amb_simple_tank_side.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and amb_simple_tank_side.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_simple_tank_side.start()

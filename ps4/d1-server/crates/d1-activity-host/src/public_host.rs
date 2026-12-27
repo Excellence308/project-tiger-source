@@ -1449,15 +1449,30 @@ impl PublicHost {
         };
     }
 
+    /// This member's game says a zone was captured: for the area's public event, if one is on.
+    pub fn event_captured(&self) {
+        if self.ambient.is_none() || self.selected.is_none() {
+            return;
+        }
+        let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return };
+        if let Ok(mut b) = run.lock() {
+            b.on_event_capture();
+        };
+    }
+
     /// This member's game reports something while the area's public event runs: `trigger`, a player trigger he went through, and
-    /// whether he `killed` an enemy. Either makes him take part.
+    /// whether he `killed` an enemy. Either makes him take part. `used` is the identifier of an object he used: for the scripts
+    /// alone, as it may be a chest.
     // shortcut: any enemy he kills in the area counts, not the event's own alone: the report does not say which squad it was of.
-    pub fn event_report(&self, trigger: Option<(u32, u8, u16)>, killed: bool) {
-        if self.ambient.is_none() || self.selected.is_none() || (trigger.is_none() && !killed) {
+    pub fn event_report(&self, trigger: Option<(u32, u8, u16)>, used: Option<u32>, killed: bool) {
+        if self.ambient.is_none() || self.selected.is_none() || (trigger.is_none() && used.is_none() && !killed) {
             return;
         }
         let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return };
         let Ok(mut b) = run.lock() else { return };
+        if let Some(id) = used {
+            b.on_event_use(id);
+        }
         let came = trigger.is_some_and(|t| b.on_event_trigger(t));
         // A trigger of the area outside an event is the scripts' business alone.
         if !(came && b.event_is_announced()) && !(killed && b.event_is_on()) {
@@ -1476,6 +1491,16 @@ impl PublicHost {
             tracing::info!("⭐ public instance {:#018x}: this member takes part in the public event", self.host_id);
             b.say_event(player, &[crate::public_events::INCIDENT_EVENT_ENGAGED]);
         }
+    }
+
+    /// Whether the area's public event is on (its fight, not its announcement).
+    pub fn event_is_on(&self) -> bool {
+        if self.ambient.is_none() || self.selected.is_none() {
+            return false;
+        }
+        let Some(run) = self.ambient_runs.lock().ok().and_then(|r| r.runs.get(&self.host_id).cloned()) else { return false };
+        let on = run.lock().is_ok_and(|b| b.event_is_on());
+        on
     }
 
     /// The area's event ended: everybody who took part and is still here is told and paid. Its messages go to their members.
@@ -2497,26 +2522,44 @@ mod tests {
         let of = |rows: Vec<SensorClientRef>| rows.into_iter().find(|c| c.name_i8 == 32).expect("the objective").a_value.unwrap().1;
         let image = of(a.take_routed_delta());
         assert_eq!((image[0], image[0x10], image[0x2C]), (3, 1, 1), "active, its countdown runs and is shown");
-        assert_eq!([0x18, 0x1C, 0x20, 0x24].map(|o| word(&image, o)), [900, 0, 900, began as i32 - 30]);
+        assert_eq!([0x18, 0x1C, 0x20, 0x24].map(|o| word(&image, o)), [2700, 0, 2700, began as i32 - 30]);
         // One who comes 20 s later has a clock at 0 then: 70 of the 90 s are left.
         b.follow_clock(0, at(30));
         let (_, first) = enter(&mut b, &log, 0xD1A0_0000_0000_0B73, 2, host, 1);
         let image = of(first);
-        assert_eq!([0x18, 0x1C, 0x20, 0x24].map(|o| word(&image, o)), [900, 200, 700, 0]);
+        assert_eq!([0x18, 0x1C, 0x20, 0x24].map(|o| word(&image, o)), [2700, 600, 2100, 0]);
 
         // The first goes through the event's trigger: the scripts hear it, and he is told once that he takes part.
         sidecar.lock().unwrap().sent.clear();
         let trigger = (t::AMBIENT_BUNDLE, 29, 5);
-        a.event_report(Some(trigger), false);
-        a.event_report(Some(trigger), true);
-        b.event_report(Some((0x1234, 29, 5)), false); // a mission's trigger
+        a.event_report(None, Some(7), false); // an object: the scripts hear of it, and it does not make him take part
+        a.tick(at(31));
+        assert_eq!(types(&a), None);
+        a.event_report(Some(trigger), None, false);
+        a.event_report(Some(trigger), None, true);
+        b.event_report(Some((0x1234, 29, 5)), None, false); // a mission's trigger
         let heard = sidecar.lock().unwrap().sent.iter().filter(|m| **m == HostMsg::Trigger { bundle: t::AMBIENT_BUNDLE, type_index: 5, key: None }).count();
         assert_eq!(heard, 2);
+        let used = |id| HostMsg::Interaction { names: vec![id], key: None, at: None, class: None };
+        assert_eq!(sidecar.lock().unwrap().sent.iter().filter(|m| **m == used(7)).count(), 1);
         a.tick(at(31));
         assert_eq!((types(&a), types(&a), types(&b)), (Some(vec![415]), None, None));
 
+        // The bar is the game's own: the word that it is full is for the object the objective counts, as often as that was reset.
+        let zone = || sidecar.lock().unwrap().sent.iter().filter_map(|m| match m { HostMsg::Capturable { type_index, sense, .. } => Some((*type_index, sense.clone())), _ => None }).collect::<Vec<_>>();
+        a.event_captured();
+        assert!(zone().is_empty(), "this event has no zone");
+        t::say(&mut run.lock().unwrap(), 4, 11, "object", json!({"present": true, "incarnation": 1, "capturable": {"resetStamp": 2}}), at(40));
+        objective(json!({"state": 2, "progressItem": {"bundle": t::AMBIENT_BUNDLE, "typeId": 4, "typeIndex": 11}}), at(40));
+        a.event_captured();
+        let full = crate::script_bridge::CaptureSense { locked: false, lock_stamp: 0, owner: -1, progress_tenths: 10, reset_stamp: 2 };
+        assert_eq!(serde_json::to_value(&full).unwrap(), json!({"locked": false, "lockStamp": 0, "owner": -1, "progressTenths": 10, "resetStamp": 2}));
+        assert_eq!(zone(), [(11, full)]);
+
         // Gold: the messages of a gold one and its pay, for him alone.
         objective(json!({"state": 3, "tier": 3}), at(60));
+        a.event_captured();
+        assert_eq!(zone().len(), 1, "over");
         assert_eq!(word(&of(a.take_routed_delta()), 0x2C4), 3, "the tier goes with it");
         (60..62).for_each(|s| b.tick(at(s))); // whoever's connection ticks first; the message is encoded meanwhile
         assert_eq!((types(&a), types(&b)), (Some(vec![1918, 3077, 732]), None));
@@ -2526,21 +2569,22 @@ mod tests {
         // The next one: an enemy killed while it is on is taking part too, before that not; one nobody ends pays nothing.
         objective(json!({"state": 0}), at(70));
         objective(json!({"state": 1}), at(80));
-        b.event_report(None, true);
+        b.event_report(None, Some(8), true);
+        assert!(!sidecar.lock().unwrap().sent.contains(&used(8)), "not before the event is on");
         objective(json!({"state": 2}), at(90));
-        b.event_report(None, true);
+        b.event_report(None, None, true);
         (90..92).for_each(|s| b.tick(at(s)));
         assert_eq!(types(&b), Some(vec![415]));
         objective(json!({"state": 0}), at(100));
         a.tick(at(100));
         assert_eq!((types(&a), types(&b), sidecar.lock().unwrap().events_paid.len()), (None, None, 1));
         assert!(a.ambient_runs.lock().unwrap().engaged.is_empty(), "the next event starts with nobody");
-        a.event_report(Some(trigger), false); // no event on
+        a.event_report(Some(trigger), None, false); // no event on
         assert!(a.ambient_runs.lock().unwrap().engaged.is_empty());
         // One who takes part and leaves is not paid; the one who stays is.
         objective(json!({"state": 2}), at(110));
-        a.event_report(Some(trigger), false);
-        b.event_report(Some(trigger), false);
+        a.event_report(Some(trigger), None, false);
+        b.event_report(Some(trigger), None, false);
         b.on_leave(at(111));
         objective(json!({"state": 3, "tier": 1}), at(120));
         a.tick(at(120));

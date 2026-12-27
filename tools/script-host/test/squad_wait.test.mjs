@@ -116,8 +116,9 @@ describe("what the rules make of a squad's row", () => {
     assert.ok(!t(row("sq_pike", "pilot")));
     assert.ok(!t(row("sq_pike_a", "skiff")), "pike in the name is never a transport");
     assert.ok(!t(row("sq_tank", "skiff")) && !t(row("sq_skiff_tank", "skiff")), "tank");
-    assert.ok(!t(row("sq_cloud_gulch_cyclops", "cloud")) && !t(row("sq_cloud_minions", "cloud")) && !t(row("sq_final_anchor_cloud01", "cloud")));
-    assert.ok(!t(row("sq_cloud_boss", "cloud")), "a boss is not a transport");
+    for (const name of ["sq_cloud_gulch_cyclops", "sq_cloud_minions", "sq_final_anchor_cloud01", "sq_cloud_boss"]) assert.ok(t(row(name, "cloud")), `${name}: a cloud, whatever it brings`);
+    assert.ok(!t(row("sq_cloud_minions", "cloud", "dreg")), "an enemy in it is waited on");
+    assert.ok(!t(row("sq_boss", "skiff")), "a boss is not a transport");
     assert.ok(t(row("sq_boss_skiff01", "skiff", "pilot")), "except a boss skiff, shown cycling in the capture");
     assert.ok(t(row("sq_boss_dropship_1", "pilot")), "and a boss's dropship");
     assert.ok(t(row("sq_drop_strength_cutter", "pilot")) && t(row("sq_hawk_1", "pilot")), "a vehicle by its name");

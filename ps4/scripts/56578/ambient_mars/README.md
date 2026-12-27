@@ -14,6 +14,7 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
 | The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
 | A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
 | Which groups a transport brings (cloud_d_dropship_encounter, pf_cloud_dunes_vex, pf_cloud_pressure_a, pf_cloud_pressure_b, pf_cloud_pressure_c, pf_dropship_cmd_a, pf_dropship_cmd_c, pf_dropship_dunes_cabal, pf_dropship_trenchmid, pf_encounter_dropship_bunker, sp_dropship_grotto, sp_dropship_lz_east, sp_dropship_lz_path, sp_dropship_lz_west, scp_vexcloud_gate), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
@@ -42,7 +43,7 @@ the written groups (dropships), and:
 
 | Slice set | Group | Squads | Why |
 | --- | --- | --- | --- |
-| 8 | pf_event_countdown_2factions[0] | 10 | no objective of its own |
+| 8 | pf_event_countdown_2factions[0] | 10 | a public event: written, in the bundle's own script (events.mjs) |
 | 8 | pf_event_patrol[0] | 1 | no objective of its own |
 | 8 | pf_event_patrol[1] | 1 | no objective of its own |
 | 8 | mini_taken_invasion_core | 1 | no objective of its own |
@@ -67,7 +68,7 @@ the written groups (dropships), and:
 | 112 | taken_invasion_party[3] | 4 | no objective of its own |
 | 112 | taken_invasion_party[4] | 4 | no objective of its own |
 | 112 | pf_quest_house_of_wolves | 5 | no objective of its own |
-| 144 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
+| 144 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 144 | pf_event_patrol[0] | 1 | no objective of its own |
 | 144 | pf_event_patrol[1] | 1 | no objective of its own |
 | 144 | pf_event_skirmish[0] | 14 | no objective of its own |
@@ -77,7 +78,7 @@ the written groups (dropships), and:
 | 144 | taken_invasion_party[2] | 3 | no objective of its own |
 | 144 | taken_invasion_party[3] | 3 | no objective of its own |
 | 192 | pf_encounter_simple_patrols_vip | 1 | patrol mission target |
-| 192 | pf_event_countdown_dropship_only[0] | 11 | no objective of its own |
+| 192 | pf_event_countdown_dropship_only[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 192 | pf_event_patrol[0] | 1 | no objective of its own |
 | 192 | pf_event_patrol[1] | 1 | no objective of its own |
 | 192 | mini_taken_invasion_core | 1 | no objective of its own |

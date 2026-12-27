@@ -12,3 +12,5 @@ sequence md_vn06_010_50  # recorded sequences
 sequence md_vn06_020_20  # recorded sequences
 sequence md_vn06_020_40  # recorded sequences
 sequence venus_m06_intro_music  # recorded sequences
+sequence venus_m06_music_cue2  # recorded sequences
+sequence md_vn06_020_60  # recorded sequences

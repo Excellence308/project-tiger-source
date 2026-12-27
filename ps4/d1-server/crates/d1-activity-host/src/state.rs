@@ -512,6 +512,8 @@ pub fn interaction_place(image: &[u8]) -> Option<[f32; 3]> {
 
 /// The client's `interaction` incident (56578 index 3569, name hash `0xE882D22F`).
 pub const INCIDENT_INTERACTION: u32 = 3569;
+/// The client's `capture` incident (56578 index 1338, name hash `0x5AA6AA6D`): a zone to capture is full.
+pub const INCIDENT_CAPTURE: u32 = 1338;
 
 /// The identifier hash of the object an incident-3569 image reports used: the u32 at body bit
 /// 303, MSB first, the same place incident 3403 names its trigger. Measured as message bit 330 on
@@ -994,18 +996,23 @@ pub struct SensorStamp {
     t0: Option<Instant>,
     last_sent: Option<Instant>,
     retry_after: Option<Instant>,
+    idle: Duration,
 }
 
 impl SensorStamp {
     /// The live idle period: heartbeats at stamps 45, 75, 105, ... (3.0 s). Also the backoff after
     /// a frame could not be stamped.
     pub const HEARTBEAT: Duration = Duration::from_secs(3);
+    /// Ours, while a public event's countdown is on the screen: between stamps the client's clock runs on at 30 ticks a
+    /// second and then waits for ours, so its seconds go by in lumps of the time between two stamps.
+    pub const EVENT_HEARTBEAT: Duration = Duration::from_secs(1);
 
     pub fn new() -> Self {
         Self {
             t0: None,
             last_sent: None,
             retry_after: None,
+            idle: Self::HEARTBEAT,
         }
     }
 
@@ -1061,10 +1068,15 @@ impl SensorStamp {
         }
     }
 
-    /// A heartbeat, if `HEARTBEAT` has passed since the last stamped frame.
+    /// How long without a frame until a heartbeat: [`Self::HEARTBEAT`], or [`Self::EVENT_HEARTBEAT`] while an event is on.
+    pub fn set_event(&mut self, on: bool) {
+        self.idle = if on { Self::EVENT_HEARTBEAT } else { Self::HEARTBEAT };
+    }
+
+    /// A heartbeat, if that long has passed since the last stamped frame.
     pub fn heartbeat_due(&mut self, gen: u8, now: Instant) -> Option<Vec<u8>> {
         let last = self.last_sent?;
-        if now.saturating_duration_since(last) < Self::HEARTBEAT {
+        if now.saturating_duration_since(last) < self.idle {
             return None;
         }
         self.last_sent = Some(now);
@@ -1779,7 +1791,11 @@ impl ActivityInstance {
                 if let Some(p) = self.public.as_ref().filter(|p| p.is_public_instance() && p.runs_ambient()) {
                     let own = p.player_key().is_some_and(|k| kill_credit(struct_image) == Some(k));
                     let killed = own && self.script_config.as_ref().is_some_and(|c| crate::script_bridge::pve_counts(&c.incidents, struct_image, n).kills > 0);
-                    p.event_report(types.contains(&3403).then(|| trigger_report(struct_image)).flatten(), killed);
+                    let used = types.contains(&INCIDENT_INTERACTION).then(|| interaction_identifier(struct_image)).flatten();
+                    p.event_report(types.contains(&3403).then(|| trigger_report(struct_image)).flatten(), used, killed);
+                    if types.contains(&INCIDENT_CAPTURE) {
+                        p.event_captured();
+                    }
                 }
                 self.step_reports(struct_image, n);
             }
@@ -2316,7 +2332,10 @@ impl ActivityInstance {
             .sensor_payload
             .as_ref()
             .and_then(|p| p.first().copied())?;
-        let payload = self.sensor_stamp.as_mut()?.heartbeat_due(gen, now)?;
+        let event = self.public.as_ref().is_some_and(|p| p.event_is_on());
+        let stamp = self.sensor_stamp.as_mut()?;
+        stamp.set_event(event);
+        let payload = stamp.heartbeat_due(gen, now)?;
         self.last_pushed = now;
         Some(AhPush::new(
             self.ah_id,
@@ -6784,6 +6803,10 @@ mod tests {
             200,
             "the clock runs on across world installs"
         );
+        s.set_event(true);
+        assert!(s.heartbeat_due(0, t0 + ms(20_900)).is_none() && s.heartbeat_due(0, t0 + ms(21_000)).is_some(), "each second of an event");
+        s.set_event(false);
+        assert!(s.heartbeat_due(0, t0 + ms(23_900)).is_none() && s.heartbeat_due(0, t0 + ms(24_000)).is_some());
 
         let mut broken = frame.clone();
         let mut fresh = SensorStamp::new();

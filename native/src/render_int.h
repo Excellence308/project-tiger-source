@@ -81,12 +81,20 @@ static inline u32 d1_colf_key(u32 colf) {
     }
     return k;
 }
+// SPI_PS_IN_CONTROL (ctx[0x1B6]) bits [5:0] hold NUM_INTERP (0..32): the number of active
+// SPI_PS_INPUT_CNTL slots for the current pixel shader. Slots >= n_interp hold stale values
+// from previous draws and must not affect the shader linkage key or translation inputs.
+static inline u32 d1_ps_n_interp(u32 ps_in_control) {
+    u32 n = ps_in_control & 0x3fu;
+    return n > 32u ? 32u : n;
+}
 // What chooses a stage's translation, besides the code itself and the texture types. An input added to
 // ps_link or lookup() in render.c belongs here and in same_stage_key() (render.c), which compares each field.
-typedef struct { u64 addr, fetch; u32 ps_ena, ps_addr, colf, zero, cntl[32]; } StageKey;
-static inline StageKey d1_stage_key(u64 addr, u64 fetch, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf) {
-    StageKey k = {addr, fetch, ps_ena, ps_addr, d1_colf_key(colf), 0, {0}};
-    for (int i = 0; ps_cntl && i < 32; i++) k.cntl[i] = ps_cntl[i];
+typedef struct { u64 addr, fetch; u32 ps_ena, ps_addr, colf, ps_n_interp, cntl[32]; } StageKey;
+static inline StageKey d1_stage_key(u64 addr, u64 fetch, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 ps_n_interp, u32 colf) {
+    u32 n = ps_cntl ? (ps_n_interp > 32u ? 32u : ps_n_interp) : 0;
+    StageKey k = {addr, fetch, ps_ena, ps_addr, d1_colf_key(colf), n, {0}};
+    for (u32 i = 0; i < n; i++) k.cntl[i] = ps_cntl[i];
     return k;
 }
 

@@ -32,6 +32,37 @@ script sc_patrol_beacons():
     patrol_beacons[0].create()
     patrol_beacons[1].create()
     patrol_beacons[2].create()
+bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make 5 squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [pf_simple_accel_hco, pf_simple_crater_ridge, pf_simple_int_back_a, pf_simple_int_back_b, pf_simple_int_front, pf_simple_loiter_left, pf_simple_loiter_right, pf_simple_loiter_stealth, pf_simple_north_dome_a, pf_simple_north_ridge, pf_simple_west, pf_simple_wisdom_bouncers]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > 5:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(6)
+        for group in [pf_simple_accel_hco, pf_simple_crater_ridge, pf_simple_int_back_a, pf_simple_int_back_b, pf_simple_int_front, pf_simple_loiter_left, pf_simple_loiter_right, pf_simple_loiter_stealth, pf_simple_north_dome_a, pf_simple_north_ridge, pf_simple_west, pf_simple_wisdom_bouncers]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
 
 @startup()
 script sc_ambient():
@@ -59,87 +90,112 @@ script sc_ambient():
     sc_pf_simple_north_ridge.wake()
     sc_pf_simple_west.wake()
     sc_pf_simple_wisdom_bouncers.wake()
+    sc_makes_room.wake()
 
 script sc_pf_simple_accel_hco():
     sleep_until_timeout(pf_simple_accel_hco.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_accel_hco.start()
     while true:
-        sleep_until(pf_simple_accel_hco.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_accel_hco.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_accel_hco.start()
 
 script sc_pf_simple_crater_ridge():
     sleep_until_timeout(pf_simple_crater_ridge.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_crater_ridge.start()
     while true:
-        sleep_until(pf_simple_crater_ridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_crater_ridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_crater_ridge.start()
 
 script sc_pf_simple_int_back_a():
     sleep_until_timeout(pf_simple_int_back_a.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_int_back_a.start()
     while true:
-        sleep_until(pf_simple_int_back_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_int_back_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_int_back_a.start()
 
 script sc_pf_simple_int_back_b():
     sleep_until_timeout(pf_simple_int_back_b.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_int_back_b.start()
     while true:
-        sleep_until(pf_simple_int_back_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_int_back_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_int_back_b.start()
 
 script sc_pf_simple_int_front():
     sleep_until_timeout(pf_simple_int_front.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_int_front.start()
     while true:
-        sleep_until(pf_simple_int_front.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_int_front.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_int_front.start()
 
 script sc_pf_simple_loiter_left():
     sleep_until_timeout(pf_simple_loiter_left.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_loiter_left.start()
     while true:
-        sleep_until(pf_simple_loiter_left.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_loiter_left.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_loiter_left.start()
 
 script sc_pf_simple_loiter_right():
     sleep_until_timeout(pf_simple_loiter_right.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_loiter_right.start()
     while true:
-        sleep_until(pf_simple_loiter_right.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_loiter_right.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_loiter_right.start()
 
 script sc_pf_simple_loiter_stealth():
     sleep_until_timeout(pf_simple_loiter_stealth.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_loiter_stealth.start()
     while true:
-        sleep_until(pf_simple_loiter_stealth.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_loiter_stealth.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_loiter_stealth.start()
 
 script sc_pf_simple_north_dome_a():
     sleep_until_timeout(pf_simple_north_dome_a.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_north_dome_a.start()
     while true:
-        sleep_until(pf_simple_north_dome_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_north_dome_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_north_dome_a.start()
 
 script sc_pf_simple_north_ridge():
     sleep_until_timeout(pf_simple_north_ridge.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_north_ridge.start()
     while true:
-        sleep_until(pf_simple_north_ridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_north_ridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_north_ridge.start()
 
 script sc_pf_simple_west():
     sleep_until_timeout(pf_simple_west.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_west.start()
     while true:
-        sleep_until(pf_simple_west.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_west.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_west.start()
 
 script sc_pf_simple_wisdom_bouncers():
     sleep_until_timeout(pf_simple_wisdom_bouncers.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_simple_wisdom_bouncers.start()
     while true:
-        sleep_until(pf_simple_wisdom_bouncers.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_simple_wisdom_bouncers.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_simple_wisdom_bouncers.start()

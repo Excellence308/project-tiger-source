@@ -17,6 +17,7 @@ objective _objective
 trigger_volume _trigger_volume
 player_monitor _player_monitor bind(_trigger_volume)
 squad_member _dropship_squad__pilot
+bool away = false  # it made room for a public event
 
 def arm():
     for sq in _squad:
@@ -27,6 +28,7 @@ def reached():
 
 # A Vex cloud: it stands, lets one squad out after the other, and goes.
 def start():
+    away = false
     _dropship_squad__pilot.place()
     sleep(1)
     for sq in _squad:
@@ -35,7 +37,23 @@ def start():
     sleep(1)
     _dropship_squad__pilot.remove()
 
+def size():
+    return 6
+
+def leaves():
+    away = true
+    for sq in _squad:
+        sq.activate_temperament("temper_despawn")
+
+def is_gone():
+    if away:
+        for sq in _squad:
+            sq.remove()
+            sq.deactivate_temperament("temper_despawn")
+
 def back():
+    if away:
+        return not reached()
     for sq in _squad:
         if not sq.held_down(120):
             return false
