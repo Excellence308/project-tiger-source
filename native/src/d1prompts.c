@@ -135,12 +135,19 @@ static void action_label(int a, int second, char* out, size_t n) {
     key_label(second ? (k1 ? k1 : k0) : (k0 ? k0 : k1), out, n);
 }
 
+static int prompts_key_moves(u16 sc) {
+    for (int m = A_FWD; m <= A_RIGHT; m++)
+        if (g_set.keys[m][0] == sc || g_set.keys[m][1] == sc) return 1;
+    return 0;
+}
+
 // The name for button icon U+E000+ic; "" leaves the icon. lone: the text is this icon alone (L1 and R1: a menu's tab mark).
 static void icon_label(u32 ic, int lone, char* out, size_t n) {
     out[0] = 0;
     if (g_debug) { snprintf(out, n, "%04X", 0xE000 + ic); return; }
     int menu = d1_mouse_menu();
-    int tabs = lone && g_set.mouse && d1_mouse_ui_mode() == D1_UI_MODE_CURSOR;
+    int cursor_menu = g_set.mouse && d1_mouse_ui_mode() == D1_UI_MODE_CURSOR;
+    int tabs = lone && cursor_menu;
     int in_veh = !menu && d1_mouse_in_vehicle && d1_mouse_in_vehicle();
     int in_sword = !menu && !in_veh && d1_mouse_in_sword && d1_mouse_in_sword();
     switch (ic) {
@@ -153,6 +160,11 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         else action_label(in_veh ? D1_KEY_VEH_HORN : A_CROUCH, 0, out, n);
         break;
     case IC_SQUARE:
+        if (cursor_menu) {
+            if (!prompts_key_moves(9)) snprintf(out, n, "F");
+            else action_label(A_RELOAD, 0, out, n);
+            break;
+        }
         action_label(in_veh ? D1_KEY_VEH_EXIT : A_USE, 0, out, n);
         if (!out[0]) action_label(A_RELOAD, 0, out, n);
         break;
@@ -164,6 +176,12 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         if (!out[0]) key_label(d1_spare_key(SPARE_TRIANGLE), out, n);
         break;
     case IC_R2: case IC_L2:
+        if (ic == IC_R2 && cursor_menu && !prompts_key_moves(20)) { snprintf(out, n, "Q"); break; }
+        if (ic == IC_L2 && cursor_menu) {
+            action_label(A_USE, 0, out, n);
+            if (!out[0]) key_label(d1_spare_key(SPARE_L2), out, n);
+            break;
+        }
         if (menu) { key_label(d1_spare_key(ic == IC_R2 ? SPARE_R2 : SPARE_L2), out, n); break; }
         if (in_veh) {
             int veh_ctx = d1_mouse_vehicle_ctx ? d1_mouse_vehicle_ctx() : 0;
@@ -741,7 +759,7 @@ int d1_prompts_button(int button) {
     if (button < 0) return -1;
     int base = button & ~IC_CUTOUT_MASK;
     int cutout = button & IC_CUTOUT_MASK;
-    if (base == IC_SQUARE)
+    if (base == IC_SQUARE && !d1_mouse_menu())
         atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
     else if (base == IC_TRIANGLE)
         atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);

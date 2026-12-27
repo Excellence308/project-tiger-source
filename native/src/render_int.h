@@ -42,6 +42,7 @@ typedef struct ShaderEnt {
 } ShaderEnt;
 int d1_draw_flatten(void);  // shaders are translated with flattened loads
 int d1_draw_direct_vsharp(void);  // V# descriptors carry direct 47-bit Vulkan device addresses (bit 47 flag)
+int d1_draw_dynamic_vbuf_fmt(void);  // buffer_load_format_* decodes V# word 3 dynamically in SPIR-V
 
 // binding layout of the one descriptor set every draw uses
 #define BIND_VS_IMG 0
