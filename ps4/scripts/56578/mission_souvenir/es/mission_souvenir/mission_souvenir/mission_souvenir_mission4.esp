@@ -15,6 +15,7 @@ object sarcophagus_object
 mission_souvenir_objective coffin_ghost_link_objective
 nav_point coffin_nav_point
 encounter_handle bundle_04c4619a
+encounter_handle bundle_2879c98c  # recorded sequences
 
 script init(): pass
 
@@ -30,3 +31,10 @@ script main():
     sleep_until(bundle_04c4619a.funeral_cleared())
     coffin_ghost_link_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     coffin_ghost_link_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(coffin_ghost_link_objective.seq_is_up())
+    bundle_2879c98c.mnm_svr_010_150_sequence.cue_start()
+# end of recorded sequences

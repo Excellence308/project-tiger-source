@@ -495,6 +495,206 @@ static void test_cloth_interp(void) {
     assert(fabsf(vb[0] - 50.0f) < 1e-6f && cnt_take(&c_cloth_snaps) == 1);
 }
 
+static void test_deferred_lights(void) {
+    memset(g_lights, 0, sizeof g_lights);
+    memset(g_pkt_stash, 0, sizeof g_pkt_stash);
+    cnt_take(&c_light_blends);
+    cnt_take(&c_light_snaps);
+
+    const u8 rec[0x38] = {0};
+    const u64 pkt = 0x50000;
+    struct {
+        u32 handle;
+        u32 type;
+        u64 pad;
+        u64 extracted;
+    } slot_entry = {0};
+    struct {
+        u8 pad[0x20];
+        u32 mode;
+    } light_def = {0};
+    struct {
+        Xform xf;
+        float active;
+    } ext = {0};
+
+    // 1. Sparrow boost scenario (mode 3): 0.85 m/tick forward, thruster light 0.70 m behind Guardian.
+    // Un-interpolated light at tick T would sit +0.15 m in front of the interpolated Guardian at alpha=0.
+    // With deferred light interpolation, relative offset stays exactly -0.70 m at every alpha.
+    const u32 boost_handle = 0x00020042u;
+    light_def.mode = 3;
+    slot_entry.handle = boost_handle;
+    slot_entry.extracted = (u64)(uintptr_t)&ext;
+
+    // Tick 100 (seed)
+    pkt_stash_put(pkt, rec, 100, 0.0f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {10.0f - 0.70f, 0.0f, 1.0f, 2.5f}};
+    ext.active = 1.0f;
+    InterpRegs r = {.rsi = (u64)(uintptr_t)&slot_entry, .rdx = (u64)(uintptr_t)&light_def, .rcx = pkt};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 9.30f) < 1e-6f && cnt_take(&c_light_snaps) == 1);
+
+    // Tick 101 across due==1 (alpha=0.0) and due==0 (alpha=0.25, 0.50, 0.75)
+    const float alphas[4] = {0.0f, 0.25f, 0.50f, 0.75f};
+    for (int i = 0; i < 4; i++) {
+        pkt_stash_put(pkt, rec, 101, alphas[i], &identity);
+        ext.xf = (Xform){{0, 0, 0, 1}, {10.85f - 0.70f, 0.0f, 1.0f, 2.5f}};
+        ext.active = 1.0f;
+        on_light_before(&r);
+        on_light_after();
+        float guardian_x = 10.0f + 0.85f * alphas[i];
+        float expected_light_x = guardian_x - 0.70f;
+        assert(fabsf(ext.xf.ps[0] - expected_light_x) < 1e-5f);
+        assert(ext.xf.ps[0] < guardian_x - 0.69f);
+    }
+    assert(cnt_take(&c_light_blends) == 4);
+
+    // 2. Pulsing thruster scale (ps[3] changes on due==0) keeps live scale while still blending position.
+    pkt_stash_put(pkt, rec, 101, 0.50f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {10.85f - 0.70f, 0.0f, 1.0f, 3.1f}};
+    ext.active = 1.0f;
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - (10.0f + 0.85f * 0.50f - 0.70f)) < 1e-5f);
+    assert(fabsf(ext.xf.ps[3] - 3.1f) < 1e-6f);
+    assert(cnt_take(&c_light_blends) == 1);
+
+    // 3. Mode 4 (animated dynamic light) also interpolates.
+    const u32 anim_handle = 0x00020043u;
+    light_def.mode = 4;
+    slot_entry.handle = anim_handle;
+    pkt_stash_put(pkt, rec, 100, 0.0f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    ext.active = 1.0f;
+    on_light_before(&r);
+    on_light_after();
+    pkt_stash_put(pkt, rec, 101, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {2.0f, 0.0f, 0.0f, 1.0f}};
+    ext.active = 1.0f;
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 1.0f) < 1e-6f);
+
+    // 4. Static modes (1, 2), culled lights (active <= 0), and FP-projected lights (0x860DA2) are untouched.
+    light_def.mode = 1;
+    ext.xf = (Xform){{0, 0, 0, 1}, {9.0f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    light_def.mode = 2;
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    light_def.mode = 3;
+    ext.active = -1.0f;
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    ext.active = 1.0f;
+    on_light_before(&r);
+    tl_light.fp_proj = 1;
+    on_light_after();
+    assert(ext.xf.ps[0] == 9.0f);
+
+    // 5. Out-of-order late packet (dtick == -1) does not evict newer tick state.
+    slot_entry.handle = boost_handle;
+    pkt_stash_put(pkt, rec, 100, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {50.0f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(ext.xf.ps[0] == 50.0f);
+
+    // 6. Idle gap (boost turned off for 10 ticks, then back on) resets cleanly and blends on next tick.
+    pkt_stash_put(pkt, rec, 111, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {30.0f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 30.0f) < 1e-6f);
+    pkt_stash_put(pkt, rec, 112, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {30.85f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 30.425f) < 1e-5f);
+
+    // 7. Single-tick teleport (> 7.5 m) quarantines cleanly without smearing across the cut.
+    pkt_stash_put(pkt, rec, 113, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {100.0f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 100.0f) < 1e-6f);
+    pkt_stash_put(pkt, rec, 114, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {100.85f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 100.85f) < 1e-6f);  // quarantine tick holds live pose
+    pkt_stash_put(pkt, rec, 115, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {101.70f, 0.0f, 0.0f, 2.5f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 101.275f) < 1e-5f);  // blends smoothly again
+
+    // 8. A light whose 3D position already varies within due==0 is left untouched.
+    const u32 var_handle = 0x00020044u;
+    slot_entry.handle = var_handle;
+    pkt_stash_put(pkt, rec, 120, 0.0f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {1.0f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    pkt_stash_put(pkt, rec, 120, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {1.25f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 1.25f) < 1e-6f);
+    pkt_stash_put(pkt, rec, 121, 0.5f, &identity);
+    ext.xf = (Xform){{0, 0, 0, 1}, {1.50f, 0.0f, 0.0f, 1.0f}};
+    on_light_before(&r);
+    on_light_after();
+    assert(fabsf(ext.xf.ps[0] - 1.50f) < 1e-6f);
+}
+
+// D1_NO_LIGHT_INTERP opt-out, byte mismatch, and partial-install failure all leave both sites untouched.
+static void test_light_install(void) {
+    const unsigned n = sizeof k_light_sites / sizeof *k_light_sites;
+    const u64 pages[] = {0x1063000, 0x860000};
+    for (int i = 0; i < 2; i++)
+        assert(mmap((void*)(uintptr_t)(EB + pages[i]), 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED);
+    for (unsigned i = 0; i < n; i++)
+        memcpy((void*)(uintptr_t)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len);
+    static u8 before[2][0x1000];
+    for (int i = 0; i < 2; i++) memcpy(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000);
+    g_test_module = 1;
+
+    // 1. Opt-out leaves both sites untouched without consuming any allocations.
+    setenv("D1_NO_LIGHT_INTERP", "1", 1);
+    g_test_allocs = 10;
+    assert(!install_light_interp() && g_test_allocs == 10);
+    for (int i = 0; i < 2; i++) assert(!memcmp(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000));
+    unsetenv("D1_NO_LIGHT_INTERP");
+
+    // 2. Byte mismatch on the second site prevents hooking the first.
+    *(u8*)(uintptr_t)(EB + k_light_sites[1].va) ^= 0xFF;
+    g_test_allocs = 10;
+    assert(!install_light_interp() && g_test_allocs == 10);
+    assert(!memcmp(before[0], (void*)(uintptr_t)(EB + pages[0]), 0x1000));
+    *(u8*)(uintptr_t)(EB + k_light_sites[1].va) ^= 0xFF;
+
+    // 3. Partial-install failure rolls back the first site completely.
+    g_test_allocs = 1;
+    assert(!install_light_interp() && g_test_allocs == -1);
+    for (int i = 0; i < 2; i++) assert(!memcmp(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000));
+
+    // 4. Normal install patches both sites.
+    g_test_allocs = 10;
+    assert(install_light_interp());
+    for (unsigned i = 0; i < n; i++)
+        assert(memcmp((void*)(uintptr_t)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len) != 0);
+    g_test_module = 0;
+}
+
 int main(void) {
     test_trampoline_keeps_ymm();
     test_director_gating();
@@ -502,6 +702,8 @@ int main(void) {
     test_cloth_interp();
     test_cloth_fallback();
     test_cloth_install();
+    test_deferred_lights();
+    test_light_install();
     test_projectile();
     test_emitters();
     extract(1, OWNER, 10, 0);

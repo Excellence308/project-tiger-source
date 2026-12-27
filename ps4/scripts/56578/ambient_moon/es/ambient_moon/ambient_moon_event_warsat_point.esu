@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_warsat_point.esu
+#
+# A place for a ship to come to at a Warsat two factions fight over (rows <event>.pf_point[n].*).
+# Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is
+# ours. Not Bungie's script.
+
+control_point_set cps_dropship_point_enter
+control_point_set cps_dropship_point_exit

@@ -242,6 +242,8 @@ pub enum HostMsg {
     SquadDropAck { bundle: u32, type_index: i16, drop_id: i32, in_progress: bool },
     /// `D1_AH_SCRIPTS_HOP_ONS`: a hop-on's effect is on something, or no longer on anything.
     HopOn { bundle: u32, type_index: i16, active: bool },
+    /// In a public area's run: a zone the scripts bound a `capturable` to is captured (the client's incident 1338).
+    Capturable { bundle: u32, type_index: i16, sense: CaptureSense },
     /// `D1_AH_SCRIPTS_OBJECT_STATES`: an object the scripts made stands in the client's world, or stopped standing.
     ObjectAlive { bundle: u32, type_index: i16, alive: bool },
     /// `D1_AH_SCRIPTS_OBJECT_STATES`: somebody carries the object (`key` the player, when it is one of ours).
@@ -2863,6 +2865,17 @@ impl Whereabouts {
     }
 }
 
+/// What the scripts hear of a zone (PROTOCOL.md `capturable`). `owner` -1: the report does not say whose it is.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSense {
+    pub locked: bool,
+    pub lock_stamp: u32,
+    pub owner: i32,
+    pub progress_tenths: u32,
+    pub reset_stamp: u32,
+}
+
 /// A bridge that runs one public instance's ambient bundles: where its row changes go, and the
 /// bundles the scripts run for.
 #[derive(Debug, Clone)]
@@ -2877,6 +2890,9 @@ struct AmbientRun {
     /// The public event of its scripts (the area's one player objective): the stage its objective is at, how it ended, and the
     /// messages about it that are ready, each with the player it is for.
     event_stage: u64,
+    /// The object its objective counts, and how often the scripts reset each zone.
+    event_counts: Option<ItemRef>,
+    zone_resets: HashMap<(u32, i16), u32>,
     event_over: Option<Option<EventResult>>,
     event_out: VecDeque<([u8; 8], Vec<u8>)>,
 }
@@ -3140,6 +3156,7 @@ impl ScriptBridge {
         encoders.set_scoreboard_columns(config.scoreboard_columns.clone());
         encoders.set_carriers(crate::row_encoders::carriers_knob());
         if ambient {
+            encoders.set_public_uses(encoders.interactable());
             encoders.set_interactable(false);
             encoders.set_public_area(true);
         }
@@ -3283,6 +3300,8 @@ impl ScriptBridge {
             bundles: bundles.to_vec(),
             region: region.to_string(),
             event_stage: 0,
+            event_counts: None,
+            zone_resets: HashMap::new(),
             event_over: None,
             event_out: VecDeque::new(),
         });
@@ -3308,6 +3327,7 @@ impl ScriptBridge {
         let Some(a) = self.ambient.as_mut() else { return };
         let stage = state.get("state").and_then(serde_json::Value::as_u64).unwrap_or(0);
         let was = std::mem::replace(&mut a.event_stage, stage);
+        a.event_counts = state.get("progressItem").and_then(|r| serde_json::from_value(r.clone()).ok());
         if stage == was || !matches!(was, 1 | 2) || matches!(stage, 1 | 2) {
             return;
         }
@@ -3347,6 +3367,33 @@ impl ScriptBridge {
         let Some(bundle) = self.run.as_ref().filter(|_| ours).map(|r| r.activity.bundle_of(row.0)) else { return false };
         self.send(HostMsg::Trigger { bundle, type_index: row.2 as i16, key: None });
         true
+    }
+
+    /// A member's game says he used the object with this identifier while the event is on: for the area's scripts (the Ghost
+    /// deployed at a Warsat). They know which of their objects it is, if any.
+    pub fn on_event_use(&mut self, identifier: u32) {
+        if self.event_is_on() {
+            tracing::info!("⭐ public event: a player used object {identifier:#010x}");
+            self.send(HostMsg::Interaction { names: vec![identifier], key: None, at: None, class: None });
+        }
+    }
+
+    /// A member's game says a zone was captured: that of the event that is on. The report itself names none.
+    // shortcut: the first member's word ends the event for all of them, as won, whoever else is in the instance; and what the
+    // scripts count for silver and bronze is the members' monitor counts added up (`the_ambient_run_hears_the_members_monitor_counts_summed`),
+    // so if each game counts everybody it sees, two players count as four. Only one player was ever seen here: when two were, take the
+    // most any one of them reports if they do, and see that the word comes from all of them, before it is on for Our servers.
+    pub fn on_event_capture(&mut self) {
+        let Some(a) = self.ambient.as_ref().filter(|a| a.event_stage == 2) else { return };
+        let Some(zone) = a.event_counts.as_ref().filter(|z| z.type_id == crate::row_encoders::KIND_OBJECT) else { return };
+        let (bundle, type_index) = (zone.bundle, zone.type_index);
+        let reset_stamp = a.zone_resets.get(&(bundle, type_index)).copied().unwrap_or(0);
+        tracing::info!("⭐ public event ({}): captured", a.region);
+        self.send(HostMsg::Capturable {
+            bundle,
+            type_index,
+            sense: CaptureSense { locked: false, lock_stamp: 0, owner: -1, progress_tenths: 10, reset_stamp },
+        });
     }
 
     /// Tell `player` of the event with `incidents`, one message with one body about him, as the live host did.
@@ -6781,6 +6828,9 @@ impl ScriptBridge {
         }
         if key.kind == crate::row_encoders::KIND_PLAYER_OBJECTIVE {
             self.note_event(&c.state);
+        }
+        if let (Some(a), Some(n)) = (self.ambient.as_mut(), c.state.pointer("/capturable/resetStamp").and_then(serde_json::Value::as_u64)) {
+            a.zone_resets.insert((c.item.bundle, c.item.type_index), n as u32);
         }
         match self.encoders.encode(key, &c.kind, &c.state, base.as_ref(), ctx, &map) {
             Encoded::Row(mut row) => {

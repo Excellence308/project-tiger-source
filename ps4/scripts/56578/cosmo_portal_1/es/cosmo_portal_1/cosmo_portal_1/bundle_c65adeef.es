@@ -8,4 +8,6 @@
 @activity_bundle(0xc65adeef)
 sequence cue3  # recorded sequences
 sequence music_intro01  # recorded sequences
+sequence s01_x125  # recorded sequences
+sequence s01_x130  # recorded sequences
 sequence s01_xx45  # recorded sequences

@@ -14,6 +14,7 @@
 quest_apollo_objective chase_shade_objective
 encounter_handle bundle_19c643d9
 encounter_handle bundle_fa1c069f
+encounter_handle quest_apollo  # recorded sequences
 
 script init(): pass
 
@@ -25,3 +26,10 @@ script main():
     # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
     sleep_until(bundle_19c643d9.chase_cleared() or bundle_fa1c069f.passed())
     chase_shade_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(chase_shade_objective.seq_is_done())
+    quest_apollo.dialog_40_10_sequence.cue_start()
+# end of recorded sequences

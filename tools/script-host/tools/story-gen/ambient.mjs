@@ -10,9 +10,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fnv1 } from "../strike-gen/h.mjs";
 import { HDR, OUT, World, comment } from "../strike-gen/lib.mjs";
-import { eventFiles, isWritten } from "./events.mjs";
+import { FADES, FADING, eventBundles, eventFiles, isWritten } from "./events.mjs";
 
 export const WAIT = 20; // open value (ours): seconds to wait for a player before placing anyway
+export const STAY = 5; // open value (ours): so many squads, about a dozen enemies, stay where a public event is on
 export const RETURN = 120; // open value (ours): seconds a whole group stays dead before it may be placed again
 
 export const AMBIENT_WORLDS = {
@@ -123,7 +124,7 @@ const HEAD = (file) => `${HDR}#\n# ${file}\n#\n`;
 const LABELS = `Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts. Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours: place on a player or after ${WAIT} s, and again once the whole group has been dead ${RETURN} s (a group with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's script.`;
 
 // A group's transport: its rows, and start(), which returns when it is gone.
-function shipText(g) {
+function shipText(g, room) {
   const { transport, enter, exit } = g.ship;
   const drop = (squad) => `_dropship_squad__pilot.drop_squad(${squad})`;
   const wait = `sleep_until_timeout(not _dropship_squad__pilot.is_dropping(), ${DROP})`;
@@ -131,7 +132,7 @@ function shipText(g) {
     return { rows: "squad_member _dropship_squad__pilot\n", text: `
 # A Vex cloud: it stands, lets one squad out after the other, and goes.
 def start():
-    _dropship_squad__pilot.place()
+${room ? "    away = false\n" : ""}    _dropship_squad__pilot.place()
     sleep(1)
 ${g.single ? `    ${drop("_squad")}\n    ${wait}` : `    for sq in _squad:\n        ${drop("sq")}\n        ${wait}`}
     sleep(1)
@@ -141,6 +142,10 @@ ${g.single ? `    ${drop("_squad")}\n    ${wait}` : `    for sq in _squad:\n    
   const { path: over, place, doors } = MOVES[transport];
   const [comes, goes] = enter || exit ? over : place;
   const hops = (set, from, last, stop) => Array.from({ length: Math.max(0, last - from + 1) }, (_, i) => `    move_to(${set}, ${from + i}, ${stop && from + i === last})\n`).join("");
+  const gone = room ? `    if away:  # a public event came in between
+        _dropship_squad__pilot.remove()
+        return
+` : "";
   return { rows: "squad_member _dropship_squad__pilot\ncontrol_point_set _dropship_entry_path\ncontrol_point_set _dropship_exit_path\n", text: `
 command_script cs_ship_comes():
     snap_to(_dropship_entry_path, 0)
@@ -152,11 +157,11 @@ def ship_is_flying():
 
 # The ship flies in, lets the squads out all at once and flies off.
 def start():
-    _dropship_squad__pilot.place()
+${room ? "    away = false\n" : ""}    _dropship_squad__pilot.place()
     _dropship_squad__pilot.execute(cs_ship_comes())
     sleep(2)
     sleep_until_timeout(not ship_is_flying(), ${FLIGHT})
-${g.single ? `    ${drop("_squad")}` : `    for sq in _squad:\n        ${drop("sq")}`}
+${gone}${g.single ? `    ${drop("_squad")}` : `    for sq in _squad:\n        ${drop("sq")}`}
     sleep(2)
     ${wait}
     sleep(2)
@@ -167,31 +172,43 @@ ${g.single ? `    ${drop("_squad")}` : `    for sq in _squad:\n        ${drop("s
 ` };
 }
 
-function classText(world, g) {
+// `room`: the world has public events, which its groups make room for (bundleText()).
+function classText(world, g, room) {
   const each = (line) => (g.single ? `    ${line("_squad")}` : `    for sq in _squad:\n        ${line("sq")}`);
   const dead = g.single
     ? `    if not _squad.held_down(${RETURN}):\n        return false`
     : `    for sq in _squad:\n        if not sq.held_down(${RETURN}):\n            return false`;
   const cls = kind(world, g);
-  const ship = g.ship && shipText(g);
+  const ship = g.ship && shipText(g, room);
   const start = ship?.text ?? `
 def start():
-${each((s) => `${s}.place()`)}
+${room ? "    away = false\n" : ""}${each((s) => `${s}.place()`)}
 `;
   const what = ship ? ` Its transport brings it (._dropship_squad, its pilot${ship.rows.includes("_path") ? ", ._dropship_entry_path, ._dropship_exit_path" : ""}); which one it is and the markers of its ways are the content's, the seconds and the longest waits (${FLIGHT} s for a flight, ${DROP} s for the drop) are ours: open values.` : "";
   return `${HEAD(`es\\${world}\\${cls}.esu`)}${comment(`One ambient squad group (rows <group>._squad, ._objective${g.watched ? ", ._trigger_volume, ._player_monitor" : "; no monitor row"}).${what} ${LABELS}`)}
 
 ${g.single ? "squad _squad" : `static_array<squad, ${g.squads}> _squad`}
 objective _objective
-${g.watched ? "trigger_volume _trigger_volume\nplayer_monitor _player_monitor bind(_trigger_volume)\n" : ""}${ship?.rows ?? ""}
+${g.watched ? "trigger_volume _trigger_volume\nplayer_monitor _player_monitor bind(_trigger_volume)\n" : ""}${ship?.rows ?? ""}${room ? "bool away = false  # it made room for a public event\n" : ""}
 def arm():
 ${each((s) => `${s}.set_objective(_objective)`)}
 
 def reached():
     return ${g.watched ? "_player_monitor.test_any_inside()" : "false"}
-${start}
+${start}${room ? `
+def size():
+    return ${g.squads}
+
+def leaves():
+    away = true
+${each((s) => `${s}.activate_temperament("${FADES}")`)}
+
+def is_gone():
+    if away:
+${each((s) => `${s}.remove()\n${g.single ? "    " : "        "}${s}.deactivate_temperament("${FADES}")`).replace(/^/gm, "    ")}
+` : ""}
 def back():
-${dead}
+${room ? `    if away:\n        return ${g.watched ? "not reached()" : "true"}\n` : ""}${dead}
     return ${g.watched ? "not reached()" : "true"}
 `;
 }
@@ -205,26 +222,57 @@ ${each(n, (i) => `    patrol_beacons[${i}].create()`)}
 `;
 const BEACONS = "The beacons are there from the start, as the original's were in recorded missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at one is the patrol's own (patrol_*).";
 
-function bundleText(world, place, id, groups, regions, beacons) {
+function bundleText(world, place, id, groups, regions, beacons, room) {
   const hex = id.toString(16).padStart(8, "0");
   const ships = groups.filter((g) => g.ship);
   const wait = (g) => WAIT + APART * Math.max(0, ships.indexOf(g));
   const scripts = groups.map((g) => `script sc_${g.name}():
     sleep_until_timeout(${g.name}.reached(), ${wait(g)})  # open value, ours
-    ${g.name}.start()
+${room ? "    if held:\n        sleep_until(not held)\n" : ""}    ${g.name}.start()
     while true:
-        sleep_until(${g.name}.back())  # dead ${RETURN} s (open value, ours); monitored: no player in its volume
+        sleep_until(${room ? "not held and " : ""}${g.name}.back())  # dead ${RETURN} s (open value, ours); monitored: no player in its volume
         ${g.name}.start()
 `);
   return `${HEAD(`es\\${world}\\${world}\\bundle_${hex}.es`)}${comment(`${place[0].toUpperCase()}${place.slice(1)}, slice set ${regions.join(", ")}: ambient bundle 0x${hex}, ${groups.length} groups, ${groups.reduce((n, g) => n + g.squads, 0)} squads${beacons ? `, ${beacons} patrol beacons` : ""}. ${LABELS}${beacons ? ` ${BEACONS}` : ""}`)}
 
 @activity_bundle(0x${hex})
 ${groups.map((g) => `${kind(world, g)} ${g.name}`).join("\n")}
-${beacons ? beaconText(beacons) : ""}
+${beacons ? beaconText(beacons) : ""}${room ? `bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make ${STAY} squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [${groups.map((g) => g.name).join(", ")}]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > ${STAY}:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(${FADING})
+        for group in [${groups.map((g) => g.name).join(", ")}]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
+` : ""}
 @startup()
 script sc_ambient():
 ${groups.map((g) => `    ${g.name}.arm()`).join("\n")}
-${groups.map((g) => `    sc_${g.name}.wake()`).join("\n")}
+${groups.map((g) => `    sc_${g.name}.wake()`).join("\n")}${room ? "\n    sc_makes_room.wake()" : ""}
 
 ${scripts.join("\n")}`;
 }
@@ -279,7 +327,7 @@ ${unlisted(world, bundles)}
 | Placing a group on a player or after ${WAIT} seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for ${RETURN} seconds (a group with a monitor row: and no player is in its volume) | ours |
 | ${WAIT} and ${RETURN} seconds (no row names a count or a time; the \`_respawn_timer\` rows carry no value) | open value (ours) |
-| The patrol beacons (\`patrol_beacons[..]\`), there from the start | row; the original created them so in recorded missions of these areas |
+${eventBundles(world).length ? `| While a public event is on, the groups with a player near them stay, and of the others as many as make ${STAY} squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |\n` : ""}| The patrol beacons (\`patrol_beacons[..]\`), there from the start | row; the original created them so in recorded missions of these areas |
 | A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (\`patrol_*\`) |
 ${ships.length ? `| Which groups a transport brings (${ships.join(", ")}), and its way in and out | row and content (\`_dropship_squad\`, \`_dropship_entry_path\`, \`_dropship_exit_path\`) |
 | When it comes (as any group does, each transport of an area ${APART} seconds after the one before when nobody is near), how long it waits | ours |
@@ -318,6 +366,9 @@ export function ambient() {
       fs.writeFileSync(file, text);
     };
     fs.rmSync(path.join(base, "es"), { recursive: true, force: true });
+    const slicesOf = (hex) => j.slices.filter((s) => s.bundles.some((x) => x >>> 0 === parseInt(hex, 16))).map((s) => s.slice_set);
+    const events = eventBundles(world);
+    const shares = (hexes, regions) => hexes.some((hex) => slicesOf(hex).some((s) => regions.includes(s)));
     const classes = new Map();
     const bundles = [];
     for (const b of j.bundles) {
@@ -327,14 +378,15 @@ export function ambient() {
       if (!found.groups.length && !found.excluded.length && !found.loose) continue;
       bundles.push(found);
       if (!found.groups.length) continue;
-      for (const g of found.groups) classes.set(kind(world, g), classText(world, g));
-      put(path.join(root, world, `bundle_${found.hex}.es`), bundleText(world, place, id, found.groups, regions, found.beacons));
+      for (const g of found.groups) classes.set(kind(world, g), classText(world, g, events.length > 0));
+      put(path.join(root, world, `bundle_${found.hex}.es`), bundleText(world, place, id, found.groups, regions, found.beacons, shares(events, regions)));
     }
     bundles.sort((a, b) => a.regions[0] - b.regions[0]);
     for (const [name, text] of classes) put(path.join(root, `${name}.esu`), text);
     put(path.join(root, `${world}.es`), rootText(world, place));
     const regionsOf = (hex) => bundles.find((b) => b.hex === hex).regions;
-    for (const [file, text] of eventFiles(world, place, regionsOf)) put(path.join(root, file), text);
+    const patrolOf = (hex) => bundles.filter((b) => b.groups.length && shares([hex], b.regions)).map((b) => b.hex);
+    for (const [file, text] of eventFiles(world, place, regionsOf, patrolOf)) put(path.join(root, file), text);
     put(path.join(base, "README.md"), readme(world, place, bundles));
     const groups = bundles.flatMap((b) => b.groups);
     stats[world] = {

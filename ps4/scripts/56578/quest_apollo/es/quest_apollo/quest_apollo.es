@@ -60,6 +60,8 @@ quest_apollo_mission7 uppergarden_scan_phase
 
 # flags every player holds for the whole activity (recorded; no name found for them)
 activity_flag player1_activity_flag
+sequence dialog_20_10_sequence  # recorded sequences
+sequence dialog_40_10_sequence  # recorded sequences
 
 @startup()
 script ss_quest_apollo():

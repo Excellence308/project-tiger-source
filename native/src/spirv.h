@@ -43,6 +43,7 @@ SpvId spv_float(Spv* m, int bits);
 SpvId spv_vec(Spv* m, SpvId comp, int n);
 SpvId spv_ptr(Spv* m, uint32_t storage, SpvId type);
 SpvId spv_func_type0(Spv* m, SpvId ret);
+SpvId spv_func_type1(Spv* m, SpvId ret, SpvId p0);
 SpvId spv_array(Spv* m, SpvId elem, uint32_t len);
 // any other type, cached by its operands (at most 7)
 SpvId spv_type(Spv* m, uint32_t op, const uint32_t* ops, int n);
@@ -62,7 +63,8 @@ enum {
     SpvOpTypeVector = 23, SpvOpTypeImage = 25, SpvOpTypeSampler = 26, SpvOpTypeSampledImage = 27,
     SpvOpTypeArray = 28, SpvOpTypeRuntimeArray = 29, SpvOpTypeStruct = 30, SpvOpTypePointer = 32,
     SpvOpTypeFunction = 33, SpvOpConstantTrue = 41, SpvOpConstantFalse = 42, SpvOpConstant = 43,
-    SpvOpConstantComposite = 44, SpvOpFunction = 54, SpvOpFunctionEnd = 56, SpvOpVariable = 59,
+    SpvOpConstantComposite = 44, SpvOpFunction = 54, SpvOpFunctionParameter = 55,
+    SpvOpFunctionEnd = 56, SpvOpFunctionCall = 57, SpvOpVariable = 59,
     SpvOpLoad = 61, SpvOpStore = 62, SpvOpAccessChain = 65, SpvOpDecorate = 71,
     SpvOpMemberDecorate = 72, SpvOpVectorShuffle = 79, SpvOpCompositeConstruct = 80, SpvOpCompositeExtract = 81,
     SpvOpSampledImage = 86, SpvOpImageSampleImplicitLod = 87, SpvOpImageSampleExplicitLod = 88,
@@ -91,8 +93,9 @@ enum {
     SpvOpGroupNonUniformQuadBroadcast = 365, SpvOpGroupNonUniformQuadSwap = 366,
     SpvOpControlBarrier = 224, SpvOpPhi = 245, SpvOpLoopMerge = 246, SpvOpSelectionMerge = 247, SpvOpLabel = 248, SpvOpBranch = 249,
     SpvOpBranchConditional = 250, SpvOpSwitch = 251, SpvOpKill = 252, SpvOpReturn = 253,
-    SpvOpUnreachable = 255,
+    SpvOpReturnValue = 254, SpvOpUnreachable = 255,
 };
+enum { SpvFunctionControlNone = 0 };
 enum { SpvStorageUniformConstant = 0, SpvStorageInput = 1, SpvStorageUniform = 2, SpvStorageOutput = 3, SpvStorageWorkgroup = 4,
        SpvStoragePrivate = 6, SpvStorageFunction = 7, SpvStoragePushConstant = 9,
        SpvStorageStorageBuffer = 12, SpvStoragePhysicalStorageBuffer = 5349 };

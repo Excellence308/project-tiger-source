@@ -46,7 +46,6 @@ const LEFT = [
     mars_portal_1_com01: "4 pt_mars_portal1_dialogue07, 7 pt_courtyard_entrance01, 7 pt_courtyard_objectives",
     mars_portal_2: "3 pt_phalanx_objective, 6 enc_tank_portal2.in_repair()",
     mars_portal_2_com01: "3 pt_phalanx_objective, 3 pt_cabal_outpost, 6 enc_tank_portal2_com01.in_repair()",
-    mission_darksnow: "4 reveal_trigger",
     mission_elevator: "2 goto_ball, 2 goto_bridge",
     mission_fireworks: "1 pt_approach, 2 pt_locate",
     mission_hound: "4 bunker_go_to_gun_obj, 5 trenches_go_to_exterior_obj",

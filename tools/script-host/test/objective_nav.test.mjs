@@ -65,7 +65,8 @@ describe("objective classes with a navigation point", () => {
       const dir = join(SCRIPTS, world.name, "es", world.name);
       if (!existsSync(dir)) continue;
       for (const file of readdirSync(dir)) {
-        if (!file.endsWith(".esu") || file.endsWith("_nav.esu")) continue;
+        // a public event's marker hangs on one of its objects
+        if (!file.endsWith(".esu") || file.endsWith("_nav.esu") || /_event_/.test(file)) continue;
         const text = readFileSync(join(dir, file), "utf8");
         assert.ok(!/nav_point_(activate|clear)\(/.test(text), `${file} has no nav point calls`);
       }

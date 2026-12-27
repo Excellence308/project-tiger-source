@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="350" viewBox="0 0 880 350" role="img" aria-label="Activities by state over time" font-family='system-ui, -apple-system, "Segoe UI", sans-serif'>
 <title>Activities by state over time</title>
-<desc>Activity counts by state at each history row. 2026-12-21 (#count-each-activity-once): works in game 26, partial 53, offline only 81, stub 74, missing 0. 2026-12-22 (Our servers): works in game 28, partial 57, offline only 75, stub 74, missing 0. 2026-12-23 (Our servers): works in game 29, partial 56, offline only 75, stub 74, missing 0. 2026-12-24 (Our servers): works in game 32, partial 53, offline only 75, stub 74, missing 0. 2026-12-25 (Our servers): works in game 40, partial 46, offline only 74, stub 74, missing 0. 2026-12-26 (Our servers): works in game 42, partial 45, offline only 73, stub 74, missing 0.</desc>
+<desc>Activity counts by state at each history row. 2026-12-21 (#count-each-activity-once): works in game 26, partial 53, offline only 81, stub 74, missing 0. 2026-12-22 (Our servers): works in game 28, partial 57, offline only 75, stub 74, missing 0. 2026-12-23 (Our servers): works in game 29, partial 56, offline only 75, stub 74, missing 0. 2026-12-24 (Our servers): works in game 32, partial 53, offline only 75, stub 74, missing 0. 2026-12-25 (Our servers): works in game 40, partial 46, offline only 74, stub 74, missing 0. 2026-12-26 (Our servers): works in game 42, partial 45, offline only 73, stub 74, missing 0. 2026-12-27 (Our servers): works in game 45, partial 42, offline only 73, stub 74, missing 0.</desc>
 <style>
 :root{--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--base:#c3c2b7;--grid:#e1e0d9;--stroke:#c3c2b7;--s0:#104281;--t0:#ffffff;--s1:#256abf;--t1:#ffffff;--s2:#5598e7;--t2:#0b0b0b;--s3:#86b6ef;--t3:#0b0b0b;--s4:#e1e0d9;--t4:#0b0b0b}
 @media (prefers-color-scheme: dark){:root{--surface:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--muted:#898781;--base:#383835;--grid:#2c2c2a;--stroke:#383835;--s0:#cde2fb;--t0:#0b0b0b;--s1:#86b6ef;--t1:#0b0b0b;--s2:#3987e5;--t2:#0b0b0b;--s3:#1c5cab;--t3:#ffffff;--s4:#2c2c2a;--t4:#ffffff}}
@@ -20,24 +20,25 @@
 <line class="grid" x1="70" y1="99.1" x2="580" y2="99.1"/>
 <text x="62" y="103.1" class="mut" font-size="11" text-anchor="end">200</text>
 <text x="20" y="62" class="ink2" font-size="12">Activities (0 to 234)</text>
-<path class="f0" d="M70,247.8 L172,246.1 L274,245.2 L376,242.6 L478,235.8 L580,234.1 L580,270 L478,270 L376,270 L274,270 L172,270 L70,270 Z"><title>works in game: 2026-12-21 26; 2026-12-22 28; 2026-12-23 29; 2026-12-24 32; 2026-12-25 40; 2026-12-26 42</title></path>
-<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,247.8 172,246.1 274,245.2 376,242.6 478,235.8 580,234.1"/>
-<path class="f1" d="M70,202.5 L172,197.4 L274,197.4 L376,197.4 L478,196.5 L580,195.6 L580,234.1 L478,235.8 L376,242.6 L274,245.2 L172,246.1 L70,247.8 Z"><title>partial: 2026-12-21 53; 2026-12-22 57; 2026-12-23 56; 2026-12-24 53; 2026-12-25 46; 2026-12-26 45</title></path>
-<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,202.5 172,197.4 274,197.4 376,197.4 478,196.5 580,195.6"/>
-<path class="f2" d="M70,133.2 L172,133.2 L274,133.2 L376,133.2 L478,133.2 L580,133.2 L580,195.6 L478,196.5 L376,197.4 L274,197.4 L172,197.4 L70,202.5 Z"><title>offline only: 2026-12-21 81; 2026-12-22 75; 2026-12-23 75; 2026-12-24 75; 2026-12-25 74; 2026-12-26 73</title></path>
-<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,133.2 172,133.2 274,133.2 376,133.2 478,133.2 580,133.2"/>
-<path class="f3" d="M70,70 L172,70 L274,70 L376,70 L478,70 L580,70 L580,133.2 L478,133.2 L376,133.2 L274,133.2 L172,133.2 L70,133.2 Z"><title>stub: 2026-12-21 74; 2026-12-22 74; 2026-12-23 74; 2026-12-24 74; 2026-12-25 74; 2026-12-26 74</title></path>
-<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,70 172,70 274,70 376,70 478,70 580,70"/>
-<path class="f4" d="M70,70 L172,70 L274,70 L376,70 L478,70 L580,70 L580,70 L478,70 L376,70 L274,70 L172,70 L70,70 Z"><title>missing: 2026-12-21 0; 2026-12-22 0; 2026-12-23 0; 2026-12-24 0; 2026-12-25 0; 2026-12-26 0</title></path>
-<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,70 172,70 274,70 376,70 478,70 580,70"/>
+<path class="f0" d="M70,247.8 L155,246.1 L240,245.2 L325,242.6 L410,235.8 L495,234.1 L580,231.5 L580,270 L495,270 L410,270 L325,270 L240,270 L155,270 L70,270 Z"><title>works in game: 2026-12-21 26; 2026-12-22 28; 2026-12-23 29; 2026-12-24 32; 2026-12-25 40; 2026-12-26 42; 2026-12-27 45</title></path>
+<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,247.8 155,246.1 240,245.2 325,242.6 410,235.8 495,234.1 580,231.5"/>
+<path class="f1" d="M70,202.5 L155,197.4 L240,197.4 L325,197.4 L410,196.5 L495,195.6 L580,195.6 L580,231.5 L495,234.1 L410,235.8 L325,242.6 L240,245.2 L155,246.1 L70,247.8 Z"><title>partial: 2026-12-21 53; 2026-12-22 57; 2026-12-23 56; 2026-12-24 53; 2026-12-25 46; 2026-12-26 45; 2026-12-27 42</title></path>
+<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,202.5 155,197.4 240,197.4 325,197.4 410,196.5 495,195.6 580,195.6"/>
+<path class="f2" d="M70,133.2 L155,133.2 L240,133.2 L325,133.2 L410,133.2 L495,133.2 L580,133.2 L580,195.6 L495,195.6 L410,196.5 L325,197.4 L240,197.4 L155,197.4 L70,202.5 Z"><title>offline only: 2026-12-21 81; 2026-12-22 75; 2026-12-23 75; 2026-12-24 75; 2026-12-25 74; 2026-12-26 73; 2026-12-27 73</title></path>
+<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,133.2 155,133.2 240,133.2 325,133.2 410,133.2 495,133.2 580,133.2"/>
+<path class="f3" d="M70,70 L155,70 L240,70 L325,70 L410,70 L495,70 L580,70 L580,133.2 L495,133.2 L410,133.2 L325,133.2 L240,133.2 L155,133.2 L70,133.2 Z"><title>stub: 2026-12-21 74; 2026-12-22 74; 2026-12-23 74; 2026-12-24 74; 2026-12-25 74; 2026-12-26 74; 2026-12-27 74</title></path>
+<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,70 155,70 240,70 325,70 410,70 495,70 580,70"/>
+<path class="f4" d="M70,70 L155,70 L240,70 L325,70 L410,70 L495,70 L580,70 L580,70 L495,70 L410,70 L325,70 L240,70 L155,70 L70,70 Z"><title>missing: 2026-12-21 0; 2026-12-22 0; 2026-12-23 0; 2026-12-24 0; 2026-12-25 0; 2026-12-26 0; 2026-12-27 0</title></path>
+<polyline fill="none" stroke="var(--surface)" stroke-width="2" points="70,70 155,70 240,70 325,70 410,70 495,70 580,70"/>
 <text x="70" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-21</text>
-<text x="172" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-22</text>
-<text x="274" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-23</text>
-<text x="376" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-24</text>
-<text x="478" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-25</text>
-<text x="580" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-26</text>
-<circle cx="580" cy="195.6" r="4" class="f1" stroke="var(--surface)" stroke-width="2"><title>works in game or partly: 2026-12-26 87</title></circle>
-<text x="592" y="199.6" class="ink" font-size="12">87 work in game or partly (2026-12-26)</text>
+<text x="155" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-22</text>
+<text x="240" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-23</text>
+<text x="325" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-24</text>
+<text x="410" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-25</text>
+<text x="495" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-26</text>
+<text x="580" y="290" class="ink2" font-size="11" text-anchor="middle">2026-12-27</text>
+<circle cx="580" cy="195.6" r="4" class="f1" stroke="var(--surface)" stroke-width="2"><title>works in game or partly: 2026-12-27 87</title></circle>
+<text x="592" y="199.6" class="ink" font-size="12">87 work in game or partly (2026-12-27)</text>
 <rect class="f0" x="20" y="316" width="12" height="12" rx="2"/>
 <text x="38" y="326" class="ink2" font-size="12">works in game</text>
 <rect class="f1" x="170" y="316" width="12" height="12" rx="2"/>

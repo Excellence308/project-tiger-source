@@ -62,6 +62,75 @@ async function start(options = {}) {
 }
 
 describe("client squad reports per placement", { skip }, () => {
+  // Chamber of Night, hosted, 27 December 2026: the ogre's count read 0 for 12 s while it fought.
+  it("a count of 0 waits for the squad's own state, and for no more than 30 s", async (t) => {
+    process.env.D1_AH_SCRIPTS_SQUAD_COUNTS = "1";
+    t.after(() => { delete process.env.D1_AH_SCRIPTS_SQUAD_COUNTS; });
+    const { advance, bundle, call, report, s, typeIndex } = await start();
+    const state = (value) => s.handle({ bundle, state: value, type: "squad_state", type_index: typeIndex });
+    const seconds = (n) => { for (let i = 0; i < n * s.tickHz; i++) s.handle({ now: s.ticks + 1, type: "tick" }); };
+    report(1);
+    report(0); // in one message with the state, before it
+    state(2);
+    seconds(5);
+    assert.equal(call("alive_count"), 1, "it fights on");
+    state(3);
+    seconds(7);
+    assert.equal(call("alive_count"), 1);
+    state(1);
+    assert.equal(call("alive_count"), 0, "finished: at once");
+    report(2);
+    state(2);
+    report(0);
+    seconds(3);
+    report(1); // one of two fell: the 0 between was none
+    seconds(70);
+    assert.equal(call("alive_count"), 1);
+    report(0);
+    seconds(25);
+    report(0); // said again: the wait goes on from the first
+    assert.equal(call("alive_count"), 1);
+    seconds(10);
+    assert.equal(call("alive_count"), 0, "a state that never comes holds nothing for ever");
+    advance();
+  });
+
+  it("a waiting 0 keeps its kill and its time, and says nothing of the next wave", async (t) => {
+    process.env.D1_AH_SCRIPTS_SQUAD_COUNTS = "1";
+    t.after(() => { delete process.env.D1_AH_SCRIPTS_SQUAD_COUNTS; });
+    const { bundle, call, report, s, typeIndex } = await start({ killsFromAlive: true, killsGate: { after: 1, before: 3 } });
+    const guard = s.runtime.objects.find((o) => o.row?.typeId === s.types.Squad);
+    const state = (value) => s.handle({ bundle, state: value, type: "squad_state", type_index: typeIndex });
+    const seconds = (n) => { for (let i = 0; i < n * s.tickHz; i++) s.handle({ now: s.ticks + 1, type: "tick" }); };
+    let kills = 0;
+    const credit = s.kills.credit.bind(s.kills);
+    s.kills.credit = (...args) => { kills += args[2]; return credit(...args); };
+    report(1);
+    state(3);
+    seconds(1);
+    s.kills.onKillIncident(s.now / s.tickHz);
+    report(0);
+    assert.equal(kills, 1);
+    seconds(8);
+    state(1);
+    assert.equal(kills, 1, "once");
+    assert.equal(guard.invoke({ args: [3], method: "held_down" })[0], true, "down since the 0 came");
+
+    report(2);
+    state(3);
+    report(0);
+    seconds(2);
+    guard.invoke({ args: [], method: "place" });
+    state(1);
+    assert.notEqual(call("alive_count"), 0, "the old wave's end");
+
+    report(2);
+    state(3);
+    s.handle({ bundle, tally: [2], type: "squad_tally", type_index: typeIndex });
+    report(0);
+    assert.equal(call("alive_count"), 0, "its tally says that all are lost");
+  });
+
   it("drops an inferred zero when the squad state returns to standing", async () => {
     const { bundle, call, flags, report, s, typeIndex } = await start();
     const state = (value) => s.handle({ bundle, state: value, type: "squad_state", type_index: typeIndex });

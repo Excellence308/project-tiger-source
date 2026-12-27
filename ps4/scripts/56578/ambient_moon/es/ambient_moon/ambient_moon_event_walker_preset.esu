@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_walker_preset.esu
+#
+# What is said and shown of the Fallen Walker (rows <event>.pf_preset.*): the objective, the
+# Ghost's lines and the music. Recorded (one event, on Venus, won with gold): which lines there
+# are at the announcement, as somebody comes, while it loses health and at the end. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+player_objective po_event_tank
+sequence seq_intro_behavior
+sequence seq_tank_announce_generic
+sequence seq_tank_engage
+sequence seq_tank_update_health
+sequence seq_tank_ending_time
+sequence seq_tank_ending_health
+sequence seq_tank_complete_gold_generic
+sequence seq_tank_complete_silver_generic
+sequence seq_tank_complete_bronze_generic
+sequence seq_tank_complete_failure_generic
+sequence seq_tank_music1
+
+def announce():
+    po_event_tank.set_incoming()
+    seq_intro_behavior.start()
+    seq_tank_announce_generic.start()
+
+# The content has no counter for it: the HUD shows the clock and "Engage at Will", as it did in the original.
+def lands():
+    seq_intro_behavior.stop()
+    po_event_tank.set_active()
+    po_event_tank.timer_activate(300)
+    po_event_tank.timer_start()
+
+def engage():
+    seq_tank_engage.start()
+    seq_tank_music1.start()
+
+# The original's tiers: destroyed in time gold, nearly silver, else bronze (0 none, 1 bronze, 2 silver, 3 gold; the split is ours).
+def result(tier):
+    seq_tank_music1.stop()
+    po_event_tank.set_public_event_tier(tier)
+    po_event_tank.set_complete()
+    if tier == 3:
+        seq_tank_complete_gold_generic.start()
+    elif tier == 2:
+        seq_tank_complete_silver_generic.start()
+    else:
+        seq_tank_complete_bronze_generic.start()
+
+def over():
+    seq_intro_behavior.stop()
+    seq_tank_music1.stop()
+    po_event_tank.clear()

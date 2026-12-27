@@ -22,7 +22,9 @@ player_objective po_fight
 encounter_handle bundle_02136f70
 trigger_volume tv_grotto
 player_trigger pt_grotto bind(tv_grotto)
+encounter_handle bundle_da7309d3  # recorded sequences
 
+bool seq_po_fight_done = false  # recorded sequences
 script init(): pass
 
 script complete():
@@ -48,5 +50,13 @@ script main():
     bundle_02136f70.begin_fight()
     sleep_until(bundle_02136f70.fight_cleared())
     done(po_fight)
+    seq_po_fight_done = true  # recorded sequences
     sleep(3)  # open value: ours
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(seq_po_fight_done)
+    bundle_da7309d3.seq_bonzo_dialog_kill_knight.cue_start()
+# end of recorded sequences

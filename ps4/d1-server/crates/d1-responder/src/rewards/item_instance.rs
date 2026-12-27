@@ -445,11 +445,11 @@ mod tests {
     }
 
     /// The unlocks of the original (footage of 2014: no icons at level 1; the grenade is offered at
-    /// level 2), for every class's two first subclasses.
+    /// level 2), for every class's two first subclasses and its third.
     #[test]
     fn a_fresh_subclass_has_only_its_base_nodes_and_offers_one_at_level_2() {
         use super::super::talent_grid::GridState;
-        for content in 708u16..=713 {
+        for content in (708u16..=713).chain([4322, 4324, 4326]) {
             let mut e = vec![0u8; ELEMENT_BYTES];
             e[0x24..0x26].copy_from_slice(&content.to_le_bytes());
             e[0x38..0x3C].copy_from_slice(&5000u32.to_le_bytes());
@@ -466,6 +466,11 @@ mod tests {
                 s.add_xp(xp).unwrap();
                 g.nodes.iter().filter(|n| matches!(s.can_activate(n.index), Ok(Ok(())))).map(|n| n.grid_level).collect::<Vec<_>>()
             };
+            if content > 713 {
+                // The third subclass's curve needs no XP up to level 5: its first four are there to choose at once.
+                assert_eq!(offered(0).into_iter().collect::<std::collections::BTreeSet<_>>(), (2..=5).collect(), "subclass {content}");
+                continue;
+            }
             assert_eq!(offered(0), [] as [u32; 0], "subclass {content} at level 1");
             assert_eq!(offered(899), [] as [u32; 0]);
             assert_eq!(offered(900), [2], "subclass {content} at level 2");

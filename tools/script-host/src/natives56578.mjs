@@ -39,7 +39,7 @@ const MEMBER_GONE_SECONDS = 30;
 function memberDied(state, member, squad) {
   const said = state.members?.get(member);
   // 2 s after it, so that an area being left can still take it back.
-  return said?.diedAt !== undefined && state.now() - said.diedAt >= 2 && said.diedAt >= (state.squadPlaced.get(squad) ?? 0) && state.up.has(squad) && state.lastCounts.get(squad) === 0;
+  return said?.diedAt !== undefined && state.now() - said.diedAt >= 2 && said.diedAt >= (state.squadPlaced.get(squad) ?? 0) && state.up.has(squad) && (state.lastCounts.get(squad) === 0 || state.zeros.has(squad));
 }
 
 export function bindSquadReports(runtime, reports, itemKey, assistReports, waitState) {
@@ -75,6 +75,7 @@ export function bindSquadReports(runtime, reports, itemKey, assistReports, waitS
       reports.delete(itemKey(row.bundle, row.typeIndex));
       assistReports?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.down.delete(itemKey(row.bundle, row.typeIndex));
+      waitState?.zeros?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.up?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.memberDown?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.squadPlaced?.set(itemKey(row.bundle, row.typeIndex), runtime.now);
@@ -287,6 +288,10 @@ export function installNatives56578(bs, log) {
         cues.quietly(() => bs.nativeRegistry.lookup(plain)(self, args, plain));
         return true;
       });
+    }
+    // is_over() of the lifetime: a script called end_game(), so the activity shows its results (state 5) or has ended.
+    if (!bs.nativeRegistry.lookup("is_over")) {
+      bs.nativeRegistry.verb("is_over", (self) => self.row?.typeId === self.types.Lifetime && self.lifetime.state >= 5);
     }
     // #1290 Queen's Ransom can capture the captain while his squad still stands.
     if (!bs.nativeRegistry.lookup("capture_enabled")) {

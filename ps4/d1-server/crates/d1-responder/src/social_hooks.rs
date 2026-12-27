@@ -350,7 +350,8 @@ mod tests {
         let m = market(&sales);
         let t = crate::tables::tables();
         let &(vendor, sale) = t.rules.iter()
-            .find(|(k, r)| k.0 == 16 && r.required_level > 5 && r.required_level <= 40 && sales.contains_key(k)).unwrap().0;
+            .filter(|(k, r)| r.required_level <= 40 && sales.get(k).is_some_and(|s| !s.costs.is_empty() && crate::vendors::purchase::short_of_level(t, k.0, k.1, s, 5).is_some()))
+            .min_by_key(|(k, _)| **k).unwrap().0;
         let id = Identity { account: 0xD100_0000_0000_0001, character: 0xD100_0000_0000_0101, profile: 0xD100_0000_0000_0201 };
         let store: &'static _ = Box::leak(Box::new(Mutex::new(Store::in_memory(id, &Default::default()))));
         TEST_STORE.with(|s| s.set(Some(store)));

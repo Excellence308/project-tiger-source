@@ -1350,17 +1350,48 @@ def _move(kind, rel, root, new, backup):
     os.replace(Path(src) / rel, dst)
 
 
-_UNDO = {"backup": "unbackup", "install": "uninstall"}
+def rollback_plan(moves):
+    """Keep the first move for each path. Older launchers can undo the whole list at any point:
+    restore a replacement directly from its backup (if made), or take a newly added file out.
+    Listing an install after a backup would let them take out an untouched original."""
+    plan = []
+    for i, move in enumerate(moves):
+        if not isinstance(move, (list, tuple)) or len(move) != 2:
+            raise ValueError("invalid swap move")
+        kind, rel = move
+        if kind not in ("backup", "install") or not isinstance(rel, str) or rel_path_ok(rel) != rel:
+            raise ValueError("invalid swap move")
+        if i and moves[i - 1][1] == rel:
+            if moves[i - 1][0] != "backup" or kind != "install":
+                raise ValueError("invalid swap order")
+            continue
+        plan.append(move)
+    return plan
 
 
-def rollback(moves, done, root, new, backup):
-    for kind, rel in reversed(moves[:done]):
+def rollback(plan, root, new, backup):
+    """A rename leaves its destination in place and its source absent. Undo only those moves,
+    so the same journal also works if the rollback itself was interrupted."""
+    def present(path):
         try:
-            if kind == "install" and not (Path(root) / rel).exists():
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    error = None
+    for kind, rel in reversed(plan):
+        try:
+            if kind == "backup" and not present(backup / rel):
                 continue
-            _move(_UNDO[kind], rel, root, new, backup)
-        except OSError:
-            pass
+            if present(root / rel) and not present(new / rel):
+                _move("uninstall", rel, root, new, backup)
+            if kind == "backup":
+                _move("unbackup", rel, root, new, backup)
+        except OSError as e:
+            error = e
+    if error:
+        raise error                                      # keep the journal and backups for the next start
 
 
 def recover_interrupted(root):
@@ -1371,12 +1402,18 @@ def recover_interrupted(root):
         return ""
     try:
         j = json.loads(journal.read_text())
-        moves, done = [list(m) for m in j["moves"]], int(j["done"])
-        newdir, backup = Path(j.get("new", "")), Path(j.get("backup", ""))
-    except (OSError, ValueError, KeyError, TypeError):
+        # Older journals count individual moves. Include the one possibly in flight.
+        moves, done = j["moves"], j["done"]
+        if not isinstance(moves, list) or type(done) is not int or not 0 <= done <= len(moves):
+            raise ValueError("invalid swap progress")
+        plan = rollback_plan(moves[:done + 1])
+        if not j["new"] or not j["backup"]:
+            raise ValueError("missing swap folders")
+        newdir, backup = Path(j["new"]), Path(j["backup"])
+    except (ValueError, KeyError, TypeError):
         journal.unlink(missing_ok=True)
         return ""
-    rollback(moves, min(done + 1, len(moves)), root, newdir, backup)   # the move that was running may or may not have happened
+    rollback(plan, Path(root), newdir, backup)
     journal.unlink(missing_ok=True)
     return j.get("version", "")
 
@@ -1621,8 +1658,15 @@ def install_tree(root, tree, rels, upd, backup, vt, progress):
                 raise UpdateError(f"{p.relative_to(root)} is a file in this install but a folder in the release")
             p = p.parent
     journal = upd / "swap-journal.json"
-    backup.mkdir(parents=True, exist_ok=True)
+    backup.mkdir(parents=True)                         # only this swap may have left files here
     run_swap(moves, root, tree, backup, journal, vt)
+
+
+def clear_update(work, backup):
+    if (work.parent / "swap-journal.json").exists():
+        raise UpdateError("an unfinished update needs recovery. Restart the launcher before updating again")
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 def do_update(info, root, progress, cancelled):
@@ -1631,20 +1675,14 @@ def do_update(info, root, progress, cancelled):
     vt = version_text(info["version"])
     upd = root / ".update"
     work, backup = upd / vt, upd / ("backup-" + vt)
-    shutil.rmtree(work, ignore_errors=True)
-    shutil.rmtree(backup, ignore_errors=True)
+    clear_update(work, backup)
     work.mkdir(parents=True, exist_ok=True)
     try:
         tree, rels, _ = stage_release(info, work, progress, cancelled)
         install_tree(root, tree, rels, upd, backup, vt, progress)
-    except UpdateError:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise UpdateError(f"{e.__class__.__name__}: {e}")
+    except (UpdateError, OSError) as e:
+        clear_update(work, backup)
+        raise e if isinstance(e, UpdateError) else UpdateError(f"{e.__class__.__name__}: {e}")
     appimage = root / "bin" / "linux" / "shadPS4.AppImage"
     if appimage.is_file():
         forget_old_unpacks(appimage)
@@ -1766,22 +1804,16 @@ def apply_staged(root, ready, progress=lambda text, pct: None):
     vt = version_text(parse_release_tag(ready["tag"]))
     upd = root / ".update"
     work, backup = upd / vt, upd / ("backup-" + vt)
+    clear_update(work, backup)
     try:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
         upd.mkdir(parents=True, exist_ok=True)
         os.replace(root / STAGING / ready["tag"], work)
         shutil.rmtree(root / STAGING, ignore_errors=True)    # the staged copy is spent whatever happens: no endless retry
         tree = work / "tree"
         install_tree(root, tree, tree_rels(tree), upd, backup, vt, progress)
-    except UpdateError:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise UpdateError(f"{e.__class__.__name__}: {e}")
+    except (UpdateError, OSError) as e:
+        clear_update(work, backup)
+        raise e if isinstance(e, UpdateError) else UpdateError(f"{e.__class__.__name__}: {e}")
     appimage = root / "bin" / "linux" / "shadPS4.AppImage"
     if appimage.is_file():
         forget_old_unpacks(appimage)
@@ -2060,26 +2092,30 @@ def client_knobs_for_start(say=lambda text: None):
 
 
 def run_swap(moves, root, new, backup, journal, vt):
-    """Do the moves in order; on a failure put back what was done. The journal says how far it got (and where the folders are), so a
-    start after a crash can put the files back too."""
-    done = 0
-
-    def note():
-        tmp = Path(str(journal) + ".tmp")
-        tmp.write_text(json.dumps({"moves": moves, "done": done, "version": vt, "new": str(new), "backup": str(backup)}))
-        os.replace(tmp, journal)
-
-    note()
+    """Publish the complete rollback plan once, before touching the install."""
+    plan = rollback_plan(moves)
+    tmp = Path(str(journal) + ".tmp")
+    with open(tmp, "w") as f:                          # on disk before the first rename: a power cut must find the plan
+        f.write(json.dumps({"moves": plan, "done": len(plan), "version": vt, "new": str(new), "backup": str(backup)}))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, journal)
+    try:
+        fd = os.open(journal.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass                                           # no directory sync on Windows
     try:
         for kind, rel in moves:
             _move(kind, rel, root, new, backup)
-            done += 1
-            note()
+        journal.unlink(missing_ok=True)
     except Exception as e:
-        rollback(moves, done, root, new, backup)
-        Path(journal).unlink(missing_ok=True)
+        rollback(plan, root, new, backup)
+        journal.unlink(missing_ok=True)
         raise UpdateError(f"a file could not be replaced ({e}); nothing was changed")
-    Path(journal).unlink(missing_ok=True)
 
 
 class UpdateCheckThread(QThread):

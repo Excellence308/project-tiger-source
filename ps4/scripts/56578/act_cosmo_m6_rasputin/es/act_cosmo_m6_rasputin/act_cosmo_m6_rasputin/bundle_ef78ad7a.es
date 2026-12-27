@@ -9,4 +9,5 @@
 sequence seq_dialog_delta_sea_transition  # recorded sequences
 sequence seq_dialog_vendor_door_opened  # recorded sequences
 sequence seq_music_delta  # recorded sequences
+sequence seq_music_outro  # recorded sequences
 sequence seq_dialog_delta_intro  # recorded sequences

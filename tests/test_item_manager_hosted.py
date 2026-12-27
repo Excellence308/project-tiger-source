@@ -4,6 +4,7 @@
 Offline checks: a real server on an ephemeral port in this process, and the program started as a process
 for the refusals. Nothing here needs the game, the oracle or the network."""
 import builtins
+import gzip
 import http.client
 import importlib.util
 import json
@@ -212,6 +213,71 @@ class ServerCase(unittest.TestCase):
     def account(self, characters=None):
         rec = {"revision": 1, "characters": characters if characters is not None else {"c1": {}}}
         (self.store / "account-d100000000000001.json").write_text(json.dumps(rec), encoding="utf-8")
+
+
+class HostedItemTests(ServerCase):
+    def catalog(self, *encodings, status=200):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            c.putrequest("GET", "/api/items", skip_accept_encoding=True)
+            for value in encodings:
+                c.putheader("Accept-Encoding", value)
+            c.endheaders()
+            r = c.getresponse()
+            body = r.read()
+            self.assertEqual(r.status, status)
+            self.assertEqual(r.getheader("Vary"), "Accept-Encoding")
+            self.assertEqual(r.getheader("Cache-Control"), "no-store")
+            self.assertEqual(r.getheader("Content-Type"), "application/json")
+            self.assertEqual(r.getheader("Content-Length"), str(len(body)))
+            return r.getheader("Content-Encoding"), body
+        finally:
+            c.close()
+
+    def test_items_negotiate_the_same_sorted_json(self):
+        a = dict(bucket=None, tier=3, name="A", icon_file="")
+        b = dict(bucket=1, tier=1, name="Blå", icon_file="b.png", banner_file="banner.png")
+        self.im.ITEMS.update({1: a, 2: b})
+        expected = json.dumps([dict(b, icon="b.png", banner="banner.png"), dict(a, icon="", banner="")]).encode()
+        for fields in ((), ("",), ("identity",), ("br, notgzip",), ("gzip;q=0, *",), ("gzip; q=0.2, identity;q=0.7",),
+                       ("gzip;q=invalid",), ("*;q=0, identity",), ("gzip;q=0.000", "gzip")):
+            self.assertEqual(self.catalog(*fields), (None, expected), fields)
+        for fields in (("gzip, deflate, br",), ("br", "GZip; Q=0.5"), ("x-gzip",), ("*",), ("*;q=0, gzip",)):
+            encoding, body = self.catalog(*fields)
+            self.assertEqual(encoding, "gzip", fields)
+            self.assertEqual(gzip.decompress(body), expected)
+        for field in ("*;q=0", "identity;q=0, gzip;q=0", "br, identity;q=0"):
+            self.assertEqual(self.catalog(field, status=406), (None, b""))
+
+    def test_only_items_are_compressed(self):
+        with mock.patch.object(self.im, "guardian", return_value={"name": "private"}):
+            self.assertEqual(self.call("GET", "/api/guardian", headers={"Accept-Encoding": "gzip"}), (200, {"name": "private"}))
+
+    def test_reload_publishes_a_whole_catalog_and_replaces_the_compressed_copy(self):
+        old = dict(bucket=1, tier=1, name="old", icon_file="")
+        self.im.ITEMS[1] = old
+        before = self.catalog("identity")
+
+        def load():
+            # A reader arriving while the new names are loading still gets the whole old list.
+            self.assertEqual(self.catalog("identity"), before)
+            self.assertEqual(gzip.decompress(self.catalog("gzip")[1]), before[1])
+            return {1: dict(old, name="new")}
+
+        with mock.patch.object(self.im, "load_items", load), mock.patch.object(gzip, "compress", wraps=gzip.compress) as compress:
+            self.catalog("gzip")
+            self.im.reload_items()
+            after = self.catalog("identity")[1]
+            self.assertEqual(json.loads(after)[0]["name"], "new")
+            self.assertEqual(gzip.decompress(self.catalog("gzip")[1]), after)
+            self.assertEqual(compress.call_count, 2)
+
+    def test_dropped_connection_does_not_trigger_a_second_write(self):
+        with mock.patch.object(self.im.Handler, "_send", side_effect=BrokenPipeError) as send:
+            with self.assertRaises(ConnectionResetError):
+                self.catalog("gzip")
+            send.assert_called_once()
+        self.assertEqual(gzip.decompress(self.catalog("gzip")[1]), b"[]")
 
 
 class HostedServerTests(ServerCase):
@@ -648,15 +714,16 @@ class HostedServerTests(ServerCase):
         seen = []
         real = im.Handler._send
 
-        def watch(handler, code, body, kind="application/json"):
-            seen.append(im.LOCK.locked())
-            return real(handler, code, body, kind)
+        def watch(handler, *args, **kwargs):
+            seen.append(im.LOCK.locked() or im._ITEMS_LOCK.locked())
+            return real(handler, *args, **kwargs)
         with mock.patch.object(im.Handler, "_send", watch):
             self.call("POST", "/api/select", {})
             self.call("POST", "/api/keep", {})
             self.call("GET", "/api/guardian")
             self.call("GET", "/api/characters")
-        self.assertEqual(seen, [False] * 4)
+            self.call("GET", "/api/items", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(seen, [False] * 5)
 
     def test_a_stuck_codec_is_stopped(self):
         im = self.im
@@ -731,6 +798,9 @@ class HostedServerTests(ServerCase):
 
 class DefaultModeTests(ServerCase):
     hosted = False
+
+    def test_local_catalog_stays_uncompressed(self):
+        self.assertEqual(self.call("GET", "/api/items", headers={"Accept-Encoding": "gzip"}), (200, []))
 
     def test_a_post_needs_no_content_type_outside_hosted_mode(self):
         for ctype in ("text/plain", "application/x-www-form-urlencoded", ""):
