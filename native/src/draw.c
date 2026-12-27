@@ -3401,16 +3401,47 @@ static u64 tex_limit(void) {
     if (D.mem_budget_ok > 0 && D.tex_dyn && D.tex_dyn < lim) lim = D.tex_dyn;
     return lim;
 }
+
+// Each leaf of the eviction tree holds the oldest allocated texture in a small group.
+// After a removal only that group needs another scan. Nothing to maintain on a draw.
+enum { TEX_EVICT_GROUP = 32 };
+static int tex_group_oldest(int group) {
+    int first = group * TEX_EVICT_GROUP, end = first + TEX_EVICT_GROUP, best = -1;
+    if (end > g_ntex) end = g_ntex;
+    u64 used = 0;
+    for (int i = first; i < end; i++) {
+        const Tex* x = &g_tex[i];
+        if (x->live && x->bytes && (best < 0 || x->used < used)) {
+            best = i;
+            used = x->used;
+        }
+    }
+    return best;
+}
+static int tex_older(int a, int b) {
+    if (a < 0) return b;
+    if (b < 0) return a;
+    if (g_tex[a].used == g_tex[b].used) return a < b ? a : b;  // first slot wins a tie
+    return g_tex[a].used < g_tex[b].used ? a : b;
+}
 // make room: drop the textures used longest ago (never ones used during the last second)
 static void tex_evict(u64 need) {
     u64 lim = tex_limit();
-    while (D.tex_bytes + need > lim) {
-        int best = -1;
-        for (int i = 0; i < g_ntex; i++)
-            if (g_tex[i].live && g_tex[i].bytes && (best < 0 || g_tex[i].used < g_tex[best].used)) best = i;
+    if (D.tex_bytes + need <= lim || !g_ntex) return;
+    // Leaves start at groups. Each parent keeps the older of its children up to the root at 1.
+    static int tree[2 * ((MAX_TEX + TEX_EVICT_GROUP - 1) / TEX_EVICT_GROUP)];
+    int groups = (g_ntex + TEX_EVICT_GROUP - 1) / TEX_EVICT_GROUP;
+    for (int i = 0; i < groups; i++) tree[groups + i] = tex_group_oldest(i);
+    for (int i = groups - 1; i > 0; i--) tree[i] = tex_older(tree[2 * i], tree[2 * i + 1]);
+    for (;;) {
+        int best = tree[1];
         if (best < 0 || D.now - g_tex[best].used < 1000000000ull) return;
         tex_remove(best);
         D.tex_evicted++;
+        if (D.tex_bytes + need <= lim) return;
+        int group = best / TEX_EVICT_GROUP;
+        tree[groups + group] = tex_group_oldest(group);
+        for (int i = (groups + group) / 2; i > 0; i /= 2) tree[i] = tex_older(tree[2 * i], tree[2 * i + 1]);
     }
 }
 // A new texture over memory that older ones described: the game reused that memory (streaming),
@@ -3475,7 +3506,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         u64 bytes = (u64)((lw + L->blk - 1) / L->blk) * ((lh + L->blk - 1) / L->blk) * L->bpe * (L->vol ? L->dep[l] : L->slices);
         need += (bytes + 15) & ~15ull;
     }
-    if (!need || need > TEX_STAGE_MAX_ONE) return -1;
+    if (!need || need > D.ts.ring_bytes / 2) return -1;
     u64 start_off = 0;
     TexStage* stage = tex_stage_take(&D.ts, &D.slot[D.cur].tstage, need, D.now, stage_reclaim_completed, stage_wait_oldest, NULL, &start_off);
     if (!stage) { D.tex_deferred++; D.tex_short = 1; return -2; }
@@ -5248,7 +5279,13 @@ int d1_draw_init(void) {
     if (make_placeholders()) return -1;
     // texture staging
     {
-        D.tex_on = tex_stage_init(&D.ts, D.dev, TEX_STAGE_RING, TEX_STAGE / NSLOT, TEX_STAGE_SPILL);
+        u64 ring = TEX_STAGE_RING;
+#ifdef _WIN32
+        // Windows shares at most half of the RAM with the GPU, and the game's own memory needs most of that
+        if (d1w_ram() < 12ull << 30) ring = TEX_STAGE_RING_SMALL;
+#endif
+        D.tex_on = tex_stage_init(&D.ts, D.dev, ring, TEX_STAGE / NSLOT, TEX_STAGE_SPILL) ||
+                   (ring > TEX_STAGE_RING_SMALL && tex_stage_init(&D.ts, D.dev, TEX_STAGE_RING_SMALL, TEX_STAGE / NSLOT, TEX_STAGE_SPILL));
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(d1vk_physical(), VK_FORMAT_BC1_RGBA_UNORM_BLOCK, &fp);
         D.bc_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;

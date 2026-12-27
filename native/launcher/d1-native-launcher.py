@@ -806,6 +806,113 @@ def account_request(method, key, name="", start=""):
     return parse_account(status, raw, ra, method == "PUT")
 
 
+def read_test_relay():
+    """D1_TEST_RELAY_URL of launcher.env: the test server's own address, as on Windows; "" when missing or not a wss:// address. Never logged."""
+    try:
+        text = (CONF_DIR / "launcher.env").read_text(encoding="utf-8-sig")
+    except OSError:
+        return ""
+    value = ""
+    for line in text.splitlines():
+        k, eq, v = line.strip().partition("=")
+        if eq and k.strip() == "D1_TEST_RELAY_URL":
+            value = v.strip()
+    return value if re.fullmatch(r"wss://[^\s\"'\\/][^\s\"'\\]{0,500}", value) else ""
+
+
+GUARDIAN_SERVERS = {"this-pc": "This PC", "ours": "Our servers", "test": "the Test server"}
+RELAY_API = "https://d1reimagined.com/api/tester/relay"
+RESET_DONE = ("Done. At your next sign-in on {} the game opens character creation, and your old Guardian is set aside then. "
+              "An operator can undo this.")
+RESET_SESSION_OPEN = "A game of yours is still connected to {}. Close it, wait a minute and try again."
+RESET_AGAIN = "You have already started over on {} in the last 24 hours. Try again in {} hour{}."
+RESET_OLD_SERVER = "Starting over is not available on this server yet."
+RESET_OFFLINE = "Can't reach {}. Check your internet connection and try again."
+RESET_FAILED = "The server could not start over. Your Guardian is unchanged. Try again later."
+RESET_NO_KEY = "Paste your tester key first to start over on hosted servers."
+
+
+def hosted_start_over_ask(server):
+    where = GUARDIAN_SERVERS[server]
+    return (f"Your Guardian's level, gear and progress on {where} start again, and the next Play there opens character creation. "
+            "Your name and friends stay. An operator can undo this.")
+
+
+def reset_text(server, status, body):
+    """(what worked, "") or ("", why not) for the relay's answer; status 0 is no answer."""
+    where = GUARDIAN_SERVERS[server]
+    try:
+        d = json.loads(body.decode("utf-8"))
+        result, retry = d.get("result"), d.get("retry")
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        result, retry = None, None
+    if status == 200 and result == "ok":
+        return RESET_DONE.format(where), ""
+    if status == 0:
+        return "", RESET_OFFLINE.format(where)
+    if status == 401:
+        return "", KEY_REFUSED_TEXT
+    if status == 409 and result == "session_open":
+        return "", RESET_SESSION_OPEN.format(where)
+    if status == 429 and result == "already_reset":
+        hours = max(1, (retry + 3599) // 3600) if isinstance(retry, int) else 24
+        return "", RESET_AGAIN.format(where, hours, "" if hours == 1 else "s")
+    if result == "failed":
+        return "", RESET_FAILED
+    if status in (200, 403, 404, 405, 426):        # a server that does not know the call, or does not offer it to this key
+        return "", RESET_OLD_SERVER
+    return "", f"The servers gave an answer Destiny does not understand (status {status}). Try again in a little while."
+
+
+def key_request(url, key, body=None):
+    """(HTTP status, body) of one request with the tester key as the Bearer token; (0, b"") with no answer. No redirect is followed."""
+    headers = {"Authorization": "Bearer " + key, "Accept": "application/json", "User-Agent": f"ProjectTigerLinuxLauncher/{VERSION}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(url, data=body, headers=headers), timeout=30) as r:
+            return r.status, r.read(BODY_MAX + 1)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(BODY_MAX + 1)
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, b""
+
+
+def reset_relay_url(server, key, src):
+    """(the relay address of `server` as d1-linux.sh hosted finds it, "") or ("", why not). Never logged."""
+    url = read_test_relay() if server == "test" else ""
+    url = url or os.environ.get("D1_LAUNCHER_RELAY_URL", "")
+    for folder in (CONF_DIR, Path(src) if src else None, HERE.parents[1]):
+        if url or folder is None:
+            continue
+        try:
+            for line in (folder / "launcher.env").read_text(encoding="utf-8-sig").splitlines():
+                k, eq, v = line.partition("=")
+                if eq and k.strip() == "D1_RELAY_URL":
+                    url = v.strip()
+        except OSError:
+            pass
+    if not url:
+        status, body = key_request(os.environ.get("D1_RELAY_API") or RELAY_API, key)
+        if status in (401, 403):
+            return "", KEY_REFUSED_TEXT
+        try:
+            url = json.loads(body.decode("utf-8"))["relay_url"] if status == 200 else ""
+        except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+            url = ""
+    if not isinstance(url, str) or not re.match(r"wss?://[^\s\"']+$", url):
+        return "", RESET_OFFLINE.format(GUARDIAN_SERVERS[server])
+    return url, ""
+
+
+def reset_hosted_guardian(key, server, src):
+    """(notice, error) after asking the server `server` ("ours" or "test") to start the key's Guardian over. Blocking."""
+    url, why = reset_relay_url(server, key, src)
+    if not url:
+        return "", why
+    return reset_text(server, *key_request("http" + url[2:], key, json.dumps({"server": server}).encode()))
+
+
 def forget_account():
     """Another tester key is saved: the kept account is not its own. Set aside, not deleted: earlier logs hold that name, and scrub() hides it."""
     try:
@@ -1005,6 +1112,17 @@ class AccountThread(QThread):
 
     def run(self):
         self.done.emit(account_request(*self.args))
+
+
+class ResetThread(QThread):
+    done = pyqtSignal(object)
+
+    def __init__(self, parent, key, server, src):
+        super().__init__(parent)
+        self.args = (key, server, src)
+
+    def run(self):
+        self.done.emit(reset_hosted_guardian(*self.args))
 
 
 class AccountDialog(QDialog):
@@ -1350,17 +1468,48 @@ def _move(kind, rel, root, new, backup):
     os.replace(Path(src) / rel, dst)
 
 
-_UNDO = {"backup": "unbackup", "install": "uninstall"}
+def rollback_plan(moves):
+    """Keep the first move for each path. Older launchers can undo the whole list at any point:
+    restore a replacement directly from its backup (if made), or take a newly added file out.
+    Listing an install after a backup would let them take out an untouched original."""
+    plan = []
+    for i, move in enumerate(moves):
+        if not isinstance(move, (list, tuple)) or len(move) != 2:
+            raise ValueError("invalid swap move")
+        kind, rel = move
+        if kind not in ("backup", "install") or not isinstance(rel, str) or rel_path_ok(rel) != rel:
+            raise ValueError("invalid swap move")
+        if i and moves[i - 1][1] == rel:
+            if moves[i - 1][0] != "backup" or kind != "install":
+                raise ValueError("invalid swap order")
+            continue
+        plan.append(move)
+    return plan
 
 
-def rollback(moves, done, root, new, backup):
-    for kind, rel in reversed(moves[:done]):
+def rollback(plan, root, new, backup):
+    """A rename leaves its destination in place and its source absent. Undo only those moves,
+    so the same journal also works if the rollback itself was interrupted."""
+    def present(path):
         try:
-            if kind == "install" and not (Path(root) / rel).exists():
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    error = None
+    for kind, rel in reversed(plan):
+        try:
+            if kind == "backup" and not present(backup / rel):
                 continue
-            _move(_UNDO[kind], rel, root, new, backup)
-        except OSError:
-            pass
+            if present(root / rel) and not present(new / rel):
+                _move("uninstall", rel, root, new, backup)
+            if kind == "backup":
+                _move("unbackup", rel, root, new, backup)
+        except OSError as e:
+            error = e
+    if error:
+        raise error                                      # keep the journal and backups for the next start
 
 
 def recover_interrupted(root):
@@ -1371,12 +1520,18 @@ def recover_interrupted(root):
         return ""
     try:
         j = json.loads(journal.read_text())
-        moves, done = [list(m) for m in j["moves"]], int(j["done"])
-        newdir, backup = Path(j.get("new", "")), Path(j.get("backup", ""))
-    except (OSError, ValueError, KeyError, TypeError):
+        # Older journals count individual moves. Include the one possibly in flight.
+        moves, done = j["moves"], j["done"]
+        if not isinstance(moves, list) or type(done) is not int or not 0 <= done <= len(moves):
+            raise ValueError("invalid swap progress")
+        plan = rollback_plan(moves[:done + 1])
+        if not j["new"] or not j["backup"]:
+            raise ValueError("missing swap folders")
+        newdir, backup = Path(j["new"]), Path(j["backup"])
+    except (ValueError, KeyError, TypeError):
         journal.unlink(missing_ok=True)
         return ""
-    rollback(moves, min(done + 1, len(moves)), root, newdir, backup)   # the move that was running may or may not have happened
+    rollback(plan, Path(root), newdir, backup)
     journal.unlink(missing_ok=True)
     return j.get("version", "")
 
@@ -1621,8 +1776,15 @@ def install_tree(root, tree, rels, upd, backup, vt, progress):
                 raise UpdateError(f"{p.relative_to(root)} is a file in this install but a folder in the release")
             p = p.parent
     journal = upd / "swap-journal.json"
-    backup.mkdir(parents=True, exist_ok=True)
+    backup.mkdir(parents=True)                         # only this swap may have left files here
     run_swap(moves, root, tree, backup, journal, vt)
+
+
+def clear_update(work, backup):
+    if (work.parent / "swap-journal.json").exists():
+        raise UpdateError("an unfinished update needs recovery. Restart the launcher before updating again")
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 def do_update(info, root, progress, cancelled):
@@ -1631,20 +1793,14 @@ def do_update(info, root, progress, cancelled):
     vt = version_text(info["version"])
     upd = root / ".update"
     work, backup = upd / vt, upd / ("backup-" + vt)
-    shutil.rmtree(work, ignore_errors=True)
-    shutil.rmtree(backup, ignore_errors=True)
+    clear_update(work, backup)
     work.mkdir(parents=True, exist_ok=True)
     try:
         tree, rels, _ = stage_release(info, work, progress, cancelled)
         install_tree(root, tree, rels, upd, backup, vt, progress)
-    except UpdateError:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise UpdateError(f"{e.__class__.__name__}: {e}")
+    except (UpdateError, OSError) as e:
+        clear_update(work, backup)
+        raise e if isinstance(e, UpdateError) else UpdateError(f"{e.__class__.__name__}: {e}")
     appimage = root / "bin" / "linux" / "shadPS4.AppImage"
     if appimage.is_file():
         forget_old_unpacks(appimage)
@@ -1766,22 +1922,16 @@ def apply_staged(root, ready, progress=lambda text, pct: None):
     vt = version_text(parse_release_tag(ready["tag"]))
     upd = root / ".update"
     work, backup = upd / vt, upd / ("backup-" + vt)
+    clear_update(work, backup)
     try:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
         upd.mkdir(parents=True, exist_ok=True)
         os.replace(root / STAGING / ready["tag"], work)
         shutil.rmtree(root / STAGING, ignore_errors=True)    # the staged copy is spent whatever happens: no endless retry
         tree = work / "tree"
         install_tree(root, tree, tree_rels(tree), upd, backup, vt, progress)
-    except UpdateError:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise UpdateError(f"{e.__class__.__name__}: {e}")
+    except (UpdateError, OSError) as e:
+        clear_update(work, backup)
+        raise e if isinstance(e, UpdateError) else UpdateError(f"{e.__class__.__name__}: {e}")
     appimage = root / "bin" / "linux" / "shadPS4.AppImage"
     if appimage.is_file():
         forget_old_unpacks(appimage)
@@ -2060,26 +2210,30 @@ def client_knobs_for_start(say=lambda text: None):
 
 
 def run_swap(moves, root, new, backup, journal, vt):
-    """Do the moves in order; on a failure put back what was done. The journal says how far it got (and where the folders are), so a
-    start after a crash can put the files back too."""
-    done = 0
-
-    def note():
-        tmp = Path(str(journal) + ".tmp")
-        tmp.write_text(json.dumps({"moves": moves, "done": done, "version": vt, "new": str(new), "backup": str(backup)}))
-        os.replace(tmp, journal)
-
-    note()
+    """Publish the complete rollback plan once, before touching the install."""
+    plan = rollback_plan(moves)
+    tmp = Path(str(journal) + ".tmp")
+    with open(tmp, "w") as f:                          # on disk before the first rename: a power cut must find the plan
+        f.write(json.dumps({"moves": plan, "done": len(plan), "version": vt, "new": str(new), "backup": str(backup)}))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, journal)
+    try:
+        fd = os.open(journal.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass                                           # no directory sync on Windows
     try:
         for kind, rel in moves:
             _move(kind, rel, root, new, backup)
-            done += 1
-            note()
+        journal.unlink(missing_ok=True)
     except Exception as e:
-        rollback(moves, done, root, new, backup)
-        Path(journal).unlink(missing_ok=True)
+        rollback(plan, root, new, backup)
+        journal.unlink(missing_ok=True)
         raise UpdateError(f"a file could not be replaced ({e}); nothing was changed")
-    Path(journal).unlink(missing_ok=True)
 
 
 class UpdateCheckThread(QThread):
@@ -3581,11 +3735,15 @@ class Launcher(QMainWindow):
             lh = QWidget()
             ll = QHBoxLayout(lh)
             ll.setContentsMargins(0, 0, 0, 0)
-            b = QPushButton("Start over on This PC...")
-            b.clicked.connect(self.on_start_over_local)
+            self.guardian_choice = QComboBox()
+            self.guardian_choice.setAccessibleName("Which Guardian starts over")
+            self.fill_guardian_choice()
+            ll.addWidget(self.guardian_choice)
+            b = QPushButton("Start over...")
+            b.clicked.connect(self.on_start_over)
             ll.addWidget(b)
             ll.addStretch()
-            label_row(form, "New Guardian (This PC)", lh, "Keeps the old Guardian aside; the game's character creation opens at the next sign-in.")
+            label_row(form, "New Guardian", lh, "Keeps the old Guardian aside; the game's character creation opens at the next sign-in.")
             cl.addLayout(form)
 
         def advanced(cl):
@@ -4021,6 +4179,8 @@ class Launcher(QMainWindow):
             self.refresh_all()
 
     def update_key_state(self):
+        if hasattr(self, "guardian_choice"):
+            self.fill_guardian_choice()
         self.key_state.setText("key saved" if key_saved() else "no key yet")
 
     def restore_choices(self):
@@ -4453,6 +4613,63 @@ class Launcher(QMainWindow):
         else:
             QMessageBox.warning(self, "Guardian name", failed_text(ans))
         self.set_banner("Ready.", "ok")
+
+    def fill_guardian_choice(self):
+        """The Guardians that can start over: the Test server's only with a tester key."""
+        keep = self.guardian_choice.currentData()
+        self.guardian_choice.clear()
+        for server, name in (("this-pc", "This PC"), ("ours", "Our servers"), ("test", "Test server")):
+            if server != "test" or read_key():
+                self.guardian_choice.addItem(name, server)
+        self.guardian_choice.setCurrentIndex(max(0, self.guardian_choice.findData(keep)))
+
+    def reset_blocked(self):
+        """Why a Guardian cannot be started over now; "" when it can."""
+        return "Close the game first." if self.proc is not None or self.queue else ""
+
+    def start_over_hosted(self, server, done):
+        """Ask Our servers or the Test server to start the Guardian over; done(notice, error) with the answer."""
+        if getattr(self, "_reset_thread", None) is not None and self._reset_thread.isRunning():
+            done("", "A start-over request is already in progress.")
+            return
+        key = read_key()
+        why = self.reset_blocked() or ("" if key else RESET_NO_KEY)
+        if why:
+            done("", why)
+            return
+        t = ResetThread(self, key, server, read_env().get("D1_SRC", ""))
+        self._reset_thread = t
+
+        def answered(ans):
+            self._reset_thread = None
+            notice, error = ans or ("", RESET_FAILED)
+            self.say(f"Guardian start-over on {GUARDIAN_SERVERS[server]}: {'done' if notice else 'refused'}")
+            done(notice, error)
+
+        t.done.connect(answered)
+        t.finished.connect(t.deleteLater)
+        t.start()
+
+    def on_start_over(self):
+        server = self.guardian_choice.currentData()
+        if server == "this-pc":
+            self.on_start_over_local()
+            return
+        title = f"Start over on {GUARDIAN_SERVERS[server]}"
+        why = self.reset_blocked()
+        if why:
+            QMessageBox.information(self, title, why)
+            return
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        if QMessageBox.question(self, title + "?", hosted_start_over_ask(server), yes | no, no) != yes:      # Enter keeps the Guardian
+            return
+
+        def done(notice, error):
+            if error:
+                QMessageBox.warning(self, title, error)
+            else:
+                self.set_banner(notice, "ok")
+        self.start_over_hosted(server, done)
 
     def on_start_over_local(self):
         """Put the This PC Guardian (the responder's player store) aside, so the next This PC run starts with no Guardian: the game offers its
@@ -4889,6 +5106,11 @@ class Launcher(QMainWindow):
         conn.disconnectFromServer()
 
     def closeEvent(self, event):
+        reset = getattr(self, "_reset_thread", None)
+        if reset is not None and reset.isRunning():      # a running QThread must not be destroyed; the player should see the answer
+            QMessageBox.information(self, "Start over", "A start-over request is still running. Wait for its answer, then close.")
+            event.ignore()
+            return
         if self.proc is not None:
             if QMessageBox.question(self, "Quit", "The game and servers are running. Stop them and quit?") != QMessageBox.StandardButton.Yes:
                 event.ignore()

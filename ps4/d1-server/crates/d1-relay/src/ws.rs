@@ -70,58 +70,56 @@ pub async fn pump(
     mut stream: BoxStream,
     mut sink: BoxSink,
     mut out_rx: OutRx,
-    mut kill: Option<oneshot::Receiver<End>>,
+    kill: Option<oneshot::Receiver<End>>,
 ) -> End {
     let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(64);
     let mut core = tokio::spawn(mux.clone().run(in_rx));
     let _stop = StopOnDrop(mux.clone());
-    let (close_tx, mut close_rx) = oneshot::channel::<u16>();
+    let (mut close_tx, mut close_rx) = oneshot::channel::<u16>();
     let writer = tokio::spawn(async move {
         loop {
             tokio::select! {
                 biased;
                 code = &mut close_rx => {
                     if let Ok(code) = code {
-                        let _ = sink.send(WsOut::Close(code)).await;
+                        sink.send(WsOut::Close(code)).await?;
                     }
                     break;
                 }
                 f = out_rx.recv() => match f {
-                    Some(b) => if sink.send(WsOut::Binary(b)).await.is_err() { break },
+                    Some(b) => sink.send(WsOut::Binary(b)).await?,
                     None => break,
                 },
             }
         }
-        let _ = sink.close().await;
+        sink.close().await
     });
 
     let _abort = AbortOnDrop(vec![core.abort_handle(), writer.abort_handle()]);
-    let end = loop {
-        tokio::select! {
-            m = stream.next() => match m {
-                None | Some(Err(_)) | Some(Ok(WsIn::Close(None))) => break End::Closed,
-                Some(Ok(WsIn::Close(Some(code)))) => break End::PeerClose(code),
-                Some(Ok(WsIn::Binary(b))) => {
-                    // bounded: while the core waits on a stream, the WebSocket is not read either
-                    tokio::select! {
-                        r = in_tx.send(b) => if r.is_err() { break (&mut core).await.unwrap_or(End::Closed) },
-                        r = &mut core => break r.unwrap_or(End::Closed),
-                    }
-                }
-                Some(Ok(WsIn::Text(_))) => break End::Protocol("text frame after handshake".into()),
-                Some(Ok(WsIn::Other)) => {}
-            },
-            r = &mut core => break r.unwrap_or(End::Closed),
-            e = async {
-                match kill.as_mut() {
-                    Some(k) => match k.await {
-                        Ok(e) => e,
-                        Err(_) => std::future::pending::<End>().await,
-                    },
-                    None => std::future::pending::<End>().await,
-                }
-            } => break e,
+    let read = async {
+        loop {
+            match stream.next().await {
+                None | Some(Err(_)) | Some(Ok(WsIn::Close(None))) => return Some(End::Closed),
+                Some(Ok(WsIn::Close(Some(code)))) => return Some(End::PeerClose(code)),
+                // Keep reads bounded. If the core stopped receiving, let its own result win.
+                Some(Ok(WsIn::Binary(b))) => in_tx.send(b).await.ok()?,
+                Some(Ok(WsIn::Text(_))) => return Some(End::Protocol("text frame after handshake".into())),
+                Some(Ok(WsIn::Other)) => tokio::task::consume_budget().await,
+            }
+            // A continuously readable peer must not hide a failed writer.
+            if writer.is_finished() {
+                return Some(End::Closed);
+            }
         }
+    };
+    // Prefer an explicit end (especially peer codes 4001 and 4003) to a concurrent write error.
+    // The writer drops close_rx on failure, waking us even during a blocked inbound send.
+    let end = tokio::select! {
+        biased;
+        Some(e) = async { kill?.await.ok() } => e,
+        r = &mut core => r.unwrap_or(End::Closed),
+        Some(e) = read => e,
+        _ = close_tx.closed() => End::Closed,
     };
     core.abort();
     mux.shutdown();
@@ -189,6 +187,42 @@ impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         for h in &self.0 {
             h.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::Frame;
+    use crate::mux::{out_queue, Side};
+    use crate::ports::Allowlist;
+    use futures_util::{sink, stream, FutureExt};
+
+    #[tokio::test]
+    async fn failed_write_ends_a_silent_session_but_preserves_a_ready_peer_close() {
+        for code in [None, Some(4001), Some(4003)] {
+            let (out, rx) = out_queue();
+            let mux = Mux::new(Side::Client, out.clone(), Arc::new(Allowlist::standard()), "test".into());
+            let (failed, failure) = oneshot::channel();
+            let sink = sink::unfold(failed, |failed, _: WsOut| async move {
+                failed.send(()).unwrap();
+                Err("disconnected".into())
+            });
+            let (peer, close) = oneshot::channel();
+            let stream = stream::once(async { Ok(WsIn::Close(Some(close.await.unwrap()))) });
+            out.send(&Frame::Ping(1));
+            let session = pump(mux, Box::pin(stream), Box::pin(sink), rx, None);
+            tokio::pin!(session);
+
+            // On this single-thread runtime the writer exits before the test resumes.
+            assert_eq!(session.as_mut().now_or_never(), None);
+            failure.await.unwrap();
+            assert!(out.gone());
+            if let Some(code) = code {
+                peer.send(code).unwrap();
+            }
+            assert_eq!(session.now_or_never(), Some(code.map_or(End::Closed, End::PeerClose)));
         }
     }
 }

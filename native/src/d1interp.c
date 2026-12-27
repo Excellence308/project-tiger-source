@@ -16,6 +16,10 @@
 //   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
 //                    until 0x4CCA40 actually runs so zero-tick frames preserve first-person mode,
 //                    FOV, and the local-player visibility filter block.
+//   world controller 0x7520A2 (sole caller of 0x767E70 world_controller_update in F0): gated to
+//                    simulation ticks (REC_TICK != 0 && REC_SHARE > 0, with 30 Hz wall-time
+//                    fallback while inactive/paused) so transition/spaceflight state machines
+//                    advance 1:1 with the simulation queue (0x302C80) and cinematics (0x4E3370).
 //   cloth            0x7F2C39 + 0x7F24D0 / 0x7F2585 / 0x7F258F / 0x7F2767 / 0x84D84F / 0x84D8B3 /
 //                    0x84D923: nulls the active-branch m_userData (&0.0333f) at 0x7F2C39 so MT
 //                    dispatch (0x84DFA0) preserves job->m_timeStep (keeping 0x7F2C50's 0.0f freeze),
@@ -25,14 +29,21 @@
 //   UI ms clock      0x94CE62 / 0x94CE6C -> 0x94CE7D: carries sub-millisecond fractional remainder.
 //
 // Phase 1 (alpha plumbing, camera and shader-time interpolation):
-//   alpha            the engine's own kept fractional tick G2+8 (*0x26BC888 + 8); forced to 1.0
-//                    on non-final catch-up frames (!rec[0x2B]) or while stalled.
+//   alpha            wall-clock synchronized monotonic phase anchored on director tick publication
+//                    and evaluated after extract_begin() wakes (subtracting a slow EWMA of extract
+//                    wait lag; opt out via D1_WALL_ALPHA=0 to use raw G2+8); forced to 1.0 on
+//                    non-final catch-up frames (!rec[0x2B]) or while stalled.
 //   camera           snapshots *0x273C3E0 (+0x46c pos, +0x494 fwd, +0x4a0 up, +0x4ac fov,
 //                    +0x530..0x538 dof, +0x554 FP fov) on director tick runs, checks F0 serial
 //                    (*0x26C70D8) for extract order, snaps on cuts/teleports/resyncs, and serves
 //                    blended pose and FOV only to the extract-path view build (0x7EBE7C /
 //                    0x7ECE89 -> 0x52CE46 / 0x52CE65 / 0x52CE71).
-//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds alpha * h to wrapped material times.
+//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds a monotonic race-free fractional
+//                    tick offset (clamped against Game:Main sim_tick/kept_fraction races and
+//                    wrap periods) so SpeedTree::CWind::Advance (0x12830) never sees negative dt.
+//   SpeedTree wind   0x13515 inside CWind::Gust (0x134B0): scales the per-frame gust threshold
+//                    by min(1, dt * 30) and suppresses gusts on dt <= 0 so gust frequency matches
+//                    retail PS4 30 Hz at any display FPS (D1_NO_WIND_FIX=1 turns off this and the monotonic offset).
 //
 // Phase 2 (world and first-person object transform interpolation at render prepare):
 //   skinned/gear     0x897FD9 (call 0x897170 for rec) inside 0x897D80 prepare, AFTER 0x495A50
@@ -44,6 +55,10 @@
 //   rigid objects    0x1056B28 / 0x106E34D -> 0x2DDE84 inside 0x2DDE50: blends world quat
 //                    ([rbp-0x40]) and pos/scale ([rbp-0x30]) keyed by full 32-bit sobject handle
 //                    before the engine composes the 4x4 instance matrix.
+//   dynamic lights   0x1063699 (sole caller of 0x860BC0 in deferred_lights_renderer 0x1063518):
+//                    blends mode 3/4 world-space light Xform (quat + pos/scale) on the packet's
+//                    stashed (tick, alpha) before shadow-view setup (0x7F50A0) and deferred light
+//                    draw (0x7F5260), skipping first-person projected lights (0x860DA2).
 //
 // Off unless D1_NATIVE_INTERP=1 or "Interpolated rendering" in F10 (d1rate.c decides).
 #define _GNU_SOURCE
@@ -58,7 +73,6 @@
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include <x86intrin.h>
 #endif
 
 #include "d1.h"
@@ -104,7 +118,7 @@ typedef struct {
 } InterpRegs;
 
 enum HandlerId {
-    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_WORLD_CTRL, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
     H_CLOTH_BEGIN, H_CLOTH_XFER, H_CLOTH_PRESTEP, H_CLOTH_OP, H_CLOTH_POSTSTEP,
     H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
@@ -112,10 +126,12 @@ enum HandlerId {
     H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
+    H_LIGHT_BEFORE, H_LIGHT_AFTER, H_LIGHT_FP_PROJ,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
-    H_OBS_POST,
+    H_LAYER_WRITE_BEFORE, H_LAYER_WRITE_AFTER, H_LAYER_CLEAR_BEFORE, H_LAYER_CLEAR_AFTER,
     H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
-    H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
+    H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY, H_WIND_GUST,
+    H_OBS_POST
 };
 
 enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP, K_CALL_SKIP };
@@ -176,9 +192,27 @@ enum { VA_CLOTH_MT_DT = 0x7F2C39 };
 static const u8 k_cloth_mt_dt_orig[7]  = {0x48, 0x8D, 0x05, 0x08, 0xE9, 0xDD, 0x00};
 static const u8 k_cloth_mt_dt_patch[7] = {0x31, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90};
 
+// Build 56578: 0x7520A2 is the sole caller of world_controller_update (0x767E70) in F0.
+static const InterpSite k_world_controller = {
+    "world controller", 0x7520A2, K_CALL_SKIP, H_WORLD_CTRL, 5,
+    {0xE8, 0xC9, 0x5D, 0x01, 0x00}, PRE_NONE, 0
+};
+
 static const InterpSite k_emitter = {
     "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
     {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
+};
+
+// Build 56578: deferred_lights_renderer (0x1063518) extracts each visible dynamic light
+// once per (packet, slot) under the atomic bitmask at 0x1063643 by calling 0x860BC0 at its
+// sole call site 0x1063699 (before publishing completion at 0x10636AC, before 0x7F50A0
+// builds dynamic light shadow views at 0x10637A3, and before 0x7F5260 draws the light).
+// Modes 3 and 4 write a 32-byte world-space Xform into slot_entry->extracted (+0x10).
+// Mode 3 with callback bit 1 (0x860DA2) already projects FP weapon lights through the
+// interpolated views and is left untouched.
+static const InterpSite k_light_sites[] = {
+    {"deferred light",    0x1063699, K_WRAP, H_LIGHT_BEFORE,  5, {0xE8, 0x22, 0xD5, 0x7F, 0xFF},             PRE_NONE, 0},
+    {"deferred light FP", 0x860DA2,  K_MID,  H_LIGHT_FP_PROJ, 7, {0x41, 0x8B, 0x8F, 0x58, 0xFC, 0x01, 0x00}, PRE_POST_COPY, 0x860DA9},
 };
 
 // Build 56578: true 30 Hz decoupled Havok Cloth + dynamic VB interpolation.
@@ -194,6 +228,15 @@ static const InterpSite k_cloth_interp_sites[] = {
     {"cloth poststep", 0x84D923, K_CALL_SKIP, H_CLOTH_POSTSTEP, 5, {0xE8, 0xC8, 0x82, 0x4A, 0x00},       PRE_NONE, 0},
 };
 
+// Build 56578: SpeedTree::CWind::Gust (0x134B0) draws r = RandomFloat(0, dt) and tests
+// dt * m_fGustFrequency * 0.01f > r at 0x1351D. Because dt cancels on both sides, gusts
+// roll once per rendered frame (3.3x too often at 100 FPS) and negative dt flips the sign
+// to ~99.9% gust probability. Replace the 8-byte `* 0.01f` at 0x13515 to scale by min(1, dt*30).
+static const InterpSite k_wind_gust = {
+    "SpeedTree wind gust", 0x13515, K_MID, H_WIND_GUST, 8,
+    {0xC5, 0xF2, 0x59, 0x0D, 0x6B, 0xBD, 0x5F, 0x01}, PRE_NONE, 0x1351D
+};
+
 static const InterpSite k_pose_owner = {
     "skin pose owner", 0x89632A, K_MID, H_POSE_OWNER, 7,
     {0x48, 0x89, 0x8D, 0x40, 0xFF, 0xFF, 0xFF}, PRE_POST_COPY, 0x896331
@@ -204,8 +247,21 @@ static const InterpSite k_pose_owner = {
 static const InterpSite k_preview_copy = {
     "UI preview", 0xACD2A3, K_WRAP, H_PREVIEW_BEFORE, 5, {0xE8, 0x18, 0xD5, 0x7D, 0x00}, PRE_NONE, 0
 };
+// Build 56578: X6 uploads backdrop vertices at 0x7ED636 (call 0x833940) and binds/draws them
+// at 0x80DA7F (call 0x833ae0) on the same render thread. Publishing the 2-slot buffer (0x834080)
+// on X6 right before 0x833940 keeps producer and consumer strictly serialized on X6 so pipelined
+// packets at high FPS can never overwrite an in-flight slot (0x8340c4..0x834103 zeroes handles to -1).
 static const InterpSite k_layer_select = {
-    "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
+    "UI backdrop", 0x7ED636, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0x05, 0x63, 0x04, 0x00}, PRE_NONE, 0
+};
+// Build 56578: 0x980885 is the sole call to 0xACD2F0 (c_cui_manager::update writing backdrop
+// quads to VA_PREVIEW_SCENE in 3 non-atomic phases). Snapshot after it returns so X6 never reads
+// torn positions/tints/textures, and serialize 0xACD210's empty-list clear with X6's publish.
+static const InterpSite k_layer_write = {
+    "UI backdrop write", 0x980885, K_WRAP, H_LAYER_WRITE_BEFORE, 5, {0xE8, 0x66, 0xCA, 0x14, 0x00}, PRE_NONE, 0
+};
+static const InterpSite k_layer_clear = {
+    "UI backdrop clear", 0xACD210, K_WRAP, H_LAYER_CLEAR_BEFORE, 5, {0xE8, 0x6B, 0x6E, 0xD6, 0xFF}, PRE_NONE, 0
 };
 // Build 56578: observer_update (0x8EFAB0) computes the exact world-space 3rd-person orbit
 // focus point ([rsp+0x120..0x128]) and focus distance ([rsp+0x12C]) at 0x8F0E2E..0x8F0E59,
@@ -244,9 +300,11 @@ static float g_preview_scale;
 static int g_interp_on;
 static int g_late_latch_on;
 static int g_late_latch_3p_on = 1;
+static int g_wall_alpha_on = 1;
 static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
+static int g_wc_gate_ok;
 static int g_cloth_interp_ok;
 static int g_obs_pivot_ok;
 
@@ -255,6 +313,8 @@ static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_la
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
+static u64 c_wc_runs, c_wc_skips;
+static u64 c_light_blends, c_light_snaps;
 static u64 c_cloth_steps, c_cloth_interps, c_cloth_snaps;
 static u64 g_report_last_ns;
 static int g_mouse_refresh;
@@ -310,6 +370,18 @@ static float kept_fraction(void) {
     return f;
 }
 
+// Build 56578 (0x5919B0..0x591B80): *VA_CONTROL_PTR + 0x04 holds float time_scale
+// (multiplied into frame dt at 0x5919C3, getter at 0x591B60).
+static float sim_time_scale(void) {
+    u64 g2 = gptr_fast(VA_CONTROL_PTR, 0x0C);
+    if (!g2) return 1.0f;
+    float s = 1.0f;
+    memcpy(&s, (const void*)(g2 + 4), 4);
+    if (!isfinite(s) || s < 0.0f) return 0.0f;
+    if (s > 4.0f) return 4.0f;
+    return s;
+}
+
 static const u8* frame_record(void) {
     s32 idx = 0;
     memcpy(&idx, (const void*)(EB + VA_FRAME_RECORD + 0x70), 4);
@@ -343,16 +415,20 @@ static void maybe_report(u64 now) {
     u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
+    u64 lb = cnt_take(&c_light_blends), ls = cnt_take(&c_light_snaps);
     u64 cl_s = cnt_take(&c_cloth_steps), cl_i = cnt_take(&c_cloth_interps), cl_n = cnt_take(&c_cloth_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late (%lu 3P) %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
+    u64 wr = cnt_take(&c_wc_runs), ws = cnt_take(&c_wc_skips);
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late (%lu 3P) %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu light %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples | wc %lu/%lu",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cl3,
-           (unsigned long)cs, (unsigned long)o0, (unsigned long)o1, (unsigned long)o2, (unsigned long)oh,
-           (unsigned long)sb, (unsigned long)ss, (unsigned long)fc, (unsigned long)fb, (unsigned long)fs,
-           (unsigned long)rb, (unsigned long)rs,
+           (unsigned long)cs, (unsigned long)o0,
+           (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
+           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs,
+           (unsigned long)lb, (unsigned long)ls,
            (unsigned long)cl_s, (unsigned long)cl_i, (unsigned long)cl_n,
            (unsigned long)cnt_take(&c_pose_misses),
-           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
+           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples),
+           (unsigned long)wr, (unsigned long)(wr + ws));
     if (g_mouse_refresh) {
         u64 checks = cnt_take(&c_mouse_checks);
         u64 changed = cnt_take(&c_mouse_changed);
@@ -434,6 +510,154 @@ static void spin_lock(u8* lk) {
 static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
 
 // ------------------------------------------------------------------------------------------
+// Wall-clock synchronized, monotonic interpolation alpha.
+// Anchored on 30 Hz director tick publication and evaluated AFTER extract_begin() wakes up,
+// so camera, skinned/FP/cloth, shader time, and rigid objects all consume the same
+// monotonic post-sleep phase (in lockstep with post-sleep mouse late-latch).
+typedef struct {
+    int have_anchor;
+    int valid;
+    u32 anchor_tick;
+    double anchor_frac;
+    u64 anchor_ns;
+    double phase_lag_ns;
+    u32 last_tick;
+    double last_cont;
+    u64 last_ns;
+} WallAlphaState;
+
+static u8 g_wall_alpha_lock;
+static WallAlphaState g_wall_alpha;
+static __thread u64 tl_extract_wait_ns;
+// Packed coherent view phase published by on_view_before() for worker threads (rigid_alpha):
+// high 32 bits = sim_tick, low 32 bits = float bits of pkt_alpha.
+// g_view_phase_valid gates first-frame publication.
+static _Atomic u64 g_view_phase_packed;
+static _Atomic int g_view_phase_valid;
+static __thread float tl_view_alpha;
+static __thread int tl_view_alpha_valid;
+
+static u64 pack_view_phase(u32 tick, float alpha) {
+    u32 ab = 0;
+    memcpy(&ab, &alpha, 4);
+    return ((u64)tick << 32) | (u64)ab;
+}
+
+static int load_view_phase(u32 cur_tick, u32* tick_out, float* alpha_out) {
+    if (!atomic_load_explicit(&g_view_phase_valid, memory_order_acquire)) return 0;
+    u64 packed = atomic_load_explicit(&g_view_phase_packed, memory_order_acquire);
+    u32 t = (u32)(packed >> 32);
+    s32 d = (s32)(cur_tick - t);
+    if (d < -1 || d > 1) return 0;
+    u32 ab = (u32)packed;
+    float a = 1.0f;
+    memcpy(&a, &ab, 4);
+    if (!isfinite(a) || a < 0.0f || a > 1.0f) return 0;
+    if (tick_out) *tick_out = t;
+    if (alpha_out) *alpha_out = a;
+    return 1;
+}
+
+static void wall_alpha_anchor(WallAlphaState* st, u32 tick, float frac, u64 now) {
+    if (!(frac >= 0.0f)) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    st->have_anchor = 1;
+    st->anchor_tick = tick;
+    st->anchor_frac = (double)frac;
+    st->anchor_ns = now;
+}
+
+// Track a slow EWMA of extract_begin()'s post-Game:Main sleep duration so wall_alpha_eval()
+// subtracts the steady-state pipeline phase offset instead of running +5..9 ms ahead of
+// Game:Main's 30 Hz tick publication and clamping early to 1.0 before the next tick arrives.
+static void wall_alpha_note_wait(WallAlphaState* st, u64 wait_ns, float h) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    double max_lag = (double)h * 0.75e9;
+    double w = (double)wait_ns;
+    if (w > max_lag) w = max_lag;
+    if (st->phase_lag_ns <= 0.0) {
+        st->phase_lag_ns = w;
+    } else {
+        st->phase_lag_ns += (w - st->phase_lag_ns) * 0.0625;
+        if (wait_ns == 0 && st->phase_lag_ns < 100000.0) st->phase_lag_ns = 0.0;
+    }
+    if (st->phase_lag_ns < 0.0) st->phase_lag_ns = 0.0;
+    if (st->phase_lag_ns > max_lag) st->phase_lag_ns = max_lag;
+}
+
+static float wall_alpha_eval(WallAlphaState* st, u32 ticks_now, float h, float time_scale,
+                             float raw_kf, int paused, int stalled, int has_last, u64 now) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    if (!(raw_kf >= 0.0f)) raw_kf = 0.0f;
+    if (raw_kf > 1.0f) raw_kf = 1.0f;
+    if (!isfinite(time_scale) || time_scale < 0.0f) time_scale = 0.0f;
+    if (time_scale > 4.0f) time_scale = 4.0f;
+    if (stalled || !has_last) {
+        st->valid = 0;
+        return 1.0f;
+    }
+    if (paused || time_scale <= 0.0f) {
+        double frozen = st->valid ? st->last_cont : ((double)ticks_now + (double)raw_kf);
+        double a = frozen - (double)ticks_now;
+        if (a < 0.0) a = 0.0;
+        if (a > 1.0) a = 1.0;
+        st->valid = 1;
+        st->last_tick = ticks_now;
+        st->last_cont = (double)ticks_now + a;
+        st->last_ns = now;
+        return (float)a;
+    }
+
+    double raw = (double)ticks_now + (double)raw_kf;
+    double cont = raw;
+    int used_anchor = 0;
+    if (st->have_anchor && now >= st->anchor_ns && (now - st->anchor_ns) < 250000000ull) {
+        s32 dt_anc = (s32)(ticks_now - st->anchor_tick);
+        if (dt_anc >= -1 && dt_anc <= 2) {
+            double adj_ns = (double)(now - st->anchor_ns) - st->phase_lag_ns;
+            double elapsed_ticks = adj_ns * 1e-9 * (double)time_scale / (double)h;
+            if (elapsed_ticks < -1.0) elapsed_ticks = -1.0;
+            if (elapsed_ticks > 2.5) elapsed_ticks = 2.5;
+            cont = (double)st->anchor_tick + st->anchor_frac + elapsed_ticks;
+            used_anchor = 1;
+        }
+    }
+
+    if (st->valid) {
+        s32 dtick = (s32)(ticks_now - st->last_tick);
+        if (dtick >= -1 && dtick <= 4) {
+            double wall_ticks = 0.0;
+            if (now > st->last_ns) {
+                wall_ticks = (double)(now - st->last_ns) * 1e-9 * (double)time_scale / (double)h;
+                if (wall_ticks > 2.0) wall_ticks = 2.0;
+            }
+            if (!used_anchor && dtick > 0 && cont > st->last_cont + wall_ticks + 0.50 && wall_ticks < 0.75) {
+                // sim_tick bumped before kept_fraction wrapped: advance smoothly by wall time.
+                double est = st->last_cont + wall_ticks;
+                if (est < (double)ticks_now) est = (double)ticks_now;
+                if (est > (double)ticks_now + 0.999) est = (double)ticks_now + 0.999;
+                cont = est > st->last_cont ? est : st->last_cont;
+            } else if (cont < st->last_cont) {
+                // Never step backwards across a tick boundary or stale kept_fraction wrap.
+                double cap = (double)ticks_now + 1.0;
+                double est = st->last_cont + (wall_ticks < 0.5 ? wall_ticks : 0.5);
+                cont = est < cap ? est : cap;
+                if (cont < st->last_cont) cont = st->last_cont;
+            }
+        }
+    }
+
+    double a = cont - (double)ticks_now;
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    st->valid = 1;
+    st->last_tick = ticks_now;
+    st->last_cont = (double)ticks_now + a;
+    st->last_ns = now;
+    return (float)a;
+}
+
+// ------------------------------------------------------------------------------------------
 // Phase 0: Camera director tick gating + F0/F11 publication
 static u64 g_dir_last_wall_ns, g_tick_advance_ns;
 static u32 g_dir_last_tick;
@@ -466,6 +690,11 @@ static void publish_dir_run(void) {
             ((u64)(have_serial != 0) << 56) |
             ((u64)1 << 57);
     __atomic_store_n(&g_dir_pub, p, __ATOMIC_RELEASE);
+    u64 now = now_ns();
+    float kf = d1_module_by_addr(EB + VA_CONTROL_PTR) ? kept_fraction() : 0.0f;
+    spin_lock(&g_wall_alpha_lock);
+    wall_alpha_anchor(&g_wall_alpha, g_dir_run.tick, kf, now);
+    spin_unlock(&g_wall_alpha_lock);
 }
 
 static void queue_dir_run(u32 span, int snap, u32 tick) {
@@ -548,6 +777,53 @@ static void on_director_dt(float* x) {
     if (!tl_dir_dt_override) return;
     tl_dir_dt_override = 0;
     set_xmm0(x, tl_dir_dt);
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 0: world_controller_update (0x767E70, sole caller 0x7520A2 in F0) tick gating.
+// Stock F0 runs world_controller_update unconditionally before the 0x74CD67 simulation gate,
+// so at >30 FPS its tick-counted transition/spaceflight timers and state machines advance on
+// zero-tick render frames while 0x302C80 (sim queue) and 0x4E3370 (cinematics) only step on
+// REC_TICK != 0 && REC_SHARE > 0. Gate 0x767E70 1:1 with that predicate, with a 30 Hz
+// wall-time fallback when the simulation clock is inactive/paused (bootflow/transitions).
+static u64 g_wc_last_tick_ns, g_wc_last_run_ns;
+static int g_wc_seen;
+
+static int on_world_controller_step(int sim_tick, float h, u64 now) {
+    if (!(h > 0.0f) || h > 0.1f) h = 1.0f / 30.0f;
+    u64 period_ns = (u64)((double)h * 1e9);
+    if (sim_tick) {
+        g_wc_seen = 1;
+        g_wc_last_tick_ns = g_wc_last_run_ns = now;
+        cnt_add(&c_wc_runs, 1);
+        return 0;
+    }
+    if (!g_wc_seen) {
+        g_wc_seen = 1;
+        g_wc_last_run_ns = now;
+        cnt_add(&c_wc_runs, 1);
+        return 0;
+    }
+    if (g_wc_last_tick_ns && now >= g_wc_last_tick_ns &&
+        now - g_wc_last_tick_ns < 2 * period_ns) {
+        cnt_add(&c_wc_skips, 1);
+        return 1;
+    }
+    if (now >= g_wc_last_run_ns && now - g_wc_last_run_ns < period_ns) {
+        cnt_add(&c_wc_skips, 1);
+        return 1;
+    }
+    g_wc_last_run_ns = now;
+    cnt_add(&c_wc_runs, 1);
+    return 0;
+}
+
+static int on_world_controller(void) {
+    const u8* rec = frame_record();
+    float share = 0.0f;
+    memcpy(&share, rec + REC_SHARE, 4);
+    int sim_tick = rec[REC_TICK] != 0 && share > 0.0f;
+    return on_world_controller_step(sim_tick, tick_h(NULL), now_ns());
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1231,18 +1507,23 @@ static int gate_producer_matches(void) {
 // Optional X2 scheduling for the split render path. X6 waits for the previous
 // Y6, so X2..X5 can overlap that packet's counter wait. Delay only the start
 // of view extraction, before reading the camera, mouse, alpha or pose stash.
-// Keep two complete, consecutive world packets. A single hitch must never
-// create a budget. All state below is protected by g_input_lock.
+// Keep two complete, consecutive world packets plus a smoothed mode-2 cadence
+// estimate so an isolated transient producer mismatch never wipes history for
+// 2-3 frames, and slew-limit Phase 2 hold variance. Protected by g_input_lock.
 typedef struct { u64 ready, service, asleep, work, interval, production; } ExtractSample;
 static struct {
     u64 building, x2, x5;
     u64 rendering, x6, work;
     ExtractSample last, prev;
+    u64 ema_interval, ema_production, ema_ready, last_hold_ns;
+    u32 miss_streak;
     int waiting;
 } g_extract;
-static atomic_uint g_extract_event;  // bumped when the packet being waited for finishes
-// X2 runs on one of the game's job threads. It is never put to sleep: it spins, at most this long per view.
-static u64 g_extract_spin_ns = 2000000;
+static _Atomic u32 g_extract_event;  // bumped when the packet being waited for finishes
+// Maximum combined wait (Phase 1 ready wait + Phase 2 post-ready hold) per view.
+// X2 sleeps on a private CLOCK_MONOTONIC futex (0% CPU) and wakes immediately when
+// the prior packet hits READY; capped so a stall never parks a job worker for long.
+static u64 g_extract_max_wait_ns = 25000000;
 
 static int late_extract_mode(const char* env, int supported) {
     if (!supported || !env || (strcmp(env, "1") && strcmp(env, "2"))) return 0;
@@ -1281,15 +1562,25 @@ static u64 extract_slack(u64 tick, u64* interval) {
 
 enum { EXTRACT_WAIT_READY = 1, EXTRACT_WAIT_HOLD };
 
-// Entered and left with g_input_lock held. The caller keeps the deadline within the view's spin budget.
+// Entered and left with g_input_lock held. Sleeps on a private CLOCK_MONOTONIC futex
+// (0% CPU) until deadline or extract_finish() wakes it.
 static u64 extract_wait_until(u64 deadline, int phase) {
     u64 now = now_ns();
-    unsigned seen = atomic_load(&g_extract_event);
+    if (now >= deadline) return now;
+    u32 seen = atomic_load_explicit(&g_extract_event, memory_order_relaxed);
     g_extract.waiting = phase;
     pthread_mutex_unlock(&g_input_lock);
-    while (now < deadline && atomic_load(&g_extract_event) == seen) {
-        _mm_pause();
+    struct timespec until = {(time_t)(deadline / 1000000000ull), (long)(deadline % 1000000000ull)};
+    while (now < deadline && atomic_load_explicit(&g_extract_event, memory_order_acquire) == seen) {
+        long r = syscall(SYS_futex, &g_extract_event, FUTEX_WAIT_BITSET_PRIVATE, seen,
+                         &until, NULL, FUTEX_BITSET_MATCH_ANY);
+        int err = r ? errno : 0;
         now = now_ns();
+        if (r && err != EINTR && err != EAGAIN) {
+            if (err != ETIMEDOUT)
+                clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
     }
     pthread_mutex_lock(&g_input_lock);
     g_extract.waiting = 0;
@@ -1305,11 +1596,34 @@ static int late_extract_look(void) {
            !__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
 }
 
+// Bounded mutex acquire for extract_begin(): resolves brief cross-thread
+// microsecond contention on g_input_lock without dropping frames to skip_lock,
+// while timing out cleanly in 1 ms if the same thread already holds the lock.
+static int extract_lock_try(void) {
+    if (pthread_mutex_trylock(&g_input_lock) == 0) return 0;
+    struct timespec rt;
+    if (clock_gettime(CLOCK_REALTIME, &rt) != 0) return -1;
+    rt.tv_nsec += 1000000; // 1 ms bounded wait; all g_input_lock holders are non-blocking
+    if (rt.tv_nsec >= 1000000000l) {
+        rt.tv_nsec -= 1000000000l;
+        rt.tv_sec += 1;
+    }
+    return pthread_mutex_timedlock(&g_input_lock, &rt);
+}
+
+static void extract_reset_history(void) {
+    g_extract.prev = g_extract.last = (ExtractSample){0};
+    g_extract.ema_interval = g_extract.ema_production = g_extract.ema_ready = 0;
+    g_extract.last_hold_ns = 0;
+    g_extract.miss_streak = 0;
+}
+
 static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
     u64 interval, slack = extract_slack(tick, &interval);
-    // One limit for both waits: together they stay within the view's spin budget
-    // and half a simulation step.
-    u64 limit = now + (g_extract_spin_ns < tick / 2 ? g_extract_spin_ns : tick / 2);
+    // One limit for both waits: together they stay within the view's wait budget
+    // and one simulation step (covers cold start and steady state down to ~40 FPS).
+    u64 cap = g_extract_max_wait_ns < tick ? g_extract_max_wait_ns : tick;
+    u64 limit = now + cap;
     int gate_blocked = g_extract.rendering && packet != g_extract.rendering &&
                        atomic_load_explicit(&g_world_gate_packet, memory_order_acquire) == g_extract.rendering;
     if ((!slack || now < g_extract.last.ready || now - g_extract.last.ready >= tick) && !gate_blocked) {
@@ -1341,7 +1655,7 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
         if (g_extract.rendering) {
             // A blocked helper or a workload change can miss the first
             // deadline. Require fresh history before trying another wait.
-            g_extract.last = g_extract.prev = (ExtractSample){0};
+            extract_reset_history();
             return now;
         }
         if (g_extract.building != packet || !late_extract_look()) return now;
@@ -1350,21 +1664,37 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
         slack = extract_slack(tick, &interval);
         if (!slack) return now;
     }
+    if (g_extract.ema_interval > g_extract.ema_production) {
+        u64 ema_slack = g_extract.ema_interval - g_extract.ema_production;
+        if (ema_slack < slack) slack = ema_slack;
+    }
     u64 latest = g_extract.last.ready + slack;
-    u64 deadline = latest - slack / 3;
+    u64 target_hold = slack - slack / 3;
+    if (g_extract.ema_interval && g_extract.last_hold_ns) {
+        const u64 max_step = 1500000ull; // cap per-frame Phase 2 hold slew to +-1.5 ms
+        if (target_hold > g_extract.last_hold_ns + max_step)
+            target_hold = g_extract.last_hold_ns + max_step;
+        else if (target_hold + max_step < g_extract.last_hold_ns)
+            target_hold = g_extract.last_hold_ns - max_step;
+        if (target_hold > slack - slack / 3) target_hold = slack - slack / 3;
+    }
+    u64 deadline = g_extract.last.ready + target_hold;
     if (deadline > limit) deadline = limit;
+    // Also when the deadline has passed: else the slew limit could never climb past a late start.
+    g_extract.last_hold_ns = deadline - g_extract.last.ready;
     if (now >= deadline) return now;
     u64 end = extract_wait_until(deadline, EXTRACT_WAIT_HOLD);
     cnt_add(&c_extract_holds, 1);
     cnt_add(&c_extract_hold_ns, end - now);
     if (end >= latest) {
         cnt_add(&c_extract_late, 1);
-        g_extract.last = g_extract.prev = (ExtractSample){0};
+        extract_reset_history();
     }
     return end;
 }
 
 static void extract_begin(u64 packet, u64 tick) {
+    tl_extract_wait_ns = 0;
     // The guest can run helper jobs recursively inside the gate itself.
     // Never park one of those, but still track X2..X5 timing when an active
     // frame runs as a helper job so it does not wipe prior gate history at X6.
@@ -1375,7 +1705,7 @@ static void extract_begin(u64 packet, u64 tick) {
     } else if (in_gate) {
         if (g_late_extract == 2) cnt_add(&c_extract_skip_gate, 1);
     }
-    if (pthread_mutex_trylock(&g_input_lock)) {
+    if (extract_lock_try()) {
         if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
         return;
     }
@@ -1392,10 +1722,12 @@ static void extract_begin(u64 packet, u64 tick) {
     g_extract.x2 = g_extract.x5 = 0;
     u64 end = now;
     if (overlap) end = extract_overlap(packet, now, tick);
-    else if (deadline)
-        end = extract_wait_until(deadline < now + g_extract_spin_ns ? deadline : now + g_extract_spin_ns,
-                                 EXTRACT_WAIT_READY);
+    else if (deadline) {
+        u64 cap = g_extract_max_wait_ns < tick ? g_extract_max_wait_ns : tick;
+        end = extract_wait_until(deadline < now + cap ? deadline : now + cap, EXTRACT_WAIT_READY);
+    }
     if (end > now) {
+        tl_extract_wait_ns = end - now;
         cnt_add(&c_extract_waits, 1);
         cnt_add(&c_extract_ns, end - now);
     }
@@ -1412,12 +1744,13 @@ static void extract_finish(u64 packet, u64 ready, u64 asleep) {
         g_extract.prev = g_extract.last;
         g_extract.last = (ExtractSample){ready, ready - g_extract.x6, asleep, g_extract.work};
     } else {
-        g_extract.prev = g_extract.last = (ExtractSample){0};
+        extract_reset_history();
     }
     g_extract.rendering = 0;
     if (g_extract.waiting) {
         if (matched && g_extract.waiting == EXTRACT_WAIT_READY) cnt_add(&c_extract_ready, 1);
-        atomic_fetch_add(&g_extract_event, 1);
+        atomic_fetch_add_explicit(&g_extract_event, 1, memory_order_release);
+        syscall(SYS_futex, &g_extract_event, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
     }
 }
 
@@ -1451,11 +1784,35 @@ static void extract_mark(u64 key, unsigned stage, u64 now) {
                        g_prior_gate.gnm_ns <= g_extract.x6 && g_extract.x6 <= tl_world_gate.begin &&
                        tl_world_gate.begin < tl_world_gate.end &&
                        tl_gate.sleep_ns <= tl_world_gate.end - tl_world_gate.begin) {
-                g_extract.last.interval = tl_world_gate.end - g_prior_gate.gnm_ns;
-                g_extract.last.production = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                u64 iv = tl_world_gate.end - g_prior_gate.gnm_ns;
+                u64 pr = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                g_extract.last.interval = iv;
+                g_extract.last.production = pr;
+                if (!g_extract.ema_interval) {
+                    g_extract.ema_interval = iv;
+                    g_extract.ema_production = pr;
+                } else {
+                    g_extract.ema_interval = (g_extract.ema_interval * 3 + iv) / 4;
+                    g_extract.ema_production = (g_extract.ema_production * 3 + pr) / 4;
+                }
+                g_extract.ema_ready = g_extract.last.ready;
+                g_extract.miss_streak = 0;
                 cnt_add(&c_extract_matched, 1);
             } else {
                 cnt_add(&c_extract_skip_prod, 1);
+                // Preserve valid smoothed cadence across isolated 1-2 frame producer
+                // mismatches instead of forcing 2-3 consecutive skip_hist frames.
+                if (g_extract.ema_interval && g_extract.miss_streak < 2 &&
+                    g_extract.last.ready > g_extract.ema_ready &&
+                    g_extract.last.ready - g_extract.ema_ready < 100000000ull) {
+                    g_extract.last.interval = g_extract.ema_interval;
+                    g_extract.last.production = g_extract.ema_production;
+                    g_extract.miss_streak++;
+                } else {
+                    g_extract.ema_interval = g_extract.ema_production = g_extract.ema_ready = 0;
+                    g_extract.last_hold_ns = 0;
+                    g_extract.miss_streak = 0;
+                }
             }
         }
     }
@@ -1580,8 +1937,8 @@ static void input_queue_record(u64 record, u32 flip) {
 
 void d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
 #ifdef __linux__
-    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30 &&
-        !pthread_mutex_trylock(&g_input_lock)) {
+    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30) {
+        pthread_mutex_lock(&g_input_lock);
         tl_world_gate.gnm_ns = gnm_ns;
         g_producer = (typeof(g_producer)){.gnm_ns = gnm_ns};
         pthread_mutex_unlock(&g_input_lock);
@@ -1603,6 +1960,7 @@ typedef struct {
 } ObsPivot;
 static u8 g_obs_lock;
 static ObsPivot g_obs_pivot;
+static int g_obs_seen;  // game main thread only: the observer update passed its 3P join
 static CamPose g_cam_prev, g_cam_cur;
 static u32 g_cam_ticks, g_cam_snaps_seen, g_cam_span = 1, g_cam_tick;
 static int g_cam_have, g_cam_quarantine, g_cam_was_fp;
@@ -1670,8 +2028,9 @@ static int rotate_cam_late_ex(CamPose* p, float dyaw, float dpitch, int orbit_pi
         }
     }
     if (fabsf(dpitch) > 1e-6f) {
-        const float k_max_pitch = orbit_pivot ? 1.35f : 1.4922565f;
         float cur_p = asinf(clampf(p->fwd[2], -1.0f, 1.0f));
+        // A camera already past the 3P limit stays where it is instead of jumping back to it.
+        const float k_max_pitch = orbit_pivot ? fmaxf(1.35f, fabsf(cur_p)) : 1.4922565f;
         float new_p = clampf(cur_p + dpitch, -k_max_pitch, k_max_pitch);
         float dp = new_p - cur_p;
         if (fabsf(dp) > 1e-6f) {
@@ -1737,6 +2096,7 @@ static int obs_pivot_active(void) {
 // [guest_rsp + 0x120..0x128] = world-space 3P focus point, [guest_rsp + 0x12C] = focus distance,
 // and [r13 + CAM_COL_FRAC] = obstruction pullback fraction (0..1).
 static void on_obs_post(const InterpRegs* r) {
+    g_obs_seen = 1;
     u64 cam = r->r13;
     if (!cam || !d1_mem_valid(cam, CAM_VIS_OFF + CAM_VIS_LEN)) return;
     u64 guest_rsp = (u64)(uintptr_t)r + (u64)sizeof(InterpRegs) + 128ull;
@@ -1766,6 +2126,17 @@ static void on_obs_post(const InterpRegs* r) {
         g_obs_pivot.valid = 0;
     }
     spin_unlock(&g_obs_lock);
+}
+
+// An observer update that never reached the join has no 3P focus: a scripted or other
+// camera must not be turned around the last Guardian's pivot.
+static void obs_update_done(void) {
+    if (!g_obs_seen) {
+        spin_lock(&g_obs_lock);
+        g_obs_pivot.valid = 0;
+        spin_unlock(&g_obs_lock);
+    }
+    g_obs_seen = 0;
 }
 
 // Convert the camera's forward, left, up basis to an xyzw quaternion.
@@ -1958,7 +2329,7 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     } else if (total != g_cam_ticks) {
         u32 span = (total - g_cam_ticks) & PUB_MASK;
         if (!span) span = 1;
-        int mode_changed = (is_fp != g_cam_was_fp);
+        int mode_changed = g_late_latch_3p_on && is_fp != g_cam_was_fp;
         g_cam_was_fp = is_fp;
         if (snaps != g_cam_snaps_seen || mode_changed || cam_jumped(&g_cam_cur, &now, span)) {
             g_cam_prev = g_cam_cur = now;
@@ -2098,15 +2469,36 @@ static void on_view_fp(void) {
 }
 
 static void on_view_before(InterpRegs* r) {
+    tl_view_alpha_valid = 0;
     const u8* rec = frame_record();
     s32 due = 0;
     memcpy(&due, rec + REC_DUE, 4);
     cnt_add(&c_frames, 1);
     cnt_add(&c_due[due < 0 ? 0 : due > 3 ? 3 : due], 1);
-    maybe_report(now_ns());
+    u64 now = now_ns();
+    maybe_report(now);
     u32 ticks_now = 0;
-    tick_h(&ticks_now);
-    float pkt_alpha = (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE) || !rec[REC_LAST]) ? 1.0f : kept_fraction();
+    float h = tick_h(&ticks_now);
+    int stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
+    int has_last = rec[REC_LAST] != 0;
+    float raw_kf = kept_fraction();
+    float pkt_alpha;
+    u64 wait_ns = tl_extract_wait_ns;
+    tl_extract_wait_ns = 0;
+    if (g_wall_alpha_on) {
+        int paused = guest_paused();
+        float scale = sim_time_scale();
+        spin_lock(&g_wall_alpha_lock);
+        wall_alpha_note_wait(&g_wall_alpha, wait_ns, h);
+        pkt_alpha = wall_alpha_eval(&g_wall_alpha, ticks_now, h, scale, raw_kf, paused, stalled, has_last, now);
+        spin_unlock(&g_wall_alpha_lock);
+    } else {
+        pkt_alpha = (stalled || !has_last) ? 1.0f : raw_kf;
+    }
+    tl_view_alpha = pkt_alpha;
+    tl_view_alpha_valid = 1;
+    atomic_store_explicit(&g_view_phase_packed, pack_view_phase(ticks_now, pkt_alpha), memory_order_release);
+    atomic_store_explicit(&g_view_phase_valid, 1, memory_order_release);
     FpFrame fp = {0};
     tl_serve = 0;
     tl_have_late = 0;
@@ -2151,19 +2543,135 @@ static void on_vis_after(void) {
     if (memcmp(v + 0x14, &tl_live.dof[0], 4) == 0) memcpy(v + 0x14, &tl_blend.dof[0], 4);
 }
 
+typedef struct {
+    int valid;
+    u32 last_tick;
+    double last_cont;
+    u64 last_ns;
+} ShaderTimeState;
+
+static u8 g_time_lock;
+static int g_wind_fix = 1;  // D1_NO_WIND_FIX=1: shader time and gusts as before
+static ShaderTimeState g_shader_time;
+
+static float wrap_time_add(float base, float add, float period) {
+    double v = (double)base + (double)add;
+    if (period > 0.0f) {
+        double p = (double)period;
+        if (v >= p) v = fmod(v, p);
+        else if (v < 0.0) {
+            v = fmod(v, p);
+            if (v < 0.0) v += p;
+        }
+    }
+    return (float)v;
+}
+
+// Compute a monotonic continuous fractional offset (seconds) on top of 0x82F460's integer
+// sim_tick so SpeedTree::CWind::Advance (0x12830) and shader time never step backwards when
+// X2 races Game:Main's sim_tick / kept_fraction updates or transitions into pause/stall.
+static float shader_time_step(ShaderTimeState* st, u32 sim_tick, float h, float alpha,
+                              int stalled, u64 now) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    if (!(alpha >= 0.0f)) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    double raw = (double)sim_tick + (stalled ? 0.0 : (double)alpha);
+    double cont = raw;
+    if (st->valid) {
+        s32 dtick = (s32)(sim_tick - st->last_tick);
+        if (dtick >= -1 && dtick <= 4) {
+            double wall_ticks = 0.0;
+            if (now > st->last_ns) {
+                wall_ticks = (double)(now - st->last_ns) * 1e-9 / (double)h;
+                if (wall_ticks > 2.0) wall_ticks = 2.0;
+            }
+            if (stalled) {
+                cont = st->last_cont > (double)sim_tick ? st->last_cont : (double)sim_tick;
+            } else if (dtick > 0 && raw > st->last_cont + wall_ticks + 0.50 && wall_ticks < 0.75) {
+                // sim_tick bumped before kept_fraction() wrapped from ~0.85..0.99 to ~0.05:
+                // advance smoothly by elapsed wall time instead of leaping +1 tick early.
+                double est = st->last_cont + wall_ticks;
+                double lo = (double)sim_tick;
+                double hi = (double)sim_tick + 0.999;
+                if (est < lo) est = lo;
+                if (est > hi) est = hi;
+                cont = est > st->last_cont ? est : st->last_cont;
+            } else if (raw < st->last_cont) {
+                // kept_fraction() wrapped before sim_tick incremented, or REC_LAST dropped:
+                // never step shader time backwards (negative dt breaks SpeedTree::CWind).
+                double cap = (double)sim_tick + 1.0;
+                double est = st->last_cont + (wall_ticks < 0.5 ? wall_ticks : 0.5);
+                cont = est < cap ? est : cap;
+                if (cont < st->last_cont) cont = st->last_cont;
+            }
+        }
+    }
+    st->valid = 1;
+    st->last_tick = sim_tick;
+    st->last_cont = cont;
+    st->last_ns = now;
+    double delta_ticks = cont - (double)sim_tick;
+    if (delta_ticks < 0.0) delta_ticks = 0.0;
+    if (delta_ticks > 2.0) delta_ticks = 2.0;
+    return (float)(delta_ticks * (double)h);
+}
+
+static float wind_gust_threshold(float dt, float freq, float rand_val) {
+    if (!(dt > 0.0f) || !(freq > 0.0f) || !isfinite(dt) || !isfinite(freq))
+        return isfinite(rand_val) ? rand_val - 1.0f : -1.0f;
+    float scale = dt * 30.0f;
+    if (scale > 1.0f) scale = 1.0f;
+    return dt * freq * 0.01f * scale;
+}
+
+static void on_wind_gust(const InterpRegs* r, float* x) {
+    if (!r->rbx || !d1_mem_valid(r->rbx + 0x500, 0x34)) {
+        x[8] = x[0] - 1.0f;
+        return;
+    }
+    float freq = 0.0f, dt = 0.0f;
+    memcpy(&freq, (const void*)(r->rbx + 0x500), 4);
+    memcpy(&dt, (const void*)(r->rbx + 0x530), 4);
+    x[8] = wind_gust_threshold(dt, freq, x[0]);
+}
+
 static __thread u64 tl_time_block;
 static void on_time_after(void) {
-    if (!tl_time_block || !d1_mem_valid(tl_time_block + TIME_WRAP_A, 16)) { tl_time_block = 0; return; }
-    if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) { tl_time_block = 0; return; }
-    const u8* rec = frame_record();
-    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
-    float add = alpha * tick_h(NULL);
+    int have_va = tl_view_alpha_valid;
+    tl_view_alpha_valid = 0;
+    if (!tl_time_block || !d1_mem_valid(tl_time_block, TIME_WRAP_D + 4)) { tl_time_block = 0; return; }
     u8* t = (u8*)tl_time_block;
-    float a, b, c, d;
+    u32 sim_tick = 0;
+    float h = 0.0f, a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+    memcpy(&sim_tick, t, 4);
+    memcpy(&h, t + 4, 4);
     memcpy(&a, t + TIME_WRAP_A, 4); memcpy(&b, t + TIME_WRAP_B, 4);
     memcpy(&c, t + TIME_WRAP_C, 4); memcpy(&d, t + TIME_WRAP_D, 4);
+    int dir_stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
+    if (!g_wind_fix && dir_stalled) { tl_time_block = 0; return; }
+    if (g_wind_fix && !sim_tick && a == 0.0f && b == 0.0f && c == 0.0f) {
+        spin_lock(&g_time_lock);
+        g_shader_time.valid = 0;
+        spin_unlock(&g_time_lock);
+        tl_time_block = 0;
+        return;
+    }
+    if (!(h > 0.001f && h < 0.1f)) h = tick_h(NULL);
+    int stalled = dir_stalled || guest_paused();
+    const u8* rec = frame_record();
+    float alpha = (g_wall_alpha_on && have_va) ? tl_view_alpha
+                : (rec[REC_LAST] ? kept_fraction() : 1.0f);
+    u64 now = now_ns();
+    float add = alpha * tick_h(NULL);
+    if (g_wind_fix) {
+        spin_lock(&g_time_lock);
+        add = shader_time_step(&g_shader_time, sim_tick, h, alpha, stalled, now);
+        spin_unlock(&g_time_lock);
+    }
     int d_eq_a = memcmp(&a, &d, 4) == 0;
-    a += add; b += add; c += add;
+    a = wrap_time_add(a, add, g_wind_fix ? 28800.0f : 0.0f);
+    b = wrap_time_add(b, add, g_wind_fix ? 420.0f : 0.0f);
+    c = wrap_time_add(c, add, g_wind_fix ? 1.0f : 0.0f);
     memcpy(t + TIME_WRAP_A, &a, 4); memcpy(t + TIME_WRAP_B, &b, 4); memcpy(t + TIME_WRAP_C, &c, 4);
     if (d_eq_a) memcpy(t + TIME_WRAP_D, &a, 4);
     tl_time_block = 0;
@@ -2190,8 +2698,18 @@ static SkinSlot g_skin[MAX_SLOTS];
 static SkinSlot g_fp_twin[MAX_SLOTS];
 
 static float rigid_alpha(u32* ticks_out) {
-    tick_h(ticks_out);
+    u32 cur_tick = 0;
+    tick_h(&cur_tick);
+    if (ticks_out) *ticks_out = cur_tick;
     if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) return 1.0f;
+    if (g_wall_alpha_on) {
+        u32 vt = 0;
+        float va = 1.0f;
+        if (load_view_phase(cur_tick, &vt, &va)) {
+            if (ticks_out) *ticks_out = vt;
+            return va;
+        }
+    }
     const u8* rec = frame_record();
     return rec[REC_LAST] ? kept_fraction() : 1.0f;
 }
@@ -2476,19 +2994,202 @@ static void on_rigid_blend(InterpRegs* r) {
     rigid_slot_step(&g_rigid[idx], handle, xf, tick_now, alpha);
 }
 
+// Dynamic deferred light transform interpolation (build 56578: 0x1063699 -> 0x860BC0).
+// Keeps vehicle- and object-attached deferred lights (e.g. Sparrow boost thruster light,
+// headlights, abilities) and their shadow views (0x7F50A0) phase-locked with the interpolated
+// skinned/rigid/cloth geometry on the packet's stashed (tick, alpha).
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u8 varying;
+    u8 scale_varying;
+    u32 handle;
+    u32 last_tick;
+    u32 prev_tick;
+    Xform prev;
+    Xform cur;
+} LightSlot;
+
+static LightSlot g_lights[MAX_SLOTS];
+static __thread struct {
+    u64 slot_entry;
+    u64 light_def;
+    u64 packet;
+    int fp_proj;
+} tl_light;
+
+static int light_slot_step(LightSlot* s, u32 handle, Xform* xf, u32 tick_now, float alpha) {
+    if (!xform_finite(xf)) return 0;
+    spin_lock(&s->lock);
+    s32 dtick = (s32)(tick_now - s->last_tick);
+    if (s->valid && dtick < 0 && dtick >= -2) {
+        spin_unlock(&s->lock);
+        return 0;
+    }
+    if (!s->valid || s->handle != handle || dtick < -2 || dtick > 2) {
+        s->valid = 1;
+        s->quarantine = 0;
+        s->varying = 0;
+        s->scale_varying = 0;
+        s->handle = handle;
+        s->prev_tick = s->last_tick = tick_now;
+        s->prev = s->cur = *xf;
+        cnt_add(&c_light_snaps, 1);
+        spin_unlock(&s->lock);
+        return 0;
+    }
+    if (dtick == 0) {
+        float dx = xf->ps[0] - s->cur.ps[0];
+        float dy = xf->ps[1] - s->cur.ps[1];
+        float dz = xf->ps[2] - s->cur.ps[2];
+        if (dx * dx + dy * dy + dz * dz > 1e-8f) {
+            s->varying = 1;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            spin_unlock(&s->lock);
+            return 0;
+        }
+        if (fabsf(xf->ps[3] - s->cur.ps[3]) > 1e-5f) s->scale_varying = 1;
+    } else {
+        if (pos_jumped(s->cur.ps, xf->ps, (u32)dtick, 7.5f)) {
+            s->quarantine = 1;
+            s->varying = 0;
+            s->scale_varying = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            cnt_add(&c_light_snaps, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->varying = 0;
+            s->scale_varying = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else if (s->varying) {
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = tick_now;
+            s->prev = s->cur;
+            s->cur = *xf;
+        }
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    int blended = 0;
+    if (span > 0 && span <= 2 && !s->quarantine && !s->varying && alpha >= 0.0f && alpha < 1.0f) {
+        float t = ((float)span - 1.0f + alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            float live_scale = xf->ps[3];
+            blend_xform(&s->prev, &s->cur, t, xf);
+            if (s->scale_varying) xf->ps[3] = live_scale;
+            cnt_add(&c_light_blends, 1);
+            blended = 1;
+        }
+    }
+    spin_unlock(&s->lock);
+    return blended;
+}
+
+static void on_light_before(const InterpRegs* r) {
+    tl_light.slot_entry = r->rsi;
+    tl_light.light_def  = r->rdx;
+    tl_light.packet     = r->rcx;
+    tl_light.fp_proj    = 0;
+}
+
+static void on_light_after(void) {
+    u64 slot_entry = tl_light.slot_entry;
+    u64 light_def  = tl_light.light_def;
+    u64 packet     = tl_light.packet;
+    int fp_proj    = tl_light.fp_proj;
+    tl_light = (typeof(tl_light)){0};
+    if (fp_proj || !slot_entry || !light_def || !packet) return;
+    if (!d1_mem_valid(light_def + 0x20, 4) || !d1_mem_valid(slot_entry, 0x18)) return;
+    u32 mode = 0;
+    memcpy(&mode, (const void*)(light_def + 0x20), 4);
+    if (mode != 3u && mode != 4u) return;
+    u32 handle = 0;
+    u64 extracted = 0;
+    memcpy(&handle,    (const void*)slot_entry, 4);
+    memcpy(&extracted, (const void*)(slot_entry + 0x10), 8);
+    if (handle == UINT32_MAX || !extracted || !d1_mem_valid(extracted, 0x24)) return;
+    float active = 0.0f;
+    memcpy(&active, (const void*)(extracted + 0x20), 4);
+    if (!(active > 0.0f)) return;
+    u32 seq = 0;
+    if (!packet_serial(packet, &seq)) return;
+    const PktStash* timing = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+    u32 tick_now = __atomic_load_n(&timing->tick_now, __ATOMIC_RELAXED);
+    u32 bits = __atomic_load_n(&timing->alpha_bits, __ATOMIC_RELAXED);
+    float alpha = 1.0f;
+    memcpy(&alpha, &bits, sizeof alpha);
+    if (__atomic_load_n(&timing->packet, __ATOMIC_ACQUIRE) != packet) return;
+    light_slot_step(&g_lights[handle & (MAX_SLOTS - 1u)], handle, (Xform*)extracted, tick_now, alpha);
+}
+
 // ------------------------------------------------------------------------------------------
-// X5 selects the backdrop buffer for packet+0x1fc19 at 0x7ecbdc. Publish
-// the UI's latest complete layout just before that selection. The original
-// writer packs the vertices and flips buffers, so the prior packet retains
-// its own positions, tints and texture IDs until the next handoff.
-static void publish_preview_layers(void) {
-    if (!(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
-        !*(const u8*)(EB + VA_PREVIEW_READY) || !*(const u64*)(EB + VA_LAYER_STATE)) return;
-    D1PreviewLayers layers;
-    if (!d1_preview_layers((const u8*)(EB + VA_PREVIEW_SCENE), &layers)) return;
+// X6 uploads backdrop vertices at 0x7ED636 (0x833940) and draws them at
+// 0x80DA7F (0x833ae0) sequentially on the same thread. Capture complete
+// backdrop layouts right after Game:Main finishes 0xACD2F0 (0x980885),
+// publish on X6 right before 0x833940, update packet+0x1FC19 to the fresh
+// slot index, and serialize against the stock empty-list clear at 0xACD210.
+static u8 g_layer_snap_lock;
+static D1PreviewLayerSnap g_layer_snap;
+static int g_layer_snap_valid;
+static int g_layer_write_hook_ok;
+static u8 g_layer_pub_lock;
+static D1PreviewLayerSnap g_layer_pub;
+static int g_layer_pub_valid;
+
+static void on_layer_write_after(void) {
+    D1PreviewLayerSnap tmp;
+    if (!d1_preview_layers_copy((const u8*)(EB + VA_PREVIEW_SCENE), &tmp)) return;
+    spin_lock(&g_layer_snap_lock);
+    g_layer_snap = tmp;
+    g_layer_snap_valid = 1;
+    spin_unlock(&g_layer_snap_lock);
+}
+
+static void on_layer_clear_before(void) {
+    spin_lock(&g_layer_pub_lock);
+}
+
+static void on_layer_clear_after(void) {
+    g_layer_pub_valid = 0;
+    spin_unlock(&g_layer_pub_lock);
+}
+
+static void publish_preview_layers(u64 packet) {
+    if (!packet || !(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
+        !*(const u8*)(EB + VA_PREVIEW_READY)) return;
+    u64 state = *(const u64*)(EB + VA_LAYER_STATE);
+    if (!state) return;
+    D1PreviewLayerSnap snap;
+    int have = 0;
+    if (g_layer_write_hook_ok) {
+        spin_lock(&g_layer_snap_lock);
+        if (g_layer_snap_valid) {
+            snap = g_layer_snap;
+            have = 1;
+        }
+        spin_unlock(&g_layer_snap_lock);
+    } else {
+        have = d1_preview_layers_copy((const u8*)(EB + VA_PREVIEW_SCENE), &snap);
+    }
+    if (!have) return;
     typedef PS4_SYSV_ABI void (*Publish)(u32, const void*, const void*, const void*);
     Publish publish = (Publish)(uintptr_t)(EB + VA_LAYER_PUBLISH);
-    publish(layers.count, layers.positions, layers.tints, layers.textures);
+    spin_lock(&g_layer_pub_lock);
+    u8 read_idx = *(const u8*)(state + 0x21);
+    if (read_idx == 0xFFu || !g_layer_pub_valid || !d1_preview_layers_same(&snap, &g_layer_pub)) {
+        publish(snap.count, snap.positions, snap.tints, snap.textures);
+        g_layer_pub = snap;
+        g_layer_pub_valid = 1;
+        read_idx = *(const u8*)(state + 0x21);
+    }
+    *(u8*)(packet + 0x1FC19) = read_idx;
+    spin_unlock(&g_layer_pub_lock);
 }
 
 // Unified trampoline dispatcher (SysV ABI on both Linux and Windows)
@@ -2497,8 +3198,9 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_DIRECTOR:         return on_director();
     case H_DIRECTOR_DT:      on_director_dt(x); return 0;
     case H_CAM_VIS_CLEAR:    __atomic_store_n(&g_cam_vis_clear_pending, 1, __ATOMIC_RELEASE); return 0;
+    case H_WORLD_CTRL:       return on_world_controller();
     case H_DIRCALL_BEFORE:   return 0;
-    case H_DIRCALL_AFTER:    publish_dir_run(); return 0;
+    case H_DIRCALL_AFTER:    obs_update_done(); publish_dir_run(); return 0;
     case H_FADE0:
     case H_FADE1:
     case H_FADE2:            set_xmm0(x, tick_h(NULL)); return 0;
@@ -2511,7 +3213,8 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_CLOTH_OP:         return tl_cloth_skip ? 1 : 0;
     case H_CLOTH_POSTSTEP:   return on_cloth_poststep(r);
     case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
-    case H_VIEW_BEFORE:      on_view_before(r); return 0;
+    case H_WIND_GUST:        on_wind_gust(r, x); return 0;
+    case H_VIEW_BEFORE:      tl_extract_wait_ns = 0; on_view_before(r); return 0;
     case H_X2_VIEW_BEFORE:
 #ifdef __linux__
         if (g_late_extract) {
@@ -2580,9 +3283,13 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
         tl_gate.label = tl_gate.record = 0;
 #endif
         return 0;
-    case H_VIEW_FP:          on_view_fp(); return 0;
-    case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
-    case H_LAYER_AFTER:      return 0;
+    case H_VIEW_FP:            on_view_fp(); return 0;
+    case H_LAYER_BEFORE:       publish_preview_layers(r->rdi); return 0;
+    case H_LAYER_AFTER:        return 0;
+    case H_LAYER_WRITE_BEFORE: return 0;
+    case H_LAYER_WRITE_AFTER:  on_layer_write_after(); return 0;
+    case H_LAYER_CLEAR_BEFORE: on_layer_clear_before(); return 0;
+    case H_LAYER_CLEAR_AFTER:  on_layer_clear_after(); return 0;
     case H_PREVIEW_BEFORE:
         tl_preview_copy = r->rdi == EB + VA_MAIN_VIEW && r->rsi == EB + VA_PREVIEW_SCENE + 0x590 && r->rdx == 0x404;
         return 0;
@@ -2608,6 +3315,9 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;
     case H_EMITTER:         on_emitter(r); return 0;
     case H_RIGID_BLEND:      on_rigid_blend(r); return 0;
+    case H_LIGHT_BEFORE:     on_light_before(r); return 0;
+    case H_LIGHT_AFTER:      on_light_after(); return 0;
+    case H_LIGHT_FP_PROJ:    tl_light.fp_proj = 1; return 0;
     default:                 return 0;
     }
 }
@@ -2734,13 +3444,19 @@ static int install_gate_sleep(void) {
 #endif
 
 static int install_preview_layers(void) {
-    // Move only the nonempty F10 publish to X5. Keep the stock enable,
+    // Move only the nonempty F10 publish to X6. Keep the stock enable,
     // clear and teardown paths. Publishing twice would recycle an in-flight
-    // buffer on every tick. Validate both sites before disabling the old call.
+    // buffer on every tick. Validate all sites before disabling the old call.
     u8* tick = (u8*)(EB + 0xACD1DF);
     static const u8 call[] = {0xE8, 0x9C, 0x6E, 0xD6, 0xFF}; // call 0x834080
     if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
+        !d1_module_by_addr(EB + k_layer_write.va) ||
+        memcmp((const void*)(EB + k_layer_write.va), k_layer_write.pinned, k_layer_write.len) ||
+        !d1_module_by_addr(EB + k_layer_clear.va) ||
+        memcmp((const void*)(EB + k_layer_clear.va), k_layer_clear.pinned, k_layer_clear.len) ||
         !install_site(&k_layer_select)) return 0;
+    g_layer_write_hook_ok = install_site(&k_layer_write);
+    install_site(&k_layer_clear);
     memset(tick, 0x90, sizeof call);
     d1_detour_track_code((u64)tick, sizeof call);
     return 1;
@@ -2760,6 +3476,20 @@ static int patch_cloth_mt_dt(const char* tag) {
     return 1;
 }
 
+// Hook world_controller_update's F0 call site, or leave the game's code unchanged.
+static int install_world_controller_gate(void) {
+    if (getenv("D1_NO_WC_GATE")) return 0;
+    u64 va = EB + k_world_controller.va;
+    if (!d1_module_by_addr(va) ||
+        memcmp((const void*)va, k_world_controller.pinned, k_world_controller.len))
+        return 0;
+    if (!install_site(&k_world_controller)) {
+        memcpy((void*)va, k_world_controller.pinned, k_world_controller.len);
+        return 0;
+    }
+    return 1;
+}
+
 // All of the cloth hooks and the step override, or none of them: then cloth runs as without this.
 static int install_cloth_interp(void) {
     if (getenv("D1_NO_CLOTH_INTERP")) return 0;
@@ -2776,6 +3506,23 @@ static int install_cloth_interp(void) {
             return 0;
         }
     return patch_cloth_mt_dt("interp");  // its bytes were checked above
+}
+
+// Both dynamic light hooks or neither: rolls back cleanly on opt-out, byte mismatch, or alloc failure.
+static int install_light_interp(void) {
+    if (getenv("D1_NO_LIGHT_INTERP")) return 0;
+    const unsigned n = sizeof k_light_sites / sizeof *k_light_sites;
+    for (unsigned i = 0; i < n; i++) {
+        u64 va = EB + k_light_sites[i].va;
+        if (!d1_module_by_addr(va) || memcmp((const void*)va, k_light_sites[i].pinned, k_light_sites[i].len) != 0)
+            return 0;
+    }
+    for (unsigned i = 0; i < n; i++)
+        if (!install_site(&k_light_sites[i])) {
+            while (i--) memcpy((void*)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len);
+            return 0;
+        }
+    return 1;
 }
 
 int d1_interp_enabled(void) { return g_interp_on; }
@@ -2840,11 +3587,18 @@ int d1_interp_boot(void) {
             if (install_site(&k_sites[i])) rigid_ok++;
     }
     g_interp_on = (installed == INTERP_CORE_SITES);
+    g_wc_gate_ok = g_interp_on && install_world_controller_gate();
+    d1_log("[interp] world controller tick gating: %s", g_wc_gate_ok ? "on" : "off");
     g_cloth_interp_ok = g_interp_on && install_cloth_interp();
     d1_log("[interp] cloth 30 Hz + VB interpolation: %s", g_cloth_interp_ok ? "on" : "off");
     if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
+    int light_ok = g_interp_on && install_light_interp();
+    d1_log("[interp] dynamic light interpolation: %s", light_ok ? "on" : "off");
+    g_wind_fix = !getenv("D1_NO_WIND_FIX");
+    int wind_ok = g_interp_on && g_wind_fix && install_site(&k_wind_gust);
+    d1_log("[interp] SpeedTree wind gust pacing: %s", wind_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
     int preview_ok = 0;
     if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&
@@ -2855,11 +3609,14 @@ int d1_interp_boot(void) {
     d1_log("[interp] UI preview parallax: %s", preview_ok ? "per render frame" : "stock");
     int layers_ok = g_interp_on && install_preview_layers();
     d1_log("[interp] UI backdrop layers: %s", layers_ok ? "per render frame" : "stock");
+    const char* wa = getenv("D1_WALL_ALPHA");
+    g_wall_alpha_on = g_interp_on && !(wa && *wa == '0');
+    d1_log("[interp] monotonic wall-clock alpha: %s", g_wall_alpha_on ? "on" : "off");
     const char* ll = getenv("D1_LATE_LATCH");
     g_late_latch_on = g_interp_on && !(ll && *ll == '0');
     const char* ll3 = getenv("D1_LATE_LATCH_3P");
-    g_late_latch_3p_on = g_late_latch_on && !(ll3 && *ll3 == '0');
-    g_obs_pivot_ok = g_late_latch_3p_on && install_site(&k_obs_post);
+    g_obs_pivot_ok = g_late_latch_on && !(ll3 && *ll3 == '0') && install_site(&k_obs_post);
+    g_late_latch_3p_on = g_obs_pivot_ok;
     d1_log("[interp] 3rd-person orbit late-latch: %s", g_obs_pivot_ok ? "on" : "off");
     g_mouse_refresh = g_set.mouse_refresh && g_late_latch_on && g_phase2_fp_ok;
     d1_log("[interp] mouse refresh at FP view switch: %s", g_mouse_refresh ? "capped only" : "off");
