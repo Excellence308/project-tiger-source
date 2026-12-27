@@ -5070,6 +5070,11 @@ class Launcher(QMainWindow):
         conn.disconnectFromServer()
 
     def closeEvent(self, event):
+        reset = getattr(self, "_reset_thread", None)
+        if reset is not None and reset.isRunning():      # a running QThread must not be destroyed; the player should see the answer
+            QMessageBox.information(self, "Start over", "A start-over request is still running. Wait for its answer, then close.")
+            event.ignore()
+            return
         if self.proc is not None:
             if QMessageBox.question(self, "Quit", "The game and servers are running. Stop them and quit?") != QMessageBox.StandardButton.Yes:
                 event.ignore()
