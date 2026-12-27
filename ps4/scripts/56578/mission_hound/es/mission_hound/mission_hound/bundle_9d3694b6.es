@@ -146,7 +146,7 @@ script carry_clock():
                 cw_0.give_up("hound_foundry_int_dreg_2_vandal_1_squad", hound_foundry_int_dreg_2_vandal_1_squad, false)
                 cw_1.give_up("hound_foundry_int_vandal_1_squad", hound_foundry_int_vandal_1_squad, true)
                 cw_2.give_up("hound_foundry_int_dreg_2_squad", hound_foundry_int_dreg_2_squad, true)
-                cw_3.give_up("hound_foundry_int_vandal_sniper_squad", hound_foundry_int_vandal_sniper_squad, true)
+                cw_3.give_up("hound_foundry_int_vandal_sniper_squad", hound_foundry_int_vandal_sniper_squad, false)
                 cw_4.give_up("hound_foundry_int_vandal_1_squad_1", hound_foundry_int_vandal_1_squad_1, true)
                 cw_5.give_up("hound_foundry_int_vandal_2_squad", hound_foundry_int_vandal_2_squad, true)
                 cw_6.give_up("hound_foundry_int_dreg_2_squad_1", hound_foundry_int_dreg_2_squad_1, true)
@@ -164,8 +164,6 @@ def lone(sq):
     if sq == hound_foundry_int_vandal_1_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == hound_foundry_int_dreg_2_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == hound_foundry_int_vandal_sniper_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == hound_foundry_int_vandal_1_squad_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -198,7 +196,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == hound_foundry_int_dreg_2_vandal_1_squad:
         return cw_0.still_for()
@@ -255,8 +253,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

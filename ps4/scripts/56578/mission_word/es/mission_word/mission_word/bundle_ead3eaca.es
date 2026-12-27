@@ -232,12 +232,10 @@ script carry_clock():
                 cw_22.give_up("sq_dock_snipers[4]", sq_dock_snipers[4], false)
                 cw_23.give_up("sq_dock_snipers[5]", sq_dock_snipers[5], false)
                 cw_24.give_up("sq_dock_snipers[6]", sq_dock_snipers[6], false)
-                cw_25.give_up("sq_dock_snipers[7]", sq_dock_snipers[7], true)
+                cw_25.give_up("sq_dock_snipers[7]", sq_dock_snipers[7], false)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == sq_dock_snipers[7]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     return false
 
 def lone_up(squads, groups):
@@ -251,7 +249,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_dock_fallen[0]:
         return cw_0.still_for()
@@ -328,8 +326,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

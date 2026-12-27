@@ -99,14 +99,8 @@ static void* pad;
 static bool (*pSDL_SetWindowFullscreen)(void*, bool);
 static bool (*pSDL_GetWindowSizeInPixels)(void*, int*, int*);
 static bool (*pSDL_GetWindowSize)(void*, int*, int*);
-static void (*pSDL_WarpMouseInWindow)(void*, float, float);
 static void* (*pSDL_CreateSurfaceFrom)(int, int, u32, void*, int);
-static bool (*pSDL_AddSurfaceAlternateImage)(void*, void*);
 static void (*pSDL_DestroySurface)(void*);
-static void* (*pSDL_CreateColorCursor)(void*, int, int);
-static bool (*pSDL_SetCursor)(void*);
-static void* (*pSDL_GetDefaultCursor)(void);
-static void* g_d2_cursor;
 static bool (*pSDL_SavePNG)(void*, const char*);  // SDL 3.4+
 static bool (*pSDL_SaveBMP)(void*, const char*);
 static int local_url_port(const char* e);
@@ -172,13 +166,8 @@ static int load_sdl(void) {
     pSDL_SetWindowFullscreen = dlsym(sdl, "SDL_SetWindowFullscreen");
     pSDL_GetWindowSizeInPixels = dlsym(sdl, "SDL_GetWindowSizeInPixels");
     pSDL_GetWindowSize = dlsym(sdl, "SDL_GetWindowSize");
-    pSDL_WarpMouseInWindow = dlsym(sdl, "SDL_WarpMouseInWindow");
     pSDL_CreateSurfaceFrom = dlsym(sdl, "SDL_CreateSurfaceFrom");
-    pSDL_AddSurfaceAlternateImage = dlsym(sdl, "SDL_AddSurfaceAlternateImage");
     pSDL_DestroySurface = dlsym(sdl, "SDL_DestroySurface");
-    pSDL_CreateColorCursor = dlsym(sdl, "SDL_CreateColorCursor");
-    pSDL_SetCursor = dlsym(sdl, "SDL_SetCursor");
-    pSDL_GetDefaultCursor = dlsym(sdl, "SDL_GetDefaultCursor");
     pSDL_OpenURL = dlsym(sdl, "SDL_OpenURL");
     pSDL_StartTextInput = dlsym(sdl, "SDL_StartTextInput"); // SDL 3: typed characters are asked for
     pSDL_StopTextInput = dlsym(sdl, "SDL_StopTextInput");
@@ -342,145 +331,15 @@ static u64 g_menu_lock_since, g_menu_hide_since;  // when Shift / Ctrl went down
 static int g_menu_dismantle_stale;    // F held since before entering a cursor menu is ignored until let go
 static int g_menu_compare_stale;      // Q held since before entering a cursor menu is ignored until let go
 
-// Render an 8x8-supersampled Destiny 2 two-piece metallic chevron pointer into RGBA32 pixels.
-// Matches Destiny 2's sleek white/cool-silver split arrowhead + lower parallel chevron accent
-// with a razor-sharp dark charcoal outline and zero aliasing or halo fringing.
-static int pt_in_poly(float x, float y, const float (*p)[2], int n) {
-    int in = 0;
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        float x0 = p[j][0], y0 = p[j][1], x1 = p[i][0], y1 = p[i][1];
-        if (((y0 > y) != (y1 > y)) && (x < (x1 - x0) * (y - y0) / (y1 - y0) + x0))
-            in = !in;
-    }
-    return in;
-}
-
-static float dist_poly(float x, float y, const float (*p)[2], int n) {
-    float md = 1e9f;
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        float x0 = p[j][0], y0 = p[j][1], dx = p[i][0] - x0, dy = p[i][1] - y0;
-        float l2 = dx * dx + dy * dy;
-        float t = l2 > 0.0f ? ((x - x0) * dx + (y - y0) * dy) / l2 : 0.0f;
-        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
-        float d = hypotf(x - (x0 + t * dx), y - (y0 + t * dy));
-        if (d < md) md = d;
-    }
-    return md;
-}
-
-static void render_d2_cursor_rgba(u32* px, int sz) {
-    // Upper main arrowhead (4 vertices, hotspot at tip (0.10, 0.08))
-    static const float main_poly[][2] = {
-        {0.10f, 0.08f}, // sharp tip
-        {0.78f, 0.54f}, // right wing
-        {0.39f, 0.56f}, // concave inner notch
-        {0.14f, 0.78f}, // left tail
-    };
-    // Lower sleek chevron accent echoing the concave notch underneath
-    static const float accent_poly[][2] = {
-        {0.18f, 0.87f},
-        {0.42f, 0.65f},
-        {0.80f, 0.64f},
-        {0.73f, 0.71f},
-        {0.45f, 0.72f},
-        {0.23f, 0.93f},
-    };
-    // Diagonal bevel ridge from tip (0.10, 0.08) to notch (0.39, 0.56)
-    const float rx = 0.39f - 0.10f, ry = 0.56f - 0.08f;
-    const float outline = 0.042f;
-    const int SS = 8;
-    const float inv_sz = 1.0f / (float)sz;
-    const float inv_ss = 1.0f / (float)SS;
-
-    for (int y = 0; y < sz; y++) {
-        for (int x = 0; x < sz; x++) {
-            float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
-            for (int sy = 0; sy < SS; sy++) {
-                float fy = ((float)y + ((float)sy + 0.5f) * inv_ss) * inv_sz;
-                for (int sx = 0; sx < SS; sx++) {
-                    float fx = ((float)x + ((float)sx + 0.5f) * inv_ss) * inv_sz;
-                    if (pt_in_poly(fx, fy, main_poly, 4)) {
-                        // Subtle Destiny 2 two-tone metallic white bevel across the center ridge
-                        float side = (fx - 0.10f) * ry - (fy - 0.08f) * rx;
-                        float r = side > 0.0f ? 222.0f : 252.0f;
-                        float g = side > 0.0f ? 226.0f : 253.0f;
-                        float b = side > 0.0f ? 232.0f : 255.0f;
-                        sr += r; sg += g; sb += b; sa += 1.0f;
-                    } else if (pt_in_poly(fx, fy, accent_poly, 6)) {
-                        sr += 232.0f; sg += 236.0f; sb += 241.0f; sa += 1.0f;
-                    } else {
-                        float d1 = dist_poly(fx, fy, main_poly, 4);
-                        float d2 = dist_poly(fx, fy, accent_poly, 6);
-                        float d = d1 < d2 ? d1 : d2;
-                        if (d < outline) {
-                            // Crisp dark charcoal-black Destiny 2 outline
-                            sr += 14.0f; sg += 17.0f; sb += 22.0f; sa += 1.0f;
-                        }
-                    }
-                }
-            }
-            if (sa <= 0.0f) {
-                px[y * sz + x] = 0;
-            } else {
-                u8 a = (u8)lrintf((sa / (float)(SS * SS)) * 255.0f);
-                u8 r = (u8)lrintf(sr / sa);
-                u8 g = (u8)lrintf(sg / sa);
-                u8 b = (u8)lrintf(sb / sa);
-                // SDL_PIXELFORMAT_ABGR8888 = RGBA bytes in memory on little-endian
-                px[y * sz + x] = ((u32)a << 24) | ((u32)b << 16) | ((u32)g << 8) | (u32)r;
-            }
-        }
-    }
-}
-
-static void* make_d2_cursor(void) {
-    if (!pSDL_CreateSurfaceFrom || !pSDL_CreateColorCursor || !pSDL_DestroySurface) return NULL;
-    enum { SZ1 = 40, SZ2 = 80 };
-    static u32 px1[SZ1 * SZ1];
-    static u32 px2[SZ2 * SZ2];
-    render_d2_cursor_rgba(px1, SZ1);
-    void* surf1 = pSDL_CreateSurfaceFrom(SZ1, SZ1, 0x16762004u, px1, SZ1 * 4);
-    if (!surf1) return NULL;
-    void* surf2 = NULL;
-    if (pSDL_AddSurfaceAlternateImage) {
-        render_d2_cursor_rgba(px2, SZ2);
-        surf2 = pSDL_CreateSurfaceFrom(SZ2, SZ2, 0x16762004u, px2, SZ2 * 4);
-        if (surf2) pSDL_AddSurfaceAlternateImage(surf1, surf2);
-    }
-    int hx = (int)lrintf(0.10f * SZ1), hy = (int)lrintf(0.08f * SZ1);
-    void* cur_c = pSDL_CreateColorCursor(surf1, hx, hy);
-    if (surf2) pSDL_DestroySurface(surf2);
-    pSDL_DestroySurface(surf1);
-    return cur_c;
-}
-
-static void fit_16_9(int win_w, int win_h, float* x0, float* y0, float* dw, float* dh) {
-    if (win_w * 9 > win_h * 16) {
-        *dh = (float)win_h;
-        *dw = (float)win_h * (16.0f / 9.0f);
-        *x0 = ((float)win_w - *dw) * 0.5f;
-        *y0 = 0.0f;
-    } else {
-        *dw = (float)win_w;
-        *dh = (float)win_w * (9.0f / 16.0f);
-        *x0 = 0.0f;
-        *y0 = ((float)win_h - *dh) * 0.5f;
-    }
-}
-
-static int win_pixels_to_game_norm(float px, float py, float* nx, float* ny) {
-    u32 W = 0, H = 0;
-    if (d1_input_window_pixels(&W, &H) != 0 || W == 0 || H == 0) return 0;
-    float x0, y0, dw, dh;
-    fit_16_9((int)W, (int)H, &x0, &y0, &dw, &dh);
-    if (dw <= 0.0f || dh <= 0.0f) return 0;
-    float gx = (px - x0) / dw;
-    float gy = (py - y0) / dh;
-    if (gx < 0.0f) gx = 0.0f; else if (gx > 1.0f) gx = 1.0f;
-    if (gy < 0.0f) gy = 0.0f; else if (gy > 1.0f) gy = 1.0f;
-    *nx = gx;
-    *ny = gy;
-    return 1;
+static void modal_mouse_step(float dx, float dy) {
+    // Match on_cursor's exact cursor_sens speed (independent of OS pointer sensitivity/accel).
+    float nx = g_modal_last_nx + dx * g_set.cursor_sens / 1920.0f;
+    float ny = g_modal_last_ny + dy * g_set.cursor_sens / 1080.0f;
+    if (nx < 0.0f) nx = 0.0f; else if (nx > 1.0f) nx = 1.0f;
+    if (ny < 0.0f) ny = 0.0f; else if (ny > 1.0f) ny = 1.0f;
+    g_modal_last_nx = nx;
+    g_modal_last_ny = ny;
+    d1_mouse_modal_set_cursor(nx, ny);
 }
 
 static u64 ms_now(void) {
@@ -1267,13 +1126,8 @@ static void handle_event(const u8* ev) {
         } else if (d1_mods_captured()) {
             break;
         } else if (g_modal_ptr_active) {
-            float k = point_scale(), nx = 0.5f, ny = 0.5f;
-            if (win_pixels_to_game_norm(f0 * k, f1 * k, &nx, &ny)) {
-                g_modal_last_nx = nx;
-                g_modal_last_ny = ny;
-                d1_mouse_modal_set_cursor(nx, ny);
-                d1_input_note_device(D1_INPUT_DEV_KBM);
-            }
+            if (g_focus && (f2 != 0.0f || f3 != 0.0f))
+                modal_mouse_step(f2, f3);
         }
         // d1_mouse_add stamps accepted relative motion here, on the event thread. While Gamepad
         // is active (or on a modal without pointer), wait for mouse_used() (>8 px) so a desk bump
@@ -1296,12 +1150,6 @@ static void handle_event(const u8* ev) {
         } else if (d1_mods_captured()) {
             if (down) break;
         } else if (g_modal_ptr_active && b == 1 && down) {
-            float k = point_scale(), nx = 0.5f, ny = 0.5f;
-            if (win_pixels_to_game_norm(f0 * k, f1 * k, &nx, &ny)) {
-                g_modal_last_nx = nx;
-                g_modal_last_ny = ny;
-                d1_mouse_modal_set_cursor(nx, ny);
-            }
             u32 hit = d1_mouse_modal_hit_button();
             if (hit) {
                 g_modal_click_btn = hit;
@@ -1356,37 +1204,28 @@ static void handle_event(const u8* ev) {
     }
 }
 
-// Raw mouse (relative mode) in gameplay and cursor menus; free visible Destiny-2 pointer in modal
-// popups (so the cursor floats above the popup and Confirm/Cancel buttons are clickable) and F10.
+// Raw mouse (relative mode) in gameplay, cursor menus, and modal popups (so modal popups keep
+// the exact cursor_sens speed and stay confined inside the game window; vk.c draws the Destiny 2
+// chevron pointer on top of the popup). Relative mode is released only for the F10 panel or focus loss.
 static void update_relative(void) {
     if (!window) return;
     int ui_open = d1_ui_open();
     D1MouseUiMode mode = d1_mouse_ui_mode();
     int modal_ptr = g_set.mouse && g_focus && !ui_open && (mode == D1_UI_MODE_MODAL) &&
                     (d1_input_active_device() != D1_INPUT_DEV_GAMEPAD);
-    int want = g_set.mouse && g_focus && !ui_open && !modal_ptr;
+    int want = g_set.mouse && g_focus && !ui_open;
 
     if (modal_ptr && !g_modal_ptr_active) {
-        // Entering a modal popup: warp the pointer to the background menu cursor's last position
-        // before disabling relative mode so the cursor never jumps.
+        // Entering a modal popup: start the overlay pointer at the background menu cursor's last
+        // normalized position so the cursor never jumps.
         float nx = 0.5f, ny = 0.5f;
         d1_mouse_cursor_norm(&nx, &ny);
         g_modal_last_nx = nx;
         g_modal_last_ny = ny;
         d1_mouse_modal_set_cursor(nx, ny);
-        u32 W = 0, H = 0;
-        if (pSDL_WarpMouseInWindow && d1_input_window_pixels(&W, &H) == 0 && W && H) {
-            float x0, y0, dw, dh;
-            fit_16_9((int)W, (int)H, &x0, &y0, &dw, &dh);
-            float k = point_scale();
-            if (k <= 0.0f) k = 1.0f;
-            pSDL_WarpMouseInWindow(window, (x0 + nx * dw) / k, (y0 + ny * dh) / k);
-        }
-        if (!g_d2_cursor) g_d2_cursor = make_d2_cursor();
-        if (g_d2_cursor && pSDL_SetCursor) pSDL_SetCursor(g_d2_cursor);
         g_modal_ptr_active = 1;
     } else if (!modal_ptr && g_modal_ptr_active) {
-        if (pSDL_SetCursor && pSDL_GetDefaultCursor) pSDL_SetCursor(pSDL_GetDefaultCursor());
+        d1_mouse_modal_clear_cursor();
         if (!ui_open && mode == D1_UI_MODE_CURSOR)
             d1_mouse_sync_cursor_norm(g_modal_last_nx, g_modal_last_ny);
         if (g_mb & 1) g_lmb_consume = 1;

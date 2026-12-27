@@ -32,7 +32,7 @@ export const OV = {
   hold: 3, // s (open value, ours; the Sword of Crota ogre's pattern): a count at 0 must hold this long (a squad spawned in stages dips to 0)
   neverReported: 60, // s (open value, ours): how long after its placement a squad the client has not reported alive is waited on
   idle: 180, // s (open value, ours): a fight that had a clock before goes on once nothing in it changed for this long
-  idleLast: 600, // s (open value, ours): the same with one body left, who may be a tough one under fire (no damage report per squad)
+  idleLast: 240, // s (open value, ours) with one body left: 600 until a player gave up on a sniper on a ledge after 210 (27 December)
   logEvery: 60, // s (open value, ours): how often a wait that is still holding (a standing squad, a boss never seen, no reports yet) writes a line
 };
 
@@ -127,8 +127,9 @@ export function bossName(ref) {
 export const PURE_WAITS = { cosmo_portal_1: [1, 2, 3, 4].map((i) => `sq_bossbattle_fallen0${i}`) };
 
 // A squad the content declares with one member (cells; the script's rows do not carry the count). By name, for the hand-kept scripts:
-// any row of that name with one member counts.
-export const isLone = (row) => row?.cells?.reduce((a, b) => a + Number(b), 0) === 1;
+// any row of that name with one member counts. Such a squad is never let go, since it may be a target; a sniper is none, and
+// one on a ledge nobody looks at held a strike's last room for good (27 December).
+export const isLone = (row) => row?.cells?.reduce((a, b) => a + Number(b), 0) === 1 && !/sniper/i.test(row.name ?? "");
 const loneNames = new Map(); // world -> { lone, all }
 export function loneSquad(world, label) {
   if (!loneNames.has(world)) {

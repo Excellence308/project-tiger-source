@@ -92,6 +92,10 @@ enum {
     CUI_CINE_OVERLAY_VT = 0x1957A90, // cui::c_cinematic_overlay_data_component vtable VA (build 56578)
     CUI_TEXT_RICH      = 0x1B0,     // s_rich_text* list head of UTF-16 runs (0x8dc334)
     CUI_TEXT_LAYOUT    = 0x1C8,     // laid-out text bounds (+0x60..+0x6C: x0,y0,x1,y1; 0x970830)
+    CUI_INFUSION_VT    = 0x195D470, // cui::c_investment_infusion_data_component vtable VA (build 56578)
+    CUI_INFUSION_BOX   = 0xD8,      // Infusion popup container c_cui_widget* (0x9f6d7a / 0x9f694f)
+    CUI_INFUSION_FLAGS = 0xF4,      // bit 0x01 = has eligible infusion items (0x9f7d62..0x9f7d95)
+    CUI_INFUSION_STATE = 0x2F4,     // 0=closed, 1=opening, 2=open, 3=closing (0x9f6dc3 / 0x9f70cd)
     CUI_VIDEO_WIDGET_VT = 0x1969550, // cui::c_video_widget vtable VA (build 56578)
     LOOK_RECORD_BIAS   = 0x20,
     LOOK_PITCH_OFFSET  = 0x3C,
@@ -126,6 +130,8 @@ static _Atomic u64 g_vehicle_ctx_ms;      // timestamp of last 0x746A81 observat
 static u64 g_last_look_ms;    // last time player 0's look pass ran outside menus
 static int g_installed;
 static int g_cui_ok;
+static int g_cui_vis_ok;
+static void (*g_cui_set_visible_fn)(u64 widget, int visible);
 static int g_native_look_ok;
 static int g_kbm_gp_ok;
 static _Atomic u64 g_dev_switch_ms;
@@ -158,6 +164,8 @@ static float g_last_cursor_nx = 0.5f, g_last_cursor_ny = 0.5f;
 static float g_sync_cursor_nx = 0.5f, g_sync_cursor_ny = 0.5f;
 static int g_sync_cursor_pending;
 static u64 g_logged_modal_screen;
+static u64 g_hidden_modal_screen;
+static u64 g_hidden_modal_cursor;
 
 static u64 now_ms(void) {
     struct timespec t;
@@ -293,6 +301,116 @@ static int cui_screen_has_cursor(u64 screen) {
     u64 cursor = 0;
     memcpy(&cursor, (const void*)(screen + CUI_SCREEN_CURSOR), 8);
     return cursor != 0;
+}
+
+static u64 cui_screen_cursor_widget(u64 screen) {
+    if (!screen || !d1_mem_valid(screen + CUI_SCREEN_CURSOR, 8)) return 0;
+    u64 cursor = 0;
+    memcpy(&cursor, (const void*)(screen + CUI_SCREEN_CURSOR), 8);
+    return cursor;
+}
+
+static int cui_window_has_live_screen(u64 head, u64 target) {
+    if (!head || !target || !d1_mem_valid(head, 16)) return 0;
+    u64 first = 0, node = 0;
+    memcpy(&first, (const void*)head, 8);
+    if (!first || first == head) return 0;
+    memcpy(&node, (const void*)(head + 8), 8);
+    for (int i = 0; i < 64 && node && node != head; i++) {
+        if (node <= CUI_SCREEN_NODE || !d1_mem_valid(node, 16)) break;
+        u64 screen = node - CUI_SCREEN_NODE;
+        if (screen == target && d1_mem_valid(screen + CUI_SCREEN_STATE, 1)) {
+            u8 state = 0;
+            memcpy(&state, (const void*)(screen + CUI_SCREEN_STATE), 1);
+            return (state & 0x02u) == 0;
+        }
+        if (node == first) break;
+        u64 prev = 0;
+        memcpy(&prev, (const void*)(node + 8), 8);
+        if (prev == node) break;
+        node = prev;
+    }
+    return 0;
+}
+
+static void cui_set_visible_eboot(u64 widget, int visible) {
+    if (!widget || !g_cui_vis_ok) return;
+    ((PS4_SYSV_ABI void (*)(u64, u32))(EB + 0x98D150ull))(widget, visible ? 1u : 0u);
+}
+
+static void cui_restore_hidden_modal_cursor(u64 mgr) {
+    if (!g_hidden_modal_screen || !g_hidden_modal_cursor) {
+        g_hidden_modal_screen = 0;
+        g_hidden_modal_cursor = 0;
+        return;
+    }
+    if (g_cui_set_visible_fn && mgr &&
+        (cui_window_has_live_screen(mgr + CUI_WIN1_LIST_OFF, g_hidden_modal_screen) ||
+         cui_window_has_live_screen(mgr + CUI_WIN0_LIST_OFF, g_hidden_modal_screen)) &&
+        cui_screen_cursor_widget(g_hidden_modal_screen) == g_hidden_modal_cursor) {
+        g_cui_set_visible_fn(g_hidden_modal_cursor, 1);
+    }
+    g_hidden_modal_screen = 0;
+    g_hidden_modal_cursor = 0;
+}
+
+static void cui_hide_modal_cursor(u64 mgr, u64 screen) {
+    u64 cursor = cui_screen_cursor_widget(screen);
+    if (!cursor) {
+        cui_restore_hidden_modal_cursor(mgr);
+        return;
+    }
+    if (g_hidden_modal_screen == screen && g_hidden_modal_cursor == cursor)
+        return;
+    cui_restore_hidden_modal_cursor(mgr);
+    if (g_cui_set_visible_fn) {
+        g_cui_set_visible_fn(cursor, 0);
+        g_hidden_modal_screen = screen;
+        g_hidden_modal_cursor = cursor;
+    }
+}
+
+// Build 56578: walk a screen's CUI component tree (including non-widget components where
+// [comp+0x1E] bit 0 is clear, matching 0x98ea88) for cui::c_investment_infusion_data_component
+// (vtable EB+0x195D470). Returns its popup container widget [comp+0xD8] ONLY when the engine's
+// own infusion state machine is opening/open ([comp+0x2F4] in {1, 2}) with zero eligible items
+// ([comp+0xF4] bit 0 == 0). Never triggers on Subclass Tree, Hide Menu, Inspect load, or
+// Infusion popups that have selectable items.
+static u64 cui_find_empty_infusion_box_rec(u64 node_obj, int depth, int* visited) {
+    if (!node_obj || depth > 14 || *visited >= 512) return 0;
+    (*visited)++;
+    if (!d1_mem_valid(node_obj, CUI_WIDGET_CHILDS + 8)) return 0;
+    u64 vt = 0;
+    memcpy(&vt, (const void*)node_obj, 8);
+    if (vt == EB + CUI_INFUSION_VT && d1_mem_valid(node_obj + CUI_INFUSION_BOX, CUI_INFUSION_STATE - CUI_INFUSION_BOX + 1)) {
+        u8 state = 0, fl = 0;
+        u64 box = 0;
+        memcpy(&box, (const void*)(node_obj + CUI_INFUSION_BOX), 8);
+        memcpy(&fl, (const void*)(node_obj + CUI_INFUSION_FLAGS), 1);
+        memcpy(&state, (const void*)(node_obj + CUI_INFUSION_STATE), 1);
+        if ((state == 1u || state == 2u) && (fl & 0x01u) == 0 && box)
+            return box;
+        return 0;
+    }
+    u64 head = node_obj + CUI_WIDGET_CHILDS;
+    u64 node = 0;
+    memcpy(&node, (const void*)head, 8);
+    for (int i = 0; i < 128 && node && node != head; i++) {
+        if (node <= CUI_WIDGET_NODE || !d1_mem_valid(node, 8)) break;
+        u64 child = node - CUI_WIDGET_NODE;
+        u64 hit = cui_find_empty_infusion_box_rec(child, depth + 1, visited);
+        if (hit) return hit;
+        u64 next = 0;
+        memcpy(&next, (const void*)node, 8);
+        if (next == node) break;
+        node = next;
+    }
+    return 0;
+}
+
+static u64 cui_find_empty_infusion_box(u64 top) {
+    int visited = 0;
+    return cui_find_empty_infusion_box_rec(top, 0, &visited);
 }
 
 static int cui_window_has_other_cursor(u64 head, u64 exclude) {
@@ -659,6 +777,40 @@ static void cui_scan_text_widget(u64 w, float sx, float sy, ModalScan* sc) {
     }
 }
 
+static int cui_find_widget_origin(u64 w, u64 target, float ox, float oy, int depth, int* visited,
+                                  float* out_x, float* out_y) {
+    if (!w || depth > 16 || *visited >= 512) return 0;
+    (*visited)++;
+    if (w == target) {
+        *out_x = ox;
+        *out_y = oy;
+        return 1;
+    }
+    if (!d1_mem_valid(w, CUI_WIDGET_CHILDS + 8)) return 0;
+    u64 head = w + CUI_WIDGET_CHILDS;
+    u64 node = 0;
+    memcpy(&node, (const void*)head, 8);
+    for (int i = 0; i < 128 && node && node != head; i++) {
+        if (node <= CUI_WIDGET_NODE || !d1_mem_valid(node, 8)) break;
+        u64 child = node - CUI_WIDGET_NODE;
+        if (d1_mem_valid(child + CUI_WIDGET_FLAGS, 1)) {
+            u8 fl = 0;
+            memcpy(&fl, (const void*)(child + CUI_WIDGET_FLAGS), 1);
+            if (fl & 0x01u) {
+                float cx = ox + cui_widget_prop(child, 1);
+                float cy = oy + cui_widget_prop(child, 2);
+                if (cui_find_widget_origin(child, target, cx, cy, depth + 1, visited, out_x, out_y))
+                    return 1;
+            }
+        }
+        u64 next = 0;
+        memcpy(&next, (const void*)node, 8);
+        if (next == node) break;
+        node = next;
+    }
+    return 0;
+}
+
 // Mirror of 0x98ecdb..0x98edae (c_cui_widget::render): CUI skips a widget and its entire child
 // subtree when both visibility bits [w+0xA8] & 0x03 are clear or effective opacity (prop 0:
 // base * animated multiplier when mask bit 8 is set) is zero.
@@ -721,7 +873,7 @@ static void cui_scan_widget_tree(u64 w, float ox, float oy, int depth, ModalScan
     }
 }
 
-static void cui_update_modal_buttons(u64 top, D1MouseUiMode mode, int allow_log) {
+static void cui_update_modal_buttons(u64 top, u64 scan_root, D1MouseUiMode mode, int allow_log) {
     if (mode != D1_UI_MODE_MODAL || !top) {
         pthread_mutex_lock(&g_modal_mu);
         g_modal_nbtns = 0;
@@ -745,15 +897,23 @@ static void cui_update_modal_buttons(u64 top, D1MouseUiMode mode, int allow_log)
     memset(&sc, 0, sizeof sc);
     sc.cw = cw;
     sc.ch = ch;
-    cui_scan_widget_tree(top, ox, oy, 0, &sc);
+    u64 root = scan_root ? scan_root : top;
+    if (root != top) {
+        int found_vis = 0;
+        float mx = ox, my = oy;
+        if (cui_find_widget_origin(top, root, ox, oy, 0, &found_vis, &mx, &my))
+            cui_scan_widget_tree(root, mx, my, 0, &sc);
+    } else {
+        cui_scan_widget_tree(top, ox, oy, 0, &sc);
+    }
 
     pthread_mutex_lock(&g_modal_mu);
     g_modal_nbtns = sc.n;
     if (sc.n > 0) memcpy(g_modal_btns, sc.btns, (size_t)sc.n * sizeof *sc.btns);
     pthread_mutex_unlock(&g_modal_mu);
 
-    if (allow_log && g_logged_modal_screen != top) {
-        g_logged_modal_screen = top;
+    if (allow_log && g_logged_modal_screen != root) {
+        g_logged_modal_screen = root;
         char desc[256] = "";
         int pos = 0;
         for (int i = 0; i < sc.n && pos < (int)sizeof desc - 48; i++) {
@@ -761,9 +921,10 @@ static void cui_update_modal_buttons(u64 top, D1MouseUiMode mode, int allow_log)
                             i ? ", " : "", sc.btns[i].button,
                             sc.btns[i].x0, sc.btns[i].y0, sc.btns[i].x1, sc.btns[i].y1);
         }
-        d1_log("[mouse] modal popup (%.0fx%.0f, raw %.0fx%.0f, visited %d): %d clickable button(s)%s%s",
+        d1_log("[mouse] modal popup (%.0fx%.0f, raw %.0fx%.0f, visited %d%s): %d clickable button(s)%s%s",
                cw, ch, cui_widget_prop(top, 3), cui_widget_prop(top, 4),
-               sc.visited, sc.n, sc.n ? ": " : "", desc);
+               sc.visited, root != top ? ", infusion" : "",
+               sc.n, sc.n ? ": " : "", desc);
     }
 }
 
@@ -796,6 +957,28 @@ void d1_mouse_modal_set_cursor(float nx, float ny) {
     g_modal_ny = ny;
     g_modal_cursor_valid = 1;
     pthread_mutex_unlock(&g_modal_mu);
+}
+
+void d1_mouse_modal_clear_cursor(void) {
+    pthread_mutex_lock(&g_modal_mu);
+    g_modal_cursor_valid = 0;
+    g_modal_hover_idx = -1;
+    g_modal_hover_since_ms = 0;
+    pthread_mutex_unlock(&g_modal_mu);
+}
+
+int d1_mouse_modal_cursor(float* nx, float* ny) {
+    if (d1_mouse_ui_mode() != D1_UI_MODE_MODAL || !g_set.mouse ||
+        d1_input_active_device() == D1_INPUT_DEV_GAMEPAD)
+        return 0;
+    pthread_mutex_lock(&g_modal_mu);
+    int ok = g_modal_cursor_valid;
+    if (ok) {
+        if (nx) *nx = g_modal_nx;
+        if (ny) *ny = g_modal_ny;
+    }
+    pthread_mutex_unlock(&g_modal_mu);
+    return ok;
 }
 
 static int modal_find_hover_locked(void) {
@@ -971,28 +1154,54 @@ static void on_cui_update(u64* r, float* x) {
     u64 mgr = r[1]; // r15 = CUI manager singleton
     u64 top = cui_top_input_screen(mgr);
     D1MouseUiMode mode = cui_classify_ui(mgr);
-    refresh_ctrl_layout_flag(mgr, top);
-    if (mode == D1_UI_MODE_PROMPT && top) {
+    int empty_infusion = 0;
+    if (mode == D1_UI_MODE_CURSOR && top) {
+        u64 inf_box = cui_find_empty_infusion_box(top);
+        if (inf_box) {
+            cui_update_modal_buttons(top, inf_box, D1_UI_MODE_MODAL, 0);
+            pthread_mutex_lock(&g_modal_mu);
+            int nb = g_modal_nbtns;
+            pthread_mutex_unlock(&g_modal_mu);
+            if (nb >= 1) {
+                empty_infusion = 1;
+                mode = D1_UI_MODE_MODAL;
+                cui_update_modal_buttons(top, inf_box, D1_UI_MODE_MODAL, 1);
+            } else {
+                cui_update_modal_buttons(0, 0, D1_UI_MODE_CURSOR, 0);
+            }
+        } else {
+            cui_update_modal_buttons(0, 0, D1_UI_MODE_CURSOR, 0);
+        }
+    } else if (mode == D1_UI_MODE_PROMPT && top) {
         if (cui_video_playing() || cui_screen_is_cinematic(top)) {
             // Never promote a cinematic/video screen to D1_UI_MODE_MODAL (no modal pointer or hover box).
-            cui_update_modal_buttons(0, D1_UI_MODE_PROMPT, 0);
+            cui_update_modal_buttons(0, 0, D1_UI_MODE_PROMPT, 0);
         } else {
             // Probe quietly (allow_log = 0) so standalone prompts never spam the log; if >= 2 distinct
             // clickable buttons exist (e.g. first-boot Confirm+Cancel), promote to D1_UI_MODE_MODAL.
-            cui_update_modal_buttons(top, D1_UI_MODE_MODAL, 0);
+            cui_update_modal_buttons(top, 0, D1_UI_MODE_MODAL, 0);
             pthread_mutex_lock(&g_modal_mu);
             int nb = g_modal_nbtns;
             pthread_mutex_unlock(&g_modal_mu);
             if (nb >= 2) {
                 mode = D1_UI_MODE_MODAL;
-                cui_update_modal_buttons(top, D1_UI_MODE_MODAL, 1);
+                cui_update_modal_buttons(top, 0, D1_UI_MODE_MODAL, 1);
             } else {
-                cui_update_modal_buttons(0, D1_UI_MODE_PROMPT, 0);
+                cui_update_modal_buttons(0, 0, D1_UI_MODE_PROMPT, 0);
             }
         }
     } else {
-        cui_update_modal_buttons(top, mode, 1);
+        cui_update_modal_buttons(top, 0, mode, 1);
     }
+
+    if (empty_infusion && g_set.mouse &&
+        d1_input_active_device() != D1_INPUT_DEV_GAMEPAD) {
+        cui_hide_modal_cursor(mgr, top);
+    } else {
+        cui_restore_hidden_modal_cursor(mgr);
+    }
+
+    refresh_ctrl_layout_flag(mgr, top);
     atomic_store_explicit(&g_cui_ui_mode, (int)mode, memory_order_relaxed);
     __atomic_store_n(&g_cui_ms, now_ms(), __ATOMIC_RELAXED);
     if (mode == D1_UI_MODE_MODAL || mode == D1_UI_MODE_PROMPT)
@@ -1002,6 +1211,10 @@ static void on_cui_update(u64* r, float* x) {
 static void on_cursor(u64* r, float* x) {
     (void)x;
     u64 root = r[1];  // r15 (regs: rflags, r15, r14, r13, ...)
+    if (root && root == g_hidden_modal_screen) {
+        clear_motion();
+        return;
+    }
     u64 mgr = cui_mgr_live();
     if (mgr) {
         u64 top = cui_top_input_screen(mgr);
@@ -1541,6 +1754,7 @@ void d1_mouse_install(void) {
     static const u8 s_recenter[12]= {0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xFA, 0x10, 0x8D, 0x80, 0xFD, 0xFF, 0xFF};
     static const u8 s_spring[8]   = {0xC5, 0xFA, 0x10, 0x9D, 0xA0, 0xFD, 0xFF, 0xFF};
     static const u8 s_fov[8]      = {0x49, 0x8B, 0x45, 0x08, 0xF6, 0x40, 0x01, 0x80};
+    static const u8 s_set_vis[12] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
 
     int u = d1_detour(0x980635, s_cui, 11, on_cui_update);
     int ks = d1_detour(0x927060, s_kbm_sv, 7, on_kbm_save_latch);
@@ -1548,6 +1762,9 @@ void d1_mouse_install(void) {
     int gpl = d1_detour(0x746A81, s_gp_lay, 7, on_gameplay_layout_flags);
     int c = d1_detour(0x985D00, s_cursor, 7, on_cursor);
     g_cui_ok = u;
+    g_cui_vis_ok = d1_module_by_addr(EB + 0x98D150ull) &&
+                   memcmp((const void*)(EB + 0x98D150ull), s_set_vis, sizeof s_set_vis) == 0;
+    g_cui_set_visible_fn = g_cui_vis_ok ? cui_set_visible_eboot : NULL;
     g_kbm_gp_ok = kg && gpl;
     g_fov_ok = !memcmp((void*)(EB + 0x8F0308), k_jne, 2) && d1_detour(0x8F0300, s_fov, 8, on_fov);
     if (!d1_interp_enabled()) {

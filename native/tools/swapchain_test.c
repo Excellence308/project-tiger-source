@@ -134,7 +134,30 @@ static void screenshot(void) {
     rmdir(dir);
 }
 
+static void modal_cursor_bitmap(void) {
+    enum { SZ = 40 };
+    u32 px[SZ * SZ];
+    render_d2_cursor_premul_rgba(px, SZ);
+    // Transparent corners outside the chevron silhouette
+    assert(px[0] == 0 && px[SZ - 1] == 0 && px[(SZ - 1) * SZ] == 0 && px[SZ * SZ - 1] == 0);
+    // Every pixel must satisfy premultiplied RGBA (r, g, b <= a) and have interior + outline coverage
+    int opaque = 0, bright = 0;
+    for (int i = 0; i < SZ * SZ; i++) {
+        u8 r = (u8)(px[i] & 0xFFu);
+        u8 g = (u8)((px[i] >> 8) & 0xFFu);
+        u8 b = (u8)((px[i] >> 16) & 0xFFu);
+        u8 a = (u8)((px[i] >> 24) & 0xFFu);
+        assert(r <= a && g <= a && b <= a);
+        if (a == 255) {
+            opaque++;
+            if (r > 200 && g > 200 && b > 200) bright++;
+        }
+    }
+    assert(opaque > 50 && bright > 20);
+}
+
 int main(void) {
+    modal_cursor_bitmap();
     screenshot();
     direct_address();
     // which functions may be asked of vkGetDeviceProcAddr (a layer can answer for the others wrongly)

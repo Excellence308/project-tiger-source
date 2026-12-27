@@ -179,44 +179,32 @@ script carry_clock():
                 cw_0.give_up("sq_den_entrance", sq_den_entrance, false)
                 cw_1.give_up("sq_dock01", sq_dock01, false)
                 cw_2.give_up("sq_dock02", sq_dock02, false)
-                cw_3.give_up("sq_dock_sniper01", sq_dock_sniper01, true)
+                cw_3.give_up("sq_dock_sniper01", sq_dock_sniper01, false)
                 cw_5.give_up("sq_dock04", sq_dock04, true)
                 cw_6.give_up("sq_dock_anchor", sq_dock_anchor, false)
-                cw_7.give_up("sq_dock_sniper02", sq_dock_sniper02, true)
+                cw_7.give_up("sq_dock_sniper02", sq_dock_sniper02, false)
                 cw_8.give_up("sq_bridge01", sq_bridge01, true)
                 cw_9.give_up("sq_bridge02", sq_bridge02, false)
                 cw_10.give_up("sq_bridge03", sq_bridge03, false)
-                cw_11.give_up("sq_bridge_sniper01", sq_bridge_sniper01, true)
-                cw_12.give_up("sq_bridge_sniper02", sq_bridge_sniper02, true)
+                cw_11.give_up("sq_bridge_sniper01", sq_bridge_sniper01, false)
+                cw_12.give_up("sq_bridge_sniper02", sq_bridge_sniper02, false)
                 cw_13.give_up("sq_bay01", sq_bay01, true)
                 cw_15.give_up("sq_bay_captain", sq_bay_captain, true)
                 cw_16.give_up("sq_bay_vandals", sq_bay_vandals, true)
-                cw_17.give_up("sq_bay_sniper01", sq_bay_sniper01, true)
-                cw_18.give_up("sq_bay_sniper02", sq_bay_sniper02, true)
+                cw_17.give_up("sq_bay_sniper01", sq_bay_sniper01, false)
+                cw_18.give_up("sq_bay_sniper02", sq_bay_sniper02, false)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == sq_dock_sniper01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_dock04:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_dock_sniper02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bridge01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_bridge_sniper01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_bridge_sniper02:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bay01:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bay_captain:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bay_vandals:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_bay_sniper01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_bay_sniper02:
         return sq.was_reported_alive() and sq.alive_count() > 0
     return false
 
@@ -231,7 +219,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_den_entrance:
         return cw_0.still_for()
@@ -292,8 +280,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

@@ -22,6 +22,13 @@ int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm)
     (void)va; (void)span; (void)len; (void)cb; return 0;
 }
 
+static u64 g_test_vis_widget;
+static int g_test_vis_state = -1;
+static void test_set_visible_cb(u64 widget, int visible) {
+    g_test_vis_widget = widget;
+    g_test_vis_state = visible;
+}
+
 static void force_dev(D1InputDevice dev) {
     atomic_store_explicit(&g_dev_switch_ms, 0, memory_order_relaxed);
     d1_input_note_device(dev);
@@ -351,13 +358,20 @@ static void test_cui_focus_and_modals(void) {
     assert(d1_mouse_ui_mode() == D1_UI_MODE_MODAL);
     float hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0, hfade = 0;
     u64 hkey = 0;
+    float mcx = 0.0f, mcy = 0.0f;
+    assert(d1_mouse_modal_cursor(&mcx, &mcy) == 0);
     d1_mouse_modal_set_cursor(320.0f / 1280.0f, 578.0f / 720.0f); // over Confirm
+    assert(d1_mouse_modal_cursor(&mcx, &mcy) == 1 && fabsf(mcx - 320.0f / 1280.0f) < 1e-4f);
     assert(d1_mouse_modal_hit_button() == 0x4000u);
     assert(d1_mouse_modal_hover_rect(&hx0, &hy0, &hx1, &hy1, &hfade, &hkey) == 1 && hkey != 0 && hfade >= 0.0f && hfade <= 1.0f);
-    // Hover rect suppressed while Gamepad is active
+    // Hover rect and modal chevron cursor suppressed while Gamepad is active
     force_dev(D1_INPUT_DEV_GAMEPAD);
+    assert(d1_mouse_modal_cursor(&mcx, &mcy) == 0);
     assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hkey) == 0 && hkey == 0);
     force_dev(D1_INPUT_DEV_KBM);
+    assert(d1_mouse_modal_cursor(&mcx, &mcy) == 1);
+    d1_mouse_modal_clear_cursor();
+    assert(d1_mouse_modal_cursor(&mcx, &mcy) == 0);
     d1_mouse_modal_set_cursor(500.0f / 1280.0f, 578.0f / 720.0f); // over Cancel
     assert(d1_mouse_modal_hit_button() == 0x2000u);
     d1_mouse_modal_set_cursor(0.10f, 0.10f); // outside buttons
@@ -376,6 +390,131 @@ static void test_cui_focus_and_modals(void) {
     on_cursor(r_settings, xmm);
     assert(fabsf(*(float*)(s_settings + 0x350) - 768.0f) < 0.5f);
     assert(fabsf(*(float*)(s_settings + 0x354) - 810.0f) < 0.5f);
+
+    // 6c. A cursor-owning screen ([screen + 0x398] != 0, e.g. Inspect Weapon, Subclass Tree,
+    //     or Hide Menu) ALWAYS stays D1_UI_MODE_CURSOR when no empty Infusion popup is open,
+    //     even when it has [Esc] Dismiss text widgets in its tree or when the game hides its
+    //     cursor widget. When cui::c_investment_infusion_data_component (EB+0x195D470) reports
+    //     state in {1, 2} (opening/open) with zero eligible items ([comp+0xF4] & 1 == 0), ONLY
+    //     the popup box [comp+0xD8] is promoted to D1_UI_MODE_MODAL (hiding the circular cursor
+    //     under KBM and restoring it on Gamepad, eligible items, or state=3/0 close).
+    static _Alignas(16) u8 screen_inspect[0x600];
+    static _Alignas(16) u8 w_insp_cursor[0x200];
+    static _Alignas(16) u8 comp_infuse[0x400];
+    static _Alignas(16) u8 w_inf_box[0x200];
+    static _Alignas(16) u8 w_inf_dismiss[0x240];
+    static u64 box_props[8], inf_dis_props[8];
+    static u8 rich_dis[32], run_dis[48];
+    static u16 txt_dismiss[] = {0xE001, ' ', 'D', 'i', 's', 'm', 'i', 's', 's'};
+    memset(screen_inspect, 0, sizeof screen_inspect);
+    memset(w_insp_cursor, 0, sizeof w_insp_cursor);
+    memset(comp_infuse, 0, sizeof comp_infuse);
+    memset(w_inf_box, 0, sizeof w_inf_box);
+    memset(w_inf_dismiss, 0, sizeof w_inf_dismiss);
+    u64 s_inspect = (u64)(uintptr_t)screen_inspect;
+    u64 p_insp_cursor = (u64)(uintptr_t)w_insp_cursor;
+    u64 p_inf_box = (u64)(uintptr_t)w_inf_box;
+    u64 r_inspect[16] = {0};
+    r_inspect[1] = s_inspect;
+    *(u32*)(s_inspect + CUI_SCREEN_FLAGS) = 0x04u;
+    *(u64*)(s_inspect + CUI_SCREEN_CURSOR) = p_insp_cursor;
+    *(float*)(s_inspect + 0x350) = 500.0f;
+    *(float*)(s_inspect + 0x354) = 500.0f;
+    *(u32*)(w_insp_cursor + CUI_SCREEN_FLAGS) = 0u; // hidden by game (e.g. Hide Menu)
+    *(u64*)(s_inspect + CUI_WIDGET_PROPS) = (u64)(uintptr_t)root_props;
+
+    // Infusion data component (non-widget: flags bit 0 = 0), initially closed (state = 0).
+    *(u64*)comp_infuse = EB + CUI_INFUSION_VT;
+    *(u64*)(comp_infuse + CUI_INFUSION_BOX) = p_inf_box;
+    *(u8*)(comp_infuse + CUI_INFUSION_FLAGS) = 0; // 0 eligible items
+    *(u8*)(comp_infuse + CUI_INFUSION_STATE) = 0; // closed
+    *(u64*)(comp_infuse + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(comp_infuse + CUI_WIDGET_CHILDS);
+
+    // Offset Infusion popup container at (100, 80) containing [Esc] Dismiss at local (40, 500) -> (140, 580).
+    float bx = 100.0f, by = 80.0f, ldx = 40.0f, ldy = 500.0f;
+    memcpy(&box_props[1], &bx, 4); memcpy(&box_props[2], &by, 4);
+    w_inf_box[CUI_WIDGET_FLAGS] = 0x01;
+    *(u64*)(w_inf_box + CUI_WIDGET_PROPS) = (u64)(uintptr_t)box_props;
+    memcpy(&inf_dis_props[1], &ldx, 4); memcpy(&inf_dis_props[2], &ldy, 4);
+    memcpy(&inf_dis_props[3], &bw, 4);  memcpy(&inf_dis_props[4], &bh, 4);
+    *(u64*)w_inf_dismiss = EB + CUI_TEXT_VT;
+    w_inf_dismiss[CUI_WIDGET_FLAGS] = 0x01;
+    *(u64*)(w_inf_dismiss + CUI_WIDGET_PROPS) = (u64)(uintptr_t)inf_dis_props;
+    *(u64*)(w_inf_dismiss + CUI_TEXT_RICH) = (u64)(uintptr_t)rich_dis;
+    u64 run_dis_node = (u64)(uintptr_t)(run_dis + 0x10);
+    *(u64*)rich_dis = run_dis_node; *(u64*)run_dis_node = (u64)(uintptr_t)rich_dis;
+    *(u64*)(run_dis + 0x00) = (u64)(uintptr_t)txt_dismiss;
+    *(u32*)(run_dis + 0x08) = (u32)(sizeof txt_dismiss / sizeof *txt_dismiss);
+    *(u64*)(w_inf_dismiss + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(w_inf_dismiss + CUI_WIDGET_CHILDS);
+    u64 bhead = p_inf_box + CUI_WIDGET_CHILDS;
+    u64 bn1 = (u64)(uintptr_t)(w_inf_dismiss + CUI_WIDGET_NODE);
+    *(u64*)bhead = bn1; *(u64*)bn1 = bhead;
+
+    // Attach [w_confirm (screen footer), comp_infuse, w_inf_box] to s_inspect.
+    u64 ihead = s_inspect + CUI_WIDGET_CHILDS;
+    u64 in1 = (u64)(uintptr_t)(w_confirm + CUI_WIDGET_NODE);
+    u64 in2 = (u64)(uintptr_t)(comp_infuse + CUI_WIDGET_NODE);
+    u64 in3 = (u64)(uintptr_t)(w_inf_box + CUI_WIDGET_NODE);
+    *(u64*)ihead = in1; *(u64*)in1 = in2; *(u64*)in2 = in3; *(u64*)in3 = ihead;
+
+    g_cui_vis_ok = 1;
+    g_cui_set_visible_fn = test_set_visible_cb;
+    g_test_vis_widget = 0; g_test_vis_state = -1;
+    force_dev(D1_INPUT_DEV_KBM);
+    *(u64*)(mgr + CUI_WIN1_MASK_OFF) = 1ull;
+    cui_list_init(mgr + CUI_WIN0_LIST_OFF);
+    cui_list_init(mgr + CUI_WIN1_LIST_OFF);
+    cui_list_push_top(mgr + CUI_WIN1_LIST_OFF, s_inspect);
+
+    // Closed Infusion (state = 0): stays CURSOR even with w_confirm/w_inf_dismiss present & hidden cursor.
+    for (int f = 0; f < 5; f++) {
+        on_cui_update(r_cui, xmm);
+        assert(d1_mouse_ui_mode() == D1_UI_MODE_CURSOR);
+        assert(d1_mouse_modal_cursor(&mcx, &mcy) == 0);
+        assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hkey) == 0);
+    }
+
+    // Open Infusion with 0 eligible items (state = 2, flags = 0): promotes immediately to MODAL,
+    // hides circular cursor, freezes on_cursor, exposes ONLY w_inf_dismiss (NOT outer w_confirm).
+    *(u8*)(comp_infuse + CUI_INFUSION_STATE) = 2;
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_MODAL);
+    assert(g_test_vis_widget == p_insp_cursor && g_test_vis_state == 0);
+    d1_mouse_add(30.0f, 30.0f);
+    on_cursor(r_inspect, xmm);
+    assert(*(float*)(s_inspect + 0x350) == 500.0f && *(float*)(s_inspect + 0x354) == 500.0f);
+    d1_mouse_modal_set_cursor(200.0f / 1280.0f, 598.0f / 720.0f); // over w_inf_dismiss (140..280, 580..616)
+    assert(d1_mouse_modal_hit_button() == 0x2000u);
+    d1_mouse_modal_set_cursor(320.0f / 1280.0f, 578.0f / 720.0f); // over outer w_confirm -> must NOT match
+    assert(d1_mouse_modal_hit_button() == 0);
+
+    // Switching to GAMEPAD restores circular cursor; switching back to KBM re-hides it.
+    force_dev(D1_INPUT_DEV_GAMEPAD);
+    on_cui_update(r_cui, xmm);
+    assert(g_test_vis_widget == p_insp_cursor && g_test_vis_state == 1);
+    force_dev(D1_INPUT_DEV_KBM);
+    on_cui_update(r_cui, xmm);
+    assert(g_test_vis_widget == p_insp_cursor && g_test_vis_state == 0);
+
+    // Eligible infusion items present (flags bit 0 = 1): returns to CURSOR and restores circular cursor.
+    *(u8*)(comp_infuse + CUI_INFUSION_FLAGS) = 1;
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_CURSOR);
+    assert(g_test_vis_widget == p_insp_cursor && g_test_vis_state == 1);
+
+    // Empty Infusion closing (state = 3 -> 0): returns to CURSOR and restores circular cursor.
+    *(u8*)(comp_infuse + CUI_INFUSION_FLAGS) = 0;
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_MODAL);
+    *(u8*)(comp_infuse + CUI_INFUSION_STATE) = 3;
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_CURSOR);
+    assert(g_test_vis_widget == p_insp_cursor && g_test_vis_state == 1);
+
+    g_cui_vis_ok = 0;
+    g_cui_set_visible_fn = NULL;
+    g_hidden_modal_screen = 0;
+    g_hidden_modal_cursor = 0;
 
     // 7. Non-blocking HUD/Ghost screen (mgr blocking masks clear even if flags & 0x08000004):
     //    D1_UI_MODE_NONE so gameplay look, fire/aim, and Esc stay intact in-game.

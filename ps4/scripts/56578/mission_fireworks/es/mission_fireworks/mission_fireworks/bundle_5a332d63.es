@@ -560,14 +560,14 @@ script carry_clock():
                 cw_6.give_up("sq_depot_scouts_1", sq_depot_scouts_1, false)
                 cw_7.give_up("sq_depot_scouts_2", sq_depot_scouts_2, true)
                 cw_8.give_up("sq_depot_scouts_3", sq_depot_scouts_3, false)
-                cw_9.give_up("sq_highway_snipers", sq_highway_snipers, true)
+                cw_9.give_up("sq_highway_snipers", sq_highway_snipers, false)
                 cw_10.give_up("sq_pikes_right", sq_pikes_right, true)
                 cw_11.give_up("sq_pikes_left", sq_pikes_left, true)
                 cw_12.give_up("sq_bridge_guards", sq_bridge_guards, true)
                 cw_13.give_up("sq_base_guards_1", sq_base_guards_1, true)
                 cw_14.give_up("sq_base_guards_2", sq_base_guards_2, true)
                 cw_15.give_up("sq_tower_ledge", sq_tower_ledge, true)
-                cw_16.give_up("sq_tower_snipers", sq_tower_snipers, true)
+                cw_16.give_up("sq_tower_snipers", sq_tower_snipers, false)
                 cw_17.give_up("sq_tower_front", sq_tower_front, true)
                 cw_19.give_up("sq_right_drop_1", sq_right_drop_1, true)
                 cw_20.give_up("sq_right_drop_2", sq_right_drop_2, false)
@@ -636,8 +636,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_depot_scouts_2:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_highway_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_pikes_right:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_pikes_left:
@@ -649,8 +647,6 @@ def lone(sq):
     if sq == sq_base_guards_2:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_tower_ledge:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_tower_snipers:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_tower_front:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -743,7 +739,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_scouts_1:
         return cw_0.still_for()
@@ -910,8 +906,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

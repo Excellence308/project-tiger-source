@@ -385,10 +385,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_outpost_platform_side:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_outpost_sniper1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_outpost_sniper3:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_outpost_wave1_platform_major:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_outpost_wave1_platform_support:
@@ -450,7 +446,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_outpost_drop_anchor1:
         return cw_0.still_for()
@@ -585,8 +581,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -680,8 +676,8 @@ script carry_clock():
                 cw_21.give_up("sq_taken_outpost_tower", sq_taken_outpost_tower, false)
                 cw_22.give_up("sq_taken_outpost_platform_front", sq_taken_outpost_platform_front, true)
                 cw_23.give_up("sq_taken_outpost_platform_side", sq_taken_outpost_platform_side, true)
-                cw_24.give_up("sq_taken_outpost_sniper1", sq_taken_outpost_sniper1, true)
-                cw_25.give_up("sq_taken_outpost_sniper3", sq_taken_outpost_sniper3, true)
+                cw_24.give_up("sq_taken_outpost_sniper1", sq_taken_outpost_sniper1, false)
+                cw_25.give_up("sq_taken_outpost_sniper3", sq_taken_outpost_sniper3, false)
                 cw_26.give_up("sq_taken_outpost_wave1_platform_major", sq_taken_outpost_wave1_platform_major, true)
                 cw_27.give_up("sq_taken_outpost_wave1_platform_support", sq_taken_outpost_wave1_platform_support, true)
                 cw_28.give_up("sq_taken_outpost_wave1_fork_right", sq_taken_outpost_wave1_fork_right, true)

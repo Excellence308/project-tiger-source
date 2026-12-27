@@ -223,9 +223,9 @@ script carry_clock():
                 cw_2.give_up("wave_1_skirmisher_squads[2]", wave_1_skirmisher_squads[2], true)
                 cw_3.give_up("wave_1_hunter_squads[0]", wave_1_hunter_squads[0], true)
                 cw_4.give_up("wave_1_skirmisher_squads[3]", wave_1_skirmisher_squads[3], true)
-                cw_6.give_up("wave_2_sniper_squads[0]", wave_2_sniper_squads[0], true)
-                cw_7.give_up("wave_2_sniper_squads[1]", wave_2_sniper_squads[1], true)
-                cw_8.give_up("wave_2_sniper_squads[2]", wave_2_sniper_squads[2], true)
+                cw_6.give_up("wave_2_sniper_squads[0]", wave_2_sniper_squads[0], false)
+                cw_7.give_up("wave_2_sniper_squads[1]", wave_2_sniper_squads[1], false)
+                cw_8.give_up("wave_2_sniper_squads[2]", wave_2_sniper_squads[2], false)
                 cw_9.give_up("wave_2_anchor_squads[0]", wave_2_anchor_squads[0], false)
                 cw_10.give_up("wave_2_anchor_squads[1]", wave_2_anchor_squads[1], false)
                 cw_11.give_up("wave_2_anchor_squads[2]", wave_2_anchor_squads[2], false)
@@ -235,15 +235,15 @@ script carry_clock():
                 cw_15.give_up("wave_3_anchor_squads[0]", wave_3_anchor_squads[0], true)
                 cw_16.give_up("wave_3_anchor_squads[1]", wave_3_anchor_squads[1], true)
                 cw_17.give_up("wave_3_anchor_squads[2]", wave_3_anchor_squads[2], true)
-                cw_18.give_up("wave_3_sniper_squads[0]", wave_3_sniper_squads[0], true)
-                cw_19.give_up("wave_3_sniper_squads[1]", wave_3_sniper_squads[1], true)
+                cw_18.give_up("wave_3_sniper_squads[0]", wave_3_sniper_squads[0], false)
+                cw_19.give_up("wave_3_sniper_squads[1]", wave_3_sniper_squads[1], false)
                 cw_20.give_up("wave_3_primary_squads[3]", wave_3_primary_squads[3], true)
                 cw_21.give_up("wave_3_primary_squads[4]", wave_3_primary_squads[4], true)
                 cw_22.give_up("wave_3_primary_squads[5]", wave_3_primary_squads[5], true)
                 cw_23.give_up("wave_3_anchor_squads[3]", wave_3_anchor_squads[3], true)
                 cw_24.give_up("wave_3_secondary_squads[0]", wave_3_secondary_squads[0], true)
-                cw_25.give_up("wave_3_sniper_squads[2]", wave_3_sniper_squads[2], true)
-                cw_26.give_up("wave_3_sniper_squads[3]", wave_3_sniper_squads[3], true)
+                cw_25.give_up("wave_3_sniper_squads[2]", wave_3_sniper_squads[2], false)
+                cw_26.give_up("wave_3_sniper_squads[3]", wave_3_sniper_squads[3], false)
                 cw_27.give_up("wave_3_secondary_squads[1]", wave_3_secondary_squads[1], true)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
@@ -260,12 +260,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_1_boss_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_2_sniper_squads[0]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_2_sniper_squads[1]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_2_sniper_squads[2]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_primary_squads[0]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_primary_squads[1]:
@@ -278,10 +272,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_anchor_squads[2]:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_3_sniper_squads[0]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_3_sniper_squads[1]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_primary_squads[3]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_primary_squads[4]:
@@ -291,10 +281,6 @@ def lone(sq):
     if sq == wave_3_anchor_squads[3]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_secondary_squads[0]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_3_sniper_squads[2]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == wave_3_sniper_squads[3]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == wave_3_secondary_squads[1]:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -311,7 +297,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == wave_1_skirmisher_squads[0]:
         return cw_0.still_for()
@@ -394,8 +380,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

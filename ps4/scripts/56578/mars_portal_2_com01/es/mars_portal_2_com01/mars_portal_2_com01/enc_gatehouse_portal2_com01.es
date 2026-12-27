@@ -274,14 +274,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_cave_entrance_back:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_cave_sniper1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_cave_sniper2:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_cave_sniper3:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_cave_sniper4:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_cave_pit_defend:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_cave_pit_attack:
@@ -329,7 +321,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_cave_entry_left_anchor:
         return cw_0.still_for()
@@ -432,8 +424,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -504,10 +496,10 @@ script carry_clock():
                 cw_14.give_up("sq_cave_exit_back_support1", sq_cave_exit_back_support1, false)
                 cw_15.give_up("sq_taken_cave_entrance_front", sq_taken_cave_entrance_front, true)
                 cw_16.give_up("sq_taken_cave_entrance_back", sq_taken_cave_entrance_back, true)
-                cw_17.give_up("sq_taken_cave_sniper1", sq_taken_cave_sniper1, true)
-                cw_18.give_up("sq_taken_cave_sniper2", sq_taken_cave_sniper2, true)
-                cw_19.give_up("sq_taken_cave_sniper3", sq_taken_cave_sniper3, true)
-                cw_20.give_up("sq_taken_cave_sniper4", sq_taken_cave_sniper4, true)
+                cw_17.give_up("sq_taken_cave_sniper1", sq_taken_cave_sniper1, false)
+                cw_18.give_up("sq_taken_cave_sniper2", sq_taken_cave_sniper2, false)
+                cw_19.give_up("sq_taken_cave_sniper3", sq_taken_cave_sniper3, false)
+                cw_20.give_up("sq_taken_cave_sniper4", sq_taken_cave_sniper4, false)
                 cw_21.give_up("sq_taken_cave_pit_defend", sq_taken_cave_pit_defend, true)
                 cw_22.give_up("sq_taken_cave_pit_attack", sq_taken_cave_pit_attack, true)
                 cw_23.give_up("sq_taken_cave_pit_skirmish", sq_taken_cave_pit_skirmish, true)

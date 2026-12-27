@@ -311,11 +311,7 @@ def squad_gone(sq):
 def lone(sq):
     if sq == sq_vex_top:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_vex_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_top:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_snipers:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_wave01_minotaur:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -345,17 +341,11 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_wave02_hobgoblins:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_wave02_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_wave02_taken_anchor:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_wave02_taken_fodder01:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_wave02_taken_fodder02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_wave02_taken_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_wave02_fallen_snipers:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_wave03_hydra:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -400,7 +390,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_fallen01:
         return cw_0.still_for()
@@ -517,8 +507,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -584,11 +574,11 @@ script carry_clock():
                 cw_2.give_up("sq_vex01", sq_vex01, false)
                 cw_3.give_up("sq_vex02", sq_vex02, false)
                 cw_4.give_up("sq_vex_top", sq_vex_top, true)
-                cw_5.give_up("sq_vex_snipers", sq_vex_snipers, true)
+                cw_5.give_up("sq_vex_snipers", sq_vex_snipers, false)
                 cw_6.give_up("sq_taken01", sq_taken01, false)
                 cw_7.give_up("sq_taken02", sq_taken02, false)
                 cw_8.give_up("sq_taken_top", sq_taken_top, true)
-                cw_9.give_up("sq_taken_snipers", sq_taken_snipers, true)
+                cw_9.give_up("sq_taken_snipers", sq_taken_snipers, false)
                 cw_10.give_up("sq_wave01_minotaur", sq_wave01_minotaur, true)
                 cw_11.give_up("sq_wave01_goblins01", sq_wave01_goblins01, true)
                 cw_12.give_up("sq_wave01_goblins02", sq_wave01_goblins02, true)
@@ -603,12 +593,12 @@ script carry_clock():
                 cw_21.give_up("sq_wave02_goblins01", sq_wave02_goblins01, true)
                 cw_22.give_up("sq_wave02_goblins02", sq_wave02_goblins02, true)
                 cw_23.give_up("sq_wave02_hobgoblins", sq_wave02_hobgoblins, true)
-                cw_24.give_up("sq_wave02_snipers", sq_wave02_snipers, true)
+                cw_24.give_up("sq_wave02_snipers", sq_wave02_snipers, false)
                 cw_25.give_up("sq_wave02_taken_anchor", sq_wave02_taken_anchor, true)
                 cw_26.give_up("sq_wave02_taken_fodder01", sq_wave02_taken_fodder01, true)
                 cw_27.give_up("sq_wave02_taken_fodder02", sq_wave02_taken_fodder02, true)
-                cw_28.give_up("sq_wave02_taken_snipers", sq_wave02_taken_snipers, true)
-                cw_32.give_up("sq_wave02_fallen_snipers", sq_wave02_fallen_snipers, true)
+                cw_28.give_up("sq_wave02_taken_snipers", sq_wave02_taken_snipers, false)
+                cw_32.give_up("sq_wave02_fallen_snipers", sq_wave02_fallen_snipers, false)
                 cw_33.give_up("sq_wave03_hydra", sq_wave03_hydra, true)
                 cw_34.give_up("sq_wave03_harpies01", sq_wave03_harpies01, true)
                 cw_35.give_up("sq_wave03_harpies02", sq_wave03_harpies02, true)
