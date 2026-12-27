@@ -321,6 +321,102 @@ static void test_director_gating(void) {
     publish_dir_run();
 }
 
+static void test_world_controller_gating(void) {
+    // 0x7520A2 is the sole caller of world_controller_update (0x767E70) in F0.
+    // Gated via K_CALL_SKIP so zero-tick high-FPS frames skip 0x767E70 while
+    // sim-tick frames stay 1:1 with 0x302C80 (sim queue) and 0x4E3370 (cinematics).
+    assert(k_world_controller.va == 0x7520A2 && k_world_controller.id == H_WORLD_CTRL &&
+           k_world_controller.kind == K_CALL_SKIP);
+
+    g_wc_seen = 0;
+    g_wc_last_tick_ns = g_wc_last_run_ns = 0;
+    cnt_take(&c_wc_runs);
+    cnt_take(&c_wc_skips);
+    const float h = 1.0f / 30.0f;
+    u64 t = 1000000000ull;
+
+    // Early bootflow (sim clock not active yet): first call runs, then paces at 30 Hz wall time.
+    assert(on_world_controller_step(0, h, t) == 0);
+    for (int i = 0; i < 7; i++) {
+        t += 4166667ull;  // 240 FPS
+        assert(on_world_controller_step(0, h, t) == 1);
+    }
+    t += 4200000ull;  // > 33.33 ms since first run
+    assert(on_world_controller_step(0, h, t) == 0);
+
+    // Active simulation clock at 240 FPS: sim_tick == 1 runs, intermediate zero-tick frames skip.
+    t += 10000000ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+    for (int i = 0; i < 7; i++) {
+        t += 4166667ull;
+        assert(on_world_controller_step(0, h, t) == 1);
+    }
+    // Slight jitter past 1*h (e.g. 40 ms < 2*h) still waits for the next sim tick.
+    t += 11000000ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    // Next sim tick arrives and runs immediately.
+    t += 2000000ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+
+    // Catch-up (due == 2): two back-to-back sim_tick == 1 calls both run 1:1 with 0x302C80.
+    t += 66666667ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+    assert(on_world_controller_step(1, h, t) == 0);
+
+    // Sim clock pauses or transitions (> 2*h without sim_tick): falls back to 30 Hz wall pacing.
+    t += 50000000ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    t += 20000000ull;  // 70 ms > 2*h
+    assert(on_world_controller_step(0, h, t) == 0);
+    t += 10000000ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    t += 24000000ull;  // 34 ms >= h
+    assert(on_world_controller_step(0, h, t) == 0);
+
+    // Resumes 1:1 lockstep immediately once sim_tick returns.
+    t += 5000000ull;
+    assert(on_world_controller_step(1, h, t) == 0);
+    t += 4166667ull;
+    assert(on_world_controller_step(0, h, t) == 1);
+    assert(cnt_take(&c_wc_runs) == 9 && cnt_take(&c_wc_skips) == 18);
+}
+
+// Opt-out, unexpected bytes, and near-alloc failure all leave the game's code unchanged.
+static void test_world_controller_install(void) {
+    const u64 page = 0x752000;
+    assert(mmap((void*)(uintptr_t)(EB + page), 0x1000, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED);
+    u8* site = (u8*)(uintptr_t)(EB + k_world_controller.va);
+    memcpy(site, k_world_controller.pinned, k_world_controller.len);
+    static u8 before[0x1000];
+    memcpy(before, (void*)(uintptr_t)(EB + page), 0x1000);
+    g_test_module = 1;
+
+    // D1_NO_WC_GATE=1 skips install without touching code or allocating trampolines.
+    setenv("D1_NO_WC_GATE", "1", 1);
+    g_test_allocs = 10;
+    assert(!install_world_controller_gate() && g_test_allocs == 10);
+    assert(!memcmp(before, (void*)(uintptr_t)(EB + page), 0x1000));
+    unsetenv("D1_NO_WC_GATE");
+
+    // Byte mismatch skips install cleanly without allocating.
+    site[0] = 0x90;
+    g_test_allocs = 10;
+    assert(!install_world_controller_gate() && g_test_allocs == 10);
+    site[0] = k_world_controller.pinned[0];
+
+    // Near-alloc failure leaves the call site unchanged.
+    g_test_allocs = 0;
+    assert(!install_world_controller_gate() && g_test_allocs == -1);
+    assert(!memcmp(before, (void*)(uintptr_t)(EB + page), 0x1000));
+
+    // Normal install hooks the 5-byte call site with a rel32 jump.
+    g_test_allocs = 100;
+    assert(install_world_controller_gate() && site[0] == 0xE9 &&
+           memcmp(site, k_world_controller.pinned, k_world_controller.len) != 0);
+    g_test_module = 0;
+}
+
 static void test_cloth_dt(void) {
     static u8 pkt[PKT_ACCEPTED + 8];
     u64 addr = (u64)(uintptr_t)pkt;
@@ -498,6 +594,8 @@ static void test_cloth_interp(void) {
 int main(void) {
     test_trampoline_keeps_ymm();
     test_director_gating();
+    test_world_controller_gating();
+    test_world_controller_install();
     test_cloth_dt();
     test_cloth_interp();
     test_cloth_fallback();

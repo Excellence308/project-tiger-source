@@ -383,6 +383,7 @@ everything works as with it off.
 - `D1_SUBMIT_WAKE=1` (Linux, default off): recheck the submit counter on graphics interrupts.
 - `D1_NO_EMITTER_INTERP=1`: particle attachments keep their tick positions (for A/B).
 - `D1_NO_CLOTH_INTERP=1`: cloth is not held to the simulation's 30 steps a second and blended between them; it runs as before (for A/B).
+- `D1_NO_WC_GATE=1`: `world_controller_update` is not gated to simulation ticks; it runs every rendered frame as before (for A/B).
 - `D1_CLOTH_TICK_DT=1` (default off; only without interpolation): the cloth solver steps by the tick's length too, not by its own 1/30 s.
 
 The `[interp]` lines at start say which hooks went in. `make check-interp` runs the pose, preview,

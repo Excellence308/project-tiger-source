@@ -16,6 +16,10 @@
 //   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
 //                    until 0x4CCA40 actually runs so zero-tick frames preserve first-person mode,
 //                    FOV, and the local-player visibility filter block.
+//   world controller 0x7520A2 (sole caller of 0x767E70 world_controller_update in F0): gated to
+//                    simulation ticks (REC_TICK != 0 && REC_SHARE > 0, with 30 Hz wall-time
+//                    fallback while inactive/paused) so transition/spaceflight state machines
+//                    advance 1:1 with the simulation queue (0x302C80) and cinematics (0x4E3370).
 //   cloth            0x7F2C39 + 0x7F24D0 / 0x7F2585 / 0x7F258F / 0x7F2767 / 0x84D84F / 0x84D8B3 /
 //                    0x84D923: nulls the active-branch m_userData (&0.0333f) at 0x7F2C39 so MT
 //                    dispatch (0x84DFA0) preserves job->m_timeStep (keeping 0x7F2C50's 0.0f freeze),
@@ -104,7 +108,7 @@ typedef struct {
 } InterpRegs;
 
 enum HandlerId {
-    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_WORLD_CTRL, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
     H_CLOTH_BEGIN, H_CLOTH_XFER, H_CLOTH_PRESTEP, H_CLOTH_OP, H_CLOTH_POSTSTEP,
     H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
@@ -175,6 +179,12 @@ enum { VA_CLOTH_MT_DT = 0x7F2C39 };
 static const u8 k_cloth_mt_dt_orig[7]  = {0x48, 0x8D, 0x05, 0x08, 0xE9, 0xDD, 0x00};
 static const u8 k_cloth_mt_dt_patch[7] = {0x31, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90};
 
+// Build 56578: 0x7520A2 is the sole caller of world_controller_update (0x767E70) in F0.
+static const InterpSite k_world_controller = {
+    "world controller", 0x7520A2, K_CALL_SKIP, H_WORLD_CTRL, 5,
+    {0xE8, 0xC9, 0x5D, 0x01, 0x00}, PRE_NONE, 0
+};
+
 static const InterpSite k_emitter = {
     "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
     {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
@@ -238,6 +248,7 @@ static int g_late_latch_on;
 static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
+static int g_wc_gate_ok;
 static int g_cloth_interp_ok;
 
 // Counters (relaxed atomics, logged every 10 s)
@@ -245,6 +256,7 @@ static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_la
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
+static u64 c_wc_runs, c_wc_skips;
 static u64 c_cloth_steps, c_cloth_interps, c_cloth_snaps;
 static u64 g_report_last_ns;
 static int g_mouse_refresh;
@@ -333,14 +345,16 @@ static void maybe_report(u64 now) {
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
     u64 cl_s = cnt_take(&c_cloth_steps), cl_i = cnt_take(&c_cloth_interps), cl_n = cnt_take(&c_cloth_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
+    u64 wr = cnt_take(&c_wc_runs), ws = cnt_take(&c_wc_skips);
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples | wc %lu/%lu",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
            (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs,
            (unsigned long)cl_s, (unsigned long)cl_i, (unsigned long)cl_n,
            (unsigned long)cnt_take(&c_pose_misses),
-           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
+           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples),
+           (unsigned long)wr, (unsigned long)(wr + ws));
     if (g_mouse_refresh) {
         u64 checks = cnt_take(&c_mouse_checks);
         u64 changed = cnt_take(&c_mouse_changed);
@@ -529,6 +543,53 @@ static void on_director_dt(float* x) {
     if (!tl_dir_dt_override) return;
     tl_dir_dt_override = 0;
     set_xmm0(x, tl_dir_dt);
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 0: world_controller_update (0x767E70, sole caller 0x7520A2 in F0) tick gating.
+// Stock F0 runs world_controller_update unconditionally before the 0x74CD67 simulation gate,
+// so at >30 FPS its tick-counted transition/spaceflight timers and state machines advance on
+// zero-tick render frames while 0x302C80 (sim queue) and 0x4E3370 (cinematics) only step on
+// REC_TICK != 0 && REC_SHARE > 0. Gate 0x767E70 1:1 with that predicate, with a 30 Hz
+// wall-time fallback when the simulation clock is inactive/paused (bootflow/transitions).
+static u64 g_wc_last_tick_ns, g_wc_last_run_ns;
+static int g_wc_seen;
+
+static int on_world_controller_step(int sim_tick, float h, u64 now) {
+    if (!(h > 0.0f) || h > 0.1f) h = 1.0f / 30.0f;
+    u64 period_ns = (u64)((double)h * 1e9);
+    if (sim_tick) {
+        g_wc_seen = 1;
+        g_wc_last_tick_ns = g_wc_last_run_ns = now;
+        cnt_add(&c_wc_runs, 1);
+        return 0;
+    }
+    if (!g_wc_seen) {
+        g_wc_seen = 1;
+        g_wc_last_run_ns = now;
+        cnt_add(&c_wc_runs, 1);
+        return 0;
+    }
+    if (g_wc_last_tick_ns && now >= g_wc_last_tick_ns &&
+        now - g_wc_last_tick_ns < 2 * period_ns) {
+        cnt_add(&c_wc_skips, 1);
+        return 1;
+    }
+    if (now >= g_wc_last_run_ns && now - g_wc_last_run_ns < period_ns) {
+        cnt_add(&c_wc_skips, 1);
+        return 1;
+    }
+    g_wc_last_run_ns = now;
+    cnt_add(&c_wc_runs, 1);
+    return 0;
+}
+
+static int on_world_controller(void) {
+    const u8* rec = frame_record();
+    float share = 0.0f;
+    memcpy(&share, rec + REC_SHARE, 4);
+    int sim_tick = rec[REC_TICK] != 0 && share > 0.0f;
+    return on_world_controller_step(sim_tick, tick_h(NULL), now_ns());
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2312,6 +2373,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_DIRECTOR:         return on_director();
     case H_DIRECTOR_DT:      on_director_dt(x); return 0;
     case H_CAM_VIS_CLEAR:    __atomic_store_n(&g_cam_vis_clear_pending, 1, __ATOMIC_RELEASE); return 0;
+    case H_WORLD_CTRL:       return on_world_controller();
     case H_DIRCALL_BEFORE:   return 0;
     case H_DIRCALL_AFTER:    publish_dir_run(); return 0;
     case H_FADE0:
@@ -2572,6 +2634,20 @@ static int patch_cloth_mt_dt(const char* tag) {
     return 1;
 }
 
+// Hook world_controller_update's F0 call site, or leave the game's code unchanged.
+static int install_world_controller_gate(void) {
+    if (getenv("D1_NO_WC_GATE")) return 0;
+    u64 va = EB + k_world_controller.va;
+    if (!d1_module_by_addr(va) ||
+        memcmp((const void*)va, k_world_controller.pinned, k_world_controller.len))
+        return 0;
+    if (!install_site(&k_world_controller)) {
+        memcpy((void*)va, k_world_controller.pinned, k_world_controller.len);
+        return 0;
+    }
+    return 1;
+}
+
 // All of the cloth hooks and the step override, or none of them: then cloth runs as without this.
 static int install_cloth_interp(void) {
     if (getenv("D1_NO_CLOTH_INTERP")) return 0;
@@ -2652,6 +2728,8 @@ int d1_interp_boot(void) {
             if (install_site(&k_sites[i])) rigid_ok++;
     }
     g_interp_on = (installed == INTERP_CORE_SITES);
+    g_wc_gate_ok = g_interp_on && install_world_controller_gate();
+    d1_log("[interp] world controller tick gating: %s", g_wc_gate_ok ? "on" : "off");
     g_cloth_interp_ok = g_interp_on && install_cloth_interp();
     d1_log("[interp] cloth 30 Hz + VB interpolation: %s", g_cloth_interp_ok ? "on" : "off");
     if (g_interp_on) d1_tele_note_tick_hook();
