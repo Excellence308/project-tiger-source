@@ -16,6 +16,10 @@
 //   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
 //                    until 0x4CCA40 actually runs so zero-tick frames preserve first-person mode,
 //                    FOV, and the local-player visibility filter block.
+//   world controller 0x7520A2 (sole caller of 0x767E70 world_controller_update in F0): gated to
+//                    simulation ticks (REC_TICK != 0 && REC_SHARE > 0, with 30 Hz wall-time
+//                    fallback while inactive/paused) so transition/spaceflight state machines
+//                    advance 1:1 with the simulation queue (0x302C80) and cinematics (0x4E3370).
 //   cloth            0x7F2C39 + 0x7F24D0 / 0x7F2585 / 0x7F258F / 0x7F2767 / 0x84D84F / 0x84D8B3 /
 //                    0x84D923: nulls the active-branch m_userData (&0.0333f) at 0x7F2C39 so MT
 //                    dispatch (0x84DFA0) preserves job->m_timeStep (keeping 0x7F2C50's 0.0f freeze),
@@ -44,6 +48,10 @@
 //   rigid objects    0x1056B28 / 0x106E34D -> 0x2DDE84 inside 0x2DDE50: blends world quat
 //                    ([rbp-0x40]) and pos/scale ([rbp-0x30]) keyed by full 32-bit sobject handle
 //                    before the engine composes the 4x4 instance matrix.
+//   dynamic lights   0x1063699 (sole caller of 0x860BC0 in deferred_lights_renderer 0x1063518):
+//                    blends mode 3/4 world-space light Xform (quat + pos/scale) on the packet's
+//                    stashed (tick, alpha) before shadow-view setup (0x7F50A0) and deferred light
+//                    draw (0x7F5260), skipping first-person projected lights (0x860DA2).
 //
 // Off unless D1_NATIVE_INTERP=1 or "Interpolated rendering" in F10 (d1rate.c decides).
 #define _GNU_SOURCE
@@ -104,7 +112,7 @@ typedef struct {
 } InterpRegs;
 
 enum HandlerId {
-    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_WORLD_CTRL, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
     H_CLOTH_BEGIN, H_CLOTH_XFER, H_CLOTH_PRESTEP, H_CLOTH_OP, H_CLOTH_POSTSTEP,
     H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
@@ -112,7 +120,9 @@ enum HandlerId {
     H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
+    H_LIGHT_BEFORE, H_LIGHT_AFTER, H_LIGHT_FP_PROJ,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
+    H_LAYER_WRITE_BEFORE, H_LAYER_WRITE_AFTER, H_LAYER_CLEAR_BEFORE, H_LAYER_CLEAR_AFTER,
     H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
     H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
 };
@@ -175,9 +185,27 @@ enum { VA_CLOTH_MT_DT = 0x7F2C39 };
 static const u8 k_cloth_mt_dt_orig[7]  = {0x48, 0x8D, 0x05, 0x08, 0xE9, 0xDD, 0x00};
 static const u8 k_cloth_mt_dt_patch[7] = {0x31, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90};
 
+// Build 56578: 0x7520A2 is the sole caller of world_controller_update (0x767E70) in F0.
+static const InterpSite k_world_controller = {
+    "world controller", 0x7520A2, K_CALL_SKIP, H_WORLD_CTRL, 5,
+    {0xE8, 0xC9, 0x5D, 0x01, 0x00}, PRE_NONE, 0
+};
+
 static const InterpSite k_emitter = {
     "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
     {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
+};
+
+// Build 56578: deferred_lights_renderer (0x1063518) extracts each visible dynamic light
+// once per (packet, slot) under the atomic bitmask at 0x1063643 by calling 0x860BC0 at its
+// sole call site 0x1063699 (before publishing completion at 0x10636AC, before 0x7F50A0
+// builds dynamic light shadow views at 0x10637A3, and before 0x7F5260 draws the light).
+// Modes 3 and 4 write a 32-byte world-space Xform into slot_entry->extracted (+0x10).
+// Mode 3 with callback bit 1 (0x860DA2) already projects FP weapon lights through the
+// interpolated views and is left untouched.
+static const InterpSite k_light_sites[] = {
+    {"deferred light",    0x1063699, K_WRAP, H_LIGHT_BEFORE,  5, {0xE8, 0x22, 0xD5, 0x7F, 0xFF},             PRE_NONE, 0},
+    {"deferred light FP", 0x860DA2,  K_MID,  H_LIGHT_FP_PROJ, 7, {0x41, 0x8B, 0x8F, 0x58, 0xFC, 0x01, 0x00}, PRE_POST_COPY, 0x860DA9},
 };
 
 // Build 56578: true 30 Hz decoupled Havok Cloth + dynamic VB interpolation.
@@ -203,8 +231,21 @@ static const InterpSite k_pose_owner = {
 static const InterpSite k_preview_copy = {
     "UI preview", 0xACD2A3, K_WRAP, H_PREVIEW_BEFORE, 5, {0xE8, 0x18, 0xD5, 0x7D, 0x00}, PRE_NONE, 0
 };
+// Build 56578: X6 uploads backdrop vertices at 0x7ED636 (call 0x833940) and binds/draws them
+// at 0x80DA7F (call 0x833ae0) on the same render thread. Publishing the 2-slot buffer (0x834080)
+// on X6 right before 0x833940 keeps producer and consumer strictly serialized on X6 so pipelined
+// packets at high FPS can never overwrite an in-flight slot (0x8340c4..0x834103 zeroes handles to -1).
 static const InterpSite k_layer_select = {
-    "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
+    "UI backdrop", 0x7ED636, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0x05, 0x63, 0x04, 0x00}, PRE_NONE, 0
+};
+// Build 56578: 0x980885 is the sole call to 0xACD2F0 (c_cui_manager::update writing backdrop
+// quads to VA_PREVIEW_SCENE in 3 non-atomic phases). Snapshot after it returns so X6 never reads
+// torn positions/tints/textures, and serialize 0xACD210's empty-list clear with X6's publish.
+static const InterpSite k_layer_write = {
+    "UI backdrop write", 0x980885, K_WRAP, H_LAYER_WRITE_BEFORE, 5, {0xE8, 0x66, 0xCA, 0x14, 0x00}, PRE_NONE, 0
+};
+static const InterpSite k_layer_clear = {
+    "UI backdrop clear", 0xACD210, K_WRAP, H_LAYER_CLEAR_BEFORE, 5, {0xE8, 0x6B, 0x6E, 0xD6, 0xFF}, PRE_NONE, 0
 };
 #ifdef __linux__
 // Build 56578. Late-extraction hooks, optional and independent of interpolation.
@@ -238,6 +279,7 @@ static int g_late_latch_on;
 static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
+static int g_wc_gate_ok;
 static int g_cloth_interp_ok;
 
 // Counters (relaxed atomics, logged every 10 s)
@@ -245,6 +287,8 @@ static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_la
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
+static u64 c_wc_runs, c_wc_skips;
+static u64 c_light_blends, c_light_snaps;
 static u64 c_cloth_steps, c_cloth_interps, c_cloth_snaps;
 static u64 g_report_last_ns;
 static int g_mouse_refresh;
@@ -332,15 +376,19 @@ static void maybe_report(u64 now) {
     u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
+    u64 lb = cnt_take(&c_light_blends), ls = cnt_take(&c_light_snaps);
     u64 cl_s = cnt_take(&c_cloth_steps), cl_i = cnt_take(&c_cloth_interps), cl_n = cnt_take(&c_cloth_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
+    u64 wr = cnt_take(&c_wc_runs), ws = cnt_take(&c_wc_skips);
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu light %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples | wc %lu/%lu",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
            (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs,
+           (unsigned long)lb, (unsigned long)ls,
            (unsigned long)cl_s, (unsigned long)cl_i, (unsigned long)cl_n,
            (unsigned long)cnt_take(&c_pose_misses),
-           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
+           (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples),
+           (unsigned long)wr, (unsigned long)(wr + ws));
     if (g_mouse_refresh) {
         u64 checks = cnt_take(&c_mouse_checks);
         u64 changed = cnt_take(&c_mouse_changed);
@@ -529,6 +577,53 @@ static void on_director_dt(float* x) {
     if (!tl_dir_dt_override) return;
     tl_dir_dt_override = 0;
     set_xmm0(x, tl_dir_dt);
+}
+
+// ------------------------------------------------------------------------------------------
+// Phase 0: world_controller_update (0x767E70, sole caller 0x7520A2 in F0) tick gating.
+// Stock F0 runs world_controller_update unconditionally before the 0x74CD67 simulation gate,
+// so at >30 FPS its tick-counted transition/spaceflight timers and state machines advance on
+// zero-tick render frames while 0x302C80 (sim queue) and 0x4E3370 (cinematics) only step on
+// REC_TICK != 0 && REC_SHARE > 0. Gate 0x767E70 1:1 with that predicate, with a 30 Hz
+// wall-time fallback when the simulation clock is inactive/paused (bootflow/transitions).
+static u64 g_wc_last_tick_ns, g_wc_last_run_ns;
+static int g_wc_seen;
+
+static int on_world_controller_step(int sim_tick, float h, u64 now) {
+    if (!(h > 0.0f) || h > 0.1f) h = 1.0f / 30.0f;
+    u64 period_ns = (u64)((double)h * 1e9);
+    if (sim_tick) {
+        g_wc_seen = 1;
+        g_wc_last_tick_ns = g_wc_last_run_ns = now;
+        cnt_add(&c_wc_runs, 1);
+        return 0;
+    }
+    if (!g_wc_seen) {
+        g_wc_seen = 1;
+        g_wc_last_run_ns = now;
+        cnt_add(&c_wc_runs, 1);
+        return 0;
+    }
+    if (g_wc_last_tick_ns && now >= g_wc_last_tick_ns &&
+        now - g_wc_last_tick_ns < 2 * period_ns) {
+        cnt_add(&c_wc_skips, 1);
+        return 1;
+    }
+    if (now >= g_wc_last_run_ns && now - g_wc_last_run_ns < period_ns) {
+        cnt_add(&c_wc_skips, 1);
+        return 1;
+    }
+    g_wc_last_run_ns = now;
+    cnt_add(&c_wc_runs, 1);
+    return 0;
+}
+
+static int on_world_controller(void) {
+    const u8* rec = frame_record();
+    float share = 0.0f;
+    memcpy(&share, rec + REC_SHARE, 4);
+    int sim_tick = rec[REC_TICK] != 0 && share > 0.0f;
+    return on_world_controller_step(sim_tick, tick_h(NULL), now_ns());
 }
 
 // ------------------------------------------------------------------------------------------
@@ -2291,19 +2386,202 @@ static void on_rigid_blend(InterpRegs* r) {
     rigid_slot_step(&g_rigid[idx], handle, xf, tick_now, alpha);
 }
 
+// Dynamic deferred light transform interpolation (build 56578: 0x1063699 -> 0x860BC0).
+// Keeps vehicle- and object-attached deferred lights (e.g. Sparrow boost thruster light,
+// headlights, abilities) and their shadow views (0x7F50A0) phase-locked with the interpolated
+// skinned/rigid/cloth geometry on the packet's stashed (tick, alpha).
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u8 varying;
+    u8 scale_varying;
+    u32 handle;
+    u32 last_tick;
+    u32 prev_tick;
+    Xform prev;
+    Xform cur;
+} LightSlot;
+
+static LightSlot g_lights[MAX_SLOTS];
+static __thread struct {
+    u64 slot_entry;
+    u64 light_def;
+    u64 packet;
+    int fp_proj;
+} tl_light;
+
+static int light_slot_step(LightSlot* s, u32 handle, Xform* xf, u32 tick_now, float alpha) {
+    if (!xform_finite(xf)) return 0;
+    spin_lock(&s->lock);
+    s32 dtick = (s32)(tick_now - s->last_tick);
+    if (s->valid && dtick < 0 && dtick >= -2) {
+        spin_unlock(&s->lock);
+        return 0;
+    }
+    if (!s->valid || s->handle != handle || dtick < -2 || dtick > 2) {
+        s->valid = 1;
+        s->quarantine = 0;
+        s->varying = 0;
+        s->scale_varying = 0;
+        s->handle = handle;
+        s->prev_tick = s->last_tick = tick_now;
+        s->prev = s->cur = *xf;
+        cnt_add(&c_light_snaps, 1);
+        spin_unlock(&s->lock);
+        return 0;
+    }
+    if (dtick == 0) {
+        float dx = xf->ps[0] - s->cur.ps[0];
+        float dy = xf->ps[1] - s->cur.ps[1];
+        float dz = xf->ps[2] - s->cur.ps[2];
+        if (dx * dx + dy * dy + dz * dz > 1e-8f) {
+            s->varying = 1;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            spin_unlock(&s->lock);
+            return 0;
+        }
+        if (fabsf(xf->ps[3] - s->cur.ps[3]) > 1e-5f) s->scale_varying = 1;
+    } else {
+        if (pos_jumped(s->cur.ps, xf->ps, (u32)dtick, 7.5f)) {
+            s->quarantine = 1;
+            s->varying = 0;
+            s->scale_varying = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+            cnt_add(&c_light_snaps, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->varying = 0;
+            s->scale_varying = 0;
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else if (s->varying) {
+            s->prev_tick = s->last_tick = tick_now;
+            s->prev = s->cur = *xf;
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = tick_now;
+            s->prev = s->cur;
+            s->cur = *xf;
+        }
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    int blended = 0;
+    if (span > 0 && span <= 2 && !s->quarantine && !s->varying && alpha >= 0.0f && alpha < 1.0f) {
+        float t = ((float)span - 1.0f + alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            float live_scale = xf->ps[3];
+            blend_xform(&s->prev, &s->cur, t, xf);
+            if (s->scale_varying) xf->ps[3] = live_scale;
+            cnt_add(&c_light_blends, 1);
+            blended = 1;
+        }
+    }
+    spin_unlock(&s->lock);
+    return blended;
+}
+
+static void on_light_before(const InterpRegs* r) {
+    tl_light.slot_entry = r->rsi;
+    tl_light.light_def  = r->rdx;
+    tl_light.packet     = r->rcx;
+    tl_light.fp_proj    = 0;
+}
+
+static void on_light_after(void) {
+    u64 slot_entry = tl_light.slot_entry;
+    u64 light_def  = tl_light.light_def;
+    u64 packet     = tl_light.packet;
+    int fp_proj    = tl_light.fp_proj;
+    tl_light = (typeof(tl_light)){0};
+    if (fp_proj || !slot_entry || !light_def || !packet) return;
+    if (!d1_mem_valid(light_def + 0x20, 4) || !d1_mem_valid(slot_entry, 0x18)) return;
+    u32 mode = 0;
+    memcpy(&mode, (const void*)(light_def + 0x20), 4);
+    if (mode != 3u && mode != 4u) return;
+    u32 handle = 0;
+    u64 extracted = 0;
+    memcpy(&handle,    (const void*)slot_entry, 4);
+    memcpy(&extracted, (const void*)(slot_entry + 0x10), 8);
+    if (handle == UINT32_MAX || !extracted || !d1_mem_valid(extracted, 0x24)) return;
+    float active = 0.0f;
+    memcpy(&active, (const void*)(extracted + 0x20), 4);
+    if (!(active > 0.0f)) return;
+    u32 seq = 0;
+    if (!packet_serial(packet, &seq)) return;
+    const PktStash* timing = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+    u32 tick_now = __atomic_load_n(&timing->tick_now, __ATOMIC_RELAXED);
+    u32 bits = __atomic_load_n(&timing->alpha_bits, __ATOMIC_RELAXED);
+    float alpha = 1.0f;
+    memcpy(&alpha, &bits, sizeof alpha);
+    if (__atomic_load_n(&timing->packet, __ATOMIC_ACQUIRE) != packet) return;
+    light_slot_step(&g_lights[handle & (MAX_SLOTS - 1u)], handle, (Xform*)extracted, tick_now, alpha);
+}
+
 // ------------------------------------------------------------------------------------------
-// X5 selects the backdrop buffer for packet+0x1fc19 at 0x7ecbdc. Publish
-// the UI's latest complete layout just before that selection. The original
-// writer packs the vertices and flips buffers, so the prior packet retains
-// its own positions, tints and texture IDs until the next handoff.
-static void publish_preview_layers(void) {
-    if (!(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
-        !*(const u8*)(EB + VA_PREVIEW_READY) || !*(const u64*)(EB + VA_LAYER_STATE)) return;
-    D1PreviewLayers layers;
-    if (!d1_preview_layers((const u8*)(EB + VA_PREVIEW_SCENE), &layers)) return;
+// X6 uploads backdrop vertices at 0x7ED636 (0x833940) and draws them at
+// 0x80DA7F (0x833ae0) sequentially on the same thread. Capture complete
+// backdrop layouts right after Game:Main finishes 0xACD2F0 (0x980885),
+// publish on X6 right before 0x833940, update packet+0x1FC19 to the fresh
+// slot index, and serialize against the stock empty-list clear at 0xACD210.
+static u8 g_layer_snap_lock;
+static D1PreviewLayerSnap g_layer_snap;
+static int g_layer_snap_valid;
+static int g_layer_write_hook_ok;
+static u8 g_layer_pub_lock;
+static D1PreviewLayerSnap g_layer_pub;
+static int g_layer_pub_valid;
+
+static void on_layer_write_after(void) {
+    D1PreviewLayerSnap tmp;
+    if (!d1_preview_layers_copy((const u8*)(EB + VA_PREVIEW_SCENE), &tmp)) return;
+    spin_lock(&g_layer_snap_lock);
+    g_layer_snap = tmp;
+    g_layer_snap_valid = 1;
+    spin_unlock(&g_layer_snap_lock);
+}
+
+static void on_layer_clear_before(void) {
+    spin_lock(&g_layer_pub_lock);
+}
+
+static void on_layer_clear_after(void) {
+    g_layer_pub_valid = 0;
+    spin_unlock(&g_layer_pub_lock);
+}
+
+static void publish_preview_layers(u64 packet) {
+    if (!packet || !(*(const u8*)(EB + VA_LAYER_FLAGS) & (1u << 3)) ||
+        !*(const u8*)(EB + VA_PREVIEW_READY)) return;
+    u64 state = *(const u64*)(EB + VA_LAYER_STATE);
+    if (!state) return;
+    D1PreviewLayerSnap snap;
+    int have = 0;
+    if (g_layer_write_hook_ok) {
+        spin_lock(&g_layer_snap_lock);
+        if (g_layer_snap_valid) {
+            snap = g_layer_snap;
+            have = 1;
+        }
+        spin_unlock(&g_layer_snap_lock);
+    } else {
+        have = d1_preview_layers_copy((const u8*)(EB + VA_PREVIEW_SCENE), &snap);
+    }
+    if (!have) return;
     typedef PS4_SYSV_ABI void (*Publish)(u32, const void*, const void*, const void*);
     Publish publish = (Publish)(uintptr_t)(EB + VA_LAYER_PUBLISH);
-    publish(layers.count, layers.positions, layers.tints, layers.textures);
+    spin_lock(&g_layer_pub_lock);
+    u8 read_idx = *(const u8*)(state + 0x21);
+    if (read_idx == 0xFFu || !g_layer_pub_valid || !d1_preview_layers_same(&snap, &g_layer_pub)) {
+        publish(snap.count, snap.positions, snap.tints, snap.textures);
+        g_layer_pub = snap;
+        g_layer_pub_valid = 1;
+        read_idx = *(const u8*)(state + 0x21);
+    }
+    *(u8*)(packet + 0x1FC19) = read_idx;
+    spin_unlock(&g_layer_pub_lock);
 }
 
 // Unified trampoline dispatcher (SysV ABI on both Linux and Windows)
@@ -2312,6 +2590,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_DIRECTOR:         return on_director();
     case H_DIRECTOR_DT:      on_director_dt(x); return 0;
     case H_CAM_VIS_CLEAR:    __atomic_store_n(&g_cam_vis_clear_pending, 1, __ATOMIC_RELEASE); return 0;
+    case H_WORLD_CTRL:       return on_world_controller();
     case H_DIRCALL_BEFORE:   return 0;
     case H_DIRCALL_AFTER:    publish_dir_run(); return 0;
     case H_FADE0:
@@ -2392,9 +2671,13 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
         tl_gate.label = tl_gate.record = 0;
 #endif
         return 0;
-    case H_VIEW_FP:          on_view_fp(); return 0;
-    case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
-    case H_LAYER_AFTER:      return 0;
+    case H_VIEW_FP:            on_view_fp(); return 0;
+    case H_LAYER_BEFORE:       publish_preview_layers(r->rdi); return 0;
+    case H_LAYER_AFTER:        return 0;
+    case H_LAYER_WRITE_BEFORE: return 0;
+    case H_LAYER_WRITE_AFTER:  on_layer_write_after(); return 0;
+    case H_LAYER_CLEAR_BEFORE: on_layer_clear_before(); return 0;
+    case H_LAYER_CLEAR_AFTER:  on_layer_clear_after(); return 0;
     case H_PREVIEW_BEFORE:
         tl_preview_copy = r->rdi == EB + VA_MAIN_VIEW && r->rsi == EB + VA_PREVIEW_SCENE + 0x590 && r->rdx == 0x404;
         return 0;
@@ -2420,6 +2703,9 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_RIGID_AFTER:      tl_rigid_active = 0; return 0;
     case H_EMITTER:         on_emitter(r); return 0;
     case H_RIGID_BLEND:      on_rigid_blend(r); return 0;
+    case H_LIGHT_BEFORE:     on_light_before(r); return 0;
+    case H_LIGHT_AFTER:      on_light_after(); return 0;
+    case H_LIGHT_FP_PROJ:    tl_light.fp_proj = 1; return 0;
     default:                 return 0;
     }
 }
@@ -2546,13 +2832,19 @@ static int install_gate_sleep(void) {
 #endif
 
 static int install_preview_layers(void) {
-    // Move only the nonempty F10 publish to X5. Keep the stock enable,
+    // Move only the nonempty F10 publish to X6. Keep the stock enable,
     // clear and teardown paths. Publishing twice would recycle an in-flight
-    // buffer on every tick. Validate both sites before disabling the old call.
+    // buffer on every tick. Validate all sites before disabling the old call.
     u8* tick = (u8*)(EB + 0xACD1DF);
     static const u8 call[] = {0xE8, 0x9C, 0x6E, 0xD6, 0xFF}; // call 0x834080
     if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
+        !d1_module_by_addr(EB + k_layer_write.va) ||
+        memcmp((const void*)(EB + k_layer_write.va), k_layer_write.pinned, k_layer_write.len) ||
+        !d1_module_by_addr(EB + k_layer_clear.va) ||
+        memcmp((const void*)(EB + k_layer_clear.va), k_layer_clear.pinned, k_layer_clear.len) ||
         !install_site(&k_layer_select)) return 0;
+    g_layer_write_hook_ok = install_site(&k_layer_write);
+    install_site(&k_layer_clear);
     memset(tick, 0x90, sizeof call);
     d1_detour_track_code((u64)tick, sizeof call);
     return 1;
@@ -2572,6 +2864,20 @@ static int patch_cloth_mt_dt(const char* tag) {
     return 1;
 }
 
+// Hook world_controller_update's F0 call site, or leave the game's code unchanged.
+static int install_world_controller_gate(void) {
+    if (getenv("D1_NO_WC_GATE")) return 0;
+    u64 va = EB + k_world_controller.va;
+    if (!d1_module_by_addr(va) ||
+        memcmp((const void*)va, k_world_controller.pinned, k_world_controller.len))
+        return 0;
+    if (!install_site(&k_world_controller)) {
+        memcpy((void*)va, k_world_controller.pinned, k_world_controller.len);
+        return 0;
+    }
+    return 1;
+}
+
 // All of the cloth hooks and the step override, or none of them: then cloth runs as without this.
 static int install_cloth_interp(void) {
     if (getenv("D1_NO_CLOTH_INTERP")) return 0;
@@ -2588,6 +2894,23 @@ static int install_cloth_interp(void) {
             return 0;
         }
     return patch_cloth_mt_dt("interp");  // its bytes were checked above
+}
+
+// Both dynamic light hooks or neither: rolls back cleanly on opt-out, byte mismatch, or alloc failure.
+static int install_light_interp(void) {
+    if (getenv("D1_NO_LIGHT_INTERP")) return 0;
+    const unsigned n = sizeof k_light_sites / sizeof *k_light_sites;
+    for (unsigned i = 0; i < n; i++) {
+        u64 va = EB + k_light_sites[i].va;
+        if (!d1_module_by_addr(va) || memcmp((const void*)va, k_light_sites[i].pinned, k_light_sites[i].len) != 0)
+            return 0;
+    }
+    for (unsigned i = 0; i < n; i++)
+        if (!install_site(&k_light_sites[i])) {
+            while (i--) memcpy((void*)(EB + k_light_sites[i].va), k_light_sites[i].pinned, k_light_sites[i].len);
+            return 0;
+        }
+    return 1;
 }
 
 int d1_interp_enabled(void) { return g_interp_on; }
@@ -2652,11 +2975,15 @@ int d1_interp_boot(void) {
             if (install_site(&k_sites[i])) rigid_ok++;
     }
     g_interp_on = (installed == INTERP_CORE_SITES);
+    g_wc_gate_ok = g_interp_on && install_world_controller_gate();
+    d1_log("[interp] world controller tick gating: %s", g_wc_gate_ok ? "on" : "off");
     g_cloth_interp_ok = g_interp_on && install_cloth_interp();
     d1_log("[interp] cloth 30 Hz + VB interpolation: %s", g_cloth_interp_ok ? "on" : "off");
     if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
+    int light_ok = g_interp_on && install_light_interp();
+    d1_log("[interp] dynamic light interpolation: %s", light_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
     int preview_ok = 0;
     if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&

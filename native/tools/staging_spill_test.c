@@ -390,27 +390,33 @@ static void test_wait_before_giving_up(void) {
 }
 
 static void test_burst_comparison(void) {
-    // Scenario 1: 12 in-flight batches x 8 MiB/batch = 96 MiB (fits in 192 MiB ring, but >4 batches).
+    // Scenario 1: 12 in-flight batches x 8 MiB/batch = 96 MiB (fits in 240 MiB ring, >4 batches).
     BurstMetrics old1 = simulate_static_4part(4, 12, 2, 4u << 20);
     BurstMetrics new1 = simulate_pooled_ring(4, 12, 2, 4u << 20);
     assert(old1.fence_stalls == 32 && new1.fence_stalls == 0 && new1.early_flushes == 0);
     assert(new1.spill_allocs == 0 && new1.spill_reuses == 0);
 
     // Scenario 2: 4 repeated streaming bursts of 10 batches x 32 MiB/batch = 320 MiB/burst
-    // (exceeds 192 MiB ring by 128 MiB -> spills on burst 1, reuses pool on bursts 2..4).
+    // (exceeds 240 MiB ring + 48 MiB spill -> spills on burst 1, reuses pool on bursts 2..4).
     BurstMetrics old2 = simulate_static_4part(4, 10, 8, 4u << 20);
     BurstMetrics new2 = simulate_pooled_ring(4, 10, 8, 4u << 20);
     // More than the staging memory holds, so it waits too, but less often than the four fixed parts.
     assert(old2.fence_stalls == 24 && new2.fence_stalls > 0 && new2.fence_stalls < old2.fence_stalls && new2.early_flushes == 0);
     assert(new2.spill_allocs > 0 && new2.spill_reuses > 0);
 
-    // Scenario 3: Heavy batches uploading 64 MiB each (exceeds 48 MiB static partition;
-    // 5 batches x 64 MiB = 320 MiB/burst).
-    BurstMetrics old3 = simulate_static_4part(4, 5, 16, 4u << 20);
-    BurstMetrics new3 = simulate_pooled_ring(4, 5, 16, 4u << 20);
+    // Scenario 3: Heavy batches uploading 80 MiB each (exceeds 72 MiB static partition;
+    // 5 batches x 80 MiB = 400 MiB/burst).
+    BurstMetrics old3 = simulate_static_4part(4, 5, 20, 4u << 20);
+    BurstMetrics new3 = simulate_pooled_ring(4, 5, 20, 4u << 20);
     assert(old3.early_flushes == 20 && old3.fence_stalls == 24);
     assert(new3.early_flushes == 0 && new3.fence_stalls > 0 && new3.fence_stalls < old3.fence_stalls);
     assert(new3.spill_allocs > 0 && new3.spill_reuses > 0);
+
+    // Scenario 4: Spawn / bubble-load burst (5 batches x 40 MiB = 200 MiB/burst) fits cleanly
+    // in the 240 MiB primary ring with ZERO fence stalls and ZERO spill allocations.
+    BurstMetrics new4 = simulate_pooled_ring(4, 5, 10, 4u << 20);
+    assert(new4.fence_stalls == 0 && new4.early_flushes == 0);
+    assert(new4.spill_allocs == 0 && new4.spill_reuses == 0);
 
     printf("staging_spill_test: PASS\n");
     printf("  12x8MiB (96MiB/burst, 4 bursts):   static4 stalls=%" PRIu64 " flushes=%" PRIu64
@@ -419,9 +425,12 @@ static void test_burst_comparison(void) {
     printf("  10x32MiB (320MiB/burst, 4 bursts): static4 stalls=%" PRIu64 " flushes=%" PRIu64
            " | pooled_ring stalls=%" PRIu64 " flushes=%" PRIu64 " allocs=%" PRIu64 " reuses=%" PRIu64 "\n",
            old2.fence_stalls, old2.early_flushes, new2.fence_stalls, new2.early_flushes, new2.spill_allocs, new2.spill_reuses);
-    printf("  5x64MiB (320MiB/burst, 4 bursts):  static4 stalls=%" PRIu64 " flushes=%" PRIu64
+    printf("  5x80MiB (400MiB/burst, 4 bursts):  static4 stalls=%" PRIu64 " flushes=%" PRIu64
            " | pooled_ring stalls=%" PRIu64 " flushes=%" PRIu64 " allocs=%" PRIu64 " reuses=%" PRIu64 "\n",
            old3.fence_stalls, old3.early_flushes, new3.fence_stalls, new3.early_flushes, new3.spill_allocs, new3.spill_reuses);
+    printf("  5x40MiB (200MiB/burst, 4 bursts):  pooled_ring stalls=%" PRIu64 " flushes=%" PRIu64
+           " allocs=%" PRIu64 " reuses=%" PRIu64 "\n",
+           new4.fence_stalls, new4.early_flushes, new4.spill_allocs, new4.spill_reuses);
 }
 
 int main(void) {

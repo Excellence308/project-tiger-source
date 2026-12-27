@@ -20,10 +20,11 @@ enum {
 #endif
     PACER_MIN_SLEEP_US = 100, PACER_LOOP_US = 3000,
     PACE_MAX_AGE_NS = 4000000,     // max video->ready age before treating frame as backed up
-    PACE_MAX_BUDGET_NS = 8000000,  // max hold budget (min(period / 4, 8 ms) in deadline/adaptive modes)
+    PACE_MAX_BUDGET_NS = 5000000,  // max hold budget (min(period / 4, 5 ms) in deadline/adaptive modes)
     PACE_MAX_RISE_NS = 2000000,    // max per-frame deadline rise from a single late spike
     PACE_MAX_MARGIN_NS = 500000,   // upper bound on adaptive jitter margin
-    PACE_QUIET_MARGIN_NS = 32000   // quiet threshold for faster slack release
+    PACE_QUIET_MARGIN_NS = 32000,  // quiet threshold for faster slack release
+    PACE_DRAIN_TAU_NS = 533333333  // ~0.53 s wall-clock slack decay constant (16f @ 30, 32f @ 60+ fps)
 };
 
 static inline unsigned pacer_budget(DisplayPacer* p, int cap, uint64_t start, float duration,

@@ -1,0 +1,271 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_mars\ambient_mars_event_warsat_2factions.esu
+#
+# "Defend the Warsat" (rows <event>.*): it falls from the sky, a player has a minute to deploy his
+# Ghost at it, and then the bar has to be filled in 4 minutes. It fills while somebody is inside
+# the circle, faster with more of them, and stands while nobody is. Two factions, each with four
+# waves that its own transport brings (harvester, cloud); they fight one another as well. Players'
+# notes of 2014: the minute, the four minutes, the bar. Capture: 13 s from the announcement to the
+# start, what the Warsat, its cover and its beacon are told, the tiers. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+ambient_mars_event_warsat_preset pf_preset
+ambient_mars_event_warsat_impact pf_impact
+static_array<ambient_mars_event_warsat_point, 4> pf_point
+squad_member sq_dropship_a__pilot
+static_array<squad, 4> sq_side_a_wave
+squad_member sq_dropship_b__pilot
+static_array<squad, 4> sq_side_b_wave
+objective obj_event
+static_array<object, 5> o_warsat_cover
+object o_event_countdown_object_spawner
+object o_event_countdown_beacon
+object o_event_countdown_ghost
+interactable _use
+capturable _zone
+player_monitor pm_event_countdown_sudden_death
+trigger_volume tv_warsat_pre_engage
+player_trigger pt_engagement_volume bind(tv_warsat_pre_engage)
+
+bool fighting = false
+bool leaving = false
+
+def user_import():
+    _use.import_only_bind(o_event_countdown_ghost)
+    _zone.import_only_bind(o_event_countdown_object_spawner)
+
+def arm():
+    ready()
+    sc_side_a.wake()
+    sc_side_b.wake()
+    sc_gone.wake()
+
+def ready():
+    for sq in sq_side_a_wave:
+        sq.set_objective(obj_event)
+        sq.set_task("tsk_center_a")
+    for sq in sq_side_b_wave:
+        sq.set_objective(obj_event)
+        sq.set_task("tsk_center_b")
+
+def move(position):
+    o_event_countdown_object_spawner.set_device_position(position)
+    for cover in o_warsat_cover:
+        cover.set_device_position(position)
+
+command_script cs_comes_a0():
+    snap_to(pf_point[2].cps_dropship_point_enter, 0)
+    ability("dropship", "enter_45_stop")
+    move_to(pf_point[2].cps_dropship_point_enter, 0, false)
+    terminate_delay(1)
+    sleep(2)
+    move_to(pf_point[2].cps_dropship_point_enter, 0, false)
+
+command_script cs_goes_a0():
+    move_to(pf_point[2].cps_dropship_point_exit, 0, false)
+    ability("dropship", "0x63C56F3B")
+
+command_script cs_comes_a1():
+    snap_to(pf_point[0].cps_dropship_point_enter, 0)
+    ability("dropship", "enter_45_stop")
+    move_to(pf_point[0].cps_dropship_point_enter, 0, false)
+    terminate_delay(1)
+    sleep(2)
+    move_to(pf_point[0].cps_dropship_point_enter, 0, false)
+
+command_script cs_goes_a1():
+    move_to(pf_point[0].cps_dropship_point_exit, 0, false)
+    ability("dropship", "0x63C56F3B")
+
+def flying_a():
+    return sq_dropship_a__pilot.get_command_script_state() == e_command_script_state.executing
+
+def brings_a(wave, first):
+    sq_dropship_a__pilot.place()
+    if first:
+        sq_dropship_a__pilot.execute(cs_comes_a0())
+    else:
+        sq_dropship_a__pilot.execute(cs_comes_a1())
+    sleep(2)
+    sleep_until_timeout(not flying_a(), 40)
+    sleep(3)
+    if fighting:
+        sq_dropship_a__pilot.drop_squad(wave, 4)
+        sleep(2)
+        sleep_until_timeout(not sq_dropship_a__pilot.is_dropping(), 12)
+        sleep(2)
+    if first:
+        sq_dropship_a__pilot.execute(cs_goes_a0())
+    else:
+        sq_dropship_a__pilot.execute(cs_goes_a1())
+    sleep(2)
+    sleep_until_timeout(not flying_a(), 40)
+    sq_dropship_a__pilot.remove()
+
+# Side a: its transport comes with a wave, goes, and comes again with the next once that one is beaten, or after 25 s;
+# after the fourth with the first, unless it still stands.
+script sc_side_a():
+    while true:
+        sleep_until(fighting)
+        number = 0
+        again = false
+        first = true
+        while fighting:
+            sleep_until(not fighting or not again or sq_side_a_wave[number].held_down(1))
+            if again:
+                sq_side_a_wave[number].remove()
+                sleep(1)
+            if fighting:
+                brings_a(sq_side_a_wave[number], first)
+            sleep_until_timeout(not fighting or sq_side_a_wave[number].held_down(1), 25)
+            first = not first
+            number = number + 1
+            if number == 4:
+                number = 0
+                again = true
+
+def brings_b(wave):
+    sq_dropship_b__pilot.place()
+    sleep(1)
+    if fighting:
+        sq_dropship_b__pilot.drop_squad(wave, 4)
+        sleep(2)
+        sleep_until_timeout(not sq_dropship_b__pilot.is_dropping(), 12)
+        sleep(2)
+    sq_dropship_b__pilot.remove()
+
+# Side b: its transport comes with a wave, goes, and comes again with the next once that one is beaten, or after 25 s;
+# after the fourth with the first, unless it still stands.
+script sc_side_b():
+    while true:
+        sleep_until(fighting)
+        number = 0
+        again = false
+        while fighting:
+            sleep_until(not fighting or not again or sq_side_b_wave[number].held_down(1))
+            if again:
+                sq_side_b_wave[number].remove()
+                sleep(1)
+            if fighting:
+                brings_b(sq_side_b_wave[number])
+            sleep_until_timeout(not fighting or sq_side_b_wave[number].held_down(1), 25)
+            number = number + 1
+            if number == 4:
+                number = 0
+                again = true
+
+script sc_gone():
+    while true:
+        sleep_until(leaving)
+        leaving = false
+        sleep(10)  # open value, ours
+        o_event_countdown_object_spawner.delete_object()
+        for cover in o_warsat_cover:
+            cover.delete_object()
+        move(0)
+        o_event_countdown_beacon.delete_object()
+        o_event_countdown_beacon.set_device_position(0)
+
+def falls():
+    pf_preset.announce()
+    pf_impact.starts()
+    o_event_countdown_object_spawner.create()
+    _zone.reset()
+    _zone.lock()  # until a Ghost is deployed
+    for cover in o_warsat_cover:
+        cover.create()
+    sleep(1)  # the marker hangs on the Warsat, and the game has to have it first
+    pf_preset.po_event_countdown.nav_point_activate(o_event_countdown_object_spawner)
+    sleep(12)
+    pf_impact.stops()
+    move(0.1)
+    o_event_countdown_beacon.create()
+    o_event_countdown_ghost.create()
+    _use.enable_all_players()
+    pt_engagement_volume.reset()
+    pf_preset.lands()
+
+# The bar is the game's own, and the game says when it is full (_zone). How far it is it does not say: `filled` is our count of
+# the hundred, for the Ghost's lines and for silver and bronze. Should the word of a full bar never come, 125 by our count will do.
+def defend():
+    pf_preset.engage()
+    _zone.unlock()
+    o_event_countdown_object_spawner.set_device_position(0.2)
+    pf_preset.po_event_countdown.progress_bind(o_event_countdown_object_spawner)
+    pf_preset.clock(240)
+    fighting = true
+    filled = 0
+    spent = 0
+    half = false
+    last = false
+    while not _zone.is_captured() and filled < 125 and spent < 240:
+        players = pm_event_countdown_sudden_death.get_count()
+        wait = 1
+        if players == 1:
+            wait = 1.8
+        elif players == 2:
+            wait = 1.2
+        elif players > 2:
+            wait = 0.9
+        sleep_until_timeout(_zone.is_captured(), wait)
+        spent = spent + wait
+        if players > 0:
+            filled = filled + 1
+            if filled == 50:
+                pf_preset.seq_warsat_update_progress.start()
+            elif filled == 80:
+                pf_preset.seq_warsat_ending_progress.start()
+        if not half and spent > 120 and filled < 50:
+            half = true
+            pf_preset.seq_warsat_update_time.start()
+        if not last and spent > 210 and filled < 80:
+            last = true
+            pf_preset.seq_warsat_ending_time.start()
+    fighting = false
+    if _zone.is_captured() or filled == 125:
+        return 100
+    if filled >= 100:
+        return 99
+    return filled
+
+def over():
+    pf_preset.po_event_countdown.nav_point_clear()
+    move(0.3)
+    o_event_countdown_beacon.set_device_position(1)
+    _use.disable_all_players()
+    o_event_countdown_ghost.delete_object()
+    pt_engagement_volume.disable()
+    pf_preset.po_event_countdown.timer_clear()
+    pf_preset.seq_warsat_start.stop()
+    pf_preset.seq_warsat_engage.stop()
+    pf_preset.seq_warsat_music1.stop()
+    leaving = true
+
+def run():
+    ready()
+    falls()
+    pf_preset.clock(60)
+    sleep_until_timeout(_use.is_active(), 60)
+    if _use.is_active():
+        filled = defend()
+        over()
+        # Whoever is still standing goes with it (as in the original), and fades away.
+        for sq in sq_side_a_wave:
+            sq.activate_temperament("temper_despawn")
+        for sq in sq_side_b_wave:
+            sq.activate_temperament("temper_despawn")
+        pf_preset.result(filled)
+        sleep(6)
+        for sq in sq_side_a_wave:
+            sq.remove()
+            sq.deactivate_temperament("temper_despawn")
+        for sq in sq_side_b_wave:
+            sq.remove()
+            sq.deactivate_temperament("temper_despawn")
+        sleep(2)
+    else:  # nobody deployed a Ghost: it goes as it came, with no result
+        over()
+    pf_preset.po_event_countdown.clear()

@@ -705,6 +705,7 @@ static void boot(void) {
     put_sites(k_sites, COUNT(k_sites));
     put_sites(&k_pose_owner, 1);
     put_sites(&k_emitter, 1);
+    put_sites(k_light_sites, COUNT(k_light_sites));
     put_sites(k_flip_sites, COUNT(k_flip_sites));
     put_sites(k_extract_sites, COUNT(k_extract_sites));
     put_sites(k_gate_sites, COUNT(k_gate_sites));
@@ -717,8 +718,13 @@ static void boot(void) {
     put_image(0xACBB04, "", 8);
     put_image(0xECD1DF - EB, "", 5);  // the backdrop tick call
     put_image(VA_CLOTH_MT_DT, k_cloth_mt_dt_orig, sizeof k_cloth_mt_dt_orig);
+    put_sites(&k_world_controller, 1);
     put_sites(k_cloth_interp_sites, COUNT(k_cloth_interp_sites));
     assert(d1_interp_boot() && g_phase2_fp_ok && hooked(k_sites, INTERP_CORE_SITES) == INTERP_CORE_SITES);
+    int expect_wc = !getenv("D1_NO_WC_GATE");
+    assert(g_wc_gate_ok == expect_wc && hooked(&k_world_controller, 1) == (unsigned)expect_wc &&
+           tracked(EB + k_world_controller.va) == expect_wc);
+    assert(hooked(k_light_sites, COUNT(k_light_sites)) == COUNT(k_light_sites));
     assert(memcmp((const void*)(EB + VA_CLOTH_MT_DT), k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch) == 0 &&
            tracked(EB + VA_CLOTH_MT_DT));
     assert(g_cloth_interp_ok && hooked(k_cloth_interp_sites, COUNT(k_cloth_interp_sites)) == COUNT(k_cloth_interp_sites));
@@ -732,11 +738,15 @@ static void test_hooks_off(void) {
     unsetenv("D1_LATE_EXTRACT");
     unsetenv("D1_SUBMIT_WAKE");
     unsetenv("D1_MOUSE_REFRESH");
+    unsetenv("D1_NO_WC_GATE");
     g_mapped = 1;
     boot();
     assert(!g_mouse_refresh && !g_late_extract && !g_gate_wake && !g_guest_timing);
     assert(!hooked(k_flip_sites, COUNT(k_flip_sites)) && !hooked(k_extract_sites, COUNT(k_extract_sites)) &&
            !hooked(k_gate_sites, COUNT(k_gate_sites)));
+    setenv("D1_NO_WC_GATE", "1", 1);
+    boot();
+    unsetenv("D1_NO_WC_GATE");
     setenv("D1_SUBMIT_WAKE", "1", 1);
     boot();
     assert(g_gate_wake && hooked(k_gate_sites, COUNT(k_gate_sites)) == COUNT(k_gate_sites));

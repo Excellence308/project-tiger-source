@@ -685,6 +685,8 @@ pub async fn serve(
                 while conns.try_join_next().is_some() {}
                 // Over the connection limit: drop it unanswered.
                 let Ok(permit) = sem.clone().try_acquire_owned() else { continue };
+                // Don't let a delayed ACK for OPEN_RESULT hold up the first DATA frame.
+                let _ = sock.set_nodelay(true);
                 let app = app.clone();
                 conns.spawn(async move {
                     // An upgraded connection outlives this future, so the permit also travels with the

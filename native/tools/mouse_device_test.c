@@ -159,7 +159,18 @@ static void test_cui_focus_and_modals(void) {
     void* vpp = mmap((void*)vp_page, 8192, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     assert(vpp == (void*)vp_page);
-    *(u32*)(EB + VA_VIDEO_PLAYER) = 0x811c9dc5u; // video inactive initially
+    *(u32*)(EB + VA_VIDEO_PLAYER) = 0x811c9dc5u; // NUE dismiss inactive initially
+
+    u64 cri_page = (EB + VA_VIDEO_CRI_ACTIVE) & ~0xFFFull;
+    void* crip = mmap((void*)cri_page, 4096, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    assert(crip == (void*)cri_page);
+    u64 vsys_page = (EB + VA_VIDEO_SYS) & ~0xFFFull;
+    void* vsysp = mmap((void*)vsys_page, 4096, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    assert(vsysp == (void*)vsys_page);
+    // Leave VA_VIDEO_SYS_GUARD == 0 initially (with VA_VIDEO_SYS + 0x54 == 0, not -1) to verify
+    // uninitialized BSS never triggers a false video-playing positive.
 
     u64 mgr = EB + VA_CUI_MGR;
     *(u8*)(EB + VA_CUI_INIT) = 1;
@@ -308,11 +319,13 @@ static void test_cui_focus_and_modals(void) {
     *(u64*)(w_confirm + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(w_confirm + CUI_WIDGET_CHILDS);
     *(u64*)(w_cancel + CUI_WIDGET_CHILDS)  = (u64)(uintptr_t)(w_cancel + CUI_WIDGET_CHILDS);
 
-    float x1 = 260.0f, y1 = 560.0f, bw = 140.0f, bh = 36.0f;
+    float f1 = 1.0f, x1 = 260.0f, y1 = 560.0f, bw = 140.0f, bh = 36.0f;
+    memcpy(&w1_props[0], &f1, 4);
     memcpy(&w1_props[1], &x1, 4); memcpy(&w1_props[2], &y1, 4);
     memcpy(&w1_props[3], &bw, 4); memcpy(&w1_props[4], &bh, 4);
     *(u64*)w_confirm = EB + CUI_TEXT_VT;
     w_confirm[CUI_WIDGET_FLAGS] = 0x01;
+    *(u32*)(w_confirm + CUI_SCREEN_FLAGS) = 0x02u; // visible (0x98ecdb)
     *(u64*)(w_confirm + CUI_WIDGET_PROPS) = (u64)(uintptr_t)w1_props;
     *(u64*)(w_confirm + CUI_TEXT_RICH) = (u64)(uintptr_t)rich1;
     u64 run1_node = (u64)(uintptr_t)(run1 + 0x10);
@@ -321,10 +334,12 @@ static void test_cui_focus_and_modals(void) {
     *(u32*)(run1 + 0x08) = (u32)(sizeof txt_confirm / sizeof *txt_confirm);
 
     float x2 = 440.0f, y2 = 560.0f;
+    memcpy(&w2_props[0], &f1, 4);
     memcpy(&w2_props[1], &x2, 4); memcpy(&w2_props[2], &y2, 4);
     memcpy(&w2_props[3], &bw, 4); memcpy(&w2_props[4], &bh, 4);
     *(u64*)w_cancel = EB + CUI_TEXT_VT;
     w_cancel[CUI_WIDGET_FLAGS] = 0x01;
+    *(u32*)(w_cancel + CUI_SCREEN_FLAGS) = 0x02u; // visible (0x98ecdb)
     *(u64*)(w_cancel + CUI_WIDGET_PROPS) = (u64)(uintptr_t)w2_props;
     *(u64*)(w_cancel + CUI_TEXT_RICH) = (u64)(uintptr_t)rich2;
     u64 run2_node = (u64)(uintptr_t)(run2 + 0x10);
@@ -376,19 +391,122 @@ static void test_cui_focus_and_modals(void) {
     assert(d1_mouse_ui_mode() == D1_UI_MODE_NONE);
     assert(d1_mouse_menu() == 0);
 
-    // 8. Skippable film/video at EB + VA_VIDEO_PLAYER (0x274DBB8, mirroring 0xAC4500) classifies
+    // 8. Dismissible NUE prompt at EB + VA_VIDEO_PLAYER (0x274DBB8, mirroring 0xAC4500) classifies
     //    as D1_UI_MODE_PROMPT even with no blocking CUI screen so holding Esc sends B_CIRCLE to PadState.
     u64 vp = EB + VA_VIDEO_PLAYER;
-    *(u32*)(vp + 0x000) = 0x12345678u; // active video hash (!= 0x811c9dc5)
-    *(u8*)(vp + 0x648) = 1;            // skippable
-    *(u8*)(vp + 0x660) = 0;            // not yet skipped
+    *(u32*)(vp + 0x000) = 0x12345678u; // active prompt hash (!= 0x811c9dc5)
+    *(u8*)(vp + 0x648) = 1;            // dismissible
+    *(u8*)(vp + 0x660) = 0;            // not yet dismissed
     on_cui_update(r_cui, xmm);
     assert(d1_mouse_ui_mode() == D1_UI_MODE_PROMPT);
-    *(u8*)(vp + 0x660) = 1;            // already skipped -> back to NONE
+    *(u8*)(vp + 0x660) = 1;            // already dismissed -> back to NONE
     on_cui_update(r_cui, xmm);
     assert(d1_mouse_ui_mode() == D1_UI_MODE_NONE);
     *(u32*)(vp + 0x000) = 0x811c9dc5u; // inactive
     *(u8*)(vp + 0x660) = 0;
+
+    // 9. Hidden widgets inside a real modal dialog (visibility bits [w+0xA8] & 0x03 == 0 or
+    //    effective opacity prop 0 == 0.0f) MUST NOT register hitboxes or hover rects.
+    *(u64*)(mgr + CUI_WIN1_MASK_OFF) = 1ull;
+    cui_list_init(mgr + CUI_WIN0_LIST_OFF);
+    cui_list_init(mgr + CUI_WIN1_LIST_OFF);
+    cui_list_push_top(mgr + CUI_WIN1_LIST_OFF, s_settings);
+    cui_list_push_top(mgr + CUI_WIN1_LIST_OFF, s_modal);
+    *(u64*)mhead = n1; *(u64*)n1 = n2; *(u64*)n2 = mhead;
+    *(u32*)(w_confirm + CUI_SCREEN_FLAGS) = 0x00u; // hidden via visibility bits
+    float f0 = 0.0f;
+    memcpy(&w2_props[0], &f0, 4);                  // hidden via alpha = 0.0f
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_MODAL);
+    d1_mouse_modal_set_cursor(320.0f / 1280.0f, 578.0f / 720.0f);
+    assert(d1_mouse_modal_hit_button() == 0);
+    assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hkey) == 0);
+    d1_mouse_modal_set_cursor(500.0f / 1280.0f, 578.0f / 720.0f);
+    assert(d1_mouse_modal_hit_button() == 0);
+    // Restoring visibility bits and alpha brings both modal buttons back immediately.
+    *(u32*)(w_confirm + CUI_SCREEN_FLAGS) = 0x02u;
+    memcpy(&w2_props[0], &f1, 4);
+    on_cui_update(r_cui, xmm);
+    d1_mouse_modal_set_cursor(320.0f / 1280.0f, 578.0f / 720.0f);
+    assert(d1_mouse_modal_hit_button() == 0x4000u);
+    d1_mouse_modal_set_cursor(500.0f / 1280.0f, 578.0f / 720.0f);
+    assert(d1_mouse_modal_hit_button() == 0x2000u);
+
+    // 10. Pre-rendered CRI video (Rise of Iron prelude) and in-engine cinematics pushed over a
+    //     cursor menu (Director) MUST stay D1_UI_MODE_PROMPT (never D1_UI_MODE_MODAL): no modal
+    //     pointer, no selection box around skip prompts, and underlying Director cursor stays frozen.
+    static _Alignas(16) u8 screen_cine[0x600];
+    static _Alignas(16) u8 w_video[0x240];
+    static _Alignas(16) u8 comp_skip_cine[0x100];
+    static _Alignas(16) u8 cri_globals[0x200];
+    memset(screen_cine, 0, sizeof screen_cine);
+    memset(w_video, 0, sizeof w_video);
+    memset(comp_skip_cine, 0, sizeof comp_skip_cine);
+    memset(cri_globals, 0, sizeof cri_globals);
+    u64 s_cine = (u64)(uintptr_t)screen_cine;
+    *(u32*)(s_cine + CUI_SCREEN_FLAGS) = 0x08000004u; // accepts input + covers below, no cursor
+    *(u64*)(s_cine + CUI_WIDGET_PROPS) = (u64)(uintptr_t)root_props;
+    *(u64*)w_video = EB + CUI_VIDEO_WIDGET_VT;
+    w_video[CUI_WIDGET_FLAGS] = 0x01;
+    *(u32*)(w_video + CUI_SCREEN_FLAGS) = 0x02u;
+    *(u64*)(w_video + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(w_video + CUI_WIDGET_CHILDS);
+    *(u64*)comp_skip_cine = EB + CUI_SKIP_CINE_VT;
+    *(u64*)(comp_skip_cine + CUI_WIDGET_CHILDS) = (u64)(uintptr_t)(comp_skip_cine + CUI_WIDGET_CHILDS);
+
+    // Attach c_video_widget + two visible button-glyph text widgets (Confirm + Cancel) to verify
+    // neither cursor_below nor nb >= 2 promotes a video screen to D1_UI_MODE_MODAL.
+    u64 chead = s_cine + CUI_WIDGET_CHILDS;
+    u64 cn0 = (u64)(uintptr_t)(w_video + CUI_WIDGET_NODE);
+    *(u64*)chead = cn0; *(u64*)cn0 = n1; *(u64*)n1 = n2; *(u64*)n2 = chead;
+
+    cui_list_init(mgr + CUI_WIN0_LIST_OFF);
+    cui_list_init(mgr + CUI_WIN1_LIST_OFF);
+    cui_list_push_top(mgr + CUI_WIN0_LIST_OFF, s_settings); // Director cursor screen underneath
+    cui_list_push_top(mgr + CUI_WIN1_LIST_OFF, s_cine);
+    *(float*)(s_settings + 0x350) = 400.0f;
+    *(float*)(s_settings + 0x354) = 300.0f;
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_PROMPT);
+    assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hkey) == 0);
+    assert(d1_mouse_modal_hit_button() == 0);
+    d1_mouse_add(50.0f, -40.0f);
+    on_cursor(r_settings, xmm); // Director cursor below stays frozen
+    assert(*(float*)(s_settings + 0x350) == 400.0f && *(float*)(s_settings + 0x354) == 300.0f);
+
+    // In-engine cinematic screen (non-widget c_skip_cinematic_event_handler_component) over Director.
+    u64 cn_skip = (u64)(uintptr_t)(comp_skip_cine + CUI_WIDGET_NODE);
+    *(u64*)chead = cn_skip; *(u64*)cn_skip = n1; *(u64*)n1 = n2; *(u64*)n2 = chead;
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_PROMPT);
+    assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hkey) == 0);
+
+    // Active c_video_system state (0x33e150) keeps any cursor-less screen (or !top) in PROMPT,
+    // and returns cleanly to MODAL/NONE once idle.
+    *(u64*)chead = n1; *(u64*)n1 = n2; *(u64*)n2 = chead; // plain modal screen (no video/cine widget)
+    *(u8*)(EB + VA_VIDEO_SYS_GUARD) = 1;
+    *(u64*)(EB + VA_VIDEO_CRI_PTR) = (u64)(uintptr_t)cri_globals;
+    *(s32*)(EB + VA_VIDEO_SYS + 0x54) = -1;
+    *(u8*)(EB + VA_VIDEO_CRI_ACTIVE) = 0;
+    *(u32*)(cri_globals + 0x1B0) = 0; // idle
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_MODAL); // idle video system does not block real modals
+
+    *(u32*)(cri_globals + 0x1B0) = 3; // CRI playing (state in 1..5)
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_PROMPT);
+    assert(d1_mouse_modal_hover_rect(NULL, NULL, NULL, NULL, NULL, &hkey) == 0);
+
+    // Even with no top CUI screen (!top), playing CRI video classifies as PROMPT so Esc skips.
+    cui_list_init(mgr + CUI_WIN0_LIST_OFF);
+    cui_list_init(mgr + CUI_WIN1_LIST_OFF);
+    on_cui_update(r_cui, xmm);
+    assert(d1_mouse_ui_mode() == D1_UI_MODE_PROMPT);
+
+    // Clean up c_video_system test state.
+    *(u32*)(cri_globals + 0x1B0) = 0;
+    *(u8*)(EB + VA_VIDEO_SYS_GUARD) = 0;
+    *(u64*)(EB + VA_VIDEO_CRI_PTR) = 0;
+    *(u64*)(s_modal + CUI_WIDGET_CHILDS) = 0;
 }
 
 static void test_kbm_gameplay_and_layout_immunity(void) {

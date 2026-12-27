@@ -815,20 +815,28 @@ static u64 adaptive_deadline(PresentPacer* p, u64 now, u64 period, u64 budget) {
 
     u64 due = p->deadline + period;
     u64 aim = now + p->margin;
-    if (aim > due) {
+    if (now > due) {
         // Limit the latency cost of an isolated spike. Never wait on a late frame.
-        u64 rise = aim - due;
+        u64 rise = now - due;
         u64 max_rise = budget / 2;
         if (max_rise > PACE_MAX_RISE_NS) max_rise = PACE_MAX_RISE_NS;
         p->deadline = due + (rise < max_rise ? rise : max_rise);
         return due;
     }
-    // Release slack smoothly while arrivals fluctuate, faster once quiet.
+    if (aim >= due) {
+        // On-time within the jitter margin band: hold phase without ratcheting upward.
+        p->deadline = due;
+        return due;
+    }
+    // Release slack on a wall-clock time constant (~0.53 s, faster once quiet).
     // Drop excess phase immediately after a shift to a lighter workload.
     if (due - now > budget) due = now + budget;
     u64 quiet = budget / 64;
     if (quiet > PACE_QUIET_MARGIN_NS) quiet = PACE_QUIET_MARGIN_NS;
-    p->deadline = due - (due - aim) / (p->margin < quiet ? 16 : 32);
+    u64 drain_div = ((u64)PACE_DRAIN_TAU_NS + period / 2) / period;
+    if (drain_div < 16) drain_div = 16;
+    if (drain_div > 32) drain_div = 32;
+    p->deadline = due - (due - aim) / (p->margin < quiet ? drain_div / 2 : drain_div);
     return p->deadline;
 }
 

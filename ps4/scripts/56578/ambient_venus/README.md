@@ -14,6 +14,7 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
 | The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
 | A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
 | Which groups a transport brings (vexcloud_bridge_ambient, vexcloud_bridge_guardians, vexcloud_hydra_bridge, dropship_fallen_center_hill, dropship_fallen_cliff_ruins, vex_dropship_cliff_support, vex_dropship_gate_steps, vex_dropship_middle_support, dropship_entrance, dropship_outpost), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
@@ -57,7 +58,7 @@ the written groups (dropships), and:
 | 32 | bridge_rear_spawner | 1 | no objective of its own |
 | 72 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 72 | pf_event_pike_gang[0] | 1 | no objective of its own |
-| 72 | pf_event_tank_drop[0] | 6 | no objective of its own |
+| 72 | pf_event_tank_drop[0] | 6 | a public event: written, in the bundle's own script (events.mjs) |
 | 72 | mini_taken_invasion_core | 1 | no objective of its own |
 | 72 | taken_invasion_party[0] | 3 | no objective of its own |
 | 72 | taken_invasion_party[1] | 3 | no objective of its own |
