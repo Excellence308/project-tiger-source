@@ -1387,12 +1387,13 @@ int d1_draw_direct_vsharp(void) {
     if (on < 0) on = env_on("D1_DIRECT_VSHARP") && !env_on("D1_DRAW_SPLIT_CHECK");
     return on;
 }
-// Runtime V# format decoding for buffer_load_format_* (on by default; D1_NO_DYNAMIC_VBUF_FMT=1 disables it).
+// D1_DYNAMIC_VBUF_FMT=1: shaders decode the V#'s format for buffer_load_format_* at run time. Off by default: every
+// vertex attribute then runs the whole decoder, and what that costs on slower GPUs is not measured yet.
 int d1_draw_dynamic_vbuf_fmt(void) {
     static int on = -1;
     if (on < 0) {
-        on = !env_on("D1_NO_DYNAMIC_VBUF_FMT");
-        if (!on) d1_log("[draw] D1_NO_DYNAMIC_VBUF_FMT=1: specializing buffer_load_format_* per V# format");
+        on = env_on("D1_DYNAMIC_VBUF_FMT");
+        if (on) d1_log("[draw] D1_DYNAMIC_VBUF_FMT=1: one translation for every V# format");
     }
     return on;
 }

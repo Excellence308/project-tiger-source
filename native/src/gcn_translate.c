@@ -296,9 +296,14 @@ static SpvId addr64(T* t, SpvId lo, SpvId hi) {
     h = emit(t, SpvOpShiftLeftLogical, t->t_u64, 2, h, spv_const_u32(&t->m, 32));
     return emit(t, SpvOpBitwiseOr, t->t_u64, 2, l, h);
 }
-static SpvId mem_load(T* t, SpvId a64, SpvId byte_off) {  // u32 at a64 + byte_off (u32), 4-byte aligned
+// vbuf_load_fmt shifts the bytes of a small format into place itself, so it needs whole dwords. The fixed-format path
+// doesn't: there an address is used as it is, or an 8/16-bit attribute would read its neighbour's bytes.
+static SpvId dword_addr(T* t, SpvId a) {
+    return t->in->dynamic_vbuf_fmt ? emit(t, SpvOpBitwiseAnd, t->t_u64, 2, a, spv_const_u64(&t->m, ~3ull)) : a;
+}
+static SpvId mem_load(T* t, SpvId a64, SpvId byte_off) {  // u32 at a64 + byte_off (u32)
     SpvId a = emit(t, SpvOpIAdd, t->t_u64, 2, a64, emit(t, SpvOpUConvert, t->t_u64, 1, byte_off));
-    a = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, a, spv_const_u64(&t->m, ~3ull));
+    a = dword_addr(t, a);
     SpvId p = emit(t, SpvOpConvertUToPtr, t->t_psb_u32, 1, mem_xlate(t, a));
     return emit(t, SpvOpLoad, t->t_u32, 3, p, SpvMemoryAccessAligned, 4);
 }
@@ -316,7 +321,7 @@ static int one_lookup(void) {
 static void mem_loads(T* t, SpvId a64, SpvId byte_off, int n, SpvId* out) {
     if (n == 1) { out[0] = mem_load(t, a64, byte_off); return; }
     SpvId a = emit(t, SpvOpIAdd, t->t_u64, 2, a64, emit(t, SpvOpUConvert, t->t_u64, 1, byte_off));
-    a = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, a, spv_const_u64(&t->m, ~3ull));
+    a = dword_addr(t, a);
     SpvId first = mem_xlate(t, a);
     SpvId in_page = emit(t, SpvOpBitwiseAnd, t->t_u32, 2, emit(t, SpvOpUConvert, t->t_u32, 1, a), ku(t, (1u << GCN_MEM_PAGE_SHIFT) - 4));
     SpvId fast = 0, slow = 0, merge = 0, one[16], two[16];
@@ -389,9 +394,7 @@ static void mem_loads_vsharp(T* t, SpvId base, const VSharp* v, SpvId index, Spv
         if (index) in = sel(t, t->t_bool, indexed, record, in);
         // a dword that is out reads the buffer's first one, which is there, and drops it
         SpvId off = sel(t, t->t_u32, in, emit(t, SpvOpIAdd, t->t_u32, 2, byte_off, ku(t, 4 * i)), t->c0);
-        SpvId a = emit(t, SpvOpBitwiseAnd, t->t_u64, 2,
-                       emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, off)),
-                       spv_const_u64(&t->m, ~3ull));
+        SpvId a = dword_addr(t, emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, off)));
         dv[i] = sel(t, t->t_u32, in, load4(t, a), t->c0);
     }
     SpvId dir_end = t->cur_blk;
