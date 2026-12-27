@@ -1949,6 +1949,7 @@ static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
     int cur_sz = (int)lrintf(40.0f * vdh / 1080.0f);
     if (cur_sz < 24) cur_sz = 24; else if (cur_sz > MODAL_CUR_MAX_SZ) cur_sz = MODAL_CUR_MAX_SZ;
     float cx0 = 0, cy0 = 0, qx0 = 0, qy0 = 0, qx1 = 0, qy1 = 0;
+    int rect_cur = 0;
     if (have_cur) {
         cx0 = floorf(vx0 + mx * vdw) - floorf(0.10f * (float)cur_sz + 0.5f);
         cy0 = floorf(vy0 + my * vdh) - floorf(0.08f * (float)cur_sz + 0.5f);
@@ -1956,10 +1957,14 @@ static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
         qy0 = cy0 < 0.0f ? 0.0f : cy0;
         qx1 = cx0 + (float)cur_sz; if (qx1 > (float)W) qx1 = (float)W;
         qy1 = cy0 + (float)cur_sz; if (qy1 > (float)H) qy1 = (float)H;
-        if (qx1 <= qx0 || qy1 <= qy0 || !modal_cur_init(cur_sz))
+        if (qx1 <= qx0 || qy1 <= qy0 || !modal_cur_init(cur_sz)) {
+            // The pointer pipeline is unavailable (now or from the start): the OS cursor is hidden in relative
+            // mouse mode, so draw a plain arrow from rectangles instead of leaving the modal without a pointer.
+            rect_cur = qx1 > qx0 && qy1 > qy0 && ui_rect_init();
             have_cur = 0;
+        }
     }
-    if (!have_border && !have_cur) return 0;
+    if (!have_border && !have_cur && !rect_cur) return 0;
 
     if (!vk.sc_view[idx]) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, sc, VK_IMAGE_VIEW_TYPE_2D,
@@ -2010,6 +2015,16 @@ static int modal_border_record(VkCommandBuffer cb, u32 idx, VkImage sc) {
         };
         vkCmdPushConstants(cb, g_modal_cur.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
         vkCmdDraw(cb, 4, 1, 0, 0);
+    }
+    if (rect_cur) {
+        float hx = cx0 + floorf(0.10f * (float)cur_sz + 0.5f), hy = cy0 + floorf(0.08f * (float)cur_sz + 0.5f);
+        float len = 0.7f * (float)cur_sz;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ui_rect.pipe);
+        for (int pass = 0; pass < 2; pass++) {  // dark outline, then the light arrow
+            float o = pass ? 0.0f : 1.0f, c = pass ? 0.94f : 0.05f;
+            for (float yy = 0.0f; yy < len; yy += 3.0f)
+                ui_rect_emit(cb, fW, fH, hx - o, hy + yy - o, hx + 2.0f + yy * 0.55f + o, hy + yy + 3.0f + o, c, c, c + 0.02f, 1.0f);
+        }
     }
     vkCmdEndRendering(cb);
     return 1;
