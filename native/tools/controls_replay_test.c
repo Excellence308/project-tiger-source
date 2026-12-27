@@ -130,7 +130,8 @@ static void every_old_key(void) {
     static const struct { u16 code; u32 before_play, before_menu; u32 now[N]; const char* why; } rows[] = {
 #define SAME(c, p, m) {c, p, m, {p, p, p, p, m}, NULL}
         SAME(26, LSU, B_UP), SAME(22, LSD, B_DOWN), SAME(4, LSL, B_L1), SAME(7, LSR, B_R1),  // W S A D
-        SAME(224, B_CIRCLE, 0), SAME(21, B_SQUARE, B_SQUARE), SAME(18, 0, 0),                // Ctrl R O
+        {224, B_CIRCLE, 0, {B_CIRCLE, B_CIRCLE, B_CIRCLE, B_CIRCLE, B_L3}, "Ctrl toggles Hide Menu (L3) in cursor menus"},
+        SAME(21, B_SQUARE, B_SQUARE), SAME(18, 0, 0),                                        // R O
         SAME(20, B_L1, 0), SAME(9, B_L1 | B_R1, 0),                                          // Q F
         SAME(30, B_TRIANGLE, B_TRIANGLE), SAME(31, B_TRIANGLE, 0), SAME(32, B_TRIANGLE, 0),  // 1 2 3
         SAME(D1_BIND_MMB, B_R3, 0), SAME(D1_BIND_MB4, B_SQUARE, 0), SAME(D1_BIND_MB5, B_CIRCLE, B_CIRCLE),
@@ -138,7 +139,7 @@ static void every_old_key(void) {
         SAME(41, B_OPTIONS, B_CIRCLE), SAME(40, 0, B_CROSS), SAME(29, 0, B_L2), SAME(27, 0, B_R2),  // Esc Enter Z X
         SAME(D1_BIND_MWU, B_TRIANGLE, B_UP),
         {44, B_CROSS, 0, {B_CROSS, B_SQUARE, B_SQUARE, B_CROSS, 0}, "Space leaves a vehicle"},
-        {225, B_L3, B_L3, {B_L3, B_R2, B_L3, B_L3, B_L3}, "Shift brakes an unarmed vehicle"},
+        {225, B_L3, B_L3, {B_L3, B_R2, B_L3, B_L3, B_R3}, "Shift brakes an unarmed vehicle and locks items in menus"},
         {8, 0, B_L2, {0, B_SQUARE, B_SQUARE, 0, B_L2}, "E leaves a vehicle with no prompt"},
         {6, B_R1, 0, {B_R1, B_R1, B_R1, B_L2, 0}, "C blocks with a sword"},
         {D1_BIND_LMB, B_R2, B_CROSS, {B_R2, B_R2, B_R2, B_R1, B_CROSS}, "left button: light attack with a sword"},
@@ -204,6 +205,55 @@ int main(void) {
     g_cursor_ms=now_ms(); assert(!(sample().buttons & B_CIRCLE));
     keys[41]=0;
     keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255 && !(s.buttons & B_TRIANGLE)); keys[8]=0;
+    // Inventory / cursor menu Lock/Unlock Item (R3) uses Destiny 2 PC default Shift (Left/Right Shift),
+    // never in-world Highlight Player (D1_KEY_R3, e.g. G in Destiny 2 cvars.xml) and never leaking L3.
+    keys[225]=1; assert(sample().buttons == B_R3); keys[225]=0;
+    keys[229]=1; assert(sample().buttons == B_R3); keys[229]=0;
+    g_set.keys[D1_KEY_R3][0] = 10; // Destiny 2 cvars.xml default highlight_player = g!unused
+    keys[10]=1; assert(sample().buttons == 0); keys[10]=0; // G does NOT lock items in cursor menus
+    keys[225]=1; assert(sample().buttons == B_R3); keys[225]=0;
+    // Rebinding Sprint (e.g. Left Alt = 226) neither leaks L3 in menus nor breaks Shift item locking.
+    g_set.keys[D1_KEY_SPRINT][0] = 226;
+    keys[226]=1; assert(sample().buttons == 0); keys[226]=0;
+    keys[225]=1; assert(sample().buttons == B_R3); keys[225]=0;
+    g_set.keys[D1_KEY_SPRINT][0] = 225;
+    // In gameplay (NONE), G still triggers Highlight Player (D1_ACT_R3) and Shift still triggers Sprint (D1_ACT_SPRINT);
+    // holding Shift while sprinting into a cursor menu must not immediately toggle item lock until released.
+    g_cursor_ms = 0;
+    keys[10]=1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_R3)) != 0);
+    }
+    keys[10]=0;
+    keys[225]=1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_SPRINT)) != 0);
+    }
+    g_cursor_ms = now_ms();
+    assert(!(sample().buttons & B_R3)); // Shift held across NONE -> CURSOR is ignored until let go
+    keys[225]=0; sample();
+    keys[225]=1; assert(sample().buttons == B_R3); keys[225]=0; // fresh Shift press locks item
+    // In cursor menus, Ctrl toggles Hide Menu (B_L3, never B_CIRCLE); Ctrl held across
+    // NONE -> CURSOR is ignored until released.
+    g_cursor_ms = 0; keys[224] = 1; (void)sample();
+    g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_L3 | B_CIRCLE)));
+    keys[224] = 0; (void)sample();
+    keys[224] = 1; assert(sample().buttons == B_L3); keys[224] = 0;
+    keys[228] = 1; assert(sample().buttons == B_L3); keys[228] = 0;
+    // Focus loss clears stale-hold guards cleanly.
+    g_cursor_ms = 0; keys[225] = 1; keys[224] = 1; (void)sample();
+    event(0x20F, 0, 0, 0); event(0x20E, 0, 0, 0);
+    g_cursor_ms = now_ms();
+    assert(sample().buttons == (B_R3 | B_L3));
+    keys[225] = 0; keys[224] = 0; (void)sample();
+    g_set.keys[D1_KEY_R3][0] = D1_BIND_MMB;
     // In cursor menus with mouse enabled, arrow keys move the cursor (lx/ly) instead of emitting D-pad,
     // so keyboard-only players can still navigate Character Select and menus.
     keys[79]=1; s=sample(); assert(s.lx==255 && !(s.buttons & B_RIGHT)); keys[79]=0;

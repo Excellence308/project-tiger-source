@@ -336,6 +336,8 @@ static int g_was_veh, g_veh_sq_stale; // square held since before mounting is ig
 static int g_veh_dtap_prev[2];        // vehicle side-dodge double-tap state (0=left, 1=right)
 static u64 g_veh_dtap_last_ms[2];
 static u64 g_veh_dtap_pulse_until[2];
+static int g_menu_lock_stale;         // Shift held since before entering a cursor menu is ignored until let go
+static int g_menu_hide_stale;         // Ctrl held since before entering a cursor menu is ignored until let go
 
 // Render an 8x8-supersampled Destiny 2 two-piece metallic chevron pointer into RGBA32 pixels.
 // Matches Destiny 2's sleek white/cool-silver split arrowhead + lower parallel chevron accent
@@ -721,6 +723,8 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     u32 mb = g_lmb_consume ? (g_mb & ~1u) : g_mb;
 
     if (ui_mode == D1_UI_MODE_NONE) {
+        g_menu_lock_stale = (k[225] || k[229]) ? 1 : 0;
+        g_menu_hide_stale = (k[224] || k[228]) ? 1 : 0;
         // Gameplay: Keyboard + Mouse populates D1KbmGameplayState directly (injected into Destiny 1's
         // c_input_abstraction canonical action slots, completely separate from PadState and immune to
         // in-game PS4 Controller Button Layout presets). Only menu/Ghost openers (OPTIONS/TOUCHPAD)
@@ -857,12 +861,18 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         // On PC keyboard, Crouch (Ctrl / B_CIRCLE) NEVER cancels menus, prompts, or countdowns
         // (only Esc does), and Jump (Space / B_CROSS) NEVER clicks/confirms (Enter / LMB do).
         if (ac->buttons & (B_CROSS | B_CIRCLE)) continue;
+        if (ui_mode == D1_UI_MODE_CURSOR) {
+            // Destiny 2 PC cursor-menu stick-click rules: Lock/Unlock Item (R3) is bound to Shift
+            // and Hide Menu (L3) is bound to Ctrl below, never in-world Highlight Player
+            // (D1_KEY_R3, e.g. G in Destiny 2 cvars.xml) or Sprint (D1_KEY_SPRINT / L3).
+            if (a == D1_KEY_SPRINT || a == D1_KEY_R3) continue;
+        }
         if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse) {
             // Destiny 2 PC menu rules:
             // - Melee (8), Grenade (9), Super (10) do NOT switch menu tabs (only A/D do).
             // - Weapon switches (11, 12) do NOT open item inspect by themselves (RMB, and the spare Triangle key, do).
             // - Arrow keys move the menu cursor via lx/ly below; emotes on any other key stay the D-pad.
-            // - Fire (13), Aim (14), R3 (15) mouse buttons are handled explicitly below.
+            // - Fire (13) and Aim (14) mouse buttons are handled explicitly below.
             if (a == D1_KEY_MELEE || a == D1_KEY_GRENADE || a == D1_KEY_SUPER ||
                 a == D1_KEY_SWITCH || a == D1_KEY_HEAVY) continue;
         }
@@ -895,6 +905,22 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         else if (ac->axis == AX_LY) ui_pad->ly = v;
         else if (ac->axis == AX_RX) ui_pad->rx = v;
         else if (ac->axis == AX_RY) ui_pad->ry = v;
+    }
+    if (ui_mode == D1_UI_MODE_CURSOR) {
+        // Destiny 2 PC cursor-menu stick-click binds:
+        // - Shift toggles item Lock / Unlock (R3 = 0xE011).
+        // - Ctrl toggles Hide Menu on Inspect screens (L3 = 0xE013).
+        // Keys held since before entering a cursor menu (e.g. sprinting/crouching into menu)
+        // are ignored until released so they never toggle lock or hide menu by accident.
+        int shift_down = k[225] || k[229];
+        int ctrl_down  = k[224] || k[228];
+        if (!shift_down) g_menu_lock_stale = 0;
+        else if (!g_menu_lock_stale) { ui_pad->buttons |= B_R3; kbm_used = 1; }
+        if (!ctrl_down) g_menu_hide_stale = 0;
+        else if (!g_menu_hide_stale) { ui_pad->buttons |= B_L3; kbm_used = 1; }
+    } else {
+        g_menu_lock_stale = (k[225] || k[229]) ? 1 : 0;
+        g_menu_hide_stale = (k[224] || k[228]) ? 1 : 0;
     }
     if (ui_mode != D1_UI_MODE_NONE) {
         if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter confirms in all UI modes (including cursor menus with Mouse off)
@@ -1273,7 +1299,7 @@ static void handle_event(const u8* ev) {
         break;
     case 0x20E: g_focus = 1; d1_mods_focus(1); break;
     case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
-        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; d1_mods_focus(0); sync_typing(); break;
+        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_lock_stale = 0; g_menu_hide_stale = 0; d1_mods_focus(0); sync_typing(); break;
     }
 }
 
