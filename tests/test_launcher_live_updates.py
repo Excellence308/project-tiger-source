@@ -8,6 +8,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import io
+from itertools import product
 import json
 import os
 import sys
@@ -363,6 +364,111 @@ class Misc(unittest.TestCase):
             L._fetch_client_knobs_text, L.KNOBS_TIMEOUT = saved
 
 
+class SwapJournal(unittest.TestCase):
+    launchers = (L, load(ROOT / "native" / "launcher" / "d1-native-launcher.py"))
+    rels = ("a", "bin/new", "bin/old", "z")
+    original = {"a": b"old a", "bin/old": b"old tool"}
+    version = "0.1.9"
+
+    class Crash(BaseException):                       # leave the journal for the next start
+        pass
+
+    def prepare(self, root, launcher):
+        upd = root / ".update"
+        tree, backup = upd / self.version / "tree", upd / ("backup-" + self.version)
+        backup.mkdir(parents=True)
+        for rel in self.rels:
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_bytes(b"new " + rel.encode())
+            if rel in self.original:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(self.original[rel])
+        moves = launcher.plan_swap(self.rels, lambda rel: "file" if rel in self.original else "no")
+        return moves, tree, backup, upd / "swap-journal.json"
+
+    def check_restored(self, root, tree, backup, journal):
+        self.assertFalse(journal.exists())
+        for rel in self.rels:
+            self.assertEqual((tree / rel).read_bytes(), b"new " + rel.encode())
+            self.assertFalse((backup / rel).exists())
+            if rel in self.original:
+                self.assertEqual((root / rel).read_bytes(), self.original[rel])
+            else:
+                self.assertFalse((root / rel).exists())
+
+    def test_one_atomic_journal_before_the_first_move(self):
+        for launcher in self.launchers:
+            with self.subTest(launcher=launcher.__file__), tempfile.TemporaryDirectory() as t:
+                root = Path(t)
+                moves, tree, backup, journal = self.prepare(root, launcher)
+                published = []
+                replace = os.replace
+
+                def publish(src, dst):
+                    replace(src, dst)
+                    if dst == journal:
+                        published.append(json.loads(journal.read_text()))
+                    else:
+                        self.assertEqual(len(published), 1)
+
+                with patch.object(os, "replace", publish):
+                    launcher.run_swap(moves, root, tree, backup, journal, self.version)
+                self.assertEqual(len(published), 1)
+                # Older readers blindly undo the indicated prefix. Never uninstall an untouched original.
+                self.assertEqual(published[0]["moves"], [["backup", "a"], ["install", "bin/new"], ["backup", "bin/old"], ["install", "z"]])
+                self.assertEqual(published[0]["done"], len(self.rels))
+                self.assertFalse(journal.exists())
+                for rel in self.rels:
+                    self.assertEqual((root / rel).read_bytes(), b"new " + rel.encode())
+                for rel, data in self.original.items():
+                    self.assertEqual((backup / rel).read_bytes(), data)
+
+    def test_failure_or_crash_on_either_side_of_each_rename(self):
+        for launcher, after, failure in product(self.launchers, (False, True), (OSError, self.Crash)):
+            for i in range(len(self.original) + len(self.rels)):
+                with self.subTest(launcher=launcher.__file__, move=i, after=after, failure=failure), tempfile.TemporaryDirectory() as t:
+                    root = Path(t)
+                    moves, tree, backup, journal = self.prepare(root, launcher)
+                    move = launcher._move
+
+                    def interrupt(kind, rel, *args):
+                        if [kind, rel] == moves[i]:
+                            if after:
+                                move(kind, rel, *args)
+                            raise failure()
+                        move(kind, rel, *args)
+
+                    with patch.object(launcher, "_move", interrupt):
+                        with self.assertRaises(self.Crash if failure is self.Crash else launcher.UpdateError):
+                            launcher.run_swap(moves, root, tree, backup, journal, self.version)
+                    if failure is self.Crash:
+                        self.assertEqual(launcher.recover_interrupted(root), self.version)
+                    self.check_restored(root, tree, backup, journal)
+                    self.assertEqual(launcher.recover_interrupted(root), "")
+
+    def test_old_progress_journal_includes_one_possible_rename_in_flight(self):
+        for launcher, done, in_flight in product(self.launchers, range(len(self.original) + len(self.rels) + 1), (0, 1)):
+            with self.subTest(launcher=launcher.__file__, done=done, in_flight=in_flight), tempfile.TemporaryDirectory() as t:
+                root = Path(t)
+                moves, tree, backup, journal = self.prepare(root, launcher)
+                journal.write_text(json.dumps(dict(moves=moves, done=done, new=str(tree), backup=str(backup), version=self.version)))
+                for kind, rel in moves[:done + in_flight]:
+                    launcher._move(kind, rel, root, tree, backup)
+                self.assertEqual(launcher.recover_interrupted(root), self.version)
+                self.check_restored(root, tree, backup, journal)
+
+    def test_invalid_move_rejects_the_whole_journal_before_undoing_anything(self):
+        for launcher, bad in product(self.launchers, (["other", "a"], ["install"], ["backup", 3], ["install", "../user"])):
+            with self.subTest(launcher=launcher.__file__, bad=bad), tempfile.TemporaryDirectory() as t:
+                root = Path(t)
+                moves, tree, backup, journal = self.prepare(root, launcher)
+                journal.write_text(json.dumps(dict(moves=[bad, moves[-1]], done=2, new=str(tree), backup=str(backup), version=self.version)))
+                with patch.object(launcher, "rollback") as rollback:
+                    self.assertEqual(launcher.recover_interrupted(root), "")
+                    rollback.assert_not_called()
+                self.check_restored(root, tree, backup, journal)
+
+
 class StagedUpdates(unittest.TestCase):
     def make(self, root, tag, zip_bytes=b"zip", release="0.1.9", ready=True, exe_ok=True):
         v = L.parse_release_tag(tag)
@@ -452,6 +558,52 @@ class StagedUpdates(unittest.TestCase):
             self.assertEqual((root / "linux.env").read_text(), "mine")
             self.assertFalse((root / L.STAGING).exists())
             self.assertEqual((root / ".update" / "backup-0.1.9" / "bin" / "tool").read_bytes(), b"old")
+
+    def test_failed_rollback_keeps_the_backup_for_the_next_start(self):
+        for launcher in SwapJournal.launchers:
+            with self.subTest(launcher=launcher.__file__), tempfile.TemporaryDirectory() as t:
+                root = Path(t)
+                (root / "RELEASE.txt").write_text("tester release 0.1.8\n")
+                (root / "bin").mkdir()
+                (root / "bin" / "tool").write_bytes(b"old")
+                self.make(root, "v0.1.9")
+                ready = launcher.check_staged(root, (0, 1, 8))
+                move = launcher._move
+
+                def locked(kind, rel, *args):
+                    if rel == "bin/tool" and kind in ("install", "unbackup"):
+                        raise PermissionError("locked")
+                    move(kind, rel, *args)
+
+                with patch.object(launcher, "_move", locked), self.assertRaises(launcher.UpdateError):
+                    launcher.apply_staged(root, ready)
+                self.assertFalse((root / launcher.STAGING).exists())
+                with patch.object(launcher, "stage_release") as stage, self.assertRaises(launcher.UpdateError):
+                    launcher.do_update({"version": (0, 1, 9)}, root, None, None)
+                stage.assert_not_called()
+                self.assertEqual((root / ".update" / "backup-0.1.9" / "bin" / "tool").read_bytes(), b"old")
+                self.assertEqual(launcher.recover_interrupted(root), "0.1.9")
+                self.assertEqual((root / "bin" / "tool").read_bytes(), b"old")
+                self.assertEqual(launcher.installed_version(root), (0, 1, 8))
+                self.assertFalse((root / "SHA256SUMS.txt").exists())
+
+    def test_no_staging_or_a_failed_update_leaves_startup_on_the_old_release(self):
+        for launcher in SwapJournal.launchers:
+            with self.subTest(launcher=launcher.__file__), tempfile.TemporaryDirectory() as t:
+                root = Path(t)
+                (root / "RELEASE.txt").write_text("tester release 0.1.8\n")
+                log = []
+                with patch.multiple(launcher, REL=root, read_env=lambda: {}), patch.dict(os.environ, D1_NO_UPDATE_CHECK=""):
+                    self.assertFalse(launcher.apply_staged_at_start(log.append))
+                    self.assertEqual(log, [])
+                    self.assertFalse((root / ".update").exists())
+                    self.make(root, "v0.1.9")
+                    with patch.object(launcher, "_move", side_effect=PermissionError("locked")):
+                        self.assertFalse(launcher.apply_staged_at_start(log.append))
+                    self.assertIn("locked", log[-1])
+                    self.assertFalse((root / launcher.STAGING).exists())
+                    self.assertEqual(list((root / ".update").iterdir()), [])
+                    self.assertEqual(launcher.installed_version(root), (0, 1, 8))
 
     def test_start_applies_before_anything_else_and_honours_the_off_switch(self):
         with tempfile.TemporaryDirectory() as t:

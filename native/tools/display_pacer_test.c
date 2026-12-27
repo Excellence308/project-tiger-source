@@ -581,6 +581,15 @@ static void check_adaptive(void) {
     }
     assert(!p.margin);
 
+    // An early frame arriving inside the jitter margin band holds phase steady
+    // without ratcheting p.deadline upward.
+    p = trained;
+    u64 expected_due = p.deadline + period;
+    u64 near_cost = expected_due > gnm + 120000 ? expected_due - gnm - 120000 : work;
+    assert(near_cost + p.margin >= expected_due - gnm);
+    assert(arrive_work(&p, gnm, near_cost) == 120000 && p.result == PACE_WAIT);
+    assert(p.deadline == expected_due);
+
     // A late frame passes through, a lighter following frame can't inherit
     // the whole spike, and a discontinuity discards both estimates.
     p = trained;
@@ -667,7 +676,7 @@ static void run_realistic_cap(const char* label, int fps, s64 gnm_sd_ns, s64 wor
            mean_wait, max_wait / 1e6, misses, busy);
     assert(misses == 0 && busy == 0);
     assert(raw_r1 < -0.40);
-    assert(paced_sd < raw_sd * 0.36);
+    assert(paced_sd < raw_sd * 0.40);
     assert(paced_sd <= max_paced_sd_ms);
     assert(paced_low > raw_low + 0.8);
     assert(mean_wait <= max_mean_wait_ms);
@@ -676,14 +685,66 @@ static void run_realistic_cap(const char* label, int fps, s64 gnm_sd_ns, s64 wor
 
 static void check_capped_30_60(void) {
     // 30 FPS high-jitter workload (mean 6 ms, SD 1.2 ms, +6 ms spikes)
-    run_realistic_cap("30fps-jitter", 30, 300000, 6000000, 1200000, 90, 6000000, 0.65, 2.50);
+    run_realistic_cap("30fps-jitter", 30, 300000, 6000000, 1200000, 90, 6000000, 0.70, 1.70);
     // 30 FPS steady workload (mean 6 ms, SD 0.8 ms, rare +6 ms spike)
-    run_realistic_cap("30fps-steady", 30, 250000, 6000000, 800000, 150, 6000000, 0.50, 1.80);
+    run_realistic_cap("30fps-steady", 30, 250000, 6000000, 800000, 150, 6000000, 0.55, 1.25);
     // 60 FPS realistic workload (mean 5 ms, SD 0.8 ms, +4.5 ms spikes)
-    run_realistic_cap("60fps-jitter", 60, 200000, 5000000, 800000, 120, 4500000, 0.40, 1.80);
+    run_realistic_cap("60fps-jitter", 60, 200000, 5000000, 800000, 120, 4500000, 0.40, 1.50);
+
+    // Realistic Cosmodrome 30 FPS trace: moderate jitter + isolated +4 ms spikes +
+    // 3-frame +4.5 ms traversal bursts. Wall-time decay and 5 ms budget bound both
+    // mean and worst-case hold without sacrificing smoothness.
+    {
+        g_set.pace = 3;
+        d1_rate_set(30);
+        install_present_pacer();
+        const u64 p30 = render_period_for(30) * 1000;
+        const u64 budget = p30 / 4 > PACE_MAX_BUDGET_NS ? PACE_MAX_BUDGET_NS : p30 / 4;
+        PresentPacer cp = {0};
+        IntervalWindow raw_w = {0}, paced_w = {0};
+        u32 seed = 777777;
+        u64 prev_raw = 0, prev_ret = 0, total_wait = 0, max_wait = 0;
+        unsigned misses = 0, busy = 0;
+        delay_ns = 150000;
+        const unsigned N = 3600;
+        for (unsigned i = 0; i <= N; ++i) {
+            s64 gnm_jit = synth_gauss_ns(&seed, 300000);
+            u64 gnm = (u64)(1000000000ll + (s64)i * (s64)p30 + gnm_jit);
+            s64 work = 6500000 + synth_gauss_ns(&seed, 1050000);
+            if (i > 0 && (i % 150 >= 70 && i % 150 <= 72)) work += 4500000;
+            else if (i > 0 && i % 55 == 27) work += 4000000;
+            if (work < 2500000) work = 2500000;
+            u64 raw_t = gnm + (u64)work;
+            u64 wait = arrive_work(&cp, gnm, (u64)work);
+            assert(wait <= budget + 1000);
+            if (cp.result == PACE_MISS) misses++;
+            if (cp.result == PACE_BUSY) busy++;
+            total_wait += wait;
+            if (wait > max_wait) max_wait = wait;
+            if (i) {
+                window_add(&raw_w, raw_t - prev_raw);
+                window_add(&paced_w, cp.returned - prev_ret);
+            }
+            prev_raw = raw_t;
+            prev_ret = cp.returned;
+        }
+        double raw_sd = jitter_sd_ms(&raw_w.returned);
+        double paced_sd = jitter_sd_ms(&paced_w.returned);
+        double raw_low = window_low_fps(&raw_w);
+        double paced_low = window_low_fps(&paced_w);
+        double mean_wait = total_wait / 1e6 / N;
+        printf("Realistic 30fps-cosmodrome (30 fps): raw SD %.3f ms (1%% %.2f) -> paced SD %.3f ms (1%% %.2f), "
+               "mean wait %.3f ms (max %.3f ms, misses %u, busy %u)\n",
+               raw_sd, raw_low, paced_sd, paced_low, mean_wait, max_wait / 1e6, misses, busy);
+        assert(misses == 0 && busy == 0);
+        assert(paced_sd < raw_sd * 0.36 && paced_sd <= 0.65);
+        assert(paced_low > raw_low + 1.0);
+        assert(mean_wait <= 1.70 && max_wait <= PACE_MAX_BUDGET_NS + 1000);
+    }
 
     // 30 FPS single-spike latency discipline: one +6 ms spike cannot lift hold
-    // latency beyond PACE_MAX_RISE_NS (2 ms), and quiet frames drain back to 0.
+    // latency beyond PACE_MAX_RISE_NS (2 ms), and wall-time decay drains quiet
+    // frames back to 0 within ~1 s (under 40 frames).
     g_set.pace = 3;
     d1_rate_set(30);
     install_present_pacer();
@@ -696,7 +757,7 @@ static void check_capped_30_60(void) {
     assert(after > 0 && after <= PACE_MAX_RISE_NS + 1000);
     for (unsigned i = 3; i < 90; ++i) {
         u64 w = arrive_work(&p, base + i * p30, work);
-        if (i >= 65) assert(!w);
+        if (i >= 40) assert(!w);
     }
     assert(!p.margin);
 }

@@ -530,7 +530,7 @@ script carry_clock():
                 n = 0
                 print("cosmo_portal_2: no squad report from the game yet in this world: waits hold")
         if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_22.pending() or cw_23.pending() or cw_24.pending() or cw_25.pending() or cw_26.pending() or cw_27.pending() or cw_28.pending() or cw_29.pending() or cw_30.pending() or cw_31.pending() or cw_32.pending() or cw_33.pending() or cw_34.pending() or cw_39.pending() or cw_40.pending() or cw_41.pending() or cw_44.pending() or cw_45.pending() or cw_46.pending() or cw_47.pending():
-            if idle_after([sq_fallen_initial01, sq_fallen_captain01, sq_fallen_initial02, sq_fallen_initial02_major, sq_fallen_captain02, sq_fallen_initial03, sq_fallen_initial03_major, sq_fallen_captain03, sq_fallen_captain03_major, sq_fallen_captain05, sq_fallen_shanks, sq_fallen_shanks_1, sq_fallen_stealth, sq_fallen_stealth_1, sq_phase02_initial01, sq_phase02_initial02, sq_phase02_initial03, sq_phase02_initial04, sq_objective_major00, sq_objective_major00_adds, sq_objective_major01_adds, sq_objective_groundsquad01, sq_objective_groundsquad02, sq_objective_dropsquad01, sq_objective_dropsquad02, sq_objective_dropsquad03, sq_objective_dropsquad04, sq_objective_dropsquad05, sq_objective_dropsquad06, sq_objective_endsquad, sq_hive_trash00, sq_hive_trash01, sq_hive_trash02, sq_hive_trash04, sq_hive_trash05, sq_hive_trash06, sq_fallen_trash05, sq_fallen_trash06, sq_fallen_trash_boss01, sq_fallen_trash_boss02], []) > 0:
+            if idle_after([sq_fallen_initial01, sq_fallen_captain01, sq_fallen_initial02, sq_fallen_initial02_major, sq_fallen_captain02, sq_fallen_initial03, sq_fallen_initial03_major, sq_fallen_captain03, sq_fallen_captain03_major, sq_fallen_captain05, sq_fallen_shanks, sq_fallen_shanks_1, sq_fallen_stealth, sq_fallen_stealth_1, sq_phase02_initial01, sq_phase02_initial02, sq_phase02_initial03, sq_phase02_initial04, sq_objective_major00, sq_objective_major00_adds, sq_objective_groundsquad01, sq_objective_groundsquad02, sq_objective_dropsquad01, sq_objective_dropsquad02, sq_objective_dropsquad03, sq_objective_dropsquad04, sq_objective_dropsquad05, sq_objective_dropsquad06, sq_objective_endsquad, sq_hive_trash00, sq_hive_trash01, sq_hive_trash02, sq_hive_trash04, sq_hive_trash05, sq_hive_trash06, sq_fallen_trash05, sq_fallen_trash06, sq_fallen_trash_boss01, sq_fallen_trash_boss02], []) > 0:
                 cw_0.give_up("sq_fallen_initial01", sq_fallen_initial01, false)
                 cw_1.give_up("sq_fallen_captain01", sq_fallen_captain01, true)
                 cw_2.give_up("sq_fallen_initial02", sq_fallen_initial02, false)
@@ -644,8 +644,8 @@ script sc_majors():
     place_group([sq_objective_major00, sq_objective_major00_adds])
     place_group([sq_phase02_reinforce02, sq_phase02_reinforce02_1])
     sleep_until(group_dead([sq_objective_major00, sq_objective_major00_adds]))
+    # a Servitor in a later room, on the way on; the next fight is back in this one, so nothing waits for it, and it is no body of a fight that stands idle (ours)
     place_group([sq_objective_major01_adds])
-    sleep_until(group_dead([sq_objective_major01_adds]))
     majors_done = true
 
 def majors_cleared():

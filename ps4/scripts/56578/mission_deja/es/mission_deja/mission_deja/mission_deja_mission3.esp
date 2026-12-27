@@ -18,6 +18,7 @@
 mission_deja_objective kill_boss_objective
 mission_deja_objective gather_shard_objective
 encounter_handle bundle_72133705
+encounter_handle bundle_28edd4dd  # recorded sequences
 
 script init(): pass
 
@@ -32,3 +33,10 @@ script main():
     gather_shard_objective.announce()
     sleep(10)  # open value: ours, nothing observed says what completes the shard
     gather_shard_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(gather_shard_objective.seq_is_done())
+    bundle_28edd4dd.dialog_40_sequence.cue_start()
+# end of recorded sequences

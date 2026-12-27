@@ -14,7 +14,7 @@ use crate::player_store::Store;
 
 pub const KNOB: &str = "D1_STORY_FRONTIER";
 /// The 503/205 pair list holds 50 (`d1_bap::unlock_flag_bodies`).
-const LIST_MAX: usize = 50;
+pub(crate) const LIST_MAX: usize = 50;
 const TABLE: &str = include_str!("../../../../fixtures/56578/progression/story-frontier.tsv");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

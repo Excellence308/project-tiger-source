@@ -17,4 +17,5 @@ sequence seq_d_o2_s05  # recorded sequences
 sequence seq_d_o2_s06  # recorded sequences
 sequence seq_d_o2_s07  # recorded sequences
 sequence seq_d_o2_s08  # recorded sequences
+sequence seq_d_o2_s11  # recorded sequences
 sequence seq_music_intro  # recorded sequences

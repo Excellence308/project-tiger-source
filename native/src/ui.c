@@ -720,10 +720,12 @@ static void tab_audio(void) {
 }
 static void tab_controls(int area_h) {
     if (d1_prompts_available()) {
-        static const char* const names[] = {"Last used", "Keyboard & mouse", "Controller"};
-        if (options("Buttons in the game's prompts", names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
+        heading("Button prompt icons");
+        static const char* const names[] = {"Auto (last used)", "Keyboard & mouse", "Controller"};
+        if (options(NULL, names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
+        label("Changes on-screen button icons only (controller layouts are in the game's Settings).", COL_DIM);
     }
-    heading("Keys");
+    heading("Keyboard & mouse bindings");
     label("Click a slot, then press a key, mouse button or wheel (Esc cancels). Right-click clears.", COL_DIM);
     int top = cy, rowh = g_line + U(8);
     int list_h = (area_h - g_line - U(36)) - top - (g_line + U(6)) - U(24);
@@ -738,7 +740,7 @@ static void tab_controls(int area_h) {
         if (a == D1_KEY_VEH_FIRE) {
             int hy = top + a * rowh - (int)g_scroll;
             if (hy >= top - U(2) && hy + rowh <= top + list_h) {
-                text(cx, hy + U(6), "Vehicles / Sparrow (double-tap A/D to side-dodge)", COL_ACC);
+                text(cx, hy + U(6), "Vehicles / Sparrow (double-tap Move left / right always dodges)", COL_ACC);
                 fill(cx, hy + rowh - U(3), cw, 1, COL_LINE);
             }
         } else if (a == D1_KEY_SWORD_LIGHT) {

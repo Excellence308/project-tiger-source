@@ -366,3 +366,34 @@ describe("hard wipes", { skip: dir ? false : "D1_BUNDLES_DIR is not set (the con
     assert.deepEqual(lost, []);
   });
 });
+
+// Gates and doors that shut the way on once they stand (hosted runs, 26 and 27 December 2026), so nothing makes them.
+for (const [title, world, file, area, phases] of [
+  ["The Wakening's Strength gates", "act_moon_m7_selection", "enc_strength_m7", 0x7da1d57c, [0, 1]],
+  ["The Buried City's atrium doors", "act_mars_m03_penthouse", "enc_atrium_m03", 0x338ed9cb, [2, 3]],
+]) {
+  it(`${title} are never made, before or after the area loads`, { skip: dir ? false : "D1_BUNDLES_DIR is not set (the content export)" }, async () => {
+    const bs = await loadBullshcript();
+    const top = join(SCRIPTS, world);
+    // the rows of the area's make_area(); the atrium's other doors were always made
+    const doors = [.../^def make_area\(\):\n((?: {4}.*\n)+)/m.exec(read(world, join(world, `${file}.es`)))[1].matchAll(/(\w+)\.create\(\)/g)].map((m) => m[1]);
+    assert.ok(doors.length >= 4);
+    const names = new Map(readBundlesFile(bundlesPathFor(world, process.env)).bundles.find((b) => b.bundle >>> 0 === area).rows.map((r) => [`${r.typeId}:${r.typeIndex}`, r.name]));
+    for (const phaseIndex of phases) {
+      const session = await ActivitySession.create({ activity: world, bs, bundles: readBundlesFile(bundlesPathFor(world, process.env)), emit: () => undefined,
+        incidents: IncidentTable.load(), phaseIndex, scripts: overlaySet(bs.api, top, top) });
+      const made = [];
+      const take = (messages) => made.push(...messages.flatMap((m) => (m.type === "rows" ? m.changes : []))
+        .filter((c) => c.kind === "object" && c.item.bundle >>> 0 === area && c.state.present).map((c) => names.get(`${c.item.typeId}:${c.item.typeIndex}`)).filter((n) => doors.includes(n)));
+      let tick = 0;
+      const run = (seconds) => { for (const end = tick + seconds * session.tickHz; tick < end; ) take(session.handle({ now: ++tick, type: "tick" })); };
+      take(session.handle({ bundles: [1], type: "active_bundles" }));
+      take(session.handle({ type: "start" }));
+      take(session.handle({ key: "0", type: "player_spawned" }));
+      run(6);
+      take(session.handle({ bundles: [1, area], type: "active_bundles" }));
+      run(6);
+      assert.deepEqual([...new Set(made)], [], `started in phase ${phaseIndex + 1}`);
+    }
+  });
+}

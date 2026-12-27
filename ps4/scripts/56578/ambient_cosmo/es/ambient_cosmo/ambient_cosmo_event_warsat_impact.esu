@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_cosmo\ambient_cosmo_event_warsat_impact.esu
+#
+# The Warsat's fall (rows <event>.pf_impact.*). Recorded: all five from the announcement on, until
+# it lies there. Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The
+# order of things is ours. Not Bungie's script.
+
+sequence seq_warsat_invis_impact1
+sequence seq_warsat_invis_impact2
+sequence seq_warsat_invis_impact3
+sequence seq_warsat_invis_impact4
+sequence seq_warsat_invis_impact5
+
+def starts():
+    seq_warsat_invis_impact1.start()
+    seq_warsat_invis_impact2.start()
+    seq_warsat_invis_impact3.start()
+    seq_warsat_invis_impact4.start()
+    seq_warsat_invis_impact5.start()
+
+def stops():
+    seq_warsat_invis_impact1.stop()
+    seq_warsat_invis_impact2.stop()
+    seq_warsat_invis_impact3.stop()
+    seq_warsat_invis_impact4.stop()
+    seq_warsat_invis_impact5.stop()

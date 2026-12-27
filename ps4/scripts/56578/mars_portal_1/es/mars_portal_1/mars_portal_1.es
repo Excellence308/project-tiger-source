@@ -51,8 +51,16 @@ mars_portal_1_mission7 phase06
 mars_portal_1_mission8 phase07
 mars_portal_1_mission9 phase08
 encounter_handle bundle_4b13d95c
+encounter_handle bundle_edfb1e57  # recorded sequences
 
 @startup()
 script ss_mars_portal_1():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_edfb1e57.seq_music_ascent.cue_start()
+# end of recorded sequences

@@ -1317,6 +1317,13 @@ impl Store {
             *list = before;
             anyhow::bail!("more than 50 unlock flags; unchanged");
         }
+        // Known from now on, so that with_later_flags doesn't bring a cleared one back.
+        if let Some(seeded) = self.record.seeded_from.get_mut("D1_UNLOCK_FLAGS") {
+            let known = parse_unlock_flags(seeded).unwrap_or_default();
+            for f in clear.iter().filter(|f| !known.contains(f)) {
+                seeded.push_str(&format!(",{f}"));
+            }
+        }
         Ok(format!("unlock flags +{add:?} -{clear:?}"))
     }
 
@@ -2746,7 +2753,7 @@ const STAT_OVERRIDE_ABSENT: u8 = 0xFF;
 /// `D1_SUBCLASS_LEVELS=1`: a created Guardian's subclass starts at XP 0 with only its base nodes, and
 /// the equipped subclass earns the XP the Guardian earns. The abilities then unlock as in the
 /// original: grenade at level 2, jump 3, Super 4, melee 5, each chosen on the subclass screen (801).
-fn subclass_levels() -> bool {
+pub(crate) fn subclass_levels() -> bool {
     std::env::var("D1_SUBCLASS_LEVELS").is_ok_and(|v| v == "1")
 }
 
@@ -4412,10 +4419,22 @@ pub fn request_perk_rebuild(delay: std::time::Duration) {
     });
 }
 
-/// The Python that runs `D1_TALENT_NODE_TOOL`: `D1_PYTHON` when set and not empty, else `python` on
-/// Windows and `python3` elsewhere (a Linux host has no `python`), so a hosted session needs no setting.
+/// The Python that runs `D1_TALENT_NODE_TOOL`: `D1_PYTHON` when set and not empty, else on Windows the one a release
+/// brings, or `python`, and `python3` elsewhere (a Linux host has no `python`), so a hosted session needs no setting.
 pub(crate) fn python_command() -> String {
-    std::env::var("D1_PYTHON").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into())
+    std::env::var("D1_PYTHON").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| {
+        if !cfg!(windows) {
+            return "python3".into();
+        }
+        std::env::current_exe().ok().and_then(|exe| release_python(&exe)).unwrap_or_else(|| "python".into())
+    })
+}
+
+/// A release's own Python (`bin/python`, beside `bin/servers`): a PC without one answers `python` with the Microsoft
+/// Store's placeholder, which runs nothing.
+fn release_python(exe: &std::path::Path) -> Option<String> {
+    let own = exe.parent()?.parent()?.join("python").join("python.exe");
+    own.is_file().then(|| own.to_string_lossy().into_owned())
 }
 
 /// The peer view (decoded) with the abilities of `element`'s grid and active nodes: the talent tool
@@ -5025,11 +5044,25 @@ fn with_subclass_flag(mut flags: Vec<u16>, level: u32) -> Vec<u16> {
     flags
 }
 
-/// The served unlock-flag spec: the store's list, or `D1_UNLOCK_FLAGS`. With `D1_SUBCLASS_LEVELS` the
-/// store's list carries the level-15 subclass flag by the Guardian's level.
+/// `flags` and what joined `D1_UNLOCK_FLAGS` (`now`) since the store was seeded from it (`seeded`): a Guardian made before the raids'
+/// 1761 had no raids in its Director. A flag of the old list that the account no longer has was taken away, and stays so.
+fn with_later_flags(mut flags: Vec<u16>, seeded: Option<&str>, now: Option<&str>) -> Vec<u16> {
+    let list = |spec: Option<&str>| spec.and_then(parse_unlock_flags);
+    let (Some(seeded), Some(now)) = (list(seeded), list(now)) else { return flags };
+    for f in now {
+        if !seeded.contains(&f) && !flags.contains(&f) && flags.len() < crate::frontier::LIST_MAX - 1 { // one place for with_subclass_flag
+            flags.push(f);
+        }
+    }
+    flags
+}
+
+/// The served unlock-flag spec: the store's list with what joined `D1_UNLOCK_FLAGS` since it was seeded, or `D1_UNLOCK_FLAGS`.
+/// With `D1_SUBCLASS_LEVELS` the store's list carries the level-15 subclass flag by the Guardian's level.
 pub fn unlock_flag_spec() -> Option<String> {
     let served = |s: &Store| {
         let list = s.record.account.unlock_flags.clone()?;
+        let list = with_later_flags(list, s.record.seeded_from.get("D1_UNLOCK_FLAGS").map(String::as_str), std::env::var("D1_UNLOCK_FLAGS").ok().as_deref());
         let list = match store_level(s).filter(|_| subclass_levels()) {
             Some(level) => with_subclass_flag(list, level),
             None => list,
@@ -5125,6 +5158,21 @@ pub fn add_second_subclass(profile: &mut [u8], content: u16, instance: u64) -> O
     dst[8..16].copy_from_slice(&instance.to_le_bytes());
     Some(from)
 }
+/// The element of a subclass given later ([`crate::rewards::mission_items::subclasses_due`]): `held`'s with its own
+/// content and instance, then its own grid, XP 0 and its first nodes, as creation makes the second one's.
+pub(crate) fn given_subclass_element(oracle: &str, held: &[u8], content: u16, instance: u64, levels: bool) -> anyhow::Result<Vec<u8>> {
+    use crate::investment::snapshot::element as el;
+    let grid = subclass_grid(content).ok_or_else(|| anyhow::anyhow!("subclass {content} has no talent grid"))?;
+    let mut item = crate::vendor::decode_object(oracle, "0x80801732", held, "given-subclass")?;
+    anyhow::ensure!(item.len() == el::BYTES && set_item_content(&mut item, content), "the decoded item has the wrong size");
+    item[0..8].copy_from_slice(&instance.to_le_bytes());
+    item[el::XP..el::XP + 12].fill(0); // the progress, and what of it is today's and this week's
+    let wire = crate::vendor::encode(oracle, "0x80801732", &item, &crate::vendor::unique_name("given-subclass"))?.0;
+    let fresh = crate::rewards::item_instance::fresh_subclass(&wire)?;
+    // Without D1_SUBCLASS_LEVELS nothing unlocks the other nodes, so it gets the default ones.
+    if levels { Ok(fresh) } else { Ok(regrid_subclass_with(&fresh, &[], grid, false)?.0) }
+}
+
 /// An item [`drop_other_class_items`] took out of a profile: instance, content index, the bucket,
 /// and the class the item is locked to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9809,7 +9857,7 @@ mod tests {
         assert_eq!(run(&mut s, element(711, 132)), (1, element(711, 133)));
     }
 
-    /// The real talent tool and codec on Titan Defender (711) carrying Striker's grid and defaults.
+    /// The real talent tool and codec on Titan Defender (711) and the third subclasses carrying Striker's grid and defaults.
     #[test]
     fn the_real_talent_tool_regrids_a_subclass() {
         use crate::investment::snapshot::element as el;
@@ -9837,36 +9885,38 @@ mod tests {
             on
         };
         let nodes = el::NODE_STATES..el::NODE_STATES + el::NODE_STATE_COUNT;
-        // A copy of the fixtures' Striker, as creation copies it: content 711, the rest its own.
-        let decode = |w: &[u8]| crate::vendor::decode_object(&oracle, "0x80801732", w, "regrid-test").unwrap();
-        let mut before = Store::in_memory(Identity::from_env(), &lab_sources()).chr().items.iter()
-            .map(|i| if i.element.len() == el::BYTES { i.element.clone() } else { decode(&i.element) })
-            .find(|e| el::u16_at(e, ITEM_CONTENT) == 710)
-            .expect("the fixtures' Striker element");
-        assert_eq!(el::u16_at(&before, el::GRID), 132);
-        before[ITEM_CONTENT..ITEM_CONTENT + 2].copy_from_slice(&711u16.to_le_bytes());
-        before[el::XP..el::XP + 4].copy_from_slice(&1234u32.to_le_bytes());
-        before[nodes.clone()].copy_from_slice(&defaults(710));
-        let wire = crate::vendor::encode(&oracle, "0x80801732", &before, "regrid-test").unwrap().0;
-        let before = decode(&wire);
-        let card = std::fs::read_dir(fixtures().join("characters/rosters-f0-tutorial")).unwrap()
-            .map(|f| f.unwrap().path())
-            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("f0t1-"))
-            .map(|p| std::fs::read(p).unwrap()).expect("a fixture peer card");
-        let show = |what: &str, e: &[u8]| {
-            let on: Vec<usize> = (0..el::NODE_STATE_COUNT).filter(|i| e[el::NODE_STATES + i] > 0).collect();
-            eprintln!("{what}: grid {}, XP {}, active {on:?}", el::u16_at(e, el::GRID), el::u32_at(e, el::XP));
-        };
-        show("before", &before);
-        for (levels, card, want) in [(false, &card[..], defaults(711)), (true, &card[..], base(711)), (true, &[][..], base(711))] {
-            let (element, peer) = regrid_subclass_with(&wire, card, 133, levels).unwrap();
-            let after = crate::vendor::decode_object(&oracle, "0x80801732", &element, "regrid-test").unwrap();
-            show(&format!("after, levels {levels}, card {} B -> {} B", card.len(), peer.len()), &after);
-            let mut expected = before.clone();
-            expected[el::GRID..el::GRID + 2].copy_from_slice(&133u16.to_le_bytes());
-            expected[nodes.clone()].copy_from_slice(&want);
-            assert_eq!(after, expected, "only the grid and node states change (levels {levels})");
-            assert_eq!(peer.is_empty(), card.is_empty());
+        for (content, grid) in [(711u16, 133u16), (4322, 888), (4324, 889), (4326, 890)] {
+            // A copy of the fixtures' Striker, as creation copies it: another content, the rest its own.
+            let decode = |w: &[u8]| crate::vendor::decode_object(&oracle, "0x80801732", w, "regrid-test").unwrap();
+            let mut before = Store::in_memory(Identity::from_env(), &lab_sources()).chr().items.iter()
+                .map(|i| if i.element.len() == el::BYTES { i.element.clone() } else { decode(&i.element) })
+                .find(|e| el::u16_at(e, ITEM_CONTENT) == 710)
+                .expect("the fixtures' Striker element");
+            assert_eq!(el::u16_at(&before, el::GRID), 132);
+            before[ITEM_CONTENT..ITEM_CONTENT + 2].copy_from_slice(&content.to_le_bytes());
+            before[el::XP..el::XP + 4].copy_from_slice(&1234u32.to_le_bytes());
+            before[nodes.clone()].copy_from_slice(&defaults(710));
+            let wire = crate::vendor::encode(&oracle, "0x80801732", &before, "regrid-test").unwrap().0;
+            let before = decode(&wire);
+            let card = std::fs::read_dir(fixtures().join("characters/rosters-f0-tutorial")).unwrap()
+                .map(|f| f.unwrap().path())
+                .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("f0t1-"))
+                .map(|p| std::fs::read(p).unwrap()).expect("a fixture peer card");
+            let show = |what: &str, e: &[u8]| {
+                let on: Vec<usize> = (0..el::NODE_STATE_COUNT).filter(|i| e[el::NODE_STATES + i] > 0).collect();
+                eprintln!("{what}: grid {}, XP {}, active {on:?}", el::u16_at(e, el::GRID), el::u32_at(e, el::XP));
+            };
+            show("before", &before);
+            for (levels, card, want) in [(false, &card[..], defaults(content)), (true, &card[..], base(content)), (true, &[][..], base(content))] {
+                let (element, peer) = regrid_subclass_with(&wire, card, grid, levels).unwrap();
+                let after = crate::vendor::decode_object(&oracle, "0x80801732", &element, "regrid-test").unwrap();
+                show(&format!("after, levels {levels}, card {} B -> {} B", card.len(), peer.len()), &after);
+                let mut expected = before.clone();
+                expected[el::GRID..el::GRID + 2].copy_from_slice(&grid.to_le_bytes());
+                expected[nodes.clone()].copy_from_slice(&want);
+                assert_eq!(after, expected, "only the grid and node states change (levels {levels})");
+                assert_eq!(peer.is_empty(), card.is_empty());
+            }
         }
     }
 
@@ -10665,6 +10715,18 @@ mod tests {
         assert_eq!(s.chr().current.unwrap().xp_at_start, 1140 + 1000);
     }
 
+    /// A Guardian made before a flag joined the default list gets it too; one that was taken away stays away.
+    #[test]
+    fn a_flag_that_joined_the_list_later_reaches_an_older_guardian() {
+        let old = Some("98,419,3389");
+        assert_eq!(with_later_flags(vec![98, 419], old, Some("98,419,3389,1761")), [98, 419, 1761]);
+        assert_eq!(with_later_flags(vec![98, 1761], old, Some("98,419,1761")), [98, 1761], "never twice");
+        assert_eq!(with_later_flags(vec![98], None, Some("98,1761")), [98], "the old list is not known");
+        assert_eq!(with_later_flags(vec![98], old, None), [98]);
+        let full: Vec<u16> = (1..=crate::frontier::LIST_MAX as u16).collect();
+        assert_eq!(with_later_flags(full.clone(), old, Some("1761")), full, "the client's list is full");
+    }
+
     #[test]
     fn the_level_15_subclass_flag_follows_the_level() {
         assert_eq!(with_subclass_flag(vec![98, 2480], 14), [98]);
@@ -10677,6 +10739,7 @@ mod tests {
         let d = tempdir("unlocks");
         let mut s = open(&d.0, &lab_sources());
         s.change_unlock_flags(&[2838], &[308, 3391]).unwrap();
+        assert!(s.record.seeded_from["D1_UNLOCK_FLAGS"].split(',').any(|f| f == "3391"), "a cleared flag is not a later one");
         let flags = s.record.account.unlock_flags.clone().unwrap();
         assert!(flags.contains(&2838) && !flags.contains(&308) && !flags.contains(&3391));
         assert!(s.change_unlock_flags(&(1000..1030).collect::<Vec<_>>(), &[]).is_err(), "50 at most");
@@ -12143,6 +12206,133 @@ mod tests {
         assert_eq!(r.chr().profile_object.as_ref(), Some(&w.profile));
     }
 
+    /// The third subclass arrives once, for its own class, beside the two held ones, and is saved; without a free slot
+    /// or an element it waits.
+    #[test]
+    fn a_quest_mission_gives_its_class_the_third_subclass_once() {
+        use crate::investment::snapshot::element as el;
+        use crate::rewards::mission_items::ATTR_GIVEN;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return;
+        }
+        let levels = std::env::var_os("D1_SUBCLASS_LEVELS");
+        std::env::set_var("D1_SUBCLASS_LEVELS", "1");
+        let oracle = crate::vendor::oracle_path();
+        let decode = |w: &[u8]| crate::vendor::decode_object(&oracle, "0x80801732", w, "third-subclass-test").unwrap();
+        let (first, second) = (0xD100_0000_0000_0301u64, 0xD100_0000_0000_0302u64);
+        let striker = Store::in_memory(Identity::from_env(), &lab_sources()).chr().items.iter()
+            .map(|i| decode(&i.element)).find(|e| el::u16_at(e, ITEM_CONTENT) == 710).expect("the fixtures' Striker element");
+        let slots = crate::store::PROFILE_SLOTS + 32 * 40..crate::store::PROFILE_SLOTS + 32 * 43;
+        let third_slot = slots.end - 32..slots.end;
+        for (class, mission, content, grid) in [(0usize, 248u16, 4324u16, 889u16), (1, 247, 4322, 888), (2, 249, 4326, 890)] {
+            let d = tempdir("third-subclass");
+            let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(open(&d.0, &lab_sources()))));
+            let mut profile = profile_object();
+            put_slot(&mut profile, 40, STARTING_SUBCLASS[class], first);
+            put_slot(&mut profile, 41, SECOND_SUBCLASS[class], second);
+            set_equipped(&mut profile, 0, first);
+            {
+                let mut s = m.lock().unwrap();
+                s.chr_mut().items.clear();
+                for (soid, own) in [(first, STARTING_SUBCLASS[class]), (second, SECOND_SUBCLASS[class])] {
+                    let mut e = striker.clone();
+                    e[0..8].copy_from_slice(&soid.to_le_bytes());
+                    set_item_content(&mut e, own);
+                    e[el::GRID..el::GRID + 2].copy_from_slice(&subclass_grid(own).unwrap().to_le_bytes());
+                    e[el::XP..el::XP + 4].copy_from_slice(&5000u32.to_le_bytes());
+                    e[el::NODE_STATES..el::NODE_STATES + 14].fill(1);
+                    let wire = crate::vendor::encode(&oracle, "0x80801732", &e, "third-subclass-test").unwrap().0;
+                    s.put_item(soid, &wire);
+                }
+                s.chr_mut().profile_object = Some(profile.clone());
+            }
+            let give = || {
+                TEST_STORE.with(|t| t.set(Some(m)));
+                let r = crate::vendor::give_mission_items_now();
+                TEST_STORE.with(|t| t.set(None));
+                r.unwrap();
+            };
+            let state = || {
+                let s = m.lock().unwrap();
+                let items: BTreeMap<u64, Vec<u8>> = s.chr().items.iter().map(|i| (i.soid, i.element.clone())).collect();
+                (s.chr().profile_object.clone().unwrap(), items, s.character_attribute(ATTR_GIVEN).cloned())
+            };
+            let before = state();
+            give();
+            assert_eq!(state(), before, "no completion");
+            for other in [247, 248, 249].into_iter().filter(|o| *o != mission) {
+                m.lock().unwrap().record_completion(other, 0, 25, 1);
+            }
+            give();
+            assert_eq!(state(), before, "another class's missions");
+            m.lock().unwrap().record_completion(mission, 0, 25, 1);
+
+            // No free slot, then no element to build from: nothing changes and it stays due.
+            let mut full = before.0.clone();
+            put_slot(&mut full, 42, content ^ 1, 0xD100_0000_0000_0303);
+            m.lock().unwrap().chr_mut().profile_object = Some(full.clone());
+            give();
+            assert_eq!(state(), (full, before.1.clone(), None), "a full bucket");
+            {
+                let mut s = m.lock().unwrap();
+                s.chr_mut().profile_object = Some(before.0.clone());
+                s.put_item(first, &[1, 2, 3]);
+            }
+            let broken = state();
+            give();
+            assert_eq!(state(), broken, "a failed element");
+            m.lock().unwrap().put_item(first, &before.1[&first]);
+
+            give();
+            let (after, items, given) = state();
+            let hash = crate::content::item_hash(content).unwrap();
+            assert_eq!(given, Some(serde_json::json!([hash])));
+            assert_eq!(el::u16_at(&after, third_slot.start), content);
+            let instance = u64::from_le_bytes(after[third_slot.start + 8..third_slot.start + 16].try_into().unwrap());
+            assert!(instance != 0 && !before.1.contains_key(&instance));
+            let mut rest = after.clone();
+            rest[third_slot.clone()].copy_from_slice(&before.0[third_slot.clone()]);
+            assert_eq!(rest, before.0, "only the third slot changes: the others and what is equipped stay");
+            assert_eq!(items.len(), 3);
+            assert!([first, second].iter().all(|i| items[i] == before.1[i]), "the held elements stay");
+            let e = decode(&items[&instance]);
+            assert_eq!(u64::from_le_bytes(e[0..8].try_into().unwrap()), instance);
+            assert_eq!((el::u16_at(&e, ITEM_CONTENT), el::u16_at(&e, el::GRID), el::u32_at(&e, el::XP)), (content, grid, 0));
+            let nodes = &crate::rewards::tables::tables().grids[&crate::investment::talents::item_def(content).unwrap().talent_grid].nodes;
+            for i in 0..el::NODE_STATE_COUNT {
+                let base = nodes.iter().any(|n| usize::from(n.index) == i && n.auto_unlocks);
+                assert_eq!(e[el::NODE_STATES + i] > 0, base, "subclass {content}: node {i}");
+            }
+            assert!(subclass_to_regrid(&e).is_none(), "the sign-on repair leaves it");
+            assert!(drop_other_class_subclasses(&mut after.clone(), class as u8).is_empty());
+
+            give();
+            assert_eq!(state().0, after, "once");
+            let r = open(&d.0, &lab_sources());
+            assert_eq!(r.chr().profile_object.as_ref(), Some(&after), "saved");
+            assert_eq!(r.chr().items.iter().find(|i| i.soid == instance).map(|i| &i.element), Some(&items[&instance]));
+            let m2: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(r)));
+            TEST_STORE.with(|t| t.set(Some(m2)));
+            let again = crate::vendor::give_mission_items_now();
+            TEST_STORE.with(|t| t.set(None));
+            again.unwrap();
+            assert_eq!(m2.lock().unwrap().chr().profile_object.as_ref(), Some(&after), "not again after a reload");
+
+            let mut w = crate::social_hooks::wire_store(Default::default(), Default::default(), after, 1);
+            let chr = w.character.id;
+            crate::inventory_ops::equip(&mut w, crate::tables::tables(), chr, instance).unwrap();
+            assert_eq!(crate::vendor::equipped_entry(&w.profile, instance), Some((content, 0)));
+            assert_eq!(equipped_at(&w.profile, 0), instance);
+            assert_eq!(equipped_subclass_class(&w.profile), Some(class as u8));
+        }
+        match levels {
+            Some(v) => std::env::set_var("D1_SUBCLASS_LEVELS", v),
+            None => std::env::remove_var("D1_SUBCLASS_LEVELS"),
+        }
+    }
+
     #[test]
     fn a_created_guardian_starts_without_the_earlier_ones_missions() {
         let d = tempdir("recreate");
@@ -12162,6 +12352,17 @@ mod tests {
         assert!(r.chr().completions.is_empty() && r.chr().started.is_empty() && r.chr().checkpoints.is_empty());
         assert!(r.character_attribute(crate::rewards::mission_items::ATTR_GIVEN).is_none(), "the new one is given its own");
         assert_eq!(r.chr().progress.get("vanguard"), Some(&10), "reputation stays");
+    }
+
+    #[test]
+    fn a_release_brings_the_python_for_the_talent_tool() {
+        let bin = std::env::temp_dir().join(format!("d1 release {}", std::process::id())).join("bin");
+        let exe = bin.join("servers").join("d1-responder.exe");
+        std::fs::create_dir_all(bin.join("python")).unwrap();
+        assert_eq!(release_python(&exe), None, "none there: whatever the PC has");
+        std::fs::write(bin.join("python").join("python.exe"), b"").unwrap();
+        assert_eq!(release_python(&exe), Some(bin.join("python").join("python.exe").to_string_lossy().into_owned()));
+        std::fs::remove_dir_all(bin.parent().unwrap()).unwrap();
     }
 
     #[test]

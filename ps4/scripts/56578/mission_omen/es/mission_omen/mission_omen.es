@@ -53,6 +53,7 @@ mission_omen_mission6 kill_gatekeeper_phase
 
 # flags every player holds for the whole activity (recorded; no name found for them)
 activity_flag player1_activity_flag
+encounter_handle bundle_9368148a  # recorded sequences
 
 @startup()
 script ss_mission_omen():
@@ -60,3 +61,10 @@ script ss_mission_omen():
     player1_activity_flag.import_only_bind("0x4DB745E9")
     player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_9368148a._seq_mission_complete.cue_start()
+# end of recorded sequences

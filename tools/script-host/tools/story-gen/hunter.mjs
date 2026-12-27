@@ -29,11 +29,12 @@ export const spec = {
       name: "phase_longshot_goto",
       region: REGION,
       short: "push through to Tevis, the interaction (the start)",
-      comment: `the start (inferred from its name, goto, and the order of the export's rows), so once the party is ready the activity goes live here. One objective, pf_obj_tevis_interact (an incoming and a completion line, no trigger of its own). The push bundle (${PUSH}) places the squads between the party and Tevis in the order of their names (ours), each group after the one before is dead; nine of them wait for the spawn trigger of the same name (pt_push_<name>_spawn, inferred from the names; in game these waits would stall if the triggers never fire) and the last two wait for pt_tevis_guards01. The disable triggers are not written. Once the push is dead Tevis's interaction (an object with an interactable) is armed and the objective is done when a player has used it (ours).`,
+      comment: `the start (inferred from its name, goto, and the order of the export's rows), so once the party is ready the activity goes live here. One objective, pf_obj_tevis_interact (an incoming and a completion line, no trigger of its own). The push bundle (${PUSH}) places the squads between the party and Tevis: the first group at the start, nine more each at the spawn trigger of the same name (pt_push_<name>_spawn, inferred from the names), whichever the party comes to first, and the last two at pt_tevis_guards01. The disable triggers are not written. Once those last two are dead Tevis's interaction (an object with an interactable) is armed and the objective is done when a player has used it (ours).`,
       objectives: ["pf_obj_tevis_interact"],
       encs: [PUSH],
       body: `${READY}
 pf_obj_tevis_interact.announce()
+${PUSH}.begin_way()
 ${PUSH}.begin_push()
 sleep_until(${PUSH}.push_cleared())
 ${PUSH}.arm_tevis()
@@ -89,22 +90,23 @@ set_activity_complete()`,
         );
         e.obj("o_tavis_cinematic", "o_tavis_interact", "o_hunter_bow_orb");
         const s = (...n) => n.map((x) => `sq_push_${x}`);
-        const text = sections(e, {
-          push: [
-            { pw: s("gate_a01", "ledge01", "ledge02", "ledge03") },
-            { g: "pt_push_snipers01_spawn" }, { pw: [...s("snipers01", "snipers_cloud01")] },
-            { g: "pt_push_mid01_spawn" }, { pw: s("mid01", "mid_cloud01") },
-            { g: "pt_push_ledge04_spawn" }, { pw: s("ledge04") },
-            { g: "pt_push_ledge05_spawn" }, { pw: s("ledge05") },
-            { g: "pt_push_gate_b_front01_spawn" }, { pw: s("gate_b_front01") },
-            { g: "pt_push_gate_b_back01_spawn" }, { pw: s("gate_b_back01") },
-            { g: "pt_push_back01_spawn" }, { pw: s("back01") },
-            { g: "pt_push_back02_spawn" }, { pw: s("back02", "back03") },
-            { g: "pt_push_back04_spawn" }, { pw: s("back04", "back05") },
-            { g: "pt_tevis_guards01" }, { pw: s("tevis01", "tevis02") },
-          ],
-        });
+        const text = sections(e, { push: [{ g: "pt_tevis_guards01" }, { pw: s("tevis01", "tevis02") }] });
+        // Each group by the trigger of its own name, all listening from the start: one after the other, a party that ran on was heard at
+        // none of them and nothing led on (three hosted runs, 27 December 2026).
+        const waves = [["snipers01", "snipers_cloud01"], ["mid01", "mid_cloud01"], ["ledge04"], ["ledge05"], ["gate_b_front01"], ["gate_b_back01"],
+          ["back01"], ["back02", "back03"], ["back04", "back05"]];
+        const lanes = waves.map((names) => `script sc_${names[0]}():
+    pt_push_${names[0]}_spawn.reset()
+    sleep_until(pt_push_${names[0]}_spawn.is_triggered())
+    place_squads([${s(...names).join(", ")}], [])`);
         return `${text}
+
+# the groups on the way: the first stands there, each other comes by the spawn trigger of its name
+def begin_way():
+    place_squads([${s("gate_a01", "ledge01", "ledge02", "ledge03").join(", ")}], [])
+${waves.map(([name]) => `    sc_${name}.wake()`).join("\n")}
+
+${lanes.join("\n\n")}
 
 def arm_tevis():
     o_tavis_interact.create()

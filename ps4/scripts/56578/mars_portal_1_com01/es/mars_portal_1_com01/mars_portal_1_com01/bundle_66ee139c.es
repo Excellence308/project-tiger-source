@@ -15,4 +15,5 @@ mars_portal_1_com01_rec_mss01_020_060_trigger mss01_020_060_trigger  # recorded 
 mars_portal_1_com01_rec_mss01_040_010_trigger mss01_040_010_trigger  # recorded sequences
 mars_portal_1_com01_rec_mss01_040_030_trigger mss01_040_030_trigger  # recorded sequences
 mars_portal_1_com01_rec_mss01_040_040_trigger mss01_040_040_trigger  # recorded sequences
+sequence seq_music_ascent  # recorded sequences
 mars_portal_1_com01_rec_mss01_020_040_trigger mss01_020_040_trigger  # recorded sequences

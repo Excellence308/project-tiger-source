@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/gcn_translate.h"
+#include "../src/spirv.h"
 
 static uint32_t vbuf[4];  // the V# every buffer reference reads
 static int desc(void* ctx, const GcnRef* r, int dwords, uint32_t out[8]) {
@@ -89,8 +90,100 @@ static void check_flatten(void) {
     gcn_translate_free(&out);
 }
 
-int main(void) {
+static uint32_t spv_count_op(const GcnShaderOut* o, uint32_t op) {
+    const uint32_t* w = o->spirv;
+    uint32_t n = 0;
+    for (size_t i = 5; i < o->spirv_words; i += w[i] >> 16)
+        if ((w[i] & 0xffffu) == op) n++;
+    return n;
+}
+
+static uint32_t spv_find_vec_u32(const GcnShaderOut* o, uint32_t count) {
+    const uint32_t* w = o->spirv;
+    uint32_t u32 = 0;
+    for (size_t i = 5; i < o->spirv_words; i += w[i] >> 16)
+        if ((w[i] & 0xffffu) == SpvOpTypeInt && w[i + 2] == 32 && w[i + 3] == 0) { u32 = w[i + 1]; break; }
+    if (!u32) return 0;
+    for (size_t i = 5; i < o->spirv_words; i += w[i] >> 16)
+        if ((w[i] & 0xffffu) == SpvOpTypeVector && w[i + 2] == u32 && w[i + 3] == count) return w[i + 1];
+    return 0;
+}
+
+static uint32_t spv_count_typed_op(const GcnShaderOut* o, uint32_t op, uint32_t type) {
+    if (!type) return 0;
+    const uint32_t* w = o->spirv;
+    uint32_t n = 0;
+    for (size_t i = 5; i < o->spirv_words; i += w[i] >> 16)
+        if ((w[i] & 0xffffu) == op && w[i + 1] == type) n++;
+    return n;
+}
+
+static void dump_spv(const char* dir, const char* name, const GcnShaderOut* o) {
+    if (!dir) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s.spv", dir, name);
+    FILE* f = fopen(path, "wb");
+    assert(f != NULL);
+    assert(fwrite(o->spirv, 4, o->spirv_words, f) == o->spirv_words);
+    assert(fclose(f) == 0);
+}
+
+static void check_direct_vsharp_case(const char* dump_dir, const char* name, const uint32_t* code, size_t ncode,
+                                     int direct, uint32_t want_fns, uint32_t want_calls, uint32_t want_v4_ld,
+                                     uint32_t want_v2_ld, uint32_t want_v4_phi, uint32_t want_v2_phi) {
+    GcnShaderIn in = {.stage = GCN_STAGE_VS, .code = code, .code_dwords = ncode, .desc = desc, .direct_vsharp = direct};
+    GcnShaderOut out;
+    assert(!gcn_translate(&in, &out) && !out.unsupported && out.spirv_words);
+    dump_spv(dump_dir, name, &out);
+    uint32_t v4u = spv_find_vec_u32(&out, 4);
+    uint32_t v2u = spv_find_vec_u32(&out, 2);
+    assert(spv_count_op(&out, SpvOpFunction) == want_fns);
+    assert(spv_count_op(&out, SpvOpFunctionCall) == want_calls);
+    assert(spv_count_typed_op(&out, SpvOpLoad, v4u) == want_v4_ld);
+    assert(spv_count_typed_op(&out, SpvOpLoad, v2u) == want_v2_ld);
+    assert(spv_count_typed_op(&out, SpvOpPhi, v4u) == want_v4_phi);
+    assert(spv_count_typed_op(&out, SpvOpPhi, v2u) == want_v2_phi);
+    gcn_translate_free(&out);
+}
+
+static void check_direct_vsharp_coalesce(const char* dump_dir) {
+    // SMRD: 0xC0000000 | (op << 22) | (sdst << 15) | ((sbase/2) << 9) | (imm << 8) | off
+    const uint32_t smrd_x1[] = {0xC0000000u | 8u << 22 | 8u << 15 | 1u << 8 | 0u, 0xBF810000u};
+    const uint32_t smrd_x2[] = {0xC0000000u | 9u << 22 | 8u << 15 | 1u << 8 | 1u, 0xBF810000u};
+    const uint32_t smrd_x4[] = {0xC0000000u | 10u << 22 | 8u << 15 | 1u << 8 | 0u, 0xBF810000u};
+    const uint32_t smrd_x8_dyn[] = {0xC0000000u | 11u << 22 | 8u << 15 | 4u, 0xBF810000u};  // dynamic offset s4
+    const uint32_t smrd_x16[] = {0xC0000000u | 12u << 22 | 16u << 15 | 1u << 8 | 0u, 0xBF810000u};
+    // Literal dword offset 0x3fffffff -> byte offset 0xfffffffc, where need = const_off + 12 overflows u32.
+    const uint32_t smrd_x4_ovf[] = {0xC0000000u | 10u << 22 | 8u << 15 | 255u, 0x3fffffffu, 0xBF810000u};
+    // MUBUF: buffer_load_dwordx3 (op 15) and buffer_load_format_xyzw (op 3), idxen, srsrc=s[0:3], soff=0 (128)
+    const uint32_t mubuf_x3[] = {0xE0000000u | 15u << 18 | 1u << 13, 128u << 24, 0xBF810000u};
+    const uint32_t mubuf_fmt_xyzw[] = {0xE0000000u | 3u << 18 | 1u << 13, 128u << 24, 0xBF810000u};
+    // Multiple loads in one shader must share the single leaf mem_load_u32 helper.
+    const uint32_t multi[] = {
+        0xC0000000u | 10u << 22 | 8u << 15 | 1u << 8 | 0u,        // s_buffer_load_dwordx4
+        0xE0000000u | 13u << 18 | 1u << 13, 128u << 24,           // buffer_load_dwordx2
+        0xBF810000u,
+    };
+
+    const uint32_t xyzw = 4u | 5u << 3 | 6u << 6 | 7u << 9;
+    vbuf[3] = xyzw | 7u << 12 | 14u << 15;  // 32_32_32_32 float
+
+    check_direct_vsharp_case(dump_dir, "smrd_x1_direct", smrd_x1, 2, 1, 2, 1, 0, 0, 0, 0);
+    check_direct_vsharp_case(dump_dir, "smrd_x2_direct", smrd_x2, 2, 1, 2, 2, 0, 1, 0, 2);
+    check_direct_vsharp_case(dump_dir, "smrd_x4_direct", smrd_x4, 2, 1, 2, 4, 1, 0, 2, 0);
+    check_direct_vsharp_case(dump_dir, "smrd_x8_dyn_direct", smrd_x8_dyn, 2, 1, 2, 8, 2, 0, 4, 0);
+    check_direct_vsharp_case(dump_dir, "smrd_x16_direct", smrd_x16, 2, 1, 2, 16, 4, 0, 8, 0);
+    check_direct_vsharp_case(dump_dir, "smrd_x4_ovf_direct", smrd_x4_ovf, 3, 1, 2, 4, 1, 0, 2, 0);
+    check_direct_vsharp_case(dump_dir, "mubuf_x3_direct", mubuf_x3, 3, 1, 2, 3, 0, 1, 0, 2);
+    check_direct_vsharp_case(dump_dir, "mubuf_fmt_xyzw_direct", mubuf_fmt_xyzw, 3, 1, 2, 4, 1, 0, 2, 0);
+    check_direct_vsharp_case(dump_dir, "multi_direct", multi, 4, 1, 2, 6, 1, 1, 2, 2);
+    check_direct_vsharp_case(dump_dir, "smrd_x4_nodirect", smrd_x4, 2, 0, 1, 0, 0, 0, 0, 0);
+}
+
+int main(int argc, char** argv) {
+    const char* dump_dir = (argc > 2 && !strcmp(argv[1], "--dump")) ? argv[2] : NULL;
     check_flatten();
+    check_direct_vsharp_coalesce(dump_dir);
     enum { ALL = GCN_VS_CLIP | GCN_VS_CULL | GCN_VS_PSIZE, VEC0 = 1 << 22, VEC1 = 1 << 23, MISC = 1 << 21 };
     vs(0, ALL, 0, 0, 0, 1);                        // nothing enabled: pos1 and pos2 are not clip distances
     vs(VEC0 | 0x0b, ALL, 3, 0, 0, 1);              // three of the first four clip; pos2 is nothing

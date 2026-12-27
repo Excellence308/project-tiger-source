@@ -73,6 +73,12 @@ script ss_act_moon_m1_launchtubes():
 # recorded sequences (tools/strike-gen/sequences.tsv)
 @startup()
 script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    sleep(3.3)
+    bundle_d66ce681.seq_d_o2_s11.cue_start()
+
+@startup()
+script seq_cue_2():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     sleep(0.4)
     bundle_d66ce681.seq_music_intro.cue_start()

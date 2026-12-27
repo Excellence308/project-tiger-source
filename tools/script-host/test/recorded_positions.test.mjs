@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // No script orders a recorded device row to a position that no recording of the original gives it. A position computed at
-// run time is not checked. A world with no recording of a row takes its twin's (X and X_com01) by the row's name.
+// run time is not checked. A world with no recording of a row takes its twin's (X and X_com01) by the row's name. A public event
+// was recorded running in a few places only: elsewhere its rows stand at 0, and the same kind's that ran say how they move.
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -48,6 +49,13 @@ const twinValues = (world, name) => {
   return found.length ? [...new Set(found.flat())] : undefined;
 };
 
+// a public event's row without its place, its variation and its number: "pf_event_countdown o_warsat_cover"
+const eventRow = (name) => /^(pf_event_(?:countdown|dropship_multipoint|tank_drop))\w*\[\d+\]\.(?:.*\.)?(\w+)(?:\[\d+\])?$/.exec(name)?.slice(1).join(" ");
+const eventValues = new Map();
+for (const [at, names] of Object.values(POSITIONS).flatMap((rows) => Object.entries(rows))) {
+  for (const row of names.split(" ").map(eventRow).filter(Boolean)) eventValues.set(row, [...(eventValues.get(row) ?? []), ...at.split(",").map(Number)]);
+}
+
 test("no script orders a recorded row to a position no recording of the original gives it", () => {
   const excused = new Set(Object.values(LEFT_OUT).flat()), seen = new Set(), wrong = [];
   let checked = 0;
@@ -66,7 +74,7 @@ test("no script orders a recorded row to a position no recording of the original
       })[0];
       if (!found || order.position === undefined) continue;
       checked++;
-      if (found.at.some((v) => Math.abs(v - order.position) <= 0.011)) continue;
+      if ([...found.at, ...(eventValues.get(eventRow(found.name)) ?? [])].some((v) => Math.abs(v - order.position) <= 0.011)) continue;
       const key = `${world}:${found.name} ${order.position}`;
       if (excused.has(key)) seen.add(key);
       else wrong.push(`${key} (recorded ${found.at}) in ${order.file.slice(SCRIPTS.length + 1)} ${order.method}`);

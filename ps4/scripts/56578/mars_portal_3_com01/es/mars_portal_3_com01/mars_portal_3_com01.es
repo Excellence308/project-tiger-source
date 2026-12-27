@@ -42,6 +42,7 @@ mars_portal_3_com01_mission5 phase_boss
 mars_portal_3_com01_mission6 phase_end
 device lower_garden_door
 encounter_handle enc_hypogeum_portal3_com01
+encounter_handle bundle_9c8b7f92  # recorded sequences
 
 @startup()
 script ss_mars_portal_3_com01():
@@ -53,3 +54,10 @@ script ss_mars_portal_3_com01():
 def open_recorded():
     lower_garden_door.create()
     lower_garden_door.set_device_position(1)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_9c8b7f92.mss03_030_070_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

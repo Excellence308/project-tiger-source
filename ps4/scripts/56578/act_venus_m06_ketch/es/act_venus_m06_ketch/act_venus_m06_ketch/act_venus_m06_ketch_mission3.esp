@@ -12,6 +12,7 @@ nav_point ap_throne
 encounter_handle enc_ketch_m06
 trigger_volume tv_goto_throne
 player_trigger pt_goto_throne bind(tv_goto_throne)
+encounter_handle bundle_9ed3bc2b  # recorded sequences
 
 script init(): pass
 
@@ -25,3 +26,10 @@ script main():
     sleep_until(pt_goto_throne.is_triggered())
     pf_goto_throne._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_goto_throne.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_goto_throne.seq_is_done())
+    bundle_9ed3bc2b.venus_m06_music_cue2.cue_mask(7)
+# end of recorded sequences

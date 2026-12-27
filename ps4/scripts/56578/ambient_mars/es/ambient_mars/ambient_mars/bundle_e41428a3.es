@@ -31,6 +31,37 @@ script sc_patrol_beacons():
     patrol_beacons[0].create()
     patrol_beacons[1].create()
     patrol_beacons[2].create()
+bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make 5 squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [bus_simple_encounter, corner_simple_encounter, corner_simple_encounter2, lobby_bouncers_simple_encounter, lobby_bouncers_simple_encounter2, office_simple_encounter_wave1, office_simple_encounter_wave2, pipe_room_simple_encounter_wave1, pipe_room_simple_encounter_wave2, plaza_simple_encounter, plaza_simple_encounter2]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > 5:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(6)
+        for group in [bus_simple_encounter, corner_simple_encounter, corner_simple_encounter2, lobby_bouncers_simple_encounter, lobby_bouncers_simple_encounter2, office_simple_encounter_wave1, office_simple_encounter_wave2, pipe_room_simple_encounter_wave1, pipe_room_simple_encounter_wave2, plaza_simple_encounter, plaza_simple_encounter2]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
 
 @startup()
 script sc_ambient():
@@ -56,80 +87,103 @@ script sc_ambient():
     sc_pipe_room_simple_encounter_wave2.wake()
     sc_plaza_simple_encounter.wake()
     sc_plaza_simple_encounter2.wake()
+    sc_makes_room.wake()
 
 script sc_bus_simple_encounter():
     sleep_until_timeout(bus_simple_encounter.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     bus_simple_encounter.start()
     while true:
-        sleep_until(bus_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and bus_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         bus_simple_encounter.start()
 
 script sc_corner_simple_encounter():
     sleep_until_timeout(corner_simple_encounter.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     corner_simple_encounter.start()
     while true:
-        sleep_until(corner_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and corner_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         corner_simple_encounter.start()
 
 script sc_corner_simple_encounter2():
     sleep_until_timeout(corner_simple_encounter2.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     corner_simple_encounter2.start()
     while true:
-        sleep_until(corner_simple_encounter2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and corner_simple_encounter2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         corner_simple_encounter2.start()
 
 script sc_lobby_bouncers_simple_encounter():
     sleep_until_timeout(lobby_bouncers_simple_encounter.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     lobby_bouncers_simple_encounter.start()
     while true:
-        sleep_until(lobby_bouncers_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and lobby_bouncers_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         lobby_bouncers_simple_encounter.start()
 
 script sc_lobby_bouncers_simple_encounter2():
     sleep_until_timeout(lobby_bouncers_simple_encounter2.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     lobby_bouncers_simple_encounter2.start()
     while true:
-        sleep_until(lobby_bouncers_simple_encounter2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and lobby_bouncers_simple_encounter2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         lobby_bouncers_simple_encounter2.start()
 
 script sc_office_simple_encounter_wave1():
     sleep_until_timeout(office_simple_encounter_wave1.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     office_simple_encounter_wave1.start()
     while true:
-        sleep_until(office_simple_encounter_wave1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and office_simple_encounter_wave1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         office_simple_encounter_wave1.start()
 
 script sc_office_simple_encounter_wave2():
     sleep_until_timeout(office_simple_encounter_wave2.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     office_simple_encounter_wave2.start()
     while true:
-        sleep_until(office_simple_encounter_wave2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and office_simple_encounter_wave2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         office_simple_encounter_wave2.start()
 
 script sc_pipe_room_simple_encounter_wave1():
     sleep_until_timeout(pipe_room_simple_encounter_wave1.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pipe_room_simple_encounter_wave1.start()
     while true:
-        sleep_until(pipe_room_simple_encounter_wave1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pipe_room_simple_encounter_wave1.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pipe_room_simple_encounter_wave1.start()
 
 script sc_pipe_room_simple_encounter_wave2():
     sleep_until_timeout(pipe_room_simple_encounter_wave2.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pipe_room_simple_encounter_wave2.start()
     while true:
-        sleep_until(pipe_room_simple_encounter_wave2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pipe_room_simple_encounter_wave2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pipe_room_simple_encounter_wave2.start()
 
 script sc_plaza_simple_encounter():
     sleep_until_timeout(plaza_simple_encounter.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     plaza_simple_encounter.start()
     while true:
-        sleep_until(plaza_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and plaza_simple_encounter.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         plaza_simple_encounter.start()
 
 script sc_plaza_simple_encounter2():
     sleep_until_timeout(plaza_simple_encounter2.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     plaza_simple_encounter2.start()
     while true:
-        sleep_until(plaza_simple_encounter2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and plaza_simple_encounter2.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         plaza_simple_encounter2.start()

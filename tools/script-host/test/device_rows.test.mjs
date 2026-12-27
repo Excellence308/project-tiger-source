@@ -50,7 +50,7 @@ describe("the Coming War's Taken doors are device rows", { skip }, () => {
     const doors = on.filter((c) => c.kind === "device" && c.item.bundle >>> 0 === 0x0e747941);
     assert.deepEqual(
       doors.map((c) => [c.item.typeId, c.item.typeIndex, c.state.position, c.state.revision]),
-      [[22, 35, 0, 1], [22, 36, 1, 1]]
+      [[22, 35, 1, 1], [22, 36, 1, 1]] // 1 is open
     );
     assert.deepEqual(on.filter((c) => c.kind !== "device"), off);
   });
