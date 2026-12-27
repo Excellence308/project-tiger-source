@@ -3475,7 +3475,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         u64 bytes = (u64)((lw + L->blk - 1) / L->blk) * ((lh + L->blk - 1) / L->blk) * L->bpe * (L->vol ? L->dep[l] : L->slices);
         need += (bytes + 15) & ~15ull;
     }
-    if (!need || need > TEX_STAGE_MAX_ONE) return -1;
+    if (!need || need > D.ts.ring_bytes / 2) return -1;
     u64 start_off = 0;
     TexStage* stage = tex_stage_take(&D.ts, &D.slot[D.cur].tstage, need, D.now, stage_reclaim_completed, stage_wait_oldest, NULL, &start_off);
     if (!stage) { D.tex_deferred++; D.tex_short = 1; return -2; }
@@ -5248,7 +5248,13 @@ int d1_draw_init(void) {
     if (make_placeholders()) return -1;
     // texture staging
     {
-        D.tex_on = tex_stage_init(&D.ts, D.dev, TEX_STAGE_RING, TEX_STAGE / NSLOT, TEX_STAGE_SPILL);
+        u64 ring = TEX_STAGE_RING;
+#ifdef _WIN32
+        // Windows shares at most half of the RAM with the GPU, and the game's own memory needs most of that
+        if (d1w_ram() < 12ull << 30) ring = TEX_STAGE_RING_SMALL;
+#endif
+        D.tex_on = tex_stage_init(&D.ts, D.dev, ring, TEX_STAGE / NSLOT, TEX_STAGE_SPILL) ||
+                   (ring > TEX_STAGE_RING_SMALL && tex_stage_init(&D.ts, D.dev, TEX_STAGE_RING_SMALL, TEX_STAGE / NSLOT, TEX_STAGE_SPILL));
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(d1vk_physical(), VK_FORMAT_BC1_RGBA_UNORM_BLOCK, &fp);
         D.bc_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
