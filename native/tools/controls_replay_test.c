@@ -217,7 +217,7 @@ int main(void) {
     keys[20]=1; s=sample(); assert(s.buttons == B_R2 && s.r2==255); keys[20]=0;
     keys[23]=1; assert(sample().buttons == 0); keys[23]=0;
     d1_settings_default_keys();
-    // Holding F or Q across NONE -> CURSOR is ignored until released; focus loss clears stale state.
+    // Holding F or Q across NONE -> CURSOR is ignored until released; so is a key still held after focus loss.
     g_cursor_ms = 0; keys[9] = 1; keys[20] = 1; (void)sample();
     g_cursor_ms = now_ms();
     assert(!(sample().buttons & (B_SQUARE | B_R2)));
@@ -227,8 +227,9 @@ int main(void) {
     g_cursor_ms = 0; keys[9] = 1; keys[20] = 1; (void)sample();
     event(0x20F, 0, 0, 0); event(0x20E, 0, 0, 0);
     g_cursor_ms = now_ms();
-    assert(sample().buttons == (B_SQUARE | B_R2));
+    assert(!(sample().buttons & (B_SQUARE | B_R2)));  // still held after the window came back: nothing is dismantled
     keys[9] = 0; keys[20] = 0; (void)sample();
+    keys[9] = 1; assert(sample().buttons == B_SQUARE); keys[9] = 0;
     // ESDF (F bound to Move right): F switches tab right (B_R1) without dismantling, and R dismantles.
     d1_keys_bind(D1_KEY_RIGHT, 0, 9);
     keys[9] = 1; assert(sample().buttons == B_R1); keys[9] = 0;

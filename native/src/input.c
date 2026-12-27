@@ -1295,7 +1295,7 @@ static void handle_event(const u8* ev) {
         break;
     case 0x20E: g_focus = 1; d1_mods_focus(1); break;
     case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
-        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_dismantle_stale = 0; g_menu_compare_stale = 0; d1_mods_focus(0); sync_typing(); break;
+        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_dismantle_stale = 1; g_menu_compare_stale = 1; d1_mods_focus(0); sync_typing(); break;
     }
 }
 
