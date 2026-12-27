@@ -83,7 +83,3 @@ def make_area():
     o_gate_selection.set_device_position(1)
     o_gate_selection_b.create()
     o_gate_selection_b.set_device_position(1)
-
-@startup()
-script sc_area():
-    make_area()

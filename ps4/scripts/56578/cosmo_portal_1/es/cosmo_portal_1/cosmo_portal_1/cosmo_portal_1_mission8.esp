@@ -6,6 +6,7 @@
 # Phase 8, phase07: the end of the strike.
 
 cosmo_portal_1_objective obj_s1_phase07_m1
+encounter_handle bundle_c65adeef  # recorded sequences
 
 script init(): pass
 
@@ -17,3 +18,12 @@ script main():
     sleep(3)
     obj_s1_phase07_m1.finish()
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_s1_phase07_m1.seq_is_done())
+    sleep(6.8)
+    bundle_c65adeef.s01_x125.cue_start()
+    bundle_c65adeef.s01_x130.cue_start()
+# end of recorded sequences

@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_warsat_ship_away.esu
+#
+# One of the Warsat's ships (rows <event>.pf_point[n].*). The content has one place for it to come
+# to, and here it begins where it will end up there (comes_from). The longest waits (40 s for a
+# flight, 12 s for the drop) are ours. Generated (tools/script-host/tools/story-gen/events.mjs).
+# Row: the names. The order of things is ours. Not Bungie's script.
+
+squad_member sq_event_dropship_pilot__pilot
+control_point_set cps_dropship_point_enter
+bool busy = false
+bool leaves = false
+bool over = false
+int way = 0  # comes_from()'s
+int marker = 0
+bool turns = false
+
+command_script cs_comes(way, marker):
+    snap_to(way, marker)
+    ability("dropship", "enter_25_stop")
+    set_channel_scalar("doors", 1)
+
+command_script cs_comes_and_turns(way, marker):
+    snap_to(way, marker)
+    ability("dropship", "enter_25_stop")
+    sleep(3)
+    face(cps_dropship_point_enter, 0)
+    terminate_delay(5)
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes():
+    set_channel_scalar("doors", 0)
+    ability("dropship", "0x63C56F3B")
+
+def flying():
+    return sq_event_dropship_pilot__pilot.get_command_script_state() == e_command_script_state.executing
+
+def arm():
+    sc_leaves.wake()
+
+def starts():
+    over = false
+
+# The event is over: a ship on its way comes and goes, and lets nobody out.
+def stops():
+    over = true
+
+def is_free():
+    return not busy
+
+def comes_from(from_way, from_marker, has_to_turn):
+    way = from_way
+    marker = from_marker
+    turns = has_to_turn
+
+def bring(wave):
+    busy = true
+    sq_event_dropship_pilot__pilot.place()
+    if turns:
+        sq_event_dropship_pilot__pilot.execute(cs_comes_and_turns(way, marker))
+    else:
+        sq_event_dropship_pilot__pilot.execute(cs_comes(way, marker))
+    sleep(2)
+    sleep_until_timeout(not flying(), 40)
+    if not turns:
+        sleep(3)
+    if not over:
+        sq_event_dropship_pilot__pilot.drop_squad(wave, 6)
+        sleep(2)
+        sleep_until_timeout(not sq_event_dropship_pilot__pilot.is_dropping(), 12)
+    leaves = true
+
+script sc_leaves():
+    while true:
+        sleep_until(leaves)
+        leaves = false
+        sleep(2)
+        sq_event_dropship_pilot__pilot.execute(cs_goes())
+        sleep(2)
+        sleep_until_timeout(not flying(), 40)
+        sq_event_dropship_pilot__pilot.remove()
+        busy = false

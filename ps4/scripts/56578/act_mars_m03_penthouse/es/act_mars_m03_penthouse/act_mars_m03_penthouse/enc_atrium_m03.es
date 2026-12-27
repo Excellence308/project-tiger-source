@@ -423,10 +423,6 @@ def make_area():
     o_dummy_up_ele_door_se.create()
     o_dummy_up_ele_door_se.set_device_position(1)
 
-@startup()
-script sc_area():
-    make_area()
-
 # recorded sequences (tools/strike-gen/sequences.tsv)
 @startup()
 script seq_cue_1():

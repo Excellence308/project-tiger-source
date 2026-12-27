@@ -16,6 +16,7 @@ sequence seq_dialog_moonbase_launchtubes_transition  # recorded sequences
 sequence seq_dialog_selection_eris_roar_1  # recorded sequences
 sequence seq_dialog_strength_selection_transition  # recorded sequences
 sequence seq_music_intro  # recorded sequences
+sequence seq_music_outro  # recorded sequences
 
 def arm_squad(sq):
     pass

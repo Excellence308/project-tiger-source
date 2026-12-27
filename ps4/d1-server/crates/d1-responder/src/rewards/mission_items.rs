@@ -38,6 +38,16 @@ pub fn due(completed: impl Fn(u16) -> bool, given: &[u32]) -> Vec<u32> {
     table().into_iter().filter(|(a, token)| !given.contains(token) && a.iter().any(|a| completed(*a))).map(|(_, token)| token).collect()
 }
 
+/// The quest mission (Bound by Fire, A Ranger Found, Bottle the Arc) and the subclass it gives. Each subclass has two
+/// definitions; inferred: these are the quest's rewards, because only they name sources (The Taken King, Quest) in
+/// Bungie's manifest, and their twins (hash +1, or -1 for Nightstalker) name none.
+const THIRD_SUBCLASS: [(u16, u32); 3] = [(248, 21_395_672), (247, 4_143_670_657), (249, 1_256_644_900)];
+
+/// The third subclasses of the completed missions that were never given, whatever the Guardian's class.
+pub fn subclasses_due(completed: impl Fn(u16) -> bool, given: &[u32]) -> Vec<u32> {
+    THIRD_SUBCLASS.into_iter().filter(|(a, s)| completed(*a) && !given.contains(s)).map(|(_, s)| s).collect()
+}
+
 /// Put one `token` into `chr`'s mission items, as `give` does: `Ok(false)` when one is held already, a refusal when
 /// there is no room (it stays due).
 pub fn hand_out<S: PlayerStore + Clone>(s: &mut S, t: &crate::tables::Tables, chr: CharacterId, token: u32) -> Result<bool, Refusal> {
@@ -68,6 +78,19 @@ mod tests {
         assert!(due(|_| false, &[]).is_empty());
         assert_eq!(given(Some(&serde_json::json!([recording]))), [recording]);
         assert!(given(None).is_empty());
+    }
+
+    #[test]
+    fn a_third_subclass_is_due_once_after_its_own_mission() {
+        let t = crate::tables::tables();
+        assert!(subclasses_due(|_| false, &[]).is_empty());
+        for (class, (mission, hash)) in THIRD_SUBCLASS.into_iter().enumerate() {
+            assert_eq!(subclasses_due(|a| a == mission, &[]), [hash]);
+            assert!(subclasses_due(|a| a == mission, &[hash]).is_empty());
+            let content = crate::content::item_index(hash).unwrap();
+            assert_eq!(crate::player_store::subclass_class(content), Some(class as u8));
+            assert_eq!(t.items[&content].bucket, 0x06);
+        }
     }
 
     #[test]

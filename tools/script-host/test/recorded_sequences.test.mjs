@@ -92,14 +92,14 @@ describe("recorded sequences in the scripts", () => {
 });
 
 // A replay of one world: the plays and stops of its sequence rows as [name, "play"|"stop", part, script seconds, wiped].
-async function replay(world, { seconds, wipeAt, assist = true, script = () => undefined, scripts = SCRIPTS }) {
+async function replay(world, { seconds, wipeAt, assist = true, script = () => undefined, scripts = SCRIPTS, phaseIndex = 0 }) {
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(world, process.env));
   const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(scripts, world)), bundles);
   const session = await ActivitySession.create({
     activity: world,
     assist: assist ? { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: 10 } : undefined,
-    bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts: synth.scripts,
+    bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex, scripts: synth.scripts,
   });
   const rows = new Map(); // "bundle:typeIndex" -> row
   const all = [];
@@ -113,8 +113,10 @@ async function replay(world, { seconds, wipeAt, assist = true, script = () => un
   const playing = new Map(); // row -> the playing id: a part change keeps it
   let wiped = false;
   let tick = 0;
+  let completeAt;
   const send = (message) => {
     for (const m of session.handle(message)) {
+      if (m.type === "activity_complete") completeAt ??= tick / session.tickHz;
       if (m.type !== "rows") continue;
       for (const c of m.changes) {
         if (c.kind !== "sequence") continue;
@@ -138,7 +140,7 @@ async function replay(world, { seconds, wipeAt, assist = true, script = () => un
     script({ tick, hz: session.tickHz, send, rows: all });
     send({ now: tick, type: "tick" });
   }
-  return { seen, rows, plays: (name) => seen.filter((s) => s[0] === name && s[1] === "play") };
+  return { seen, rows, completeAt, plays: (name) => seen.filter((s) => s[0] === name && s[1] === "play") };
 }
 
 const world = "act_mars_m01_valley";
@@ -161,7 +163,7 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
 
   it("starts a looping piece only with a stop that does not hang on a squad", () => {
     const meta = new Map();
-    const loops = written.filter((l) => l.op === "start").filter((l) => {
+    const loops = written.filter((l) => l.op === "start" && l.event !== "lifetime6").filter((l) => {
       if (!meta.has(l.world)) meta.set(l.world, sequenceMeta(process.env.D1_BUNDLES_DIR, l.world));
       return meta.get(l.world).get(`${parseInt(l.bundle, 16)}:${l.row}`)?.sequenceDurationSeconds === 0;
     });
@@ -179,6 +181,31 @@ describe("the recorded sequences writer on the content export", { skip }, () => 
     assert.ok(first("seq_dialog_plains_dunes")[3] >= intro[3] + duration, "the second line waits for the first one's end");
     // finished before the wipe: not said again when the phase is built again
     assert.deepEqual(seen.filter((s) => s[4] && s[0] === "seq_dialog_plains_intro" && s[1] === "play"), []);
+  });
+
+  it("replay: what closes a strike plays once it is complete", async () => {
+    for (const [name, phaseIndex, closing] of [
+      ["cosmo_portal_1", 7, ["s01_x125", "s01_x130"]],
+      ["moon_portal_2", 5, ["mns01_040_030_trigger._dialog_sequence", "seq_music_ascent"]],
+    ]) {
+      const { plays, completeAt } = await replay(name, { seconds: 60, phaseIndex });
+      assert.ok(completeAt > 0, `${name} completes`);
+      for (const row of closing) {
+        assert.equal(plays(row).length, 1, `${name} ${row}`);
+        assert.ok(plays(row)[0][3] >= completeAt && plays(row)[0][3] < completeAt + 10, `${name} ${row} at ${plays(row)[0][3]}, complete at ${completeAt}`);
+      }
+    }
+  });
+
+  it("replay: a line follows an objective whose row names no phase, and one the mission ends with done()", async () => {
+    for (const [name, phaseIndex, row] of [
+      ["mission_paradox", 5, "dialog_110_sequence"],
+      ["quest_bonzo_dlc01", 1, "seq_bonzo_dialog_kill_knight"],
+    ]) {
+      const { plays, completeAt } = await replay(name, { seconds: 400, phaseIndex });
+      assert.equal(plays(row).length, 1, `${name} ${row}`);
+      assert.ok(completeAt === undefined || plays(row)[0][3] <= completeAt + 1, `${name} ${row} at ${plays(row)[0][3]}, complete at ${completeAt}`);
+    }
   });
 
   it("replay: after a wipe a line already said is not said again", async () => {

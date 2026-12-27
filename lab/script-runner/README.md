@@ -54,7 +54,12 @@ sets this up with `D1_PATROL_ENEMIES=1` ([what was seen](../../notes/ps4-56578-p
 Their public events are in the event bundles' scripts (`tools/script-host/tools/story-gen/events.mjs`): an objective has a countdown
 (`timer_activate(seconds)`, `timer_start()`, `timer_pause()`, `timer_clear()`, `timer_get_current()`, `timer_is_complete()`) and
 `set_public_event_tier(tier)`, `drop_squad(squad, n)` asks for n bodies as `place(n)` does, and a sequence's `stop()` goes to the
-game. LAB: `D1_SCRIPTHOST_EVENT_WAIT=60` has them come 60 s after the area starts and after one another.
+game. What a player uses there (the Ghost at a Warsat) comes as `interaction`, as on a patrol,
+and that a zone is captured as `capturable` (`capturable _zone`, bound to its object: `reset()`, `lock()`, `unlock()`, `is_captured()`).
+What hangs from a ship (the Walker) sits in the ship's `passenger` row: `seat(member)` before the member is placed, `release()` to let it fall.
+Its squad stands through it, without bodies of its own, and the member says how much health it has left (`get_health_fraction()`).
+Enemies who are to go get `activate_temperament("temper_despawn")` and fade away; a mission's temperaments are not sent yet.
+LAB: `D1_SCRIPTHOST_EVENT_WAIT=60` has them come 60 s after the area starts and after one another.
 
 **Patrols** (`ps4/scripts/56578/patrol_*`): a patrol's own host gives the missions of the beacons. `D1_AH_PUBLIC_AMBIENT=1` has them too,
 always on this runner (`python3`, which the host starts itself), also where the other activities run on `tools/script-host`. They need

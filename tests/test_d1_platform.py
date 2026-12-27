@@ -182,6 +182,69 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(self.p.talent(t, d, e)[1][1]["stepIndex"], -1)
         self.assertEqual(self.p.talent(t, d, bytearray(base64.b64decode(element(rolls=5))))[1][1]["stepIndex"], 2)
 
+    def test_inventory_and_vault_scan_once_and_keep_the_first_copy_across_characters(self):
+        visits = []
+
+        class Items(list):
+            def __iter__(self):
+                for item in super().__iter__():
+                    visits.append(item)
+                    yield item
+
+        rec = self.m.read_store()
+        items = rec["characters"][CHARACTER]["items"]
+        rec["characters"][CHARACTER]["items"] = Items(items)
+        earlier = Items([{"soid": f"{WORN:016X}", "element": element(rolls=2)}, {"soid": "0x777"}])
+        rec["characters"] = {"other": {"items": earlier}, **rec["characters"]}
+        expected = earlier + items
+
+        # The missing helmet exhausts the search before we need either rifle.
+        inv = self.p.character_inventory(self.m, rec, CHARACTER)
+        rows = {i["itemInstanceId"]: i for b in inv["buckets"]["Equippable"] for i in b["items"]}
+        self.assertEqual(rows[str(WORN)]["nodes"][1]["stepIndex"], 2)
+        self.assertNotIn("primaryStat", rows[str(SPARE)])
+        self.assertEqual(visits, expected)
+
+        visits.clear()
+        rec["account"]["slots"].update({"21": [1, 1], "22": [2, 1]})
+        rec["account"]["slot_instances"].update({"21": WORN, "22": SPARE})
+        rows = self.p.vault(self.m, rec)["buckets"][0]["items"]
+        self.assertEqual([i["itemInstanceId"] for i in rows], [str(STORED), str(WORN), str(SPARE)])
+        self.assertEqual(rows[1]["nodes"][1]["stepIndex"], 2)
+        self.assertNotIn("primaryStat", rows[2])
+        self.assertEqual(visits, expected)
+
+    def test_vault_skips_unneeded_records_and_uninstanced_slots(self):
+        rec = self.m.read_store()
+        items = rec["characters"][CHARACTER]["items"]
+        items.append({})  # a search that found its match must not read this tail
+        rec["account"]["slots"]["21"] = [2, 4]
+        with mock.patch.object(self.m, "decode", wraps=self.m.decode) as decode:
+            rows = self.p.vault(self.m, rec)["buckets"][0]["items"]
+        self.assertIn("primaryStat", rows[0])
+        self.assertEqual((rows[1]["itemInstanceId"], rows[1]["stackSize"]), ("0", 4))
+        decode.assert_called_once()
+
+    def test_vault_refused_first_copy_does_not_fall_back_or_survive_a_store_change(self):
+        rec = self.m.read_store()
+        rec["account"]["slots"]["20"] = [1, 1]
+        rec["characters"]["other"] = {"items": [{"soid": hex(STORED), "element": element(rolls=2)}]}
+        store = Path(self.m.store_file())
+
+        def request():
+            store.write_text(json.dumps(rec))
+            status, out = self.call("/D1/Platform/Destiny/2/MyAccount/Vault/")
+            self.assertEqual((status, out["ErrorCode"]), (200, self.p.SUCCESS))
+            return out["Response"]["data"]["buckets"][0]["items"][0]
+
+        with mock.patch.object(self.m, "decode", side_effect=self.m.Refused("bad item")) as decode:
+            self.assertNotIn("primaryStat", request())
+            decode.assert_called_once_with(self.m.ITEM_TAG, base64.b64decode(element()), "item", self.m.ELEMENT_BYTES)
+        rec["characters"][CHARACTER]["items"][1]["element"] = element(rolls=1)
+        self.assertEqual(request()["nodes"][1]["stepIndex"], 1)
+        del rec["characters"][CHARACTER]
+        self.assertEqual(request()["nodes"][1]["stepIndex"], 2)
+
     def test_equip_and_lock_go_through_the_profile_push(self):
         for path, body, at, want in (
                 ("EquipItem", {"itemId": str(SPARE)}, 0x2B80 + 8 * 6, struct.pack("<Q", SPARE)),

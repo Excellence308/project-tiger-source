@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_warsat_preset.esu
+#
+# What is said and shown of the Warsat (rows <event>.pf_preset.*): the objective, the Ghost's
+# lines and the music. Recorded: which lines there are at the announcement, as it lies there, as a
+# Ghost is deployed and at the end. Generated (tools/script-host/tools/story-gen/events.mjs). Row:
+# the names. The order of things is ours. Not Bungie's script.
+
+player_objective po_event_countdown
+sequence seq_intro_behavior
+sequence seq_warsat_announce
+sequence seq_warsat_start
+sequence seq_warsat_engage
+sequence seq_warsat_update_time
+sequence seq_warsat_update_progress
+sequence seq_warsat_ending_time
+sequence seq_warsat_ending_progress
+sequence seq_warsat_complete_gold
+sequence seq_warsat_complete_silver
+sequence seq_warsat_complete_bronze
+sequence seq_warsat_complete_failure
+sequence seq_warsat_music1
+
+def announce():
+    po_event_countdown.set_incoming()
+    seq_intro_behavior.start()
+    seq_warsat_announce.start()
+
+def lands():
+    seq_intro_behavior.stop()
+    seq_warsat_start.start()
+    po_event_countdown.set_active()
+
+def engage():
+    seq_warsat_start.stop()
+    seq_warsat_engage.start()
+    seq_warsat_music1.start()
+
+def clock(seconds):
+    po_event_countdown.timer_activate(seconds)
+    po_event_countdown.timer_start()
+
+# The original's tiers: all of it gold, nearly all silver, else bronze (0 none, 1 bronze, 2 silver, 3 gold; the split is ours).
+def result(filled):
+    if filled == 0:
+        po_event_countdown.set_public_event_tier(0)
+        po_event_countdown.set_failed()
+        seq_warsat_complete_failure.start()
+    elif filled == 100:
+        po_event_countdown.set_public_event_tier(3)
+        po_event_countdown.set_complete()
+        seq_warsat_complete_gold.start()
+    elif filled >= 66:
+        po_event_countdown.set_public_event_tier(2)
+        po_event_countdown.set_complete()
+        seq_warsat_complete_silver.start()
+    else:
+        po_event_countdown.set_public_event_tier(1)
+        po_event_countdown.set_complete()
+        seq_warsat_complete_bronze.start()

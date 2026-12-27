@@ -1,0 +1,307 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_cosmo\ambient_cosmo_event_walker.esu
+#
+# "Destroy the Fallen Walker" (rows <event>.*). A Ketch passes and its Skiffs look for Glimmer;
+# then one Skiff brings a Walker to their drill, hanging from it, and another one its Fallen. The
+# Walker has to be destroyed in 5 minutes; more Fallen come by ship, and Shanks out of the Walker.
+# Players' notes of 2014: the minutes, a Walker at a drill, Shanks, Dregs, Vandals, Captains and
+# Servitors with it. Content: the seat under the Skiff, the ships' ways, the three orders.
+# Recorded: the lines, what the drill, its cover and the Ketch are told. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+ambient_cosmo_event_walker_preset pf_preset
+static_array<ambient_cosmo_event_crews_skiff, 7> pf_skiffs
+squad sq_tank
+squad_member sq_tank__tank
+squad_member sq_tank_dropship__pilot
+passenger dropship_passenger
+squad_member sq_fodder_dropship__pilot
+squad sq_tank_minions
+squad sq_tank_fodder
+squad sq_tank_fodder_hard
+objective obj_tank
+object o_ketch_intro
+static_array<object, 4> o_dropship_cov
+object o_event_fiction_device_temp
+object o_event_dropship_beacon_pt
+trigger_volume tv_engagement
+player_trigger pt_engagement bind(tv_engagement)
+control_point_set ps_tank_dropship_enter
+control_point_set ps_tank_dropship_exit
+control_point_set ps_fodder_dropship_enter_initial
+control_point_set ps_fodder_dropship_exit_initial
+control_point_set ps_fodder_dropship_enter_reinforce
+control_point_set ps_fodder_dropship_exit_reinforce
+
+bool passing = false
+bool comes = false
+bool landed = false
+bool fighting = false
+bool leaving = false
+
+def arm():
+    ready()
+    sc_ketch.wake()
+    sc_walker.wake()
+    sc_fodder.wake()
+    sc_gone.wake()
+
+# The objective has three orders, by name (content): the Walker's, the others' and one to retreat.
+def ready():
+    sq_tank.set_objective(obj_tank)
+    sq_tank.set_task("tank_task")
+    sq_tank_minions.set_objective(obj_tank)
+    sq_tank_minions.set_task("tank_task")
+    sq_tank_fodder.set_objective(obj_tank)
+    sq_tank_fodder.set_task("fodder_task")
+    sq_tank_fodder_hard.set_objective(obj_tank)
+    sq_tank_fodder_hard.set_task("fodder_task")
+
+script sc_ketch():
+    while true:
+        sleep_until(passing)
+        passing = false
+        o_ketch_intro.create()
+        for skiff in pf_skiffs:
+            skiff.seq_dropship_skiff.start()
+            sleep(1)
+        sleep(40)  # open value, ours
+        o_ketch_intro.set_device_position(0.1)
+        sleep(10)
+        o_ketch_intro.delete_object()
+        o_ketch_intro.set_device_position(0)
+
+command_script cs_walker_comes():
+    snap_to(ps_tank_dropship_enter, 0)
+    ability("dropship", "enter_45")
+    move_to(ps_tank_dropship_enter, 1, true)
+
+command_script cs_walker_ship_goes():
+    move_to(ps_tank_dropship_exit, 0, false)
+    move_to(ps_tank_dropship_exit, 1, false)
+    ability("dropship", "exit_25")
+
+def walker_ship_flies():
+    return sq_tank_dropship__pilot.get_command_script_state() == e_command_script_state.executing
+
+# The Walker sits in the Skiff's seat from the moment there are both, and falls when the seat lets go of it.
+script sc_walker():
+    while true:
+        sleep_until(comes)
+        comes = false
+        sq_tank_dropship__pilot.place()
+        sq_tank_dropship__pilot.execute(cs_walker_comes())
+        dropship_passenger.seat(sq_tank__tank)
+        sq_tank__tank.place()
+        sleep(2)
+        sleep_until_timeout(not walker_ship_flies(), 40)
+        sleep(1)
+        dropship_passenger.release()
+        landed = true
+        sleep(3)
+        sq_tank_dropship__pilot.execute(cs_walker_ship_goes())
+        sleep(2)
+        sleep_until_timeout(not walker_ship_flies(), 40)
+        sq_tank_dropship__pilot.remove()
+
+command_script cs_comes_first():
+    snap_to(ps_fodder_dropship_enter_initial, 0)
+    ability("dropship", "enter_45")
+    move_to(ps_fodder_dropship_enter_initial, 1, true)
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes_first():
+    set_channel_scalar("doors", 0)
+    move_to(ps_fodder_dropship_exit_initial, 0, false)
+    move_to(ps_fodder_dropship_exit_initial, 1, false)
+    ability("dropship", "exit_25")
+
+command_script cs_comes_again():
+    snap_to(ps_fodder_dropship_enter_reinforce, 0)
+    ability("dropship", "enter_45")
+    move_to(ps_fodder_dropship_enter_reinforce, 1, true)
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes_again():
+    set_channel_scalar("doors", 0)
+    move_to(ps_fodder_dropship_exit_reinforce, 0, false)
+    move_to(ps_fodder_dropship_exit_reinforce, 1, false)
+    ability("dropship", "exit_25")
+
+def fodder_ship_flies():
+    return sq_fodder_dropship__pilot.get_command_script_state() == e_command_script_state.executing
+
+# The first ones have a way of their own in the content. The longest waits (40 s for a flight, 12 s for the drop) are ours.
+def brings(sq, enemies, first):
+    sq_fodder_dropship__pilot.place()
+    if first:
+        sq_fodder_dropship__pilot.execute(cs_comes_first())
+    else:
+        sq_fodder_dropship__pilot.execute(cs_comes_again())
+    sleep(2)
+    sleep_until_timeout(not fodder_ship_flies(), 40)
+    if fighting:
+        sq_fodder_dropship__pilot.drop_squad(sq, enemies)
+        sleep(2)
+        sleep_until_timeout(not sq_fodder_dropship__pilot.is_dropping(), 12)
+        sleep(2)
+    if first:
+        sq_fodder_dropship__pilot.execute(cs_goes_first())
+    else:
+        sq_fodder_dropship__pilot.execute(cs_goes_again())
+    sleep(2)
+    sleep_until_timeout(not fodder_ship_flies(), 40)
+    sq_fodder_dropship__pilot.remove()
+
+# The two squads in turn: the next one 15 s after the last one is beaten or after 60 s, unless it still stands itself.
+script sc_fodder():
+    while true:
+        sleep_until(fighting)
+        first = true
+        hard = false
+        light_out = false
+        hard_out = false
+        while fighting:
+            if hard:
+                sleep_until(not fighting or not hard_out or sq_tank_fodder_hard.held_down(1))
+                if hard_out:
+                    sq_tank_fodder_hard.remove()
+                    sleep(1)
+                if fighting:
+                    brings(sq_tank_fodder_hard, 4, first)
+                    hard_out = true
+                sleep_until_timeout(not fighting or sq_tank_fodder_hard.held_down(1), 45)
+            else:
+                sleep_until(not fighting or not light_out or sq_tank_fodder.held_down(1))
+                if light_out:
+                    sq_tank_fodder.remove()
+                    sleep(1)
+                if fighting:
+                    brings(sq_tank_fodder, 6, first)
+                    light_out = true
+                sleep_until_timeout(not fighting or sq_tank_fodder.held_down(1), 45)
+            sleep_until_timeout(not fighting, 15)
+            first = false
+            hard = not hard
+
+script sc_gone():
+    while true:
+        sleep_until(leaving)
+        leaving = false
+        sleep(10)  # open value, ours
+        o_event_dropship_beacon_pt.delete_object()
+        o_event_dropship_beacon_pt.set_device_position(0)
+        o_event_fiction_device_temp.delete_object()
+        o_event_fiction_device_temp.set_device_position(0)
+        for cover in o_dropship_cov:
+            cover.delete_object()
+            cover.set_device_position(0)
+
+def drill_leaves():
+    pf_preset.po_event_tank.nav_point_clear()
+    o_event_dropship_beacon_pt.set_device_position(1)
+    o_event_fiction_device_temp.set_device_position(0.3)
+    for cover in o_dropship_cov:
+        cover.set_device_position(0.3)
+    pt_engagement.disable()
+    leaving = true
+
+# Until the Walker is destroyed or the time is up: its health at the end, 0 when it is destroyed, or 2 when nobody came. Its own
+# health says so, not the count of its squad: in the game that blinked to 0 while it stood, and another time never came.
+def fight():
+    engaged = false
+    shanks = 0
+    half = false
+    low = false
+    late = false
+    health = 1
+    while health > 0 and not pf_preset.po_event_tank.timer_is_complete():
+        sleep(1)
+        health = sq_tank__tank.get_health_fraction()
+        if not engaged and (pt_engagement.is_triggered() or health < 1):
+            engaged = true
+            pf_preset.engage()
+        if health > 0:
+            if shanks == 0 and health <= 0.7:
+                shanks = 1
+                sq_tank__tank.drop_squad(sq_tank_minions, 3)
+            elif shanks == 1 and health <= 0.35 and sq_tank_minions.held_down(1):
+                shanks = 2
+                sq_tank_minions.remove()
+                sleep(1)
+                sq_tank__tank.drop_squad(sq_tank_minions, 3)
+            if not half and health <= 0.5:
+                half = true
+                pf_preset.seq_tank_update_health.start()
+            elif not low and health <= 0.2:
+                low = true
+                pf_preset.seq_tank_ending_health.start()
+            elif engaged and not late and not low and pf_preset.po_event_tank.timer_get_current() <= 60:
+                late = true
+                pf_preset.seq_tank_ending_time.start()
+    if not engaged:
+        return 2
+    return health
+
+def fades(sq):
+    sq.activate_temperament("temper_despawn")
+
+def gone(sq):
+    sq.remove()
+    sq.deactivate_temperament("temper_despawn")
+
+def run():
+    ready()
+    landed = false
+    pf_preset.announce()
+    passing = true
+    sleep(20)
+    o_event_fiction_device_temp.create()
+    for cover in o_dropship_cov:
+        cover.create()
+    o_event_dropship_beacon_pt.create()
+    comes = true
+    sleep(1)  # the marker hangs on it, and the game has to have it first
+    pf_preset.po_event_tank.nav_point_activate(o_event_dropship_beacon_pt)
+    sleep(3)  # the two ships come nearly the same way
+    fighting = true
+    sleep_until_timeout(landed, 60)
+    o_event_fiction_device_temp.set_device_position(0.2)
+    pt_engagement.reset()
+    if landed:
+        pf_preset.lands()
+        health = fight()
+    else:  # its ship never got there
+        health = 2
+    fighting = false
+    drill_leaves()
+    if health <= 0:
+        pf_preset.result(3)
+    elif health <= 0.25:
+        pf_preset.result(2)
+    elif health <= 1:
+        pf_preset.result(1)
+    else:  # nobody came: it goes as it came, with no result
+        pf_preset.over()
+    if health > 0:
+        sq_tank.set_task("retreat_task")
+        sq_tank_fodder.set_task("retreat_task")
+        sq_tank_fodder_hard.set_task("retreat_task")
+        sq_tank_minions.set_task("retreat_task")
+        sleep(10)
+        fades(sq_tank)
+    fades(sq_tank_fodder)
+    fades(sq_tank_fodder_hard)
+    fades(sq_tank_minions)
+    sleep(6)
+    sq_tank__tank.remove()  # not its squad: the next Walker is a new one of the same
+    sq_tank.deactivate_temperament("temper_despawn")
+    gone(sq_tank_fodder)
+    gone(sq_tank_fodder_hard)
+    gone(sq_tank_minions)
+    if health <= 1:
+        sleep(2)
+        pf_preset.over()

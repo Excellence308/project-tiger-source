@@ -14,6 +14,7 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
 | The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
 | A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
 | Which groups a transport brings (pf_dropship_henge, pf_dropship_ledge, pf_dropship_village, sp_dropship_tower), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
@@ -38,18 +39,18 @@ the written groups (dropships), and:
 
 | Slice set | Group | Squads | Why |
 | --- | --- | --- | --- |
-| 8 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
-| 8 | pf_event_countdown_dropship[1] | 10 | no objective of its own |
-| 8 | pf_event_countdown_dropship[2] | 11 | no objective of its own |
+| 8 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 8 | pf_event_countdown_dropship[1] | 10 | a public event: written, in the bundle's own script (events.mjs) |
+| 8 | pf_event_countdown_dropship[2] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 8 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
-| 16 | pf_event_countdown_2factions[0] | 10 | no objective of its own |
+| 16 | pf_event_countdown_2factions[0] | 10 | a public event: written, in the bundle's own script (events.mjs) |
 | 16 | pf_event_dropship_multipoint_fallen[0] | 5 | a public event: written, in the bundle's own script (events.mjs) |
 | 16 | pf_event_patrol[0] | 1 | no objective of its own |
 | 16 | pf_event_patrol[1] | 1 | no objective of its own |
-| 48 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
-| 48 | pf_event_countdown_dropship_only[0] | 11 | no objective of its own |
+| 48 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 48 | pf_event_countdown_dropship_only[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 48 | pf_event_patrol[0] | 1 | no objective of its own |
-| 48 | pf_event_tank_drop[0] | 6 | no objective of its own |
+| 48 | pf_event_tank_drop[0] | 6 | a public event: written, in the bundle's own script (events.mjs) |
 
 Checked offline (`tools/script-host/test/ambient_cosmo.test.mjs`) and seen in the game on 24 December 2026, by one player on This PC
 ([notes](../../../../notes/ps4-56578-patrol-enemies-2026-12-24.md)).

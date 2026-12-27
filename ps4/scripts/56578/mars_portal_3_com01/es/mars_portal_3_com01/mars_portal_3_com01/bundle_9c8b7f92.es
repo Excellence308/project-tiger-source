@@ -7,5 +7,6 @@
 
 @activity_bundle(0x9c8b7f92)
 mars_portal_3_com01_rec_mss03_010_020_trigger mss03_010_020_trigger  # recorded sequences
+mars_portal_3_com01_rec_mss03_030_070_trigger mss03_030_070_trigger  # recorded sequences
 sequence seq_mars_portal3_cue1  # recorded sequences
 sequence seq_mars_portal3_cue2  # recorded sequences

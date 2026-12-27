@@ -66,6 +66,8 @@ const memberStates = () => process.env.D1_AH_SCRIPTS_MEMBER_STATES === "1";
 const progressCounters = () => process.env.D1_AH_SCRIPTS_PROGRESS === "1";
 // D1_AH_SCRIPTS_NAMED_SQUADS: squads and their named members as named_members.mjs says (content names needed).
 const namedSquads = () => process.env.D1_AH_SCRIPTS_NAMED_SQUADS === "1";
+// s: the longest a client's count of 0 waits for the squad's own state to say that it is finished (passZeros)
+const ZERO_WAIT = 30;
 // D1_AH_SCRIPTS_SQUAD_COUNTS: squad counts follow the client's own reports (named members' counts as
 // named_members.mjs says; a squad with no count this placement that the client reports up, then state 1, is at 0).
 const squadCounts = () => process.env.D1_AH_SCRIPTS_SQUAD_COUNTS === "1";
@@ -251,6 +253,8 @@ export class ActivitySession {
     // Squads the client never gave a live count but whose record state it reported (squad_state): key -> "up" after a state 2 or 3,
     // "down" after a later state 1. Only for squads with no squad_alive at all; a squad with counts is decided by its counts.
     this.stateOnly = new Map();
+    this.squadStates = new Map(); // squad -> its last state from the client
+    this.zeros = new Map(); // squad -> a count of 0 that waits for that state (passZeros)
     // D1_AH_SCRIPTS_SQUAD_COUNTS: per squad, since its latest placedAt: did the client report it up (state 2 or 3), and
     // did it send a count. Key -> {placedAt, up, counted}.
     this.sincePlaced = new Map();
@@ -260,7 +264,7 @@ export class ActivitySession {
     // With the generations off no member row may go out that did not before.
     this.gateGlow = comeAndGo() ? new GateGlow(this.bundles, this.types) : undefined;
     this.runtime = new Runtime({
-      bundles: this.bundles,
+      bundles: /^ambient_/.test(this.activity.name) ? this.bundles.map((t) => this.pointsAtObjects(t)) : this.bundles,
       clock: { activityTicks: () => this.now },
       log: (line) => this.log(line),
       // The activity host encodes only the reference of navPoints[0]; the export has no positions, so none are given.
@@ -285,6 +289,7 @@ export class ActivitySession {
           const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
           if (this.sincePlaced.get(key)?.placedAt !== change.state.placedAt) {
             this.sincePlaced.set(key, { placedAt: change.state.placedAt, up: false, down: false, counted: false });
+            this.zeros.delete(key); // it was about those before
             this.namedMembers?.placed(change.item);
           }
         }
@@ -328,6 +333,8 @@ export class ActivitySession {
             this.squadUp.delete(this.api.itemKey(row.bundle, row.typeIndex));
             this.memberDown.delete(this.api.itemKey(row.bundle, row.typeIndex));
             this.lastCounts.delete(this.api.itemKey(row.bundle, row.typeIndex));
+            this.squadStates.delete(this.api.itemKey(row.bundle, row.typeIndex));
+            this.zeros.delete(this.api.itemKey(row.bundle, row.typeIndex));
             this.stateOnly.delete(this.api.itemKey(row.bundle, row.typeIndex));
           }
         }
@@ -358,7 +365,7 @@ export class ActivitySession {
     this.consoles = this.standIn ? undefined : new ConsoleScans(bs, this.runtime, this.bundles, this.types,
       this.closure.map((path) => scripts.byPath.get(path)?.text ?? ""), (line) => this.log(line));
     bindSquadReports(this.runtime, this.squadReports, this.api.itemKey, this.assistReports, {
-      down: this.squadDown, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers,
+      down: this.squadDown, up: this.squadUp, memberDown: this.memberDown, members: this.members, lastCounts: this.lastCounts, zeros: this.zeros, squadPlaced: this.squadPlaced, entered: this.entered, areas: this.areas, passed: this.passed, flow: this.reportFlow, stateOnly: this.stateOnly, gone: this.gone, goneMembers: this.goneMembers, named: this.namedMembers,
     });
     bindDeviceReset(this.runtime);
     bindCues(this.runtime);
@@ -553,6 +560,15 @@ export class ActivitySession {
     });
   }
 
+  // A public event's marker hangs on an object of it (nav_point_activate): the client finds where one stands by its reference
+  // (56578 0x109880), as with a nav point's below, and the export has no places.
+  pointsAtObjects(tag) {
+    const { bundle } = tag;
+    const rows = tag.rows.map((r) => (r.typeId !== this.types.Object || r.objectPosition ? r
+      : { ...r, objectPosition: { ref: { bundle, typeId: r.typeId, typeIndex: r.typeIndex } } }));
+    return { ...tag, rows };
+  }
+
   // The runtime sends seat/release actions. Build 56578 applies a fresh generation for each.
   passengerChange(change) {
     const key = this.api.itemKey(change.item.bundle, change.item.typeIndex);
@@ -673,12 +689,36 @@ export class ActivitySession {
     for (const said of this.members.values()) if (said.diedAt !== undefined && this.runtime.now - said.diedAt < 2 && !this.bundleActive(said.bundle)) said.diedAt = undefined;
   }
 
+  // at: when the client said so
+  countedAlive(row, count, at) {
+    this.arena?.squadAlive(row, count);
+    this.squadAlive(row, count, at);
+  }
+
+  // The counts of 0 that may go to the scripts now (of one squad: its state just said so). The client's count reads 0 while members still
+  // stand: as they spawn, and as one of several dies. In 40 logs of Our servers (December 2026) it came back above 0 some 4,800 times, 2,800
+  // of them after more than 3 s, and the ogre of Chamber of Night read 0 for 12 s before it fell. The squad's own state is 2 or 3 as long as
+  // it fights and 1 when it is finished: so a 0 waits for that, but no longer than ZERO_WAIT (about 60 squads of 14,000 never got there; of
+  // the counts that came back, 99 % did within it).
+  passZeros(only) {
+    for (const [key, { row, at }] of this.zeros) {
+      if (only !== undefined ? key !== only : (this.squadStates.get(key) === 2 || this.squadStates.get(key) === 3) && this.runtime.now - at < ZERO_WAIT) continue;
+      this.zeros.delete(key);
+      if (only === undefined && this.runtime.now - at >= ZERO_WAIT) this.log(`squad count: ${key} is at 0 after ${ZERO_WAIT} s, its state never said finished`);
+      this.countedAlive(row, 0, at);
+    }
+  }
+
+  // A count of 0 does not hold while a named member of the squad last reported alive (named_members.mjs).
+  heldCount(row, count) {
+    return this.namedMembers && squadCounts() ? this.namedMembers.squadCount(row, count) : count;
+  }
+
   // Runs one host message; returns the messages it produced, in order.
   // The client's count for a squad (squad_alive), or one taken from its own reports (D1_AH_SCRIPTS_SQUAD_COUNTS).
-  squadAlive(row, rawCount) {
+  squadAlive(row, rawCount, at = this.runtime.now) {
     const r = this.runtime;
-    // A count of 0 does not hold while a named member of the squad last reported alive (named_members.mjs).
-    const count = this.namedMembers && squadCounts() ? this.namedMembers.squadCount(row, rawCount) : rawCount;
+    const count = this.heldCount(row, rawCount);
     const key = this.api.itemKey(row.bundle, row.typeIndex);
     this.lastCounts.set(key, rawCount);
     const since = this.sincePlaced.get(key);
@@ -699,14 +739,14 @@ export class ActivitySession {
       this.memberDown.delete(key);
     } else if (this.squadUp.has(key) && !this.memberDown.has(key)) {
       // no start time while the area is not active (restartInactive)
-      this.memberDown.set(key, { at: this.bundleActive(row.bundle) ? this.runtime.now : undefined, bundle: row.bundle >>> 0 });
+      this.memberDown.set(key, { at: this.bundleActive(row.bundle) ? at : undefined, bundle: row.bundle >>> 0 });
     }
     if (count > 0) {
       this.reportFlow.on = true;
       this.squadDown.delete(key);
     } else if ((wasAlive || stood) && !this.squadDown.has(key)) {
       if (stood) this.reportFlow.on = true;
-      this.squadDown.set(key, this.runtime.now);
+      this.squadDown.set(key, at);
     }
     this.kills?.onAlive(keyOf(row), count, this.now / this.tickHz);
   }
@@ -722,6 +762,7 @@ export class ActivitySession {
         if (msg.now !== undefined) {
           this.now = Number(msg.now);
         }
+        this.passZeros();
         r.tick();
         this.rowReports?.lateTimers();
         this.consoles?.tick(this.endedSent || r.activityEnded);
@@ -793,19 +834,33 @@ export class ActivitySession {
       case "incident":
         this.incident(msg);
         break;
-      case "squad_alive":
-        this.arena?.squadAlive(item(msg), Number(msg.count));
-        this.squadAlive(item(msg), Number(msg.count));
+      case "squad_alive": {
+        const row = item(msg);
+        const key = this.api.itemKey(row.bundle, row.typeIndex);
+        const count = Number(msg.count);
+        // (a squad with a tally of its own counts what it lost: its 0 is one)
+        if (count === 0 && squadCounts() && this.lastCounts.get(key) > 0 && !r.world.at(key)?.tally) {
+          if (this.zeros.has(key)) break;
+          this.zeros.set(key, { row, at: r.now });
+          // a kill goes with the count as it came: its incident is seconds old at most (kills_from_alive.mjs)
+          this.kills?.onAlive(keyOf(row), this.heldCount(row, 0), this.now / this.tickHz);
+          break;
+        }
+        this.zeros.delete(key);
+        this.countedAlive(row, count);
         break;
+      }
       case "squad_state": {
         // A squad's record state (host: script_bridge.rs SquadState). In one tester run on Our servers (15 Dec) eight squads that
         // also reported counts showed state 1 only at or just after their last count fell to 0, never while a member stood, and a
         // boss squad that never reported a count went 2, 3, then 1 as it was killed. So, for a squad with NO count from the client:
         // a state 1 after a state 2 or 3 is taken as "reported alive, then reported at 0", and held_down() then measures it as usual.
-        // A state 2 or 3 after that stands it back up. Squads with counts ignore this message.
+        // A state 2 or 3 after that stands it back up. For squads with counts it only ends a waiting 0 (passZeros).
         const row = item(msg);
         const key = this.api.itemKey(row.bundle, row.typeIndex);
         const state = Number(msg.state);
+        this.squadStates.set(key, state);
+        if (state !== 2 && state !== 3) this.passZeros(key);
         this.rowReports?.take(msg, row);
         // D1_AH_SCRIPTS_SQUAD_COUNTS: a squad placed again (Devil's Lair's second rushers, sq_objective_fallen02e) went
         // state 2, 3, then 1 with no count at all for that placement, and the refinery waited on it at "2 of 3". The
@@ -1009,6 +1064,8 @@ export class ActivitySession {
         this.lastCounts.clear();
         this.squadPlaced.clear();
         this.stateOnly.clear();
+        this.squadStates.clear();
+        this.zeros.clear();
         this.reportFlow.on = false;
         this.entered.clear();
         this.areas.clear(); // everyone respawns behind; an area counts again when the host next reports it

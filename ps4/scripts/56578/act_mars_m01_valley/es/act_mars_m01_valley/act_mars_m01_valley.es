@@ -63,4 +63,10 @@ script seq_cue_1():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     bundle_11b7a83e.seq_dialog_plains_tunnel.cue_start()
     bundle_11b7a83e.seq_music_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_11b7a83e.seq_dialog_valley_outro.cue_start()
+    bundle_11b7a83e.seq_music_outro.cue_start()
 # end of recorded sequences

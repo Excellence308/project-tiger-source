@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_warsat_ship_over.esu
+#
+# One of the Warsat's ships (rows <event>.pf_point[n].*). The content has one place for it to come
+# to. The longest waits (40 s for a flight, 12 s for the drop) are ours. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+squad_member sq_event_dropship_pilot__pilot
+control_point_set cps_dropship_point_enter
+control_point_set cps_dropship_point_exit
+bool busy = false
+bool leaves = false
+bool over = false
+
+command_script cs_comes():
+    ability("dropship", "enter_90")
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes():
+    set_channel_scalar("doors", 0)
+    move_to(cps_dropship_point_exit, 0, false)
+    ability("dropship", "0x63C56F3B")
+
+def flying():
+    return sq_event_dropship_pilot__pilot.get_command_script_state() == e_command_script_state.executing
+
+def arm():
+    sc_leaves.wake()
+
+def starts():
+    over = false
+
+# The event is over: a ship on its way comes and goes, and lets nobody out.
+def stops():
+    over = true
+
+def is_free():
+    return not busy
+
+def bring(wave):
+    busy = true
+    sq_event_dropship_pilot__pilot.place()
+    sq_event_dropship_pilot__pilot.execute(cs_comes())
+    sleep(2)
+    sleep_until_timeout(not flying(), 40)
+    sleep(3)
+    if not over:
+        sq_event_dropship_pilot__pilot.drop_squad(wave, 6)
+        sleep(2)
+        sleep_until_timeout(not sq_event_dropship_pilot__pilot.is_dropping(), 12)
+    leaves = true
+
+script sc_leaves():
+    while true:
+        sleep_until(leaves)
+        leaves = false
+        sleep(2)
+        sq_event_dropship_pilot__pilot.execute(cs_goes())
+        sleep(2)
+        sleep_until_timeout(not flying(), 40)
+        sq_event_dropship_pilot__pilot.remove()
+        busy = false

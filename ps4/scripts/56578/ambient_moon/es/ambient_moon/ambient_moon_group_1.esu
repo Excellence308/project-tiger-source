@@ -14,6 +14,7 @@ static_array<squad, 1> _squad
 objective _objective
 trigger_volume _trigger_volume
 player_monitor _player_monitor bind(_trigger_volume)
+bool away = false  # it made room for a public event
 
 def arm():
     for sq in _squad:
@@ -23,10 +24,27 @@ def reached():
     return _player_monitor.test_any_inside()
 
 def start():
+    away = false
     for sq in _squad:
         sq.place()
 
+def size():
+    return 1
+
+def leaves():
+    away = true
+    for sq in _squad:
+        sq.activate_temperament("temper_despawn")
+
+def is_gone():
+    if away:
+        for sq in _squad:
+            sq.remove()
+            sq.deactivate_temperament("temper_despawn")
+
 def back():
+    if away:
+        return not reached()
     for sq in _squad:
         if not sq.held_down(120):
             return false

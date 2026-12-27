@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sys
 import tempfile
 import threading
 import unittest
@@ -157,6 +156,85 @@ class GridSetsCacheTests(unittest.TestCase):
             return mock.Mock(stdout=json.dumps(base.SETS), returncode=0)
         return fake
 
+    def grid_file(self, rows):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(root) / "grid-sets.json"
+        path.write_text(json.dumps(rows), encoding="utf-8")
+        self.enterContext(mock.patch.object(self.tn, "SETS_CACHE", str(path)))
+        self.enterContext(mock.patch.object(self.tn.grids, "_env", lambda: {}))
+        self.calls = []
+        self.enterContext(mock.patch.object(self.tn.subprocess, "run", self.run_tool(self.calls)))
+        return path
+
+    def test_hot_rows_are_independent_and_skip_full_reads(self):
+        other = dict(base.SETS, sets=[1, 2])
+        path = self.grid_file({"7": base.SETS, "8": other})
+        with mock.patch.object(self.tn.json, "load", wraps=json.load) as load:
+            for _ in range(3):
+                row = self.tn.sets_of(7)
+                self.assertEqual(row, base.SETS)
+                row["sets"].clear()
+                row["rolls"]["3"][1] = 99
+                self.assertEqual(self.tn.sets_of(8), other)
+            self.assertEqual(load.call_count, 2)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.tn.sets_of(9), base.SETS)
+        self.assertEqual(self.calls, ["9"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"7": base.SETS, "8": other, "9": base.SETS})
+
+    def test_hot_rows_are_bounded_by_count_and_size(self):
+        rows = {str(i): dict(base.SETS, grid=i) for i in range(4)}
+        rows["3"]["extra"] = "x" * self.tn._MAX_ROW_BYTES
+        self.grid_file(rows)
+        with mock.patch.object(self.tn, "_HOT_ROWS", 2), mock.patch.object(self.tn.json, "load", wraps=json.load) as load:
+            for i in (0, 1, 0, 2, 0, 1, 3, 3):
+                self.assertEqual(self.tn.sets_of(i), rows[str(i)])
+            self.assertEqual(load.call_count, 6)  # 0 stayed hot, 1 was evicted, 3 never fit
+        self.assertEqual(self.calls, [])
+
+    def test_replacement_during_read_cannot_label_an_old_row_as_new(self):
+        path = self.grid_file({"7": base.SETS})
+        other = dict(base.SETS, no_set=base.NO_SET + 1)
+        replacement = path.with_suffix(".tmp")
+        replacement.write_text(json.dumps({"7": other}), encoding="utf-8")
+        stamp = path.stat().st_mtime_ns
+        os.utime(replacement, ns=(stamp, stamp))
+        self.assertEqual(path.stat().st_size, replacement.stat().st_size)
+        load = json.load
+
+        def replace_after_read(f):
+            result = load(f)
+            f.close()  # allow replacement on Windows too
+            replacement.replace(path)
+            return result
+
+        with mock.patch.object(self.tn.json, "load", replace_after_read):
+            self.assertEqual(self.tn.sets_of(7), base.SETS)
+        self.assertEqual(self.tn.sets_of(7), other)
+        self.assertEqual(self.calls, [])
+
+    def test_in_place_edit_and_path_change_invalidate_hot_rows(self):
+        path = self.grid_file({"7": base.SETS})
+        self.assertEqual(self.tn.sets_of(7), base.SETS)
+        stamp = path.stat().st_mtime_ns + 2_000_000_000
+        other = dict(base.SETS, no_set=base.NO_SET + 1)
+        path.write_text(json.dumps({"7": other}), encoding="utf-8")
+        os.utime(path, ns=(stamp, stamp))
+        self.assertEqual(self.tn.sets_of(7), other)
+        self.grid_file({"7": base.SETS})
+        self.assertEqual(self.tn.sets_of(7), base.SETS)
+
+    def test_deletion_and_corruption_rebuild_even_after_a_hit(self):
+        path = self.grid_file({"7": dict(base.SETS, sets=[])})
+        self.assertEqual(self.tn.sets_of(7)["sets"], [])
+        path.unlink()
+        self.assertEqual(self.tn.sets_of(7), base.SETS)
+        self.assertEqual(self.tn.sets_of(7), base.SETS)
+        path.write_bytes(b'{"7":')
+        self.assertEqual(self.tn.sets_of(7), base.SETS)
+        self.assertEqual(self.calls, ["7", "7"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"7": base.SETS})
+
     def test_written_atomically_and_reused(self):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "grid-sets.json")
@@ -199,10 +277,13 @@ class GridSetsCacheTests(unittest.TestCase):
     def test_a_failed_write_leaves_no_partial_file(self):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "grid-sets.json")
+            calls = []
             with mock.patch.object(self.tn, "SETS_CACHE", path), mock.patch.object(self.tn.grids, "_env", lambda: {}), \
-                    mock.patch.object(self.tn.subprocess, "run", self.run_tool([])), \
+                    mock.patch.object(self.tn.subprocess, "run", self.run_tool(calls)), \
                     mock.patch.object(self.tn.os, "replace", side_effect=PermissionError("busy")):
                 self.assertEqual(self.tn.sets_of(7), base.SETS)
+                self.assertEqual(self.tn.sets_of(7), base.SETS)
+            self.assertEqual(calls, ["7", "7"])
             self.assertEqual(os.listdir(root), [])
 
 

@@ -96,7 +96,7 @@ it names unlicensed paths). Where this document differs, the difference is marke
 | `passenger_state` | `bundle, type_index, generation, passenger` | seat report, when enabled by the host | logs a matching acknowledgement for the current seat/release generation. No script wait reads this report yet |
 | `device` | `…, position, position_stamp` | udt 6 (later) | |
 | `interactable` | `…, used, used_stamp` | udt 6 (later) | |
-| `capturable` | `…, sense` (`{locked, lockStamp, owner, progressTenths?, resetStamp}`) | udt 6 (later) | |
+| `capturable` | `…, sense` (`{locked, lockStamp, owner, progressTenths?, resetStamp}`) | a public area's run: incident 1338 (`capture`) while its event is on, for the object the event's objective counts (`progressItem`), full (`progressTenths` 10), its owner not said (-1), `resetStamp` the scripts' last one; udt 6 later | `<capturable>.is_captured()` |
 | `faction` | `…, faction` | udt 6 (later) | |
 | `safe_zone` | `…, inside` | udt 6 (later) | |
 | `interaction` | `names[]` (hashes), `key?`, `at?`, `class?` (the user's: 0 Titan, 1 Hunter, 2 Warlock) | interaction incidents | who used it, and where he stood; an object with no import identifier has the empty name, and is the one that is open to him (`<object>.next_user()`) |
@@ -201,6 +201,8 @@ BullShcript's scheduler is left as it is.
 |---|---|---|---|
 | `squad` | `roster[]` | `D1_AH_SCRIPTS_SQUAD_CELLS` | the squad's bodies per cell, split as the content has them. BullShcript gives the split only for a squad whose script names its counts, and the sum alone (`bodies`) for every other one |
 | `squad`, `actor` | `spawnMode` | `D1_AH_SCRIPTS_CARRIERS` | how the squad, and a named member of it, comes: 3 while a carrier has it (`drop_squad()`), 2 once it let go and after a `respawn()`; absent: placed. The host writes it with `D1_AH_SCRIPTS_SQUAD_GENERATION` |
+| `object` | `capturable` | a public area's run | a zone to capture: `{icon, locked, lockStamp, resetStamp}` (`<capturable>.lock()`, `unlock()`, `reset()`); the client takes the lock and the reset only when their count goes up |
+| `playerObjective` | `progressItem` | a public area's run | the object whose own count the objective shows (`progress_bind()`): of a zone to capture the HUD has the bar and how many players hold it |
 | `playerObjective` | `countdown`, `tier` | a public area's run (`D1_AH_PUBLIC_AMBIENT`) | a public event's: `{at, duration, remaining, running}`, seconds with `at` a tick (`timer_activate()`, `timer_start()`, `timer_pause()`, `timer_clear()`), which the host turns to each member's own clock; `0` to `3`, none to gold (`set_public_event_tier()`). An objective that goes from incoming or active to complete with a tier ends the area's event: the host tells and pays who took part |
 | `squad` | `drop` | `<squad>.drop_squad(squad[, n])` | `{id, squads[]}`: the squad its members are to put down, and which drop that is, counted from 1 |
 | `actor` | `events[]` | `listen_for_event(name)`, `stop_listening(name)` | up to four `{name, count}`: the events of its own behaviour its unit is to report; the count goes up each time one is asked for anew |

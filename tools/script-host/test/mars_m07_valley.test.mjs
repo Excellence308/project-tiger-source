@@ -167,3 +167,36 @@ describe("The Black Garden, the catacombs (script text)", () => {
     assert.match(phase4, /script main\(\):\n {4}#[^\n]*\n {4}catacombs_activity_flag\.import_only_bind\("0xE80A9810"\)\n {4}catacombs_activity_flag\.activate\(\)\n {4}sp_objective_pit\.announce\(\)\n {4}enc_catacombs_m07\.begin_catacombs\(\)/);
   });
 });
+
+// Hosted run of 27 December 2026: the second wave's Vex cloud was reported standing and never gone, and the heart never lit a statue.
+describe("The Black Garden, the heart's waves (replay, assist off)", { skip }, () => {
+  it("goes on once the second wave's enemies are dead, with its cloud still standing", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesPathFor(W, process.env));
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, W)), bundles);
+    const session = await ActivitySession.create({ activity: W, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 5, scripts });
+    const rows = new Map(bundles.bundles.flatMap((b) => b.rows.filter((r) => r.typeId === 1).map((r) => [`${b.bundle}:${r.typeIndex}`, { bundle: b.bundle, ...r }])));
+    const placed = new Set();
+    const waiting = [];
+    const take = (out) => {
+      for (const m of out) for (const c of m.type === "rows" ? m.changes : []) {
+        const r = c.kind === "squad" && c.state.bodies > 0 ? rows.get(`${c.item.bundle}:${c.item.typeIndex}`) : undefined;
+        if (r && !placed.has(r.name)) { placed.add(r.name); waiting.push(r); }
+      }
+    };
+    const tell = (type, r, more) => take(session.handle({ type, bundle: r.bundle, type_index: r.typeIndex, ...more }));
+    take(session.handle({ type: "start" }));
+    take(session.handle({ key: "0", type: "player_spawned" }));
+    for (let s = 0; s < 120 && !placed.has("sq_minions_a_harpy_a"); s++) {
+      for (const r of waiting.splice(0)) {
+        tell("squad_alive", r, { count: 1 });
+        if (r.name === "sq_cloud_minions") continue;
+        tell("squad_tally", r, { tally: [1] });
+        tell("squad_alive", r, { count: 0 });
+      }
+      for (let i = 0; i < session.tickHz; i++) take(session.handle({ now: session.ticks + 1, type: "tick" }));
+    }
+    assert.ok(placed.has("sq_cloud_minions"), "the cloud comes with the second wave");
+    assert.ok(placed.has("sq_minions_a_harpy_a"), "the third wave doesn't wait for it");
+  });
+});
