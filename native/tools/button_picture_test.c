@@ -5,8 +5,9 @@
 #include <assert.h>
 
 D1Settings g_set;
-static int logged, mock_menu, mock_veh_ctx;
+static int logged, mock_menu, mock_veh_ctx, mock_ctrl_layout;
 void d1_log(const char* fmt, ...) { (void)fmt; logged++; }
+int d1_mouse_controller_layout_active(void) { return mock_ctrl_layout; }
 int d1_mouse_menu(void) { return mock_menu; }
 D1MouseUiMode d1_mouse_ui_mode(void) { return mock_menu ? D1_UI_MODE_CURSOR : D1_UI_MODE_NONE; }
 int d1_mouse_vehicle_ctx(void) { return mock_veh_ctx; }
@@ -242,6 +243,57 @@ int main(void) {
     icon_label(IC_R2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "RMB"));
     icon_label(IC_L2, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "C"));
     mock_veh_ctx = 0;
+
+    // R3 (0xE011) and L3 (0xE013): Shift (Lock/Unlock) and Ctrl (Hide Menu) in menus,
+    // live Highlight Player (D1_KEY_R3) and Sprint (D1_KEY_SPRINT) binds in gameplay.
+    g_set.keys[D1_KEY_SPRINT][0] = 225; // Left Shift
+    g_set.keys[D1_KEY_R3][0] = 10;      // G (Destiny 2 highlight_player default)
+    mock_menu = 1;
+    icon_label(IC_R3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Shift"));
+    icon_label(IC_L3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Ctrl"));
+    mock_menu = 0;
+    icon_label(IC_R3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "G"));
+    icon_label(IC_L3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Shift"));
+    g_set.keys[D1_KEY_R3][0] = D1_BIND_MMB;
+    g_set.keys[D1_KEY_SPRINT][0] = 226; // Left Alt
+    icon_label(IC_R3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "MMB"));
+    icon_label(IC_L3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Alt"));
+    mock_menu = 1;
+    icon_label(IC_R3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Shift"));
+    icon_label(IC_L3, 0, lbl, sizeof lbl); assert(!strcmp(lbl, "Ctrl"));
+
+    // With glyph pictures active, swap() leaves R3/L3 raw in string records so Button Layout
+    // detection still sees U+E011/U+E013; loose_icon() maps them at glyph lookup unless on
+    // Button Layout or gamepad.
+    g_pics = 1;
+    g_font = 1;
+    g_copy = calloc(NCOPY, sizeof *g_copy);
+    assert(g_copy != NULL);
+    struct { Rec r; Part p[2]; u16 ch[2]; } rec = {0};
+    rec.r.parts = (s64)((u64)rec.p - (u64)&rec.r);
+    rec.r.count = 2;
+    rec.ch[0] = 0xE011u;
+    rec.ch[1] = 0xE013u;
+    for (int i = 0; i < 2; i++) {
+        rec.p[i].text = (s64)((u64)&rec.ch[i] - ((u64)&rec.p[i] + 8));
+        rec.p[i].bytes = 2;
+        rec.p[i].chars = 1;
+    }
+    assert(swap((u64)&rec.r) == (u64)&rec.r);
+    int p_r3 = loose_icon(0xE011u, "test");
+    int p_l3 = loose_icon(0xE013u, "test");
+    assert(p_r3 > 0 && !strcmp(g_pic[p_r3], "Shift"));
+    assert(p_l3 > 0 && !strcmp(g_pic[p_l3], "Ctrl"));
+    mock_ctrl_layout = 1;
+    assert(loose_icon(0xE011u, "test") == -1);
+    assert(loose_icon(0xE013u, "test") == -1);
+    mock_ctrl_layout = 0;
+    d1_prompts_input(1);
+    assert(loose_icon(0xE011u, "test") == -1);
+    assert(loose_icon(0xE013u, "test") == -1);
+    d1_prompts_input(0);
+    free(g_copy);
+    g_copy = NULL;
     puts("PASS: button pictures");
     return 0;
 }

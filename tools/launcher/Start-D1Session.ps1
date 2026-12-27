@@ -711,7 +711,7 @@ $extra = @(
     'D1_RSAT_NATIVE=1'
 )
 # The story and quest knobs of the Orbit session (full-game.env). The responder acts on them only with a player store (D1_STORE).
-$extra += @('D1_QUEST_STARTER=1', 'D1_STORY_FRONTIER=1')
+$extra += @('D1_QUEST_STARTER=1', 'D1_QUEST_VALUES=1', 'D1_STORY_FRONTIER=1')
 if ($statusFilePath) { $extra += "D1_DISCORD_STATUS_FILE=$statusFilePath" }
 if ($missionTower) { $extra += 'D1_AH_HOLD_STEPS_IN_SLICE_LOAD=1' }   # as the hosted tower session (#625)
 # #966 D1_LAUNCHER_MISSION_GEAR=1 (off by default): a picked mission's shared Guardian wears a full set (special, heavy, artifact, the
