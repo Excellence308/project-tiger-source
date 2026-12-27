@@ -82,7 +82,7 @@ int d1_prompts_orbit_visible(void) {
 enum {
     IC_CROSS, IC_CIRCLE, IC_SQUARE, IC_TRIANGLE,
     IC_R2 = 6, IC_L2, IC_L1, IC_R1,
-    IC_RSTICK = 0x10, IC_LSTICK = 0x12, IC_OPTIONS = 0x18,
+    IC_RSTICK = 0x10, IC_R3 = 0x11, IC_LSTICK = 0x12, IC_L3 = 0x13, IC_OPTIONS = 0x18,
     // Flags encoded in d1_prompts_classify() return values for monochrome hold-button cutout overlays
     // (e.g. Mission Summary CONTINUE's pulsing white disc with a transparent Triangle cutout).
     // Fits within draw.c's u8 x->icon (value + 1).
@@ -92,19 +92,19 @@ enum {
 };
 // actions in settings.c
 enum { A_FWD = D1_KEY_FWD, A_BACK = D1_KEY_BACK, A_LEFT = D1_KEY_LEFT, A_RIGHT = D1_KEY_RIGHT,
-       A_JUMP = D1_KEY_JUMP, A_CROUCH = D1_KEY_CROUCH, A_RELOAD = D1_KEY_RELOAD, A_USE = D1_KEY_INTERACT,
-       A_ORBIT = D1_KEY_ORBIT, A_MELEE = D1_KEY_MELEE, A_GRENADE = D1_KEY_GRENADE,
-       A_FIRE = D1_KEY_FIRE, A_AIM = D1_KEY_AIM, A_MENU = D1_KEY_MENU };
+       A_JUMP = D1_KEY_JUMP, A_SPRINT = D1_KEY_SPRINT, A_CROUCH = D1_KEY_CROUCH, A_RELOAD = D1_KEY_RELOAD,
+       A_USE = D1_KEY_INTERACT, A_ORBIT = D1_KEY_ORBIT, A_MELEE = D1_KEY_MELEE, A_GRENADE = D1_KEY_GRENADE,
+       A_FIRE = D1_KEY_FIRE, A_AIM = D1_KEY_AIM, A_R3 = D1_KEY_R3, A_MENU = D1_KEY_MENU };
 
 void d1_prompts_input(int pad) { atomic_store_explicit(&g_pad_last, pad, memory_order_relaxed); }
 
-__attribute__((weak)) int d1_mouse_controller_layout_active(void) { return 0; }
+__attribute__((weak)) int d1_mouse_controller_layout_active(void);
 __attribute__((weak)) int d1_mouse_vehicle_ctx(void);
 __attribute__((weak)) int d1_mouse_in_vehicle(void);
 __attribute__((weak)) int d1_mouse_in_sword(void);
 
 static int keys_wanted(void) {
-    if (d1_mouse_controller_layout_active()) return 0;
+    if (d1_mouse_controller_layout_active && d1_mouse_controller_layout_active()) return 0;
     return g_debug || g_set.prompts == 1 || (g_set.prompts == 0 && !atomic_load_explicit(&g_pad_last, memory_order_relaxed));
 }
 
@@ -135,12 +135,19 @@ static void action_label(int a, int second, char* out, size_t n) {
     key_label(second ? (k1 ? k1 : k0) : (k0 ? k0 : k1), out, n);
 }
 
+static int prompts_key_moves(u16 sc) {
+    for (int m = A_FWD; m <= A_RIGHT; m++)
+        if (g_set.keys[m][0] == sc || g_set.keys[m][1] == sc) return 1;
+    return 0;
+}
+
 // The name for button icon U+E000+ic; "" leaves the icon. lone: the text is this icon alone (L1 and R1: a menu's tab mark).
 static void icon_label(u32 ic, int lone, char* out, size_t n) {
     out[0] = 0;
     if (g_debug) { snprintf(out, n, "%04X", 0xE000 + ic); return; }
     int menu = d1_mouse_menu();
-    int tabs = lone && g_set.mouse && d1_mouse_ui_mode() == D1_UI_MODE_CURSOR;
+    int cursor_menu = g_set.mouse && d1_mouse_ui_mode() == D1_UI_MODE_CURSOR;
+    int tabs = lone && cursor_menu;
     int in_veh = !menu && d1_mouse_in_vehicle && d1_mouse_in_vehicle();
     int in_sword = !menu && !in_veh && d1_mouse_in_sword && d1_mouse_in_sword();
     switch (ic) {
@@ -153,6 +160,11 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         else action_label(in_veh ? D1_KEY_VEH_HORN : A_CROUCH, 0, out, n);
         break;
     case IC_SQUARE:
+        if (cursor_menu) {
+            if (!prompts_key_moves(9)) snprintf(out, n, "F");
+            else action_label(A_RELOAD, 0, out, n);
+            break;
+        }
         action_label(in_veh ? D1_KEY_VEH_EXIT : A_USE, 0, out, n);
         if (!out[0]) action_label(A_RELOAD, 0, out, n);
         break;
@@ -164,6 +176,12 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         if (!out[0]) key_label(d1_spare_key(SPARE_TRIANGLE), out, n);
         break;
     case IC_R2: case IC_L2:
+        if (ic == IC_R2 && cursor_menu && !prompts_key_moves(20)) { snprintf(out, n, "Q"); break; }
+        if (ic == IC_L2 && cursor_menu) {
+            action_label(A_USE, 0, out, n);
+            if (!out[0]) key_label(d1_spare_key(SPARE_L2), out, n);
+            break;
+        }
         if (menu) { key_label(d1_spare_key(ic == IC_R2 ? SPARE_R2 : SPARE_L2), out, n); break; }
         if (in_veh) {
             int veh_ctx = d1_mouse_vehicle_ctx ? d1_mouse_vehicle_ctx() : 0;
@@ -196,6 +214,14 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         break;
     case IC_OPTIONS: action_label(A_MENU, 0, out, n); break;
     case IC_RSTICK: if (g_set.mouse) snprintf(out, n, "Mouse"); break;
+    case IC_R3:  // the keys work in menus with a cursor only
+        if (d1_mouse_ui_mode() == D1_UI_MODE_CURSOR) snprintf(out, n, "Shift");
+        else if (!menu) action_label(A_R3, 0, out, n);
+        break;
+    case IC_L3:
+        if (d1_mouse_ui_mode() == D1_UI_MODE_CURSOR) snprintf(out, n, "Ctrl");
+        else if (!menu) action_label(A_SPRINT, 0, out, n);
+        break;
     case IC_LSTICK: {
         char k[4][LABEL];
         static const int a[4] = {A_FWD, A_LEFT, A_BACK, A_RIGHT};
@@ -382,8 +408,13 @@ static u64 swap(u64 rec) {
                 char nn[LABEL - 2] = "";
                 if (nx >= 0 && !is_disc(nx)) icon_label((u32)nx, 0, nn, sizeof nn);
                 if (nn[0]) continue;
-            } else icon_label((u32)ic, n == 1, name, sizeof name);
-            if (!name[0]) note_unmapped(ic);
+            } else if (!g_debug && g_pics && g_font && (ic == IC_R3 || ic == IC_L3)) {
+                // Keep R3/L3 raw in string records so d1mouse.c's Button Layout scan sees them;
+                // on_char() -> loose_icon() substitutes the PC keycap at glyph lookup instead.
+            } else {
+                icon_label((u32)ic, n == 1, name, sizeof name);
+                if (!name[0]) note_unmapped(ic);
+            }
         }
         Part* q = &b.p[out];
         memset(b.label[out], 0, LABEL);
@@ -741,7 +772,7 @@ int d1_prompts_button(int button) {
     if (button < 0) return -1;
     int base = button & ~IC_CUTOUT_MASK;
     int cutout = button & IC_CUTOUT_MASK;
-    if (base == IC_SQUARE)
+    if (base == IC_SQUARE && !d1_mouse_menu())
         atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
     else if (base == IC_TRIANGLE)
         atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);

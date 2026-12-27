@@ -131,10 +131,10 @@ static void every_old_key(void) {
 #define SAME(c, p, m) {c, p, m, {p, p, p, p, m}, NULL}
         SAME(26, LSU, B_UP), SAME(22, LSD, B_DOWN), SAME(4, LSL, B_L1), SAME(7, LSR, B_R1),  // W S A D
         {224, B_CIRCLE, 0, {B_CIRCLE, 0, 0, B_CIRCLE, 0}, "Ctrl Crouch does not honk on vehicles"},
-        {21, B_SQUARE, B_SQUARE, {B_SQUARE, 0, 0, B_SQUARE, B_SQUARE}, "R Reload does not dismount vehicles"},
+        {21, B_SQUARE, B_SQUARE, {B_SQUARE, 0, 0, B_SQUARE, 0}, "R Reload does not dismount vehicles or dismantle in cursor menus"},
         SAME(18, 0, 0),                                                                      // O
-        {20, B_L1, 0, {B_L1, 0, 0, B_L1, 0}, "Q Grenade does not dodge on vehicles"},
-        {9, B_L1 | B_R1, 0, {B_L1 | B_R1, B_CIRCLE, B_CIRCLE, B_L1 | B_R1, 0}, "F honks on vehicles instead of leaking Super"},
+        {20, B_L1, 0, {B_L1, 0, 0, B_L1, B_R2}, "Q Grenade does not dodge on vehicles; Q compares (R2) in cursor menus"},
+        {9, B_L1 | B_R1, 0, {B_L1 | B_R1, B_CIRCLE, B_CIRCLE, B_L1 | B_R1, B_SQUARE}, "F honks on vehicles instead of leaking Super; F dismantles (Square) in cursor menus"},
         {30, B_TRIANGLE, B_TRIANGLE, {B_TRIANGLE, 0, 0, B_TRIANGLE, B_TRIANGLE}, "1 does not leak Triangle in vehicles"},
         {31, B_TRIANGLE, 0, {B_TRIANGLE, 0, 0, B_TRIANGLE, 0}, "2 does not leak Triangle in vehicles"},
         {32, B_TRIANGLE, 0, {B_TRIANGLE, 0, 0, B_TRIANGLE, 0}, "3 does not leak Triangle in vehicles"},
@@ -145,7 +145,7 @@ static void every_old_key(void) {
         SAME(41, B_OPTIONS, B_CIRCLE), SAME(40, 0, B_CROSS), SAME(29, 0, B_L2), SAME(27, 0, B_R2),  // Esc Enter Z X
         {D1_BIND_MWU, B_TRIANGLE, B_UP, {B_TRIANGLE, 0, 0, B_TRIANGLE, B_UP}, "unbound wheel does not leak Triangle in vehicles"},
         {44, B_CROSS, 0, {B_CROSS, B_SQUARE, B_SQUARE, B_CROSS, 0}, "Space leaves a vehicle"},
-        {225, B_L3, B_L3, {B_L3, B_R2, 0, B_L3, B_L3}, "Shift brakes an unarmed vehicle and stays quiet on armed vehicles"},
+        {225, B_L3, B_L3, {B_L3, B_R2, 0, B_L3, 0}, "Shift brakes an unarmed vehicle and stays quiet on armed ones; in menus a short press does nothing (a hold locks)"},
         SAME(8, 0, B_L2),                                                                    // E does not dismount vehicles
         {6, B_R1, 0, {B_R1, 0, 0, B_L2, 0}, "C blocks with a sword and does not dodge on vehicles"},
         {D1_BIND_LMB, B_R2, B_CROSS, {B_R2, B_R2, B_R2, B_R1, B_CROSS}, "left button: light attack with a sword"},
@@ -197,7 +197,8 @@ int main(void) {
     keys[20]=1;assert(!sample().buttons);keys[20]=0;keys[10]=1;assert(sample().buttons==B_L1);keys[10]=0;
     g_cursor_ms=now_ms(); event(0x401,1,0,0); assert(sample().buttons==B_CROSS);event(0x402,1,0,0);
     // In cursor menus / countdowns, Ctrl (224, Crouch) and Space (44, Jump) must NOT cancel or click;
-    // Esc (41) cancels, and E (8, Interact) holds L2 (Show Damage Type / Compare).
+    // Esc (41) cancels, F (9) holds Square (Dismantle / Discard / Abandon), Q (20) holds R2
+    // (Compare), E (8, Interact) holds L2 (Show Damage Types), and R (21) does not leak Square.
     keys[224]=1; assert(!(sample().buttons & B_CIRCLE)); keys[224]=0;
     keys[44]=1; assert(!(sample().buttons & B_CROSS)); keys[44]=0;
     keys[41]=1; assert(sample().buttons & B_CIRCLE);
@@ -211,6 +212,92 @@ int main(void) {
     g_cursor_ms=now_ms(); assert(!(sample().buttons & B_CIRCLE));
     keys[41]=0;
     keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255 && !(s.buttons & B_TRIANGLE)); keys[8]=0;
+    // Inventory / cursor menu Lock/Unlock Item (R3) is Destiny 2 PC's Shift (Left/Right), and Hide Menu (L3)
+    // is Ctrl, each only after a short hold (a tap, or Shift+Tab, must not unlock an item); never in-world
+    // Highlight Player (D1_KEY_R3, e.g. G) and never Sprint's L3.
+#define HELD(code) (keys[code]=1, g_cursor_ms=now_ms(), (void)sample(), replay_ms+=250, g_cursor_ms=now_ms(), s=sample(), keys[code]=0, (void)sample(), s)
+    keys[225]=1; assert(!(sample().buttons & B_R3)); keys[225]=0; (void)sample();  // a tap
+    assert(HELD(225).buttons == B_R3);
+    assert(HELD(229).buttons == B_R3);
+    g_set.keys[D1_KEY_R3][0] = 10; // Destiny 2 cvars.xml default highlight_player = g!unused
+    assert(HELD(10).buttons == 0); // G does NOT lock items in cursor menus
+    assert(HELD(225).buttons == B_R3);
+    // Rebinding Sprint (e.g. Left Alt = 226) neither leaks L3 in menus nor breaks Shift item locking.
+    g_set.keys[D1_KEY_SPRINT][0] = 226;
+    assert(HELD(226).buttons == 0);
+    assert(HELD(225).buttons == B_R3);
+    g_set.keys[D1_KEY_SPRINT][0] = 225;
+    // Shift or Ctrl a player gave to another action does not also press R3 / L3.
+    g_set.keys[D1_KEY_INTERACT][0] = 224;
+    assert(HELD(224).buttons == B_L2);
+    g_set.keys[D1_KEY_INTERACT][0] = 8;
+    // In gameplay (NONE), G still triggers Highlight Player (D1_ACT_R3) and Shift still triggers Sprint (D1_ACT_SPRINT);
+    // holding Shift while sprinting into a cursor menu must not toggle item lock until released.
+    g_cursor_ms = 0;
+    keys[10]=1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_R3)) != 0);
+    }
+    keys[10]=0;
+    keys[225]=1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_SPRINT)) != 0);
+    }
+    g_cursor_ms = now_ms();
+    (void)sample(); replay_ms += 250; g_cursor_ms = now_ms();
+    assert(!(sample().buttons & B_R3)); // Shift held across NONE -> CURSOR is ignored until let go
+    keys[225]=0; (void)sample();
+    assert(HELD(225).buttons == B_R3); // a fresh hold locks
+    // Ctrl toggles Hide Menu (B_L3, never B_CIRCLE); Ctrl held across NONE -> CURSOR is ignored until released.
+    g_cursor_ms = 0; keys[224] = 1; (void)sample();
+    g_cursor_ms = now_ms(); (void)sample(); replay_ms += 250; g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_L3 | B_CIRCLE)));
+    keys[224] = 0; (void)sample();
+    assert(HELD(224).buttons == B_L3);
+    assert(HELD(228).buttons == B_L3);
+    // Focus loss marks keys still held as stale: coming back with Shift or Ctrl down locks or hides nothing.
+    g_cursor_ms = 0; keys[225] = 1; keys[224] = 1; (void)sample();
+    event(0x20F, 0, 0, 0); event(0x20E, 0, 0, 0);
+    g_cursor_ms = now_ms(); (void)sample(); replay_ms += 250; g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_R3 | B_L3)));
+    keys[225] = 0; keys[224] = 0; (void)sample();
+    g_set.keys[D1_KEY_R3][0] = D1_BIND_MMB;
+#undef HELD
+    keys[21]=1; s=sample(); assert(s.buttons == 0); keys[21]=0;
+    keys[9]=1; s=sample(); assert(s.buttons == B_SQUARE); keys[9]=0;
+    keys[20]=1; s=sample(); assert(s.buttons == B_R2 && s.r2==255); keys[20]=0;
+    // Swapping Super/Grenade and rebinding Reload keeps F = Dismantle (B_SQUARE) and Q = Compare (B_R2).
+    g_set.keys[D1_KEY_SUPER][0] = 20;   // Q
+    g_set.keys[D1_KEY_GRENADE][0] = 9;  // F
+    g_set.keys[D1_KEY_RELOAD][0] = 23;  // T
+    keys[9]=1; assert(sample().buttons == B_SQUARE); keys[9]=0;
+    keys[20]=1; s=sample(); assert(s.buttons == B_R2 && s.r2==255); keys[20]=0;
+    keys[23]=1; assert(sample().buttons == 0); keys[23]=0;
+    d1_settings_default_keys();
+    // Holding F or Q across NONE -> CURSOR is ignored until released; so is a key still held after focus loss.
+    g_cursor_ms = 0; keys[9] = 1; keys[20] = 1; (void)sample();
+    g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_SQUARE | B_R2)));
+    keys[9] = 0; keys[20] = 0; (void)sample();
+    keys[9] = 1; assert(sample().buttons == B_SQUARE); keys[9] = 0;
+    keys[20] = 1; s = sample(); assert(s.buttons == B_R2 && s.r2 == 255); keys[20] = 0;
+    g_cursor_ms = 0; keys[9] = 1; keys[20] = 1; (void)sample();
+    event(0x20F, 0, 0, 0); event(0x20E, 0, 0, 0);
+    g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_SQUARE | B_R2)));  // still held after the window came back: nothing is dismantled
+    keys[9] = 0; keys[20] = 0; (void)sample();
+    keys[9] = 1; assert(sample().buttons == B_SQUARE); keys[9] = 0;
+    // ESDF (F bound to Move right): F switches tab right (B_R1) without dismantling, and R dismantles.
+    d1_keys_bind(D1_KEY_RIGHT, 0, 9);
+    keys[9] = 1; assert(sample().buttons == B_R1); keys[9] = 0;
+    keys[21] = 1; assert(sample().buttons == B_SQUARE); keys[21] = 0;
+    d1_settings_default_keys();
     // In cursor menus with mouse enabled, arrow keys move the cursor (lx/ly) instead of emitting D-pad,
     // so keyboard-only players can still navigate Character Select and menus.
     keys[79]=1; s=sample(); assert(s.lx==255 && !(s.buttons & B_RIGHT)); keys[79]=0;
