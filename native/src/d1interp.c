@@ -32,7 +32,12 @@
 //                    (*0x26C70D8) for extract order, snaps on cuts/teleports/resyncs, and serves
 //                    blended pose and FOV only to the extract-path view build (0x7EBE7C /
 //                    0x7ECE89 -> 0x52CE46 / 0x52CE65 / 0x52CE71).
-//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds alpha * h to wrapped material times.
+//   shader time      0x7EBEAA / 0x7ECEB7 -> 0x82F460: adds a monotonic race-free fractional
+//                    tick offset (clamped against Game:Main sim_tick/kept_fraction races and
+//                    wrap periods) so SpeedTree::CWind::Advance (0x12830) never sees negative dt.
+//   SpeedTree wind   0x13515 inside CWind::Gust (0x134B0): scales the per-frame gust threshold
+//                    by min(1, dt * 30) and suppresses gusts on dt <= 0 so gust frequency matches
+//                    retail PS4 30 Hz at any display FPS (opt out via D1_NO_WIND_FIX=1).
 //
 // Phase 2 (world and first-person object transform interpolation at render prepare):
 //   skinned/gear     0x897FD9 (call 0x897170 for rec) inside 0x897D80 prepare, AFTER 0x495A50
@@ -113,7 +118,7 @@ enum HandlerId {
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
-    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
+    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK, H_WIND_GUST,
     H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
 };
 
@@ -191,6 +196,15 @@ static const InterpSite k_cloth_interp_sites[] = {
     {"cloth prestep",  0x84D84F, K_CALL_SKIP, H_CLOTH_PRESTEP,  5, {0xE8, 0x7C, 0x7E, 0x4A, 0x00},       PRE_NONE, 0},
     {"cloth operator", 0x84D8B3, K_CALL_SKIP, H_CLOTH_OP,       5, {0xE8, 0x98, 0x0E, 0x51, 0x00},       PRE_NONE, 0},
     {"cloth poststep", 0x84D923, K_CALL_SKIP, H_CLOTH_POSTSTEP, 5, {0xE8, 0xC8, 0x82, 0x4A, 0x00},       PRE_NONE, 0},
+};
+
+// Build 56578: SpeedTree::CWind::Gust (0x134B0) draws r = RandomFloat(0, dt) and tests
+// dt * m_fGustFrequency * 0.01f > r at 0x1351D. Because dt cancels on both sides, gusts
+// roll once per rendered frame (3.3x too often at 100 FPS) and negative dt flips the sign
+// to ~99.9% gust probability. Replace the 8-byte `* 0.01f` at 0x13515 to scale by min(1, dt*30).
+static const InterpSite k_wind_gust = {
+    "SpeedTree wind gust", 0x13515, K_MID, H_WIND_GUST, 8,
+    {0xC5, 0xF2, 0x59, 0x0D, 0x6B, 0xBD, 0x5F, 0x01}, PRE_NONE, 0x1351D
 };
 
 static const InterpSite k_pose_owner = {
@@ -1959,19 +1973,133 @@ static void on_vis_after(void) {
     if (memcmp(v + 0x14, &tl_live.dof[0], 4) == 0) memcpy(v + 0x14, &tl_blend.dof[0], 4);
 }
 
+static void spin_lock(u8* lk) {
+    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
+        __builtin_ia32_pause();
+    }
+}
+static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
+
+typedef struct {
+    int valid;
+    u32 last_tick;
+    double last_cont;
+    u64 last_ns;
+} ShaderTimeState;
+
+static u8 g_time_lock;
+static ShaderTimeState g_shader_time;
+
+static float wrap_time_add(float base, float add, float period) {
+    double v = (double)base + (double)add;
+    if (period > 0.0f) {
+        double p = (double)period;
+        if (v >= p) v = fmod(v, p);
+        else if (v < 0.0) {
+            v = fmod(v, p);
+            if (v < 0.0) v += p;
+        }
+    }
+    return (float)v;
+}
+
+// Compute a monotonic continuous fractional offset (seconds) on top of 0x82F460's integer
+// sim_tick so SpeedTree::CWind::Advance (0x12830) and shader time never step backwards when
+// X2 races Game:Main's sim_tick / kept_fraction updates or transitions into pause/stall.
+static float shader_time_step(ShaderTimeState* st, u32 sim_tick, float h, float alpha,
+                              int stalled, u64 now) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    if (!(alpha >= 0.0f)) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    double raw = (double)sim_tick + (stalled ? 0.0 : (double)alpha);
+    double cont = raw;
+    if (st->valid) {
+        s32 dtick = (s32)(sim_tick - st->last_tick);
+        if (dtick >= -1 && dtick <= 4) {
+            double wall_ticks = 0.0;
+            if (now > st->last_ns) {
+                wall_ticks = (double)(now - st->last_ns) * 1e-9 / (double)h;
+                if (wall_ticks > 2.0) wall_ticks = 2.0;
+            }
+            if (stalled) {
+                cont = st->last_cont > (double)sim_tick ? st->last_cont : (double)sim_tick;
+            } else if (dtick > 0 && raw > st->last_cont + wall_ticks + 0.50 && wall_ticks < 0.75) {
+                // sim_tick bumped before kept_fraction() wrapped from ~0.85..0.99 to ~0.05:
+                // advance smoothly by elapsed wall time instead of leaping +1 tick early.
+                double est = st->last_cont + wall_ticks;
+                double lo = (double)sim_tick;
+                double hi = (double)sim_tick + 0.999;
+                if (est < lo) est = lo;
+                if (est > hi) est = hi;
+                cont = est > st->last_cont ? est : st->last_cont;
+            } else if (raw < st->last_cont) {
+                // kept_fraction() wrapped before sim_tick incremented, or REC_LAST dropped:
+                // never step shader time backwards (negative dt breaks SpeedTree::CWind).
+                double cap = (double)sim_tick + 1.0;
+                double est = st->last_cont + (wall_ticks < 0.5 ? wall_ticks : 0.5);
+                cont = est < cap ? est : cap;
+                if (cont < st->last_cont) cont = st->last_cont;
+            }
+        }
+    }
+    st->valid = 1;
+    st->last_tick = sim_tick;
+    st->last_cont = cont;
+    st->last_ns = now;
+    double delta_ticks = cont - (double)sim_tick;
+    if (delta_ticks < 0.0) delta_ticks = 0.0;
+    if (delta_ticks > 2.0) delta_ticks = 2.0;
+    return (float)(delta_ticks * (double)h);
+}
+
+static float wind_gust_threshold(float dt, float freq, float rand_val) {
+    if (!(dt > 0.0f) || !(freq > 0.0f) || !isfinite(dt) || !isfinite(freq))
+        return isfinite(rand_val) ? rand_val - 1.0f : -1.0f;
+    float scale = dt * 30.0f;
+    if (scale > 1.0f) scale = 1.0f;
+    return dt * freq * 0.01f * scale;
+}
+
+static void on_wind_gust(const InterpRegs* r, float* x) {
+    if (!r->rbx || !d1_mem_valid(r->rbx + 0x500, 0x34)) {
+        x[8] = x[0] - 1.0f;
+        return;
+    }
+    float freq = 0.0f, dt = 0.0f;
+    memcpy(&freq, (const void*)(r->rbx + 0x500), 4);
+    memcpy(&dt, (const void*)(r->rbx + 0x530), 4);
+    x[8] = wind_gust_threshold(dt, freq, x[0]);
+}
+
 static __thread u64 tl_time_block;
 static void on_time_after(void) {
-    if (!tl_time_block || !d1_mem_valid(tl_time_block + TIME_WRAP_A, 16)) { tl_time_block = 0; return; }
-    if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) { tl_time_block = 0; return; }
-    const u8* rec = frame_record();
-    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
-    float add = alpha * tick_h(NULL);
+    if (!tl_time_block || !d1_mem_valid(tl_time_block, TIME_WRAP_D + 4)) { tl_time_block = 0; return; }
     u8* t = (u8*)tl_time_block;
-    float a, b, c, d;
+    u32 sim_tick = 0;
+    float h = 0.0f, a = 0.0f, b = 0.0f, c = 0.0f, d = 0.0f;
+    memcpy(&sim_tick, t, 4);
+    memcpy(&h, t + 4, 4);
     memcpy(&a, t + TIME_WRAP_A, 4); memcpy(&b, t + TIME_WRAP_B, 4);
     memcpy(&c, t + TIME_WRAP_C, 4); memcpy(&d, t + TIME_WRAP_D, 4);
+    if (!sim_tick && a == 0.0f && b == 0.0f && c == 0.0f) {
+        spin_lock(&g_time_lock);
+        g_shader_time.valid = 0;
+        spin_unlock(&g_time_lock);
+        tl_time_block = 0;
+        return;
+    }
+    if (!(h > 0.001f && h < 0.1f)) h = tick_h(NULL);
+    int stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE) || guest_paused();
+    const u8* rec = frame_record();
+    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
+    u64 now = now_ns();
+    spin_lock(&g_time_lock);
+    float add = shader_time_step(&g_shader_time, sim_tick, h, alpha, stalled, now);
+    spin_unlock(&g_time_lock);
     int d_eq_a = memcmp(&a, &d, 4) == 0;
-    a += add; b += add; c += add;
+    a = wrap_time_add(a, add, 28800.0f);
+    b = wrap_time_add(b, add, 420.0f);
+    c = wrap_time_add(c, add, 1.0f);
     memcpy(t + TIME_WRAP_A, &a, 4); memcpy(t + TIME_WRAP_B, &b, 4); memcpy(t + TIME_WRAP_C, &c, 4);
     if (d_eq_a) memcpy(t + TIME_WRAP_D, &a, 4);
     tl_time_block = 0;
@@ -1996,13 +2124,6 @@ typedef struct {
 
 static SkinSlot g_skin[MAX_SLOTS];
 static SkinSlot g_fp_twin[MAX_SLOTS];
-
-static void spin_lock(u8* lk) {
-    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
-        __builtin_ia32_pause();
-    }
-}
-static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
 
 static float rigid_alpha(u32* ticks_out) {
     tick_h(ticks_out);
@@ -2326,6 +2447,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_CLOTH_OP:         return tl_cloth_skip ? 1 : 0;
     case H_CLOTH_POSTSTEP:   return on_cloth_poststep(r);
     case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
+    case H_WIND_GUST:        on_wind_gust(r, x); return 0;
     case H_VIEW_BEFORE:      on_view_before(r); return 0;
     case H_X2_VIEW_BEFORE:
 #ifdef __linux__
@@ -2657,6 +2779,8 @@ int d1_interp_boot(void) {
     if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
+    int wind_ok = g_interp_on && !getenv("D1_NO_WIND_FIX") && install_site(&k_wind_gust);
+    d1_log("[interp] SpeedTree wind gust pacing: %s", wind_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
     int preview_ok = 0;
     if (g_interp_on && d1_module_by_addr(EB + 0xACBB04) &&
