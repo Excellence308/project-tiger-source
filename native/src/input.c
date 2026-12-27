@@ -338,6 +338,7 @@ static u64 g_veh_dtap_last_ms[2];
 static u64 g_veh_dtap_pulse_until[2];
 static int g_menu_lock_stale;         // Shift held since before entering a cursor menu is ignored until let go
 static int g_menu_hide_stale;         // Ctrl held since before entering a cursor menu is ignored until let go
+static u64 g_menu_lock_since, g_menu_hide_since;  // when Shift / Ctrl went down in a cursor menu; they act after a short hold
 
 // Render an 8x8-supersampled Destiny 2 two-piece metallic chevron pointer into RGBA32 pixels.
 // Matches Destiny 2's sleek white/cool-silver split arrowhead + lower parallel chevron accent
@@ -681,6 +682,16 @@ static bool action_held(int act, const bool* k, int n) {
     return false;
 }
 
+// A key either of these two codes is on an action other than the Sprint / Crouch it comes with.
+static int menu_key_taken(u16 a, u16 b) {
+    for (int i = 0; i < D1_KEY_VEH_FIRE; i++) {
+        if (i == D1_KEY_SPRINT || i == D1_KEY_CROUCH) continue;
+        for (int j = 0; j < 2; j++)
+            if (g_set.keys[i][j] && (g_set.keys[i][j] == a || g_set.keys[i][j] == b)) return 1;
+    }
+    return 0;
+}
+
 static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     // Always preserve monotonic discrete tap counters even on early return (UI open / unfocused)
     // so cur_kbm.tap_seq never resets to 0.
@@ -725,6 +736,7 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
     if (ui_mode == D1_UI_MODE_NONE) {
         g_menu_lock_stale = (k[225] || k[229]) ? 1 : 0;
         g_menu_hide_stale = (k[224] || k[228]) ? 1 : 0;
+        g_menu_lock_since = g_menu_hide_since = 0;
         // Gameplay: Keyboard + Mouse populates D1KbmGameplayState directly (injected into Destiny 1's
         // c_input_abstraction canonical action slots, completely separate from PadState and immune to
         // in-game PS4 Controller Button Layout presets). Only menu/Ghost openers (OPTIONS/TOUCHPAD)
@@ -912,15 +924,24 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         // - Ctrl toggles Hide Menu on Inspect screens (L3 = 0xE013).
         // Keys held since before entering a cursor menu (e.g. sprinting/crouching into menu)
         // are ignored until released so they never toggle lock or hide menu by accident.
-        int shift_down = k[225] || k[229];
-        int ctrl_down  = k[224] || k[228];
-        if (!shift_down) g_menu_lock_stale = 0;
-        else if (!g_menu_lock_stale) { ui_pad->buttons |= B_R3; kbm_used = 1; }
-        if (!ctrl_down) g_menu_hide_stale = 0;
-        else if (!g_menu_hide_stale) { ui_pad->buttons |= B_L3; kbm_used = 1; }
+        // A hold (not a tap) acts, so Shift+Tab or a stray tap never unlocks an item; a key the player gave to
+        // another action (not Sprint or Crouch) is not also R3 / L3.
+        int shift_down = (k[225] || k[229]) && !menu_key_taken(225, 229);
+        int ctrl_down  = (k[224] || k[228]) && !menu_key_taken(224, 228);
+        if (!shift_down) g_menu_lock_stale = 0, g_menu_lock_since = 0;
+        else if (!g_menu_lock_stale) {
+            if (!g_menu_lock_since) g_menu_lock_since = now;
+            if (now - g_menu_lock_since >= 200) { ui_pad->buttons |= B_R3; kbm_used = 1; }
+        }
+        if (!ctrl_down) g_menu_hide_stale = 0, g_menu_hide_since = 0;
+        else if (!g_menu_hide_stale) {
+            if (!g_menu_hide_since) g_menu_hide_since = now;
+            if (now - g_menu_hide_since >= 200) { ui_pad->buttons |= B_L3; kbm_used = 1; }
+        }
     } else {
         g_menu_lock_stale = (k[225] || k[229]) ? 1 : 0;
         g_menu_hide_stale = (k[224] || k[228]) ? 1 : 0;
+        g_menu_lock_since = g_menu_hide_since = 0;
     }
     if (ui_mode != D1_UI_MODE_NONE) {
         if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter confirms in all UI modes (including cursor menus with Mouse off)
@@ -1299,7 +1320,7 @@ static void handle_event(const u8* ev) {
         break;
     case 0x20E: g_focus = 1; d1_mods_focus(1); break;
     case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
-        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_lock_stale = 0; g_menu_hide_stale = 0; d1_mods_focus(0); sync_typing(); break;
+        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_lock_stale = 1; g_menu_hide_stale = 1; d1_mods_focus(0); sync_typing(); break;
     }
 }
 

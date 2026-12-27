@@ -178,13 +178,13 @@ static void icon_label(u32 ic, int lone, char* out, size_t n) {
         break;
     case IC_OPTIONS: action_label(A_MENU, 0, out, n); break;
     case IC_RSTICK: if (g_set.mouse) snprintf(out, n, "Mouse"); break;
-    case IC_R3:
-        if (menu) snprintf(out, n, "Shift");
-        else action_label(A_R3, 0, out, n);
+    case IC_R3:  // the keys work in menus with a cursor only
+        if (d1_mouse_ui_mode() == D1_UI_MODE_CURSOR) snprintf(out, n, "Shift");
+        else if (!menu) action_label(A_R3, 0, out, n);
         break;
     case IC_L3:
-        if (menu) snprintf(out, n, "Ctrl");
-        else action_label(A_SPRINT, 0, out, n);
+        if (d1_mouse_ui_mode() == D1_UI_MODE_CURSOR) snprintf(out, n, "Ctrl");
+        else if (!menu) action_label(A_SPRINT, 0, out, n);
         break;
     case IC_LSTICK: {
         char k[4][LABEL];
