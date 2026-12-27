@@ -1340,8 +1340,12 @@ static int dev_init(void) {
             d1_log("[vk] D1_FEEDBACK_LOOP: %s", g_feedback_loop ? "on" : "not supported by this GPU");
         }
 #endif
+        // Both have only run on NVIDIA so far. Other drivers build whole pipelines, unless D1_EDS3=1 / D1_GPL=1 asks.
+        VkPhysicalDeviceProperties card;
+        vkGetPhysicalDeviceProperties(vk.pd, &card);
+        __attribute__((unused)) int tried = card.vendorID == 0x10DE;
 #ifdef VK_EXT_extended_dynamic_state3
-        if (!d1_switch("D1_NO_EDS3") && has_ext(dx, ndx, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
+        if (!d1_switch("D1_NO_EDS3") && (tried || d1_switch("D1_EDS3")) && has_ext(dx, ndx, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
             VkPhysicalDeviceExtendedDynamicState3FeaturesEXT feds3 = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
             };
@@ -1360,7 +1364,7 @@ static int dev_init(void) {
 #if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
         // PS SPIR-V carries Flat decorations without matching ones on VS outputs, so GPL requires
         // graphicsPipelineLibraryIndependentInterpolationDecoration as well as fast linking.
-        if (!d1_switch("D1_NO_GPL") &&
+        if (!d1_switch("D1_NO_GPL") && (tried || d1_switch("D1_GPL")) &&
             has_ext(dx, ndx, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
             has_ext(dx, ndx, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
             VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl = {
