@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1mods.c src/d1discord.c
+SRCS += src/d1interp.c src/d1precomp.c src/d1mods.c src/d1discord.c
 
 # mods (../mods/runtime, C with quickjs-ng): linked into the game; the rules are at the end
 MODS := ../mods/runtime
@@ -242,7 +242,7 @@ CHECK_PLATFORM ?= $(if $(filter Windows_NT,$(OS)),windows,linux)
 ifeq ($(CHECK_PLATFORM),windows)
 # These tests use Linux interfaces/adapters or a Vulkan software device on Linux CI.
 # clock_hooks_test maps the executable at its own address, which a test program on Windows doesn't get.
-CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test clock_hooks_test pass_merge_test direct_vsharp_test staging_spill_test copy_spare_test eds3_gpl_test $(filter-out kernel_hle_test preview_test win_compat_test,$(CHECK_INTERP))
+CHECK_SKIP := longjmp_test net_bind_test fsr_test xlate_vktest settings_path_test cvars_test http_body_test shader_lookup_test shader_reuse_test button_picture_test clock_hooks_test pass_merge_test direct_vsharp_test staging_spill_test copy_spare_test eds3_gpl_test precomp_test $(filter-out kernel_hle_test preview_test win_compat_test,$(CHECK_INTERP))
 CHECK_SUFFIX := .exe
 CHECK_WIN_FLAGS := -Isrc/win32 -include d1_win.h
 CHECK_WIN_LIBS := -pthread -lshell32 -lws2_32
@@ -306,7 +306,7 @@ ifeq ($(CHECK_PLATFORM),windows)
 build/check/rate_pacer_test.exe: CHECK_SOURCES := src/detour.c src/win32.c
 endif
 build/check/button_picture_test: src/d1prompts.c src/d1.h src/settings.h
-build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/eds3_gpl_test: src/draw.c src/render_int.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
+build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/eds3_gpl_test: src/draw.c src/render_int.h src/d1precomp.h src/vk_int.h src/spirv.h src/gcn_tile.h src/d1.h
 # Same-translation-unit tests retain only the offline functions they exercise.
 build/check/button_picture_test build/check/http_body_test build/check/net_bind_test build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/eds3_gpl_test build/check/render_guard_test build/check/shader_lookup_test build/check/shader_reuse_test: CHECK_EXTRA := -ffunction-sections -fdata-sections -Wl,--gc-sections
 build/check/pass_merge_test build/check/direct_vsharp_test build/check/copy_spare_test build/check/eds3_gpl_test: CHECK_LIBS := -pthread
@@ -325,7 +325,10 @@ build/check/kernel_hle_test.exe: CHECK_EXTRA := -UNDEBUG -ffunction-sections -fd
 build/check/kernel_hle_test.exe: CHECK_SOURCES := src/win32.c
 build/check/render_guard_test: CHECK_SOURCES := src/detour.c
 build/check/render_guard_test: CHECK_LIBS := -pthread -ldl
-build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1.h
+build/check/render_guard_test: src/loader.c src/d1guard.c src/detour.c src/d1precomp.h src/d1.h
+build/check/precomp_test: CHECK_SOURCES := src/d1precomp.c $(TEST_XLATE)
+build/check/precomp_test: CHECK_LIBS := -pthread
+build/check/precomp_test: src/d1precomp.c src/d1precomp.h src/gcn.h src/gcn_translate.h src/spirv.h src/render_int.h src/d1.h $(TEST_XLATE)
 build/check/shader_reuse_test: CHECK_LIBS := -pthread
 build/check/shader_reuse_test: src/render.c src/render_int.h src/d1.h
 XLATE_TESTS := build/check/shader_reuse_test build/check/gcn_features_test$(CHECK_SUFFIX) build/check/gcn_image_test$(CHECK_SUFFIX)

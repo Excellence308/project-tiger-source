@@ -75,6 +75,17 @@ static _Atomic int m_fail_gpl_link;
 static _Atomic int m_last_eds3_dyn_seen;
 static _Atomic int m_destroyed;
 static _Atomic int m_stage_destroyed;
+static _Atomic u64 m_next_mod = 0x50000;
+static _Atomic int m_mod_created;
+
+static VkResult VKAPI_CALL mock_create_shader_module(VkDevice dev, const VkShaderModuleCreateInfo* ci,
+                                                     const VkAllocationCallbacks* a, VkShaderModule* out) {
+    (void)dev; (void)a;
+    assert(ci && ci->pCode && ci->codeSize >= 4);
+    atomic_fetch_add(&m_mod_created, 1);
+    *out = (VkShaderModule)(uintptr_t)atomic_fetch_add(&m_next_mod, 1);
+    return VK_SUCCESS;
+}
 static pthread_mutex_t m_lto_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t m_lto_c = PTHREAD_COND_INITIALIZER;
 static int m_lto_hold;
@@ -351,6 +362,63 @@ static void test_gpl_fast_link_and_lto(void) {
     assert(atomic_load(&m_pre_builds) == pre_before && atomic_load(&m_fs_builds) == fs_before);
     D.eds3_ok = 1;
     assert(atomic_load(&m_stage_destroyed) == 0);
+
+    // 8. Load-time precomp: d1_draw_gpl_ready(), SPIR-V module deduplication, background GPL stage
+    //    precompilation via d1_draw_precomp_spirv(), and zero-wait synchronous fast-link on first draw.
+    assert(!d1_draw_gpl_ready());
+    __atomic_store_n(&D.ok, 1, __ATOMIC_RELEASE);
+    assert(d1_draw_gpl_ready());
+
+    int mods_before = atomic_load(&m_mod_created);
+    u32 owned_spv[4] = {0x07230203u, 0x00010500u, 0x00D1D100u, 0x1111u};
+    u32* c1 = malloc(sizeof owned_spv);
+    u32* c2 = malloc(sizeof owned_spv);
+    assert(c1 && c2);
+    memcpy(c1, owned_spv, sizeof owned_spv);
+    memcpy(c2, owned_spv, sizeof owned_spv);
+    VkShaderModule om1 = draw_module_owned(c1, 4);
+    VkShaderModule om2 = draw_module_owned(c2, 4);
+    VkShaderModule om3 = draw_module(owned_spv, 4);
+    assert(om1 != VK_NULL_HANDLE && om1 == om2 && om1 == om3);
+    assert(atomic_load(&m_mod_created) == mods_before + 1);
+
+    u64 pvs_before = atomic_load(&D.gpl_precomp_vs);
+    u64 pps_before = atomic_load(&D.gpl_precomp_ps);
+    pre_before = atomic_load(&m_pre_builds);
+    fs_before = atomic_load(&m_fs_builds);
+    u32 vs_spv[4] = {0x07230203u, 0x00010500u, 0x00D1D100u, 0x2222u};
+    u32 ps_spv[4] = {0x07230203u, 0x00010500u, 0x00D1D100u, 0x3333u};
+    for (int dup = 0; dup < 2; dup++) {
+        u32* vb = malloc(sizeof vs_spv);
+        u32* pb = malloc(sizeof ps_spv);
+        assert(vb && pb);
+        memcpy(vb, vs_spv, sizeof vs_spv);
+        memcpy(pb, ps_spv, sizeof ps_spv);
+        d1_draw_precomp_spirv(GCN_STAGE_VS, vb, 4);
+        d1_draw_precomp_spirv(GCN_STAGE_PS, pb, 4);
+    }
+    for (int i = 0; i < 10000 && (atomic_load(&D.gpl_precomp_vs) < pvs_before + 1 ||
+                                  atomic_load(&D.gpl_precomp_ps) < pps_before + 1); i++)
+        usleep(100);
+    assert(atomic_load(&D.gpl_precomp_vs) == pvs_before + 1);
+    assert(atomic_load(&D.gpl_precomp_ps) == pps_before + 1);
+    assert(atomic_load(&m_pre_builds) == pre_before + 1);
+    assert(atomic_load(&m_fs_builds) == fs_before + 1);
+
+    // First draw with identical SPIR-V reuses the precompiled VkShaderModule handles and fast-links
+    // synchronously with zero waits and zero stage library rebuilds.
+    int mods_after_precomp = atomic_load(&m_mod_created);
+    VkShaderModule vs_mod = draw_module(vs_spv, 4);
+    VkShaderModule ps_mod = draw_module(ps_spv, 4);
+    assert(vs_mod != VK_NULL_HANDLE && ps_mod != VK_NULL_HANDLE);
+    assert(atomic_load(&m_mod_created) == mods_after_precomp);
+    PipeKey kp = {.vs = vs_mod, .ps = ps_mod, .color = {VK_FORMAT_R8G8B8A8_UNORM}, .topo_class = 2};
+    VkPipeline pp = get_pipeline(&kp);
+    assert(pp != VK_NULL_HANDLE && !g_pipe_pending);
+    assert(((uintptr_t)pp & 0x300000ull) == 0x100000ull);
+    assert(atomic_load(&m_pre_builds) == pre_before + 1);
+    assert(atomic_load(&m_fs_builds) == fs_before + 1);
+    assert(atomic_load(&m_stage_destroyed) == 0);
 #endif
 }
 
@@ -358,6 +426,7 @@ int main(void) {
     alarm(15);
     unsetenv("D1_SYNC_PIPELINES");
     unsetenv("D1_PIPE_WAIT");
+    vkCreateShaderModule = mock_create_shader_module;
     vkCreateGraphicsPipelines = mock_create_pipes;
     vkDestroyPipeline = mock_destroy_pipe;
     vkCmdSetViewport = mock_noop_vp;

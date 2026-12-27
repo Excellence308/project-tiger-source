@@ -750,6 +750,7 @@ void d1_render_summary(void) {
                g_dispatches, g_ncs, g_cs_run, g_counts[2][0], g_counts[2][1], g_counts[2][2]);
     pthread_mutex_unlock(&g_lock);
     d1_draw_stats();
+    { void d1_precomp_stats(void); d1_precomp_stats(); }
     d1_kernel_wait_stats();
     d1_gpu_frame_stats();
     thread_cpu_stats();

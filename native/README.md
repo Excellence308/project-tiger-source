@@ -593,6 +593,7 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
   threads and the draws that need them are skipped until they're ready.
 - `D1_NO_EDS3=1`: disable `VK_EXT_extended_dynamic_state3` dynamic color blend and write-mask state (bake blend state into pipelines instead).
 - `D1_NO_GPL=1`: disable `VK_EXT_graphics_pipeline_library` stage-library caching and fast linking (build monolithic pipelines instead).
+- `D1_NO_LOAD_PRECOMP=1`: disable load-time GCN shader and TFX technique precompilation (build 56578). By default, shaders and techniques are snapshotted at package load time and translated on background worker threads (`D1_PRECOMP_THREADS=N`, 1..4, default 2) to warm GPL stage libraries before first draw.
 - Descriptor tables: each draw copies just the table entries its shaders load (as shadPS4 does);
   buffers in command streams or in table-dump memory are copied when the draw is recorded, and a
   table dump that user data points at is copied once, when the first draw points at it.

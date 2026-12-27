@@ -25,6 +25,7 @@
 #include <x86intrin.h>
 
 #include "d1.h"
+#include "d1precomp.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -1427,6 +1428,7 @@ int main(int argc, char** argv) {
     apply_resolution();
     d1_guards_install();
     d1_rate_boot();
+    d1_precomp_boot();
     d1_tele_install();
     d1_mouse_install();  // after it: which look path depends on whether interpolation came up
     d1_prompts_install();
