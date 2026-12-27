@@ -180,14 +180,14 @@ static void check_spin(void) {
     memcpy(at(0x594C27), pacer_poll, sizeof pacer_poll);
     clock[7] = spin[5] = 0xC3;
     g_immediate = 1;
-    setenv("D1_PACER_SLEEP", "0", 1);  // explicit disable leaves guest bytes untouched
+    unsetenv("D1_PACER_SLEEP");  // off by default: the guest's code is left alone
     install_pacer_sleep();
     assert(*clock != 0xE9 && *spin != 0xE9);
-    unsetenv("D1_PACER_SLEEP");
-    g_immediate = 0;  // FIFO flips never install the outer spin sleep
+    setenv("D1_PACER_SLEEP", "0", 1);
     install_pacer_sleep();
     assert(*clock != 0xE9 && *spin != 0xE9);
     setenv("D1_PACER_SLEEP", "1", 1);
+    g_immediate = 0;
     install_pacer_sleep();
     assert(*clock != 0xE9 && *spin != 0xE9);
     g_immediate = 1;
@@ -195,12 +195,6 @@ static void check_spin(void) {
     install_pacer_sleep();
     assert(*clock != 0xE9 && *spin != 0xE9);
     *at(0x594C27) ^= 1;
-    install_pacer_sleep();  // explicit D1_PACER_SLEEP=1 enables
-    assert(*clock == 0xE9 && *spin == 0xE9);
-    memcpy(at(0x5945A6), pacer_clock, sizeof pacer_clock);
-    memcpy(at(0x594BC6), pacer_spin, sizeof pacer_spin);
-    clock[7] = spin[5] = 0xC3;
-    unsetenv("D1_PACER_SLEEP");  // default ON for immediate flips
     install_pacer_sleep();
     assert(*clock == 0xE9 && *spin == 0xE9);
     run_stubs();

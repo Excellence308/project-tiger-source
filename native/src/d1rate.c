@@ -61,7 +61,7 @@
 // D1_CLOTH_FIX=0 leaves the cloth step at 1/30 s when the simulation runs at the frame rate.
 // D1_FLIP_IMMEDIATE=0 presents on a 60 Hz timer as before, instead of as each frame arrives.
 // D1_PRESENT_PACE=1..3 paces capped non-FIFO presents (default 0: off; also in F10; only with interpolation).
-// D1_PACER_SLEEP=0 disables yielding part of the guest's 3 ms busy-spin in the capped outer display loop (default on for immediate flips).
+// D1_PACER_SLEEP=1 yields part of the guest's 3 ms busy-spin in the capped outer display loop (default off).
 #define _GNU_SOURCE
 #include <math.h>
 #include <pthread.h>
@@ -987,14 +987,14 @@ static const float pacer_scale = 1000.0f;
 
 static void install_pacer_sleep(void) {
     const char* e = getenv("D1_PACER_SLEEP");
-    if ((e && !strcmp(e, "0")) || !d1_flip_immediate()) return;
+    if (!e || strcmp(e, "1") || !d1_flip_immediate()) return;
     if (code_is(0x5945A6, pacer_clock, sizeof pacer_clock) &&
         code_is(0x594AFC, pacer_divide, sizeof pacer_divide) &&
         code_is(0x163EA68, (const u8*)&pacer_scale, sizeof pacer_scale) &&
         code_is(0x594BC6, pacer_spin, sizeof pacer_spin) && code_is(0x594C27, pacer_poll, sizeof pacer_poll) &&
         d1_detour(0x5945C7, pacer_clock + sizeof pacer_clock - 7, 7, on_pacer_clock) &&
         d1_detour(0x594BCE, pacer_spin + 8, 5, on_pacer_spin))
-        d1_log("[rate] capped outer timer yields before final %u us spin (D1_PACER_SLEEP=0 to disable)", PACER_SPIN_US);
+        d1_log("[rate] capped outer timer yields before final %u us spin (D1_PACER_SLEEP=1)", PACER_SPIN_US);
     else
         d1_log("[rate] outer timer hook unavailable, keeping guest spin");
 }
