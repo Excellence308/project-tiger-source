@@ -339,6 +339,8 @@ static u64 g_veh_dtap_pulse_until[2];
 static int g_menu_lock_stale;         // Shift held since before entering a cursor menu is ignored until let go
 static int g_menu_hide_stale;         // Ctrl held since before entering a cursor menu is ignored until let go
 static u64 g_menu_lock_since, g_menu_hide_since;  // when Shift / Ctrl went down in a cursor menu; they act after a short hold
+static int g_menu_dismantle_stale;    // F held since before entering a cursor menu is ignored until let go
+static int g_menu_compare_stale;      // Q held since before entering a cursor menu is ignored until let go
 
 // Render an 8x8-supersampled Destiny 2 two-piece metallic chevron pointer into RGBA32 pixels.
 // Matches Destiny 2's sleek white/cool-silver split arrowhead + lower parallel chevron accent
@@ -745,6 +747,8 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         g_menu_lock_stale = (k[225] || k[229]) ? 1 : 0;
         g_menu_hide_stale = (k[224] || k[228]) ? 1 : 0;
         g_menu_lock_since = g_menu_hide_since = 0;
+        g_menu_dismantle_stale = k[9] ? 1 : 0;
+        g_menu_compare_stale = k[20] ? 1 : 0;
         // Gameplay: Keyboard + Mouse populates D1KbmGameplayState directly (injected into Destiny 1's
         // c_input_abstraction canonical action slots, completely separate from PadState and immune to
         // in-game PS4 Controller Button Layout presets). Only menu/Ghost openers (OPTIONS/TOUCHPAD)
@@ -891,11 +895,13 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         }
         if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse) {
             // Destiny 2 PC menu rules:
+            // - Reload (R) does NOT dismantle/discard (F does below, unless F is a movement key).
             // - Melee (8), Grenade (9), Super (10) do NOT switch menu tabs (only A/D do).
             // - Weapon switches (11, 12) do NOT open item inspect by themselves (RMB, and the spare Triangle key, do).
             // - Arrow keys move the menu cursor via lx/ly below; emotes on any other key stay the D-pad.
             // - Fire (13) and Aim (14) mouse buttons are handled explicitly below.
-            if (a == D1_KEY_MELEE || a == D1_KEY_GRENADE || a == D1_KEY_SUPER ||
+            if ((a == D1_KEY_RELOAD && !d1_key_moves(9)) ||
+                a == D1_KEY_MELEE || a == D1_KEY_GRENADE || a == D1_KEY_SUPER ||
                 a == D1_KEY_SWITCH || a == D1_KEY_HEAVY) continue;
         }
         u16 k0 = g_set.keys[a][0], k1 = g_set.keys[a][1];
@@ -912,7 +918,7 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
             continue;
         }
         if (ui_mode == D1_UI_MODE_CURSOR && a == D1_KEY_INTERACT) {
-            // Destiny 2 PC menu bind: Interact (E) holds L2 -> Show Damage Type / Compare.
+            // Destiny 2 PC menu bind: Interact (E) holds L2 -> Show Damage Types.
             ui_pad->buttons |= B_L2;
             continue;
         }
@@ -952,6 +958,22 @@ static void poll_kbm(D1KbmGameplayState* gp, PadState* ui_pad) {
         g_menu_lock_stale = (k[225] || k[229]) ? 1 : 0;
         g_menu_hide_stale = (k[224] || k[228]) ? 1 : 0;
         g_menu_lock_since = g_menu_hide_since = 0;
+    }
+    if (ui_mode == D1_UI_MODE_CURSOR && g_set.mouse) {
+        // Destiny 2 PC cursor-menu fixed binds:
+        // - F holds Dismantle / Discard / Abandon / Use (Square = 0xE002).
+        // - Q holds Compare (R2 = 0xE006).
+        // Keys held since before entering a cursor menu (e.g. casting Super or throwing a grenade)
+        // are ignored until released so they never dismantle or compare by accident.
+        int f_down = k[9] && !d1_key_moves(9);
+        int q_down = k[20] && !d1_key_moves(20);
+        if (!f_down) g_menu_dismantle_stale = 0;
+        else if (!g_menu_dismantle_stale) { ui_pad->buttons |= B_SQUARE; kbm_used = 1; }
+        if (!q_down) g_menu_compare_stale = 0;
+        else if (!g_menu_compare_stale) { ui_pad->buttons |= B_R2; kbm_used = 1; }
+    } else {
+        g_menu_dismantle_stale = k[9] ? 1 : 0;
+        g_menu_compare_stale = k[20] ? 1 : 0;
     }
     if (ui_mode != D1_UI_MODE_NONE) {
         if (k[40] || k[88]) { ui_pad->buttons |= B_CROSS; kbm_used = 1; } // Enter / Num Enter confirms in all UI modes (including cursor menus with Mouse off)
@@ -1330,7 +1352,7 @@ static void handle_event(const u8* ev) {
         break;
     case 0x20E: g_focus = 1; d1_mods_focus(1); break;
     case 0x20F:  // focus loss takes effect before the next event, not just at the next poll
-        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_lock_stale = 1; g_menu_hide_stale = 1; d1_mods_focus(0); sync_typing(); break;
+        g_focus = 0; g_mb = 0; g_kbm_held = 0; g_kbm_want_switch = 0; g_wheel_until = 0; g_gp_wheel_until = 0; g_wheel_accum = 0.0f; g_kbm_tap_flush_seq++; g_esc_mode = 0; g_menu_lock_stale = 1; g_menu_hide_stale = 1; g_menu_dismantle_stale = 1; g_menu_compare_stale = 1; d1_mods_focus(0); sync_typing(); break;
     }
 }
 
