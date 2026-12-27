@@ -14,11 +14,11 @@
 
 #include "vk_int.h"
 
-#define TEX_STAGE (192u << 20)  // all staging memory: the ring and the spill pages together
-#define TEX_STAGE_SPILL (TEX_STAGE / 4)
-#define TEX_STAGE_RING (TEX_STAGE - TEX_STAGE_SPILL)
+#define TEX_STAGE (288u << 20)  // all staging memory: the ring and the spill pages together (host RAM)
+#define TEX_STAGE_SPILL (48u << 20)
+#define TEX_STAGE_RING (TEX_STAGE - TEX_STAGE_SPILL)  // 240 MiB: absorbs spawn/bubble texture bursts without spill
 #define TEX_STAGE_MAX_ONE (TEX_STAGE_RING / 2)
-#define STAGE_SPILL_IDLE_NS 5000000000ull
+#define STAGE_SPILL_IDLE_NS 30000000000ull
 
 typedef struct TexStage {
     VkBuffer buf;
