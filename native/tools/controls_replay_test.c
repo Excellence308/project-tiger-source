@@ -131,10 +131,10 @@ static void every_old_key(void) {
 #define SAME(c, p, m) {c, p, m, {p, p, p, p, m}, NULL}
         SAME(26, LSU, B_UP), SAME(22, LSD, B_DOWN), SAME(4, LSL, B_L1), SAME(7, LSR, B_R1),  // W S A D
         {224, B_CIRCLE, 0, {B_CIRCLE, 0, 0, B_CIRCLE, 0}, "Ctrl Crouch does not honk on vehicles"},
-        {21, B_SQUARE, B_SQUARE, {B_SQUARE, 0, 0, B_SQUARE, B_SQUARE}, "R Reload does not dismount vehicles"},
+        {21, B_SQUARE, B_SQUARE, {B_SQUARE, 0, 0, B_SQUARE, 0}, "R Reload does not dismount vehicles or dismantle in cursor menus"},
         SAME(18, 0, 0),                                                                      // O
-        {20, B_L1, 0, {B_L1, 0, 0, B_L1, 0}, "Q Grenade does not dodge on vehicles"},
-        {9, B_L1 | B_R1, 0, {B_L1 | B_R1, B_CIRCLE, B_CIRCLE, B_L1 | B_R1, 0}, "F honks on vehicles instead of leaking Super"},
+        {20, B_L1, 0, {B_L1, 0, 0, B_L1, B_R2}, "Q Grenade does not dodge on vehicles; Q compares (R2) in cursor menus"},
+        {9, B_L1 | B_R1, 0, {B_L1 | B_R1, B_CIRCLE, B_CIRCLE, B_L1 | B_R1, B_SQUARE}, "F honks on vehicles instead of leaking Super; F dismantles (Square) in cursor menus"},
         {30, B_TRIANGLE, B_TRIANGLE, {B_TRIANGLE, 0, 0, B_TRIANGLE, B_TRIANGLE}, "1 does not leak Triangle in vehicles"},
         {31, B_TRIANGLE, 0, {B_TRIANGLE, 0, 0, B_TRIANGLE, 0}, "2 does not leak Triangle in vehicles"},
         {32, B_TRIANGLE, 0, {B_TRIANGLE, 0, 0, B_TRIANGLE, 0}, "3 does not leak Triangle in vehicles"},
@@ -197,7 +197,8 @@ int main(void) {
     keys[20]=1;assert(!sample().buttons);keys[20]=0;keys[10]=1;assert(sample().buttons==B_L1);keys[10]=0;
     g_cursor_ms=now_ms(); event(0x401,1,0,0); assert(sample().buttons==B_CROSS);event(0x402,1,0,0);
     // In cursor menus / countdowns, Ctrl (224, Crouch) and Space (44, Jump) must NOT cancel or click;
-    // Esc (41) cancels, and E (8, Interact) holds L2 (Show Damage Type / Compare).
+    // Esc (41) cancels, F (9) holds Square (Dismantle / Discard / Abandon), Q (20) holds R2
+    // (Compare), E (8, Interact) holds L2 (Show Damage Types), and R (21) does not leak Square.
     keys[224]=1; assert(!(sample().buttons & B_CIRCLE)); keys[224]=0;
     keys[44]=1; assert(!(sample().buttons & B_CROSS)); keys[44]=0;
     keys[41]=1; assert(sample().buttons & B_CIRCLE);
@@ -211,6 +212,35 @@ int main(void) {
     g_cursor_ms=now_ms(); assert(!(sample().buttons & B_CIRCLE));
     keys[41]=0;
     keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255 && !(s.buttons & B_TRIANGLE)); keys[8]=0;
+    keys[21]=1; s=sample(); assert(s.buttons == 0); keys[21]=0;
+    keys[9]=1; s=sample(); assert(s.buttons == B_SQUARE); keys[9]=0;
+    keys[20]=1; s=sample(); assert(s.buttons == B_R2 && s.r2==255); keys[20]=0;
+    // Swapping Super/Grenade and rebinding Reload keeps F = Dismantle (B_SQUARE) and Q = Compare (B_R2).
+    g_set.keys[D1_KEY_SUPER][0] = 20;   // Q
+    g_set.keys[D1_KEY_GRENADE][0] = 9;  // F
+    g_set.keys[D1_KEY_RELOAD][0] = 23;  // T
+    keys[9]=1; assert(sample().buttons == B_SQUARE); keys[9]=0;
+    keys[20]=1; s=sample(); assert(s.buttons == B_R2 && s.r2==255); keys[20]=0;
+    keys[23]=1; assert(sample().buttons == 0); keys[23]=0;
+    d1_settings_default_keys();
+    // Holding F or Q across NONE -> CURSOR is ignored until released; so is a key still held after focus loss.
+    g_cursor_ms = 0; keys[9] = 1; keys[20] = 1; (void)sample();
+    g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_SQUARE | B_R2)));
+    keys[9] = 0; keys[20] = 0; (void)sample();
+    keys[9] = 1; assert(sample().buttons == B_SQUARE); keys[9] = 0;
+    keys[20] = 1; s = sample(); assert(s.buttons == B_R2 && s.r2 == 255); keys[20] = 0;
+    g_cursor_ms = 0; keys[9] = 1; keys[20] = 1; (void)sample();
+    event(0x20F, 0, 0, 0); event(0x20E, 0, 0, 0);
+    g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_SQUARE | B_R2)));  // still held after the window came back: nothing is dismantled
+    keys[9] = 0; keys[20] = 0; (void)sample();
+    keys[9] = 1; assert(sample().buttons == B_SQUARE); keys[9] = 0;
+    // ESDF (F bound to Move right): F switches tab right (B_R1) without dismantling, and R dismantles.
+    d1_keys_bind(D1_KEY_RIGHT, 0, 9);
+    keys[9] = 1; assert(sample().buttons == B_R1); keys[9] = 0;
+    keys[21] = 1; assert(sample().buttons == B_SQUARE); keys[21] = 0;
+    d1_settings_default_keys();
     // In cursor menus with mouse enabled, arrow keys move the cursor (lx/ly) instead of emitting D-pad,
     // so keyboard-only players can still navigate Character Select and menus.
     keys[79]=1; s=sample(); assert(s.lx==255 && !(s.buttons & B_RIGHT)); keys[79]=0;

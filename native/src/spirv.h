@@ -54,6 +54,7 @@ SpvId spv_const_i32(Spv* m, int32_t v);
 SpvId spv_const_f32(Spv* m, float v);
 SpvId spv_const_u64(Spv* m, uint64_t v);
 SpvId spv_const_bool(Spv* m, int v);
+SpvId spv_const_composite(Spv* m, SpvId type, const SpvId* parts, int n);
 
 // SPIR-V enumerants used here
 enum {

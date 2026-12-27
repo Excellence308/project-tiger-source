@@ -197,6 +197,7 @@ static GcnShaderIn shader_in(int stage, const u32* code, u32 n, const u32* fetch
         .vs_features = vs_out ? (uint32_t)d1vk_vs_features() : 0,
         .flatten = !cs && d1_draw_flatten(),  // a dispatch is waited for: it reads its own tables
         .direct_vsharp = !cs && d1_draw_direct_vsharp(),
+        .dynamic_vbuf_fmt = !cs && d1_draw_dynamic_vbuf_fmt(),
         .col_format = ps ? d1_colf_key(colf) : 0,
         .dual_src = dual,
         .no_min_lod = !d1vk_min_lod(),
