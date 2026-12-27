@@ -542,7 +542,7 @@ EOF
         export D1_CREATE_IF_NEW=1
         # The Mission 1 session has no player store: it gets the Orbit session's store knobs (ps4/profiles/full-game.env)
         if [[ "${1:-orbit}" == mission1 ]]; then
-            export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1
+            export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_STORY_FRONTIER=1
             [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
         fi
     fi

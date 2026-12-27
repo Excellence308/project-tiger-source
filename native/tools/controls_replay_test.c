@@ -145,7 +145,7 @@ static void every_old_key(void) {
         SAME(41, B_OPTIONS, B_CIRCLE), SAME(40, 0, B_CROSS), SAME(29, 0, B_L2), SAME(27, 0, B_R2),  // Esc Enter Z X
         {D1_BIND_MWU, B_TRIANGLE, B_UP, {B_TRIANGLE, 0, 0, B_TRIANGLE, B_UP}, "unbound wheel does not leak Triangle in vehicles"},
         {44, B_CROSS, 0, {B_CROSS, B_SQUARE, B_SQUARE, B_CROSS, 0}, "Space leaves a vehicle"},
-        {225, B_L3, B_L3, {B_L3, B_R2, 0, B_L3, B_L3}, "Shift brakes an unarmed vehicle and stays quiet on armed vehicles"},
+        {225, B_L3, B_L3, {B_L3, B_R2, 0, B_L3, 0}, "Shift brakes an unarmed vehicle and stays quiet on armed ones; in menus a short press does nothing (a hold locks)"},
         SAME(8, 0, B_L2),                                                                    // E does not dismount vehicles
         {6, B_R1, 0, {B_R1, 0, 0, B_L2, 0}, "C blocks with a sword and does not dodge on vehicles"},
         {D1_BIND_LMB, B_R2, B_CROSS, {B_R2, B_R2, B_R2, B_R1, B_CROSS}, "left button: light attack with a sword"},
@@ -212,6 +212,63 @@ int main(void) {
     g_cursor_ms=now_ms(); assert(!(sample().buttons & B_CIRCLE));
     keys[41]=0;
     keys[8]=1; s=sample(); assert((s.buttons & B_L2) && s.l2==255 && !(s.buttons & B_TRIANGLE)); keys[8]=0;
+    // Inventory / cursor menu Lock/Unlock Item (R3) is Destiny 2 PC's Shift (Left/Right), and Hide Menu (L3)
+    // is Ctrl, each only after a short hold (a tap, or Shift+Tab, must not unlock an item); never in-world
+    // Highlight Player (D1_KEY_R3, e.g. G) and never Sprint's L3.
+#define HELD(code) (keys[code]=1, g_cursor_ms=now_ms(), (void)sample(), replay_ms+=250, g_cursor_ms=now_ms(), s=sample(), keys[code]=0, (void)sample(), s)
+    keys[225]=1; assert(!(sample().buttons & B_R3)); keys[225]=0; (void)sample();  // a tap
+    assert(HELD(225).buttons == B_R3);
+    assert(HELD(229).buttons == B_R3);
+    g_set.keys[D1_KEY_R3][0] = 10; // Destiny 2 cvars.xml default highlight_player = g!unused
+    assert(HELD(10).buttons == 0); // G does NOT lock items in cursor menus
+    assert(HELD(225).buttons == B_R3);
+    // Rebinding Sprint (e.g. Left Alt = 226) neither leaks L3 in menus nor breaks Shift item locking.
+    g_set.keys[D1_KEY_SPRINT][0] = 226;
+    assert(HELD(226).buttons == 0);
+    assert(HELD(225).buttons == B_R3);
+    g_set.keys[D1_KEY_SPRINT][0] = 225;
+    // Shift or Ctrl a player gave to another action does not also press R3 / L3.
+    g_set.keys[D1_KEY_INTERACT][0] = 224;
+    assert(HELD(224).buttons == B_L2);
+    g_set.keys[D1_KEY_INTERACT][0] = 8;
+    // In gameplay (NONE), G still triggers Highlight Player (D1_ACT_R3) and Shift still triggers Sprint (D1_ACT_SPRINT);
+    // holding Shift while sprinting into a cursor menu must not toggle item lock until released.
+    g_cursor_ms = 0;
+    keys[10]=1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_R3)) != 0);
+    }
+    keys[10]=0;
+    keys[225]=1;
+    {
+        PadState ps = {0, 128, 128, 128, 128, 0, 0};
+        D1KbmGameplayState gp = {0};
+        poll_kbm(&gp, &ps);
+        assert((gp.actions & (1u << D1_ACT_SPRINT)) != 0);
+    }
+    g_cursor_ms = now_ms();
+    (void)sample(); replay_ms += 250; g_cursor_ms = now_ms();
+    assert(!(sample().buttons & B_R3)); // Shift held across NONE -> CURSOR is ignored until let go
+    keys[225]=0; (void)sample();
+    assert(HELD(225).buttons == B_R3); // a fresh hold locks
+    // Ctrl toggles Hide Menu (B_L3, never B_CIRCLE); Ctrl held across NONE -> CURSOR is ignored until released.
+    g_cursor_ms = 0; keys[224] = 1; (void)sample();
+    g_cursor_ms = now_ms(); (void)sample(); replay_ms += 250; g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_L3 | B_CIRCLE)));
+    keys[224] = 0; (void)sample();
+    assert(HELD(224).buttons == B_L3);
+    assert(HELD(228).buttons == B_L3);
+    // Focus loss marks keys still held as stale: coming back with Shift or Ctrl down locks or hides nothing.
+    g_cursor_ms = 0; keys[225] = 1; keys[224] = 1; (void)sample();
+    event(0x20F, 0, 0, 0); event(0x20E, 0, 0, 0);
+    g_cursor_ms = now_ms(); (void)sample(); replay_ms += 250; g_cursor_ms = now_ms();
+    assert(!(sample().buttons & (B_R3 | B_L3)));
+    keys[225] = 0; keys[224] = 0; (void)sample();
+    g_set.keys[D1_KEY_R3][0] = D1_BIND_MMB;
+#undef HELD
     keys[21]=1; s=sample(); assert(s.buttons == 0); keys[21]=0;
     keys[9]=1; s=sample(); assert(s.buttons == B_SQUARE); keys[9]=0;
     keys[20]=1; s=sample(); assert(s.buttons == B_R2 && s.r2==255); keys[20]=0;

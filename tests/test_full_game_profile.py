@@ -197,7 +197,7 @@ class SharedDefaults(unittest.TestCase):
     """What a mission gets must not depend on where it is played."""
 
     def test_story_and_quest_knobs_reach_every_way_to_start(self):
-        names = ("D1_QUEST_STARTER", "D1_STORY_FRONTIER")
+        names = ("D1_QUEST_STARTER", "D1_QUEST_VALUES", "D1_STORY_FRONTIER")
         sessions = REPO / "ps4" / "hosting" / "sessions"
         linux, mac = REPO / "linux" / "d1-linux.sh", REPO / "macos" / "d1-mac.sh"
         windows = (REPO / "tools" / "launcher" / "Start-D1Session.ps1").read_text(encoding="utf-8")
@@ -210,7 +210,7 @@ class SharedDefaults(unittest.TestCase):
         for script in (linux, mac):
             text = script.read_text(encoding="utf-8")
             self.assertIn('orbit) profile="$D1_SRC/tools/launcher/session-base.env"', text, script.name)
-            self.assertIn("D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1", text, script.name)  # This PC, Mission 1
+            self.assertIn("D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_STORY_FRONTIER=1", text, script.name)  # This PC, Mission 1
         # Hosted: every session reads base.env first (orbit, mission1, activity, tower, together); no session file turns a knob off.
         for path in (REPO / "macos" / "mission1.env", sessions / "base.env"):
             for name in names:

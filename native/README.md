@@ -330,7 +330,9 @@ F10 saves general choices in `<user dir>/settings.ini` and KBM keybindings in De
 that 0.1.37 and earlier builds do not read `key.26`+ or mouse bind codes from `settings.ini`).
 In cursor menus the arrow keys also move the cursor, unless you move with them, `F` dismantles,
 discards, or abandons items and bounties (Square), `Q` compares items (R2), Interact (`E`) shows
-damage types (L2), and a hold-triangle prompt such as the results screen's Continue is held with
+damage types (L2), holding Shift for a moment locks or unlocks hovered items (R3, separate from in-world
+Highlight Player), holding Ctrl toggles Hide Menu on Inspect screens (L3; neither when the key is another
+action's), and a hold-triangle prompt such as the results screen's Continue is held with
 the right mouse button. Sliders save on
 release or panel close. The fullscreen key (F11) changes window mode for the current session only.
 What a launcher or the environment sets (`D1_FPS`, `D1_FPS_GUARD`, `D1_NATIVE_INTERP`, `D1_PRESENT_PACE`, `D1_MOUSE_REFRESH`, `D1_FSR`, `D1_FSR_SHARPNESS`,
