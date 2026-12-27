@@ -130,5 +130,10 @@ SpvId spv_const_u64(Spv* m, uint64_t v) {
 SpvId spv_const_bool(Spv* m, int v) {
     return cached(m, v ? SpvOpConstantTrue : SpvOpConstantFalse, (uint32_t[]){spv_bool(m)}, 1, 0);
 }
+SpvId spv_const_composite(Spv* m, SpvId type, const SpvId* parts, int n) {
+    uint32_t ops[5] = {type};
+    for (int i = 0; i < n && i < 4; i++) ops[i + 1] = parts[i];
+    return cached(m, SpvOpConstantComposite, ops, n + 1, 0);
+}
 
 SpvId spv_type(Spv* m, uint32_t op, const uint32_t* ops, int n) { return cached(m, op, ops, n, 1); }

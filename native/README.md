@@ -204,6 +204,7 @@ Useful environment variables:
 | `D1_NO_EARLYZ_OPT=1` | pixel shaders that change EXEC and export can discard again, so no early depth test for them (for A/B; not exactly the old behaviour: which shaders change EXEC is still worked out the new way) |
 | `D1_GPU_WINDOW=0` | keep per-draw data and the address table in system memory, instead of the part of the GPU's memory the CPU can write |
 | `D1_DIRECT_VSHARP=1` | shaders read vertices and constants in the game's memory by device address, without the address table, and only inside a buffer's declared size (off by default). Does nothing while the geometry cache is on (the Windows default), and not for the map `D1_GPU_MIRROR` keeps |
+| `D1_DYNAMIC_VBUF_FMT=1` | shaders work out a vertex buffer's format while they run, so that a new format needs no new translation (off by default: each vertex attribute costs more, not measured on slower cards yet) |
 | `D1_GEO_CACHE=<MB>` | Windows: how much of the GPU's memory keeps the pages draws read vertices and constants from, instead of fetching them from system memory every draw (default a fifth of it, at most 1024; `0`: off). Index buffers are bound from it too (`D1_GEO_INDEX=0`: from system memory). `[geo]` in the log every 10 s |
 | `D1_GPU_MIRROR=1` / `0` | Keep the game's largest map (the 2 GB the levels stream into) in the GPU's own memory instead of sharing it: the pages draws read are copied there before each batch. By default on Windows PCs with less than 12 GB of RAM and more than 5 GB of GPU memory, where the game's 3.4 GB don't fit in what Windows lets the GPU share. `[mirror]` in the log every 10 s |
 | `D1_GPU_PASSES=1` | log which render passes take the GPU's time (`[gpupass]`, with the other stats); `2` adds each pass's indices drawn, input vertices, vertex shader runs, primitives after clipping and fragment shader runs; `3` sums the time per pixel shader instead (more marks, so the total is a little higher) |
@@ -595,6 +596,9 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
 - `D1_SYNC_PIPELINES=1`: build each new pipeline on the GPU thread when a draw first needs it (the
   old way: the game stops while the driver compiles). By default new ones are built on worker
   threads and the draws that need them are skipped until they're ready.
+- `D1_NO_EDS3=1`: disable `VK_EXT_extended_dynamic_state3` dynamic color blend and write-mask state (bake blend state into pipelines instead).
+- `D1_NO_GPL=1`: disable `VK_EXT_graphics_pipeline_library` stage-library caching and fast linking (build monolithic pipelines instead).
+- `D1_EDS3=1`, `D1_GPL=1`: use them on AMD and Intel too. Without these only NVIDIA cards do, the only ones they were tried on.
 - Descriptor tables: each draw copies just the table entries its shaders load (as shadPS4 does);
   buffers in command streams or in table-dump memory are copied when the draw is recorded, and a
   table dump that user data points at is copied once, when the first draw points at it.

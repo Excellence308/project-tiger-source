@@ -1108,9 +1108,20 @@ void d1vk_set_extra_map(u64 va, u64 len, u64 dev) {
     pthread_mutex_unlock(&vk.lock);
 }
 static int g_bias_clamp, g_cache_control, g_depth_bounds, g_depth_copy, g_dual_src, g_min_lod, g_vs_features, g_storage_write, g_feedback_loop;
+static int g_eds3, g_gpl;
+#ifdef VK_EXT_extended_dynamic_state3
+static D1VkEds3Fns g_eds3_fns;
+#endif
 int d1vk_vs_features(void) { return g_vs_features; }
 int d1vk_storage_write(void) { return g_storage_write; }
 int d1vk_feedback_loop(void) { return g_feedback_loop; }
+int d1vk_eds3(void) { return g_eds3; }
+int d1vk_gpl(void) { return g_gpl; }
+#ifdef VK_EXT_extended_dynamic_state3
+void d1vk_eds3_fns(D1VkEds3Fns* out) {
+    if (out) *out = g_eds3_fns;
+}
+#endif
 int d1vk_depth_bounds(void) { return g_depth_bounds; }
 int d1vk_cache_control(void) { return g_cache_control; }
 int d1vk_depth_copy(void) { return g_depth_copy; }  // copies between a depth and a colour image work
@@ -1277,7 +1288,24 @@ static int dev_init(void) {
     g_storage_write = d1_switch("D1_COMPUTE") && have.features.shaderStorageImageWriteWithoutFormat;
     en.features.shaderStorageImageWriteWithoutFormat = g_storage_write;
     en.features.pipelineStatisticsQuery = have.features.pipelineStatisticsQuery;  // D1_GPU_PASSES=2
-    const char* dext[6] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+    g_eds3 = 0;
+    g_gpl = 0;
+#ifdef VK_EXT_extended_dynamic_state3
+    memset(&g_eds3_fns, 0, sizeof g_eds3_fns);
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eeds3 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+        .extendedDynamicState3ColorBlendEnable = VK_TRUE,
+        .extendedDynamicState3ColorBlendEquation = VK_TRUE,
+        .extendedDynamicState3ColorWriteMask = VK_TRUE,
+    };
+#endif
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT egpl = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
+        .graphicsPipelineLibrary = VK_TRUE,
+    };
+#endif
+    const char* dext[12] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     u32 ndext = 2;
     {   // GPU memory the driver owns, mapped into the game's address space (see d1vk_dmem_back)
         static VkExtensionProperties dx[512];
@@ -1312,6 +1340,54 @@ static int dev_init(void) {
             d1_log("[vk] D1_FEEDBACK_LOOP: %s", g_feedback_loop ? "on" : "not supported by this GPU");
         }
 #endif
+        // Both have only run on NVIDIA so far. Other drivers build whole pipelines, unless D1_EDS3=1 / D1_GPL=1 asks.
+        VkPhysicalDeviceProperties card;
+        vkGetPhysicalDeviceProperties(vk.pd, &card);
+        __attribute__((unused)) int tried = card.vendorID == 0x10DE;
+#ifdef VK_EXT_extended_dynamic_state3
+        if (!d1_switch("D1_NO_EDS3") && (tried || d1_switch("D1_EDS3")) && has_ext(dx, ndx, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
+            VkPhysicalDeviceExtendedDynamicState3FeaturesEXT feds3 = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+            };
+            VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &feds3};
+            vkGetPhysicalDeviceFeatures2(vk.pd, &q);
+            if (feds3.extendedDynamicState3ColorBlendEnable &&
+                feds3.extendedDynamicState3ColorBlendEquation &&
+                feds3.extendedDynamicState3ColorWriteMask) {
+                dext[ndext++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
+                eeds3.pNext = en.pNext;
+                en.pNext = &eeds3;
+                g_eds3 = 1;
+            }
+        }
+#endif
+#if defined(VK_EXT_graphics_pipeline_library) && defined(VK_KHR_pipeline_library)
+        // PS SPIR-V carries Flat decorations without matching ones on VS outputs, so GPL requires
+        // graphicsPipelineLibraryIndependentInterpolationDecoration as well as fast linking.
+        if (!d1_switch("D1_NO_GPL") && (tried || d1_switch("D1_GPL")) &&
+            has_ext(dx, ndx, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+            has_ext(dx, ndx, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
+            VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
+            };
+            VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &fgpl};
+            vkGetPhysicalDeviceFeatures2(vk.pd, &q);
+            VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gplp = {
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT,
+            };
+            VkPhysicalDeviceProperties2 qp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &gplp};
+            vkGetPhysicalDeviceProperties2(vk.pd, &qp);
+            if (fgpl.graphicsPipelineLibrary &&
+                gplp.graphicsPipelineLibraryFastLinking &&
+                gplp.graphicsPipelineLibraryIndependentInterpolationDecoration) {
+                dext[ndext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
+                dext[ndext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
+                egpl.pNext = en.pNext;
+                en.pNext = &egpl;
+                g_gpl = 1;
+            }
+        }
+#endif
     }
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, vk.qfam, 1, &prio};
@@ -1322,6 +1398,19 @@ static int dev_init(void) {
 #define X(n) { PFN_vkVoidFunction f = gdpa && device_level(#n) ? gdpa(vk.dev, #n) : NULL; if (f) n = (PFN_##n)f; }
     FUNCS(X)
 #undef X
+#ifdef VK_EXT_extended_dynamic_state3
+    if (g_eds3 && gdpa) {
+        g_eds3_fns.color_blend_enable = (PFN_vkCmdSetColorBlendEnableEXT)gdpa(vk.dev, "vkCmdSetColorBlendEnableEXT");
+        g_eds3_fns.color_blend_equation = (PFN_vkCmdSetColorBlendEquationEXT)gdpa(vk.dev, "vkCmdSetColorBlendEquationEXT");
+        g_eds3_fns.color_write_mask = (PFN_vkCmdSetColorWriteMaskEXT)gdpa(vk.dev, "vkCmdSetColorWriteMaskEXT");
+        if (!g_eds3_fns.color_blend_enable || !g_eds3_fns.color_blend_equation || !g_eds3_fns.color_write_mask) {
+            memset(&g_eds3_fns, 0, sizeof g_eds3_fns);
+            g_eds3 = 0;
+        }
+    } else {
+        g_eds3 = 0;
+    }
+#endif
     vk.timeline = f12.timelineSemaphore;
     vkGetDeviceQueue(vk.dev, vk.qfam, 0, &vk.q);
 
@@ -1356,7 +1445,8 @@ static int dev_init(void) {
     vk.table = maps[0];
     vk.imp_gen = ~0ull;
     sync_memory();
-    d1_log("[vk] %s: Vulkan device ready%s", vk.name, vk.dmabuf ? "" : " (no dma-buf export: game memory stays shared with the driver the old way)");
+    d1_log("[vk] %s: Vulkan device ready (eds3=%d gpl=%d)%s", vk.name, g_eds3, g_gpl,
+           vk.dmabuf ? "" : " (no dma-buf export: game memory stays shared with the driver the old way)");
     return 0;
 }
 
