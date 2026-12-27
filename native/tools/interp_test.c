@@ -495,6 +495,105 @@ static void test_cloth_interp(void) {
     assert(fabsf(vb[0] - 50.0f) < 1e-6f && cnt_take(&c_cloth_snaps) == 1);
 }
 
+static void test_wall_clock_alpha(void) {
+    const float h = 1.0f / 30.0f;
+    const u64 ms = 1000000ull;
+    WallAlphaState st = {0};
+    u64 t0 = 10000000000ull;
+
+    // Anchor tick 100 at t0 with kept_fraction = 0.05.
+    wall_alpha_anchor(&st, 100, 0.05f, t0);
+
+    // Pre-sleep vs post-sleep extract_begin() hold: 8 ms sleep after Game:Main wrote raw_kf=0.05
+    // must advance pkt_alpha by +8 ms / 33.33 ms = +0.24 (total ~0.29), matching post-sleep wall time.
+    float a0 = wall_alpha_eval(&st, 100, h, 1.0f, 0.05f, 0, 0, 1, t0 + 1 * ms);
+    float a1 = wall_alpha_eval(&st, 100, h, 1.0f, 0.05f, 0, 0, 1, t0 + 9 * ms);
+    assert(fabsf(a0 - 0.08f) < 0.01f);
+    assert(fabsf(a1 - 0.32f) < 0.01f);
+    assert(a1 > a0);
+
+    // Monotonic advancement across a 30 Hz boundary even when kept_fraction wraps early (Race B).
+    float a2 = wall_alpha_eval(&st, 100, h, 1.0f, 0.02f, 0, 0, 1, t0 + 32 * ms);
+    assert(a2 >= 0.99f && a2 <= 1.0f);
+    // sim_tick advances to 101 BEFORE publish_dir_run anchors 101: wall phase stays smooth.
+    float a3 = wall_alpha_eval(&st, 101, h, 1.0f, 0.02f, 0, 0, 1, t0 + 34 * ms);
+    assert(a3 >= 0.0f && a3 < 0.15f);
+    assert(101.0 + a3 >= 100.0 + a2 - 1e-6);
+
+    // Anchor tick 101 and test slow-mo (time_scale = 0.5).
+    wall_alpha_anchor(&st, 101, 0.10f, t0 + 35 * ms);
+    float as0 = wall_alpha_eval(&st, 101, h, 0.5f, 0.10f, 0, 0, 1, t0 + 35 * ms);
+    float as1 = wall_alpha_eval(&st, 101, h, 0.5f, 0.10f, 0, 0, 1, t0 + 45 * ms);
+    assert(fabsf((as1 - as0) - 0.15f) < 0.01f);
+
+    // Pause (paused=1 or time_scale=0) freezes wall advancement cleanly.
+    float ap0 = wall_alpha_eval(&st, 101, h, 1.0f, 0.10f, 1, 0, 1, t0 + 55 * ms);
+    float ap1 = wall_alpha_eval(&st, 101, h, 1.0f, 0.10f, 1, 0, 1, t0 + 75 * ms);
+    assert(fabsf(ap0 - as1) < 1e-5f && fabsf(ap1 - ap0) < 1e-5f);
+
+    // REC_LAST == 0 or stalled -> 1.0f and resets monotonic state cleanly.
+    assert(wall_alpha_eval(&st, 101, h, 1.0f, 0.25f, 0, 0, 0, t0 + 80 * ms) == 1.0f);
+    assert(!st.valid);
+    assert(wall_alpha_eval(&st, 101, h, 1.0f, 0.25f, 0, 1, 1, t0 + 85 * ms) == 1.0f);
+    assert(!st.valid);
+
+    // Fallback without anchor (Race A: sim_tick incremented before kept_fraction wrapped).
+    WallAlphaState st2 = {0};
+    float f0 = wall_alpha_eval(&st2, 200, h, 1.0f, 0.75f, 0, 0, 1, t0);
+    float f1 = wall_alpha_eval(&st2, 201, h, 1.0f, 0.90f, 0, 0, 1, t0 + 10 * ms);
+    assert(fabsf(f0 - 0.75f) < 1e-5f);
+    assert(f1 >= 0.0f && f1 < 0.20f); // advanced smoothly by ~0.30 ticks, not +1.15
+
+    // Steady extract_begin() wait phase offset: 100 FPS (10 ms/frame) with 8 ms extract sleep.
+    // Without subtracting steady-state phase_lag_ns, frame 4 (t_main=30 ms, t_wake=38 ms) clamps
+    // early to 1.00 before tick 101 publishes; with phase_lag_ns it sweeps [0.05..0.95] cleanly.
+    WallAlphaState st3 = {0};
+    u64 base = 20000000000ull;
+    double prev_cont = 0.0;
+    u32 sim_tick = 500;
+    double acc = 0.05;
+    wall_alpha_anchor(&st3, sim_tick, (float)acc, base);
+    for (int f = 0; f < 10; f++) {
+        u64 t_main = base + (u64)f * 10 * ms;
+        if (f > 0) {
+            acc += 10.0 / (1000.0 / 30.0);
+            if (acc >= 1.0) {
+                acc -= 1.0;
+                sim_tick++;
+                wall_alpha_anchor(&st3, sim_tick, (float)acc, t_main);
+            }
+        }
+        // Simulate one skipped extract (wait=0) at f==6 and steady 8 ms wait on all other frames.
+        u64 wait_ns = (f == 6) ? 0ull : 8 * ms;
+        u64 t_wake = t_main + wait_ns;
+        wall_alpha_note_wait(&st3, wait_ns, h);
+        float a = wall_alpha_eval(&st3, sim_tick, h, 1.0f, (float)acc, 0, 0, 1, t_wake);
+        assert(a >= 0.0f && a < 0.99f); // zero early 1.0 plateau across all 10 frames / 3 ticks
+        double cont = (double)sim_tick + (double)a;
+        if (f > 0) {
+            assert(cont >= prev_cont - 1e-6); // strictly monotonic even on wait=0 skip frame
+            if (f != 6 && f != 7) {
+                double step = cont - prev_cont;
+                assert(fabs(step - 0.30) < 0.02); // uniform 10 ms / 33.33 ms = 0.30 tick steps
+            }
+        }
+        prev_cont = cont;
+    }
+    // Decays smoothly back to 0 when extract turns off.
+    for (int i = 0; i < 120; i++) wall_alpha_note_wait(&st3, 0, h);
+    assert(st3.phase_lag_ns == 0.0);
+
+    // Coherent packed view phase publication for rigid_alpha.
+    atomic_store_explicit(&g_view_phase_packed, pack_view_phase(300, 0.625f), memory_order_release);
+    atomic_store_explicit(&g_view_phase_valid, 1, memory_order_release);
+    u32 pt = 0;
+    float pa = 0.0f;
+    assert(load_view_phase(300, &pt, &pa) && pt == 300 && fabsf(pa - 0.625f) < 1e-6f);
+    assert(load_view_phase(301, &pt, &pa) && pt == 300 && fabsf(pa - 0.625f) < 1e-6f);
+    assert(!load_view_phase(305, &pt, &pa)); // stale >1 tick rejected cleanly
+    atomic_store_explicit(&g_view_phase_valid, 0, memory_order_release);
+}
+
 int main(void) {
     test_trampoline_keeps_ymm();
     test_director_gating();
@@ -551,6 +650,7 @@ int main(void) {
     cnt_take(&c_pose_misses);
     test_swipes();
     test_capped_fp_alignment();
-    puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
+    test_wall_clock_alpha();
+    puts("rigid, particle attachment, pose ownership, packet reuse, ADS, wall-alpha and swipe interpolation passed");
     return 0;
 }

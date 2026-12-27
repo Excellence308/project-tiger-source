@@ -25,8 +25,10 @@
 //   UI ms clock      0x94CE62 / 0x94CE6C -> 0x94CE7D: carries sub-millisecond fractional remainder.
 //
 // Phase 1 (alpha plumbing, camera and shader-time interpolation):
-//   alpha            the engine's own kept fractional tick G2+8 (*0x26BC888 + 8); forced to 1.0
-//                    on non-final catch-up frames (!rec[0x2B]) or while stalled.
+//   alpha            wall-clock synchronized monotonic phase anchored on director tick publication
+//                    and evaluated after extract_begin() wakes (subtracting a slow EWMA of extract
+//                    wait lag; opt out via D1_WALL_ALPHA=0 to use raw G2+8); forced to 1.0 on
+//                    non-final catch-up frames (!rec[0x2B]) or while stalled.
 //   camera           snapshots *0x273C3E0 (+0x46c pos, +0x494 fwd, +0x4a0 up, +0x4ac fov,
 //                    +0x530..0x538 dof, +0x554 FP fov) on director tick runs, checks F0 serial
 //                    (*0x26C70D8) for extract order, snaps on cuts/teleports/resyncs, and serves
@@ -235,6 +237,7 @@ static __thread int tl_preview_copy;
 static float g_preview_scale;
 static int g_interp_on;
 static int g_late_latch_on;
+static int g_wall_alpha_on = 1;
 static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
@@ -298,6 +301,18 @@ static float kept_fraction(void) {
     if (!(f >= 0.0f)) f = 0.0f;
     if (f > 1.0f) f = 1.0f;
     return f;
+}
+
+// Build 56578 (0x5919B0..0x591B80): *VA_CONTROL_PTR + 0x04 holds float time_scale
+// (multiplied into frame dt at 0x5919C3, getter at 0x591B60).
+static float sim_time_scale(void) {
+    u64 g2 = gptr_fast(VA_CONTROL_PTR, 0x0C);
+    if (!g2) return 1.0f;
+    float s = 1.0f;
+    memcpy(&s, (const void*)(g2 + 4), 4);
+    if (!isfinite(s) || s < 0.0f) return 0.0f;
+    if (s > 4.0f) return 4.0f;
+    return s;
 }
 
 static const u8* frame_record(void) {
@@ -414,6 +429,161 @@ static int pos_jumped(const float a[3], const float b[3], u32 span, float limit_
     return dx * dx + dy * dy + dz * dz > lim * lim;
 }
 
+static void spin_lock(u8* lk) {
+    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
+        __builtin_ia32_pause();
+    }
+}
+static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
+
+// ------------------------------------------------------------------------------------------
+// Wall-clock synchronized, monotonic interpolation alpha.
+// Anchored on 30 Hz director tick publication and evaluated AFTER extract_begin() wakes up,
+// so camera, skinned/FP/cloth, shader time, and rigid objects all consume the same
+// monotonic post-sleep phase (in lockstep with post-sleep mouse late-latch).
+typedef struct {
+    int have_anchor;
+    int valid;
+    u32 anchor_tick;
+    double anchor_frac;
+    u64 anchor_ns;
+    double phase_lag_ns;
+    u32 last_tick;
+    double last_cont;
+    u64 last_ns;
+} WallAlphaState;
+
+static u8 g_wall_alpha_lock;
+static WallAlphaState g_wall_alpha;
+static __thread u64 tl_extract_wait_ns;
+// Packed coherent view phase published by on_view_before() for worker threads (rigid_alpha):
+// high 32 bits = sim_tick, low 32 bits = float bits of pkt_alpha.
+// g_view_phase_valid gates first-frame publication.
+static _Atomic u64 g_view_phase_packed;
+static _Atomic int g_view_phase_valid;
+static __thread float tl_view_alpha;
+static __thread int tl_view_alpha_valid;
+
+static u64 pack_view_phase(u32 tick, float alpha) {
+    u32 ab = 0;
+    memcpy(&ab, &alpha, 4);
+    return ((u64)tick << 32) | (u64)ab;
+}
+
+static int load_view_phase(u32 cur_tick, u32* tick_out, float* alpha_out) {
+    if (!atomic_load_explicit(&g_view_phase_valid, memory_order_acquire)) return 0;
+    u64 packed = atomic_load_explicit(&g_view_phase_packed, memory_order_acquire);
+    u32 t = (u32)(packed >> 32);
+    s32 d = (s32)(cur_tick - t);
+    if (d < -1 || d > 1) return 0;
+    u32 ab = (u32)packed;
+    float a = 1.0f;
+    memcpy(&a, &ab, 4);
+    if (!isfinite(a) || a < 0.0f || a > 1.0f) return 0;
+    if (tick_out) *tick_out = t;
+    if (alpha_out) *alpha_out = a;
+    return 1;
+}
+
+static void wall_alpha_anchor(WallAlphaState* st, u32 tick, float frac, u64 now) {
+    if (!(frac >= 0.0f)) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    st->have_anchor = 1;
+    st->anchor_tick = tick;
+    st->anchor_frac = (double)frac;
+    st->anchor_ns = now;
+}
+
+// Track a slow EWMA of extract_begin()'s post-Game:Main sleep duration so wall_alpha_eval()
+// subtracts the steady-state pipeline phase offset instead of running +5..9 ms ahead of
+// Game:Main's 30 Hz tick publication and clamping early to 1.0 before the next tick arrives.
+static void wall_alpha_note_wait(WallAlphaState* st, u64 wait_ns, float h) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    double max_lag = (double)h * 0.75e9;
+    double w = (double)wait_ns;
+    if (w > max_lag) w = max_lag;
+    if (st->phase_lag_ns <= 0.0) {
+        st->phase_lag_ns = w;
+    } else {
+        st->phase_lag_ns += (w - st->phase_lag_ns) * 0.0625;
+        if (wait_ns == 0 && st->phase_lag_ns < 100000.0) st->phase_lag_ns = 0.0;
+    }
+    if (st->phase_lag_ns < 0.0) st->phase_lag_ns = 0.0;
+    if (st->phase_lag_ns > max_lag) st->phase_lag_ns = max_lag;
+}
+
+static float wall_alpha_eval(WallAlphaState* st, u32 ticks_now, float h, float time_scale,
+                             float raw_kf, int paused, int stalled, int has_last, u64 now) {
+    if (!(h > 0.001f && h < 0.1f)) h = 1.0f / 30.0f;
+    if (!(raw_kf >= 0.0f)) raw_kf = 0.0f;
+    if (raw_kf > 1.0f) raw_kf = 1.0f;
+    if (!isfinite(time_scale) || time_scale < 0.0f) time_scale = 0.0f;
+    if (time_scale > 4.0f) time_scale = 4.0f;
+    if (stalled || !has_last) {
+        st->valid = 0;
+        return 1.0f;
+    }
+    if (paused || time_scale <= 0.0f) {
+        double frozen = st->valid ? st->last_cont : ((double)ticks_now + (double)raw_kf);
+        double a = frozen - (double)ticks_now;
+        if (a < 0.0) a = 0.0;
+        if (a > 1.0) a = 1.0;
+        st->valid = 1;
+        st->last_tick = ticks_now;
+        st->last_cont = (double)ticks_now + a;
+        st->last_ns = now;
+        return (float)a;
+    }
+
+    double raw = (double)ticks_now + (double)raw_kf;
+    double cont = raw;
+    int used_anchor = 0;
+    if (st->have_anchor && now >= st->anchor_ns && (now - st->anchor_ns) < 250000000ull) {
+        s32 dt_anc = (s32)(ticks_now - st->anchor_tick);
+        if (dt_anc >= -1 && dt_anc <= 2) {
+            double adj_ns = (double)(now - st->anchor_ns) - st->phase_lag_ns;
+            double elapsed_ticks = adj_ns * 1e-9 * (double)time_scale / (double)h;
+            if (elapsed_ticks < -1.0) elapsed_ticks = -1.0;
+            if (elapsed_ticks > 2.5) elapsed_ticks = 2.5;
+            cont = (double)st->anchor_tick + st->anchor_frac + elapsed_ticks;
+            used_anchor = 1;
+        }
+    }
+
+    if (st->valid) {
+        s32 dtick = (s32)(ticks_now - st->last_tick);
+        if (dtick >= -1 && dtick <= 4) {
+            double wall_ticks = 0.0;
+            if (now > st->last_ns) {
+                wall_ticks = (double)(now - st->last_ns) * 1e-9 * (double)time_scale / (double)h;
+                if (wall_ticks > 2.0) wall_ticks = 2.0;
+            }
+            if (!used_anchor && dtick > 0 && cont > st->last_cont + wall_ticks + 0.50 && wall_ticks < 0.75) {
+                // sim_tick bumped before kept_fraction wrapped: advance smoothly by wall time.
+                double est = st->last_cont + wall_ticks;
+                if (est < (double)ticks_now) est = (double)ticks_now;
+                if (est > (double)ticks_now + 0.999) est = (double)ticks_now + 0.999;
+                cont = est > st->last_cont ? est : st->last_cont;
+            } else if (cont < st->last_cont) {
+                // Never step backwards across a tick boundary or stale kept_fraction wrap.
+                double cap = (double)ticks_now + 1.0;
+                double est = st->last_cont + (wall_ticks < 0.5 ? wall_ticks : 0.5);
+                cont = est < cap ? est : cap;
+                if (cont < st->last_cont) cont = st->last_cont;
+            }
+        }
+    }
+
+    double a = cont - (double)ticks_now;
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    st->valid = 1;
+    st->last_tick = ticks_now;
+    st->last_cont = (double)ticks_now + a;
+    st->last_ns = now;
+    return (float)a;
+}
+
 // ------------------------------------------------------------------------------------------
 // Phase 0: Camera director tick gating + F0/F11 publication
 static u64 g_dir_last_wall_ns, g_tick_advance_ns;
@@ -447,6 +617,11 @@ static void publish_dir_run(void) {
             ((u64)(have_serial != 0) << 56) |
             ((u64)1 << 57);
     __atomic_store_n(&g_dir_pub, p, __ATOMIC_RELEASE);
+    u64 now = now_ns();
+    float kf = d1_module_by_addr(EB + VA_CONTROL_PTR) ? kept_fraction() : 0.0f;
+    spin_lock(&g_wall_alpha_lock);
+    wall_alpha_anchor(&g_wall_alpha, g_dir_run.tick, kf, now);
+    spin_unlock(&g_wall_alpha_lock);
 }
 
 static void queue_dir_run(u32 span, int snap, u32 tick) {
@@ -1346,6 +1521,7 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
 }
 
 static void extract_begin(u64 packet, u64 tick) {
+    tl_extract_wait_ns = 0;
     // The guest can run helper jobs recursively inside the gate itself.
     // Never park one of those, but still track X2..X5 timing when an active
     // frame runs as a helper job so it does not wipe prior gate history at X6.
@@ -1377,6 +1553,7 @@ static void extract_begin(u64 packet, u64 tick) {
         end = extract_wait_until(deadline < now + g_extract_spin_ns ? deadline : now + g_extract_spin_ns,
                                  EXTRACT_WAIT_READY);
     if (end > now) {
+        tl_extract_wait_ns = end - now;
         cnt_add(&c_extract_waits, 1);
         cnt_add(&c_extract_ns, end - now);
     }
@@ -1906,15 +2083,36 @@ static void on_view_fp(void) {
 }
 
 static void on_view_before(InterpRegs* r) {
+    tl_view_alpha_valid = 0;
     const u8* rec = frame_record();
     s32 due = 0;
     memcpy(&due, rec + REC_DUE, 4);
     cnt_add(&c_frames, 1);
     cnt_add(&c_due[due < 0 ? 0 : due > 3 ? 3 : due], 1);
-    maybe_report(now_ns());
+    u64 now = now_ns();
+    maybe_report(now);
     u32 ticks_now = 0;
-    tick_h(&ticks_now);
-    float pkt_alpha = (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE) || !rec[REC_LAST]) ? 1.0f : kept_fraction();
+    float h = tick_h(&ticks_now);
+    int stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
+    int has_last = rec[REC_LAST] != 0;
+    float raw_kf = kept_fraction();
+    float pkt_alpha;
+    u64 wait_ns = tl_extract_wait_ns;
+    tl_extract_wait_ns = 0;
+    if (g_wall_alpha_on) {
+        int paused = guest_paused();
+        float scale = sim_time_scale();
+        spin_lock(&g_wall_alpha_lock);
+        wall_alpha_note_wait(&g_wall_alpha, wait_ns, h);
+        pkt_alpha = wall_alpha_eval(&g_wall_alpha, ticks_now, h, scale, raw_kf, paused, stalled, has_last, now);
+        spin_unlock(&g_wall_alpha_lock);
+    } else {
+        pkt_alpha = (stalled || !has_last) ? 1.0f : raw_kf;
+    }
+    tl_view_alpha = pkt_alpha;
+    tl_view_alpha_valid = 1;
+    atomic_store_explicit(&g_view_phase_packed, pack_view_phase(ticks_now, pkt_alpha), memory_order_release);
+    atomic_store_explicit(&g_view_phase_valid, 1, memory_order_release);
     FpFrame fp = {0};
     tl_serve = 0;
     tl_have_late = 0;
@@ -1961,10 +2159,13 @@ static void on_vis_after(void) {
 
 static __thread u64 tl_time_block;
 static void on_time_after(void) {
+    int have_va = tl_view_alpha_valid;
+    tl_view_alpha_valid = 0;
     if (!tl_time_block || !d1_mem_valid(tl_time_block + TIME_WRAP_A, 16)) { tl_time_block = 0; return; }
     if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) { tl_time_block = 0; return; }
     const u8* rec = frame_record();
-    float alpha = rec[REC_LAST] ? kept_fraction() : 1.0f;
+    float alpha = (g_wall_alpha_on && have_va) ? tl_view_alpha
+                : (rec[REC_LAST] ? kept_fraction() : 1.0f);
     float add = alpha * tick_h(NULL);
     u8* t = (u8*)tl_time_block;
     float a, b, c, d;
@@ -1997,16 +2198,19 @@ typedef struct {
 static SkinSlot g_skin[MAX_SLOTS];
 static SkinSlot g_fp_twin[MAX_SLOTS];
 
-static void spin_lock(u8* lk) {
-    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) {
-        __builtin_ia32_pause();
-    }
-}
-static void spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
-
 static float rigid_alpha(u32* ticks_out) {
-    tick_h(ticks_out);
+    u32 cur_tick = 0;
+    tick_h(&cur_tick);
+    if (ticks_out) *ticks_out = cur_tick;
     if (__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE)) return 1.0f;
+    if (g_wall_alpha_on) {
+        u32 vt = 0;
+        float va = 1.0f;
+        if (load_view_phase(cur_tick, &vt, &va)) {
+            if (ticks_out) *ticks_out = vt;
+            return va;
+        }
+    }
     const u8* rec = frame_record();
     return rec[REC_LAST] ? kept_fraction() : 1.0f;
 }
@@ -2326,7 +2530,7 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_CLOTH_OP:         return tl_cloth_skip ? 1 : 0;
     case H_CLOTH_POSTSTEP:   return on_cloth_poststep(r);
     case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
-    case H_VIEW_BEFORE:      on_view_before(r); return 0;
+    case H_VIEW_BEFORE:      tl_extract_wait_ns = 0; on_view_before(r); return 0;
     case H_X2_VIEW_BEFORE:
 #ifdef __linux__
         if (g_late_extract) {
@@ -2667,6 +2871,9 @@ int d1_interp_boot(void) {
     d1_log("[interp] UI preview parallax: %s", preview_ok ? "per render frame" : "stock");
     int layers_ok = g_interp_on && install_preview_layers();
     d1_log("[interp] UI backdrop layers: %s", layers_ok ? "per render frame" : "stock");
+    const char* wa = getenv("D1_WALL_ALPHA");
+    g_wall_alpha_on = g_interp_on && !(wa && *wa == '0');
+    d1_log("[interp] monotonic wall-clock alpha: %s", g_wall_alpha_on ? "on" : "off");
     const char* ll = getenv("D1_LATE_LATCH");
     g_late_latch_on = g_interp_on && !(ll && *ll == '0');
     g_mouse_refresh = g_set.mouse_refresh && g_late_latch_on && g_phase2_fp_ok;
