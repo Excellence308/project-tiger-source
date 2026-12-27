@@ -21,6 +21,7 @@ u64 d1_prof_now(void) { return 0; }
 int d1_vk_enabled(void) { return 1; }  // enter the real frontend, with a recording sink instead of Vulkan
 int d1_draw_flatten(void) { return 0; }
 int d1_draw_direct_vsharp(void) { return 0; }
+int d1_draw_dynamic_vbuf_fmt(void) { return 0; }
 int d1vk_dual_src_blend(void) { return 0; }
 int d1vk_min_lod(void) { return 1; }
 int d1vk_vs_features(void) { return 0; }

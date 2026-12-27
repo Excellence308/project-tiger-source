@@ -1387,6 +1387,15 @@ int d1_draw_direct_vsharp(void) {
     if (on < 0) on = env_on("D1_DIRECT_VSHARP") && !env_on("D1_DRAW_SPLIT_CHECK");
     return on;
 }
+// Runtime V# format decoding for buffer_load_format_* (on by default; D1_NO_DYNAMIC_VBUF_FMT=1 disables it).
+int d1_draw_dynamic_vbuf_fmt(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = !env_on("D1_NO_DYNAMIC_VBUF_FMT");
+        if (!on) d1_log("[draw] D1_NO_DYNAMIC_VBUF_FMT=1: specializing buffer_load_format_* per V# format");
+    }
+    return on;
+}
 // Put the device address of the V#'s memory in place of its guest address, marked by address bit 47 (never set in a
 // guest address; GcnShaderIn.direct_vsharp). The shader reads nothing past the V#'s declared size and 16 bytes. 0: left as it
 // was, and the shader goes through the page table. Only on the thread that records the draw: the address is of the
