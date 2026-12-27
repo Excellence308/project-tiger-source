@@ -258,7 +258,7 @@ game's own tap / hold rules and the super's two-button chord work as on the cons
 | Vehicle brake / roll | your Sprint key (Left Shift), on unarmed vehicles | R2 |
 | Vehicle dodge left | optional extra key (double-tap Move left always dodges) | L1 |
 | Vehicle dodge right | optional extra key (double-tap Move right always dodges) | R1 |
-| Exit vehicle | your Jump key (Space) | square |
+| Exit vehicle | your Jump key (Space); with none that can be held, your Interact or Reload key | square |
 | Sparrow horn | F | circle |
 | Sword light attack | your Fire key (left mouse button) | R1 |
 | Sword heavy attack | your Aim key (right mouse button) | R2 |

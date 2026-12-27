@@ -78,6 +78,14 @@ int main(void) {
     // Secondary Jump bind (e.g. Wheel Down) does not leak into Exit vehicle slot 2.
     d1_keys_bind(D1_KEY_JUMP, 1, D1_BIND_MWD);
     assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
+    // Jump cleared, or on the wheel with Space second: Exit keeps a key that can be held.
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_JUMP, 0, 0);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 0 && g_set.keys[D1_KEY_VEH_EXIT][1] == 8);  // E
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_JUMP, 0, D1_BIND_MWD);
+    d1_keys_bind(D1_KEY_JUMP, 1, 44);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == D1_BIND_MWD && g_set.keys[D1_KEY_VEH_EXIT][1] == 44);
     // Binding Vehicle dodge left/right to A/D never steals Move left/right (nor unbinding them).
     d1_settings_default_keys();
     d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 4);

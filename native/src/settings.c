@@ -125,6 +125,7 @@ int d1_hotkey(u16 code, int teleport_on) {
     }
     return -1;
 }
+static int holdable_key(u16 c) { return c && c != D1_BIND_MWU && c != D1_BIND_MWD; }  // the wheel only taps
 void d1_keys_follow(void) {
     for (int a = 0; a < D1_NACT; a++) {
         if (!(g_set.follow >> a & 1)) continue;
@@ -138,6 +139,17 @@ void d1_keys_follow(void) {
             for (int i = 0; !src && code && i < D1_NACT; i++)
                 if (i != a && (d1_actions[i].ctx & ac->ctx) && (g_set.keys[i][0] == code || g_set.keys[i][1] == code)) code = 0;
             g_set.keys[a][k] = code;
+        }
+        if (a == D1_KEY_VEH_EXIT) {
+            // Never leave a vehicle with no way off: if Exit has no key that can be held (Jump cleared or on the wheel
+            // only), Jump's second key, then Interact's, then Reload's, takes over.
+            u16* e = g_set.keys[a];
+            if (!holdable_key(e[0]) && !holdable_key(e[1])) {
+                const u16 alt[] = {g_set.keys[D1_KEY_JUMP][1], g_set.keys[D1_KEY_INTERACT][0], g_set.keys[D1_KEY_INTERACT][1],
+                                   g_set.keys[D1_KEY_RELOAD][0], g_set.keys[D1_KEY_RELOAD][1]};
+                for (unsigned i = 0; i < sizeof alt / sizeof *alt; i++)
+                    if (holdable_key(alt[i]) && !d1_key_moves(alt[i])) { e[1] = alt[i]; break; }
+            }
         }
     }
 }
