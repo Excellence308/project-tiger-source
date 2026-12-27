@@ -455,6 +455,64 @@ int main(void) {
     d1_settings_load();
     assert(g_set.keys[D1_KEY_PANEL][0] == 67);
 
+    // 7. Declarative token/alias normalization and order-independent precedence:
+    //    bound canonical > bound alias > canonical unused, regardless of XML line order;
+    //    saving retires superseded aliases so each managed action has one canonical line.
+    assert(d1_cvar_parse_key("left mouse button") == D1_BIND_LMB);
+    assert(d1_cvar_parse_key("  mouse  wheel  down ") == D1_BIND_MWD);
+    assert(d1_cvar_parse_key("caps lock") == 57);
+    assert(d1_cvar_parse_key("control") == 224 && d1_cvar_parse_key("shift") == 225 && d1_cvar_parse_key("alt") == 226);
+
+    for (int order = 0; order < 2; order++) {
+        f = fopen(xml_path, "w");
+        assert(f != NULL);
+        fprintf(f, "<?xml version=\"1.0\"?>\n<cvars>\n  <namespace name=\"key bindings\">\n");
+        if (order == 0) {
+            fprintf(f, "    <cvar name=\"toggle_crouch\" value=\"control!unused\" />\n"
+                       "    <cvar name=\"hold_crouch\" value=\"unused!unused\" />\n"
+                       "    <cvar name=\"hold_zoom\" value=\"right mouse button!unused\" />\n"
+                       "    <cvar name=\"aim_down_sights\" value=\"unused!unused\" />\n");
+        } else {
+            fprintf(f, "    <cvar name=\"hold_crouch\" value=\"unused!unused\" />\n"
+                       "    <cvar name=\"toggle_crouch\" value=\"control!unused\" />\n"
+                       "    <cvar name=\"aim_down_sights\" value=\"unused!unused\" />\n"
+                       "    <cvar name=\"hold_zoom\" value=\"right mouse button!unused\" />\n");
+        }
+        fprintf(f, "    <cvar name=\"vehicle_jump\" value=\"space!unused\" />\n"
+                   "    <cvar name=\"vehicle_honk\" value=\"f!unused\" />\n"
+                   "    <cvar name=\"melee_uncharged\" value=\"c!unused\" />\n"
+                   "    <cvar name=\"ui_gamepad_button_back\" value=\"tab!unused\" />\n"
+                   "    <cvar name=\"ui_abort_activity\" value=\"o!unused\" />\n"
+                   "    <cvar name=\"keep_unknown_cvar\" value=\"1\" />\n"
+                   "  </namespace>\n</cvars>\n");
+        fclose(f);
+        d1_settings_default_keys();
+        assert(d1_cvars_load(xml_path) > 0);
+        assert(g_set.keys[D1_KEY_CROUCH][0] == 224);
+        assert(g_set.keys[D1_KEY_AIM][0] == D1_BIND_RMB);
+        assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44);
+        assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9);
+        assert(g_set.keys[D1_KEY_MELEE][0] == 6);
+        assert(g_set.keys[D1_KEY_GHOST][0] == 43);
+        assert(g_set.keys[D1_KEY_ORBIT][0] == 18);
+    }
+    // Saving retires aliases and keeps canonical lines + unknown cvars; explicit unbind stays unbound.
+    d1_keys_bind(D1_KEY_VEH_HORN, 0, 0);
+    d1_keys_bind(D1_KEY_VEH_HORN, 1, 0);
+    assert(d1_cvars_save(xml_path) == 0);
+    f = fopen(xml_path, "r");
+    assert(f != NULL);
+    vlen = fread(vbuf, 1, sizeof vbuf - 1, f);
+    vbuf[vlen] = 0;
+    fclose(f);
+    assert(strstr(vbuf, "name=\"key bindings\"") != NULL);
+    assert(strstr(vbuf, "keep_unknown_cvar") != NULL);
+    assert(strstr(vbuf, "vehicle_honk") == NULL && strstr(vbuf, "toggle_crouch") == NULL);
+    d1_settings_default_keys();
+    assert(d1_cvars_load(xml_path) > 0);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 0 && g_set.keys[D1_KEY_VEH_HORN][1] == 0);
+    assert(g_set.keys[D1_KEY_CROUCH][0] == 224);
+
     unlink(ini_path);
     unlink(xml_path);
     rmdir(dir);
