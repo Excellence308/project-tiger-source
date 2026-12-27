@@ -705,6 +705,7 @@ static void boot(void) {
     put_sites(k_sites, COUNT(k_sites));
     put_sites(&k_pose_owner, 1);
     put_sites(&k_emitter, 1);
+    put_sites(&k_obs_post, 1);
     put_sites(k_flip_sites, COUNT(k_flip_sites));
     put_sites(k_extract_sites, COUNT(k_extract_sites));
     put_sites(k_gate_sites, COUNT(k_gate_sites));
@@ -732,18 +733,23 @@ static void test_hooks_off(void) {
     unsetenv("D1_LATE_EXTRACT");
     unsetenv("D1_SUBMIT_WAKE");
     unsetenv("D1_MOUSE_REFRESH");
+    setenv("D1_LATE_LATCH_3P", "0", 1);
     g_mapped = 1;
     boot();
     assert(!g_mouse_refresh && !g_late_extract && !g_gate_wake && !g_guest_timing);
+    assert(!g_late_latch_3p_on && !g_obs_pivot_ok && !hooked(&k_obs_post, 1));
     assert(!hooked(k_flip_sites, COUNT(k_flip_sites)) && !hooked(k_extract_sites, COUNT(k_extract_sites)) &&
            !hooked(k_gate_sites, COUNT(k_gate_sites)));
+    unsetenv("D1_LATE_LATCH_3P");
     setenv("D1_SUBMIT_WAKE", "1", 1);
     boot();
+    assert(g_late_latch_3p_on && g_obs_pivot_ok && hooked(&k_obs_post, 1) == 1);
     assert(g_gate_wake && hooked(k_gate_sites, COUNT(k_gate_sites)) == COUNT(k_gate_sites));
     assert(!hooked(k_flip_sites, COUNT(k_flip_sites)) && !hooked(k_extract_sites, COUNT(k_extract_sites)));
     unsetenv("D1_SUBMIT_WAKE");
     setenv("D1_LATE_EXTRACT", "2", 1);
     boot();
+    assert(g_late_latch_3p_on && g_obs_pivot_ok && hooked(&k_obs_post, 1) == 1);
     assert(g_late_extract == 2 && !g_gate_wake && hooked(k_extract_sites, COUNT(k_extract_sites)) == COUNT(k_extract_sites));
     unsetenv("D1_LATE_EXTRACT");
     g_mapped = 0;
