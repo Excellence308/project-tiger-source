@@ -263,6 +263,8 @@ int main(void) {
         u8 *a = malloc(cap), *b = malloc(cap), *first = malloc(cap);
         UiRect r[4], r2[4];
         assert(a && b && first);
+        // Wait for async font discovery so all tabs render with identical font state.
+        (void)d1_ui_label_width("M", 16.0f);
         g_set.fov = 90; g_set.fsr = 1;
         d1_ui_mouse_button(0, 0);
         if (!d1_ui_open()) d1_ui_toggle();

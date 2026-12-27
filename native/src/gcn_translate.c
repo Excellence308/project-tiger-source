@@ -62,6 +62,7 @@ typedef struct {
 typedef struct {
     Spv m;
     SpvWords vars, body;
+    SpvWords* out_sec;  // active emission section (&t->body, or &t->m.funcs for helpers)
     const GcnShaderIn* in;
     GcnShaderOut* out;
     int ps, cs;
@@ -71,8 +72,9 @@ typedef struct {
     int earlyz_opt;           // 1 unless D1_NO_EARLYZ_OPT is set (and non-zero)
     // types
     SpvId t_void, t_bool, t_u32, t_i32, t_f32, t_u64, t_v2f, t_v3f, t_v4f, t_v2u, t_v4u, t_v4i, t_v2i,
-        t_v3i, t_fptr_u32, t_psb_u32, t_pc_u32, t_pc_u64;
+        t_v3i, t_fptr_u32, t_psb_u32, t_psb_v2u, t_psb_v4u, t_psb_u64, t_pc_u32, t_pc_u64;
     SpvId c0, c1, cf0, cf1;
+    SpvId fn_load_u32;  // lazy private leaf helper for cold page-table fallback
     // registers
     SpvId sgpr[128], vgpr[256], scc, pcvar;
     Prov prov[128];
@@ -121,7 +123,7 @@ static SpvId emit(T* t, uint32_t op, SpvId type, int n, ...) {
     va_start(a, n);
     for (int i = 0; i < n; i++) w[k++] = va_arg(a, uint32_t);
     va_end(a);
-    spv_emit(&t->body, op, w, k);
+    spv_emit(t->out_sec, op, w, k);
     return id;
 }
 static void emitv(T* t, uint32_t op, int n, ...) {
@@ -131,7 +133,7 @@ static void emitv(T* t, uint32_t op, int n, ...) {
     for (int i = 0; i < n; i++) w[i] = va_arg(a, uint32_t);
     va_end(a);
     if (op == SpvOpLabel && n >= 1) t->cur_blk = w[0];
-    spv_emit(&t->body, op, w, n);
+    spv_emit(t->out_sec, op, w, n);
 }
 static SpvId ext(T* t, SpvId type, uint32_t inst, int n, ...) {
     uint32_t w[8];
@@ -145,7 +147,7 @@ static SpvId ext(T* t, SpvId type, uint32_t inst, int n, ...) {
     va_start(a, n);
     for (int i = 0; i < n; i++) w[k++] = va_arg(a, uint32_t);
     va_end(a);
-    spv_emit(&t->body, SpvOpExtInst, w, k);
+    spv_emit(t->out_sec, SpvOpExtInst, w, k);
     return id;
 }
 static SpvId ku(T* t, uint32_t v) { return spv_const_u32(&t->m, v); }
@@ -271,6 +273,10 @@ static SpvId push_mem_table(T* t) {
     SpvId p = emit(t, SpvOpAccessChain, spv_ptr(&t->m, SpvStoragePushConstant, t->t_u64), 2, t->push_var, ku(t, 0));
     return emit(t, SpvOpLoad, t->t_u64, 1, p);
 }
+static SpvId psb_load(T* t, SpvId dev_addr, SpvId elem_type, SpvId psb_elem_ptr, uint32_t align) {
+    SpvId p = emit(t, SpvOpConvertUToPtr, psb_elem_ptr, 1, dev_addr);
+    return emit(t, SpvOpLoad, elem_type, 3, p, SpvMemoryAccessAligned, align);
+}
 // guest address -> device address through the page table
 static SpvId mem_xlate(T* t, SpvId g) {
     // An address past the page table's reach (a bad descriptor, a stray pointer) would wrap
@@ -282,9 +288,36 @@ static SpvId mem_xlate(T* t, SpvId g) {
     SpvId idx = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, emit(t, SpvOpShiftRightLogical, t->t_u64, 2, g, ku(t, GCN_MEM_PAGE_SHIFT)),
                      spv_const_u64(&t->m, GCN_MEM_PAGES - 1));
     SpvId ea = emit(t, SpvOpIAdd, t->t_u64, 2, push_mem_table(t), emit(t, SpvOpShiftLeftLogical, t->t_u64, 2, idx, ku(t, 3)));
-    SpvId p = emit(t, SpvOpConvertUToPtr, spv_ptr(&t->m, SpvStoragePhysicalStorageBuffer, t->t_u64), 1, ea);
-    SpvId off = emit(t, SpvOpLoad, t->t_u64, 3, p, SpvMemoryAccessAligned, 8);
+    SpvId off = psb_load(t, ea, t->t_u64, t->t_psb_u64, 8);
     return emit(t, SpvOpIAdd, t->t_u64, 2, g, off);
+}
+// Single leaf SPIR-V helper for cold page-table fallback in direct-V# loads (emitted once
+// per module before main; keeps a single 1-return-register helper for low SM register pressure).
+static SpvId get_fn_load_u32(T* t) {
+    if (!t->fn_load_u32) t->fn_load_u32 = spv_id(&t->m);
+    return t->fn_load_u32;
+}
+static void emit_mem_load_u32(T* t) {
+    if (!t->fn_load_u32) return;
+    SpvWords* prev = t->out_sec;
+    t->out_sec = &t->m.funcs;
+    SpvId ft = spv_func_type1(&t->m, t->t_u32, t->t_u64);
+    SPV_OP(t->out_sec, SpvOpFunction, t->t_u32, t->fn_load_u32, SpvFunctionControlNone, ft);
+    SpvId g = emit(t, SpvOpFunctionParameter, t->t_u64, 0);
+    emitv(t, SpvOpLabel, 1, spv_id(&t->m));
+    SpvId v = psb_load(t, mem_xlate(t, g), t->t_u32, t->t_psb_u32, 4);
+    emitv(t, SpvOpReturnValue, 1, v);
+    spv_emit0(t->out_sec, SpvOpFunctionEnd);
+    spv_name(&t->m, t->fn_load_u32, "mem_load_u32");
+    t->out_sec = prev;
+}
+static SpvId mem_addr_add_u32(T* t, SpvId base, SpvId byte_off) {
+    if (byte_off == t->c0) return base;
+    return emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, byte_off));
+}
+static SpvId mem_addr_add_const(T* t, SpvId base, uint32_t const_off) {
+    if (!const_off) return base;
+    return emit(t, SpvOpIAdd, t->t_u64, 2, base, spv_const_u64(&t->m, const_off));
 }
 static SpvId addr64(T* t, SpvId lo, SpvId hi) {
     SpvId l = emit(t, SpvOpUConvert, t->t_u64, 1, lo);
@@ -362,8 +395,31 @@ static void vsharp_decode(T* t, unsigned s, SpvId w0, SpvId w1, SpvId* out_base,
 // the hardware's rule as we understand it (not proven against it): a fetch from an indexed buffer (stride > 0; index is
 // given) is zeros when index >= num_records, and the last record may be read past its stride, up to the 16 bytes
 // encode_direct keeps mapped; with stride 0, and for s_buffer_load (index 0), each dword past the declared size is zero.
-static void mem_loads_vsharp(T* t, SpvId base, const VSharp* v, SpvId index, SpvId byte_off, int n, SpvId* out) {
+static void mem_loads_vsharp(T* t, SpvId base, const VSharp* v, SpvId index, SpvId byte_off,
+                             int has_const_off, uint32_t const_off, int n, SpvId* out) {
     if (!v->is_direct) { mem_loads(t, base, byte_off, n, out); return; }
+    // Chunk into v4u/v2u/u32 so the in-bounds direct fast path issues coalesced vector loads
+    // (LDG.E.128/64), l_tbl calls the single leaf mem_load_u32 helper (lowest SM register
+    // pressure), and l_merge needs only 1 Phi per vector chunk.
+    int nch = 0, ch_off[6], ch_w[6];
+    SpvId ch_t[6];
+    for (int i = 0; i < n; ) {
+        int w = (i + 4 <= n) ? 4 : (i + 2 <= n) ? 2 : 1;
+        ch_off[nch] = i * 4;
+        ch_w[nch] = w;
+        ch_t[nch] = (w == 4) ? t->t_v4u : (w == 2) ? t->t_v2u : t->t_u32;
+        nch++;
+        i += w;
+    }
+    SpvId bo = has_const_off ? ku(t, const_off) : byte_off;
+    SpvId g;
+    if (has_const_off && (const_off & 3u) == 0) {
+        g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, base, spv_const_u64(&t->m, ~3ull));
+        g = mem_addr_add_const(t, g, const_off);
+    } else {
+        SpvId raw = has_const_off ? mem_addr_add_const(t, base, const_off) : mem_addr_add_u32(t, base, byte_off);
+        g = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, raw, spv_const_u64(&t->m, ~3ull));
+    }
     SpvId l_dir = spv_id(&t->m), l_tbl = spv_id(&t->m), l_merge = spv_id(&t->m);
     emitv(t, SpvOpSelectionMerge, 2, l_merge, 0);
     emitv(t, SpvOpBranchConditional, 3, v->is_direct, l_dir, l_tbl);
@@ -371,30 +427,117 @@ static void mem_loads_vsharp(T* t, SpvId base, const VSharp* v, SpvId index, Spv
     SpvId indexed = 0, record = 0;
     if (index) {
         indexed = emit(t, SpvOpINotEqual, t->t_bool, 2, v->stride, t->c0);
-        SpvId last = emit(t, SpvOpISub, t->t_u32, 2, emit(t, SpvOpIAdd, t->t_u32, 2, v->size, ku(t, 16)), ku(t, 4 * n));
-        record = emit(t, SpvOpLogicalAnd, t->t_bool, 2, emit(t, SpvOpULessThan, t->t_bool, 2, index, v->records),
-                      emit(t, SpvOpULessThanEqual, t->t_bool, 2, byte_off, last));
+        SpvId last = (n <= 4)
+                         ? (n == 4 ? v->size : emit(t, SpvOpIAdd, t->t_u32, 2, v->size, ku(t, 16u - 4u * (uint32_t)n)))
+                         : emit(t, SpvOpISub, t->t_u32, 2, emit(t, SpvOpIAdd, t->t_u32, 2, v->size, ku(t, 16)),
+                                ku(t, 4u * (uint32_t)n));
+        record = emit(t, SpvOpLogicalAnd, t->t_bool, 2,
+                      emit(t, SpvOpULessThan, t->t_bool, 2, index, v->records),
+                      emit(t, SpvOpULessThanEqual, t->t_bool, 2, bo, last));
     }
-    SpvId starts = emit(t, SpvOpULessThan, t->t_bool, 2, byte_off, v->size);
-    SpvId left = emit(t, SpvOpISub, t->t_u32, 2, v->size, byte_off);  // used only where starts
-    SpvId dv[16];
-    for (int i = 0; i < n; i++) {
-        SpvId in = emit(t, SpvOpLogicalAnd, t->t_bool, 2, starts, emit(t, SpvOpULessThan, t->t_bool, 2, ku(t, 4 * i), left));
+    SpvId dv[6];
+    SpvId dir_end;
+    if (n == 1) {
+        SpvId in = emit(t, SpvOpULessThan, t->t_bool, 2, bo, v->size);
         if (index) in = sel(t, t->t_bool, indexed, record, in);
-        // a dword that is out reads the buffer's first one, which is there, and drops it
-        SpvId off = sel(t, t->t_u32, in, emit(t, SpvOpIAdd, t->t_u32, 2, byte_off, ku(t, 4 * i)), t->c0);
-        SpvId a = emit(t, SpvOpIAdd, t->t_u64, 2, base, emit(t, SpvOpUConvert, t->t_u64, 1, off));
-        dv[i] = sel(t, t->t_u32, in, load4(t, a), t->c0);
+        SpvId a;
+        if (has_const_off && const_off == 0) {
+            a = g;
+        } else {
+            SpvId safe_off = sel(t, t->t_u32, in, bo, t->c0);
+            a = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, mem_addr_add_u32(t, base, safe_off), spv_const_u64(&t->m, ~3ull));
+        }
+        dv[0] = sel(t, t->t_u32, in, psb_load(t, a, t->t_u32, t->t_psb_u32, 4), t->c0);
+        dir_end = l_dir;
+    } else {
+        SpvId starts = 0, left = 0, unidx_all;
+        if (has_const_off) {
+            uint64_t need = (uint64_t)const_off + 4ull * (uint64_t)(n - 1);
+            unidx_all = need <= 0xffffffffull
+                            ? emit(t, SpvOpULessThan, t->t_bool, 2, ku(t, (uint32_t)need), v->size)
+                            : spv_const_bool(&t->m, 0);
+        } else {
+            starts = emit(t, SpvOpULessThan, t->t_bool, 2, bo, v->size);
+            left = emit(t, SpvOpISub, t->t_u32, 2, v->size, bo);
+            unidx_all = emit(t, SpvOpLogicalAnd, t->t_bool, 2, starts,
+                             emit(t, SpvOpULessThan, t->t_bool, 2, ku(t, 4u * (uint32_t)(n - 1)), left));
+        }
+        SpvId all_in = index ? sel(t, t->t_bool, indexed, record, unidx_all) : unidx_all;
+        SpvId l_dir_fast = spv_id(&t->m), l_dir_oob = spv_id(&t->m), l_dir_merge = spv_id(&t->m);
+        emitv(t, SpvOpSelectionMerge, 2, l_dir_merge, 0);
+        emitv(t, SpvOpBranchConditional, 3, all_in, l_dir_fast, l_dir_oob);
+
+        emitv(t, SpvOpLabel, 1, l_dir_fast);
+        SpvId df[6];
+        for (int c = 0; c < nch; c++) {
+            SpvId a = ch_off[c] ? emit(t, SpvOpIAdd, t->t_u64, 2, g, spv_const_u64(&t->m, (uint64_t)ch_off[c])) : g;
+            SpvId pt = (ch_w[c] == 4) ? t->t_psb_v4u : (ch_w[c] == 2) ? t->t_psb_v2u : t->t_psb_u32;
+            df[c] = psb_load(t, a, ch_t[c], pt, 4);
+        }
+        emitv(t, SpvOpBranch, 1, l_dir_merge);
+
+        emitv(t, SpvOpLabel, 1, l_dir_oob);
+        if (has_const_off) {
+            starts = emit(t, SpvOpULessThan, t->t_bool, 2, bo, v->size);
+            left = emit(t, SpvOpISub, t->t_u32, 2, v->size, bo);
+        }
+        SpvId oob_s[16];
+        for (int i = 0; i < n; i++) {
+            SpvId in = i ? emit(t, SpvOpLogicalAnd, t->t_bool, 2, starts,
+                                emit(t, SpvOpULessThan, t->t_bool, 2, ku(t, 4u * (uint32_t)i), left))
+                         : starts;
+            if (index) in = sel(t, t->t_bool, indexed, record, in);
+            // a dword that is out reads the buffer's first one, which is mapped, and drops it
+            SpvId elem_off = i ? emit(t, SpvOpIAdd, t->t_u32, 2, bo, ku(t, 4u * (uint32_t)i)) : bo;
+            SpvId safe_off = sel(t, t->t_u32, in, elem_off, t->c0);
+            SpvId a = emit(t, SpvOpBitwiseAnd, t->t_u64, 2, mem_addr_add_u32(t, base, safe_off), spv_const_u64(&t->m, ~3ull));
+            oob_s[i] = sel(t, t->t_u32, in, psb_load(t, a, t->t_u32, t->t_psb_u32, 4), t->c0);
+        }
+        SpvId doob[6];
+        for (int c = 0, di = 0; c < nch; di += ch_w[c++]) {
+            if (ch_w[c] == 1) doob[c] = oob_s[di];
+            else if (ch_w[c] == 2) doob[c] = emit(t, SpvOpCompositeConstruct, t->t_v2u, 2, oob_s[di], oob_s[di + 1]);
+            else doob[c] = emit(t, SpvOpCompositeConstruct, t->t_v4u, 4, oob_s[di], oob_s[di + 1], oob_s[di + 2], oob_s[di + 3]);
+        }
+        emitv(t, SpvOpBranch, 1, l_dir_merge);
+
+        emitv(t, SpvOpLabel, 1, l_dir_merge);
+        for (int c = 0; c < nch; c++)
+            dv[c] = emit(t, SpvOpPhi, ch_t[c], 4, df[c], l_dir_fast, doob[c], l_dir_oob);
+        dir_end = l_dir_merge;
     }
-    SpvId dir_end = t->cur_blk;
     emitv(t, SpvOpBranch, 1, l_merge);
     emitv(t, SpvOpLabel, 1, l_tbl);
-    SpvId tv[16];
-    mem_loads(t, base, byte_off, n, tv);
-    SpvId tbl_end = t->cur_blk;
+    // Cold fallback when a V# is not direct-BDA: call the single leaf mem_load_u32 helper so the
+    // shader keeps one 1-return-register helper (lowest SM register pressure).
+    SpvId tv[6];
+    for (int c = 0; c < nch; c++) {
+        SpvId a = ch_off[c] ? emit(t, SpvOpIAdd, t->t_u64, 2, g, spv_const_u64(&t->m, (uint64_t)ch_off[c])) : g;
+        if (ch_w[c] == 1) {
+            tv[c] = emit(t, SpvOpFunctionCall, t->t_u32, 2, get_fn_load_u32(t), a);
+        } else {
+            SpvId sv[4];
+            for (int k = 0; k < ch_w[c]; k++) {
+                SpvId ak = k ? emit(t, SpvOpIAdd, t->t_u64, 2, a, spv_const_u64(&t->m, (uint64_t)k * 4)) : a;
+                sv[k] = emit(t, SpvOpFunctionCall, t->t_u32, 2, get_fn_load_u32(t), ak);
+            }
+            tv[c] = (ch_w[c] == 4) ? emit(t, SpvOpCompositeConstruct, t->t_v4u, 4, sv[0], sv[1], sv[2], sv[3])
+                                   : emit(t, SpvOpCompositeConstruct, t->t_v2u, 2, sv[0], sv[1]);
+        }
+    }
     emitv(t, SpvOpBranch, 1, l_merge);
     emitv(t, SpvOpLabel, 1, l_merge);
-    for (int i = 0; i < n; i++) out[i] = emit(t, SpvOpPhi, t->t_u32, 4, dv[i], dir_end, tv[i], tbl_end);
+    SpvId mv[6];
+    for (int c = 0; c < nch; c++)
+        mv[c] = emit(t, SpvOpPhi, ch_t[c], 4, dv[c], dir_end, tv[c], l_tbl);
+    int out_i = 0;
+    for (int c = 0; c < nch; c++) {
+        if (ch_w[c] == 1) out[out_i++] = mv[c];
+        else {
+            for (int k = 0; k < ch_w[c]; k++)
+                out[out_i++] = emit(t, SpvOpCompositeExtract, t->t_u32, 2, mv[c], (uint32_t)k);
+        }
+    }
 }
 
 // compute only: a branch run when `cond` holds; end_if() closes it
@@ -635,7 +778,7 @@ static void do_smrd(T* t, const GcnInst* in) {
     }
     SpvId vals[16];
     SpvId fb = at >= 0 ? flat_base(t) : 0;
-    if (at < 0) mem_loads_vsharp(t, base, &v, 0, byteoff, n, vals);
+    if (at < 0) mem_loads_vsharp(t, base, &v, 0, byteoff, is_const, const_off, n, vals);
     else for (int i = 0; i < n; i++) {
         SpvId p = emit(t, SpvOpIAdd, t->t_u64, 2, fb, spv_const_u64(&t->m, (at + i) * 4));
         vals[i] = emit(t, SpvOpLoad, t->t_u32, 3, emit(t, SpvOpConvertUToPtr, t->t_psb_u32, 1, p), SpvMemoryAccessAligned, 4);
@@ -1457,14 +1600,14 @@ static void do_mubuf(T* t, const GcnInst* in) {
     }
     if (dword || dfmt == 0 || DF[dfmt].n == 0 || dfmt == 6 || dfmt == 7) {
         // raw dwords
-        mem_loads_vsharp(t, base, &v, index, off, ncomp, comp);
+        mem_loads_vsharp(t, base, &v, index, off, 0, 0, ncomp, comp);
         have = ncomp;
         if (fmt) for (int i = 0; i < 4; i++) dsel[i] = 4 + i;
     } else {
         uint32_t total = 0;
         for (int i = 0; i < DF[dfmt].n; i++) total += DF[dfmt].bits[i];
         SpvId words[4];
-        mem_loads_vsharp(t, base, &v, index, off, (int)(total + 31) / 32, words);
+        mem_loads_vsharp(t, base, &v, index, off, 0, 0, (int)(total + 31) / 32, words);
         uint32_t bo = 0;
         for (int i = 0; i < DF[dfmt].n; i++) {
             uint32_t b = DF[dfmt].bits[i];
@@ -2660,6 +2803,7 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
     t->fi = fi;
     t->in = in;
     t->out = out;
+    t->out_sec = &t->body;
     t->ps = in->stage == GCN_STAGE_PS;
     t->cs = in->stage == GCN_STAGE_CS;
     const char* no_ez = getenv("D1_NO_EARLYZ_OPT");
@@ -2691,6 +2835,9 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
     t->t_v4i = spv_vec(m, t->t_i32, 4);
     t->t_pc_u32 = spv_ptr(m, SpvStorageFunction, t->t_u32);
     t->t_psb_u32 = spv_ptr(m, SpvStoragePhysicalStorageBuffer, t->t_u32);
+    t->t_psb_v2u = spv_ptr(m, SpvStoragePhysicalStorageBuffer, t->t_v2u);
+    t->t_psb_v4u = spv_ptr(m, SpvStoragePhysicalStorageBuffer, t->t_v4u);
+    t->t_psb_u64 = spv_ptr(m, SpvStoragePhysicalStorageBuffer, t->t_u64);
     t->c0 = spv_const_u32(m, 0);
     t->c1 = spv_const_u32(m, 1);
     t->cf0 = spv_const_f32(m, 0.0f);
@@ -2874,6 +3021,9 @@ static int translate_pass(const GcnShaderIn* in, GcnShaderOut* out, const struct
         SPV_OP(&m->modes, SpvOpExecutionMode, fn, SpvExecutionModeLocalSize, in->cs_size[0], in->cs_size[1], in->cs_size[2]);
     }
     spv_name(m, fn, "main");
+
+    // emit private leaf helper before main (only if direct_vsharp emitted a load)
+    emit_mem_load_u32(t);
 
     // function: OpFunction, entry label, variables, body
     SpvWords* f = &m->funcs;

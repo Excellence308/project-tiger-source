@@ -58,10 +58,10 @@ static u64 measure(int phase) {
             u64 vs = sh_addr(sh, 0x48), ps = sh_addr(sh, 0x08);
             KEEP(vs); KEEP(ps);
         } else if (phase == 2) {
-            StageKey k = d1_stage_key((uintptr_t)prog[1], 0, 0, 0, ctx + 0x191, ctx[0x1c5]);
+            StageKey k = d1_stage_key((uintptr_t)prog[1], 0, 0, 0, ctx + 0x191, d1_ps_n_interp(ctx[0x1b6]), ctx[0x1c5]);
             KEEP(k);
         } else if (phase == 3) {
-            ShaderEnt* x = translate((uintptr_t)prog[1], 0, GCN_STAGE_PS, sh + 12, 0, 0, ctx + 0x191, ctx[0x1c5], 0, tex);
+            ShaderEnt* x = translate((uintptr_t)prog[1], 0, GCN_STAGE_PS, sh + 12, 0, 0, ctx + 0x191, d1_ps_n_interp(ctx[0x1b6]), ctx[0x1c5], 0, tex);
             KEEP(x);
         } else {
             DescCtx dc = {sh + 12};
@@ -83,7 +83,7 @@ int main(void) {
         sh[index] = a >> 8; sh[index+1] = a >> 40;
         assert(sh_addr(sh, index) == a);
     }
-    ctx[0x08e] = 1; ctx[0x1c5] = 4 | (6 << 4);
+    ctx[0x08e] = 1; ctx[0x1b6] = 1; ctx[0x1c5] = 4 | (6 << 4);
     const char* names[] = {"front-end draw (VS+PS; stub sink)", "register address decode (two stages)",
         "stage key construction (PS)", "shader lookup/validation (PS)", "inline descriptor read (8 words)"};
     for (int phase = 0; phase < 5; phase++) {

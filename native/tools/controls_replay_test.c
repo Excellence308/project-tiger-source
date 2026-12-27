@@ -130,17 +130,24 @@ static void every_old_key(void) {
     static const struct { u16 code; u32 before_play, before_menu; u32 now[N]; const char* why; } rows[] = {
 #define SAME(c, p, m) {c, p, m, {p, p, p, p, m}, NULL}
         SAME(26, LSU, B_UP), SAME(22, LSD, B_DOWN), SAME(4, LSL, B_L1), SAME(7, LSR, B_R1),  // W S A D
-        SAME(224, B_CIRCLE, 0), SAME(21, B_SQUARE, B_SQUARE), SAME(18, 0, 0),                // Ctrl R O
-        SAME(20, B_L1, 0), SAME(9, B_L1 | B_R1, 0),                                          // Q F
-        SAME(30, B_TRIANGLE, B_TRIANGLE), SAME(31, B_TRIANGLE, 0), SAME(32, B_TRIANGLE, 0),  // 1 2 3
-        SAME(D1_BIND_MMB, B_R3, 0), SAME(D1_BIND_MB4, B_SQUARE, 0), SAME(D1_BIND_MB5, B_CIRCLE, B_CIRCLE),
+        {224, B_CIRCLE, 0, {B_CIRCLE, 0, 0, B_CIRCLE, 0}, "Ctrl Crouch does not honk on vehicles"},
+        {21, B_SQUARE, B_SQUARE, {B_SQUARE, 0, 0, B_SQUARE, B_SQUARE}, "R Reload does not dismount vehicles"},
+        SAME(18, 0, 0),                                                                      // O
+        {20, B_L1, 0, {B_L1, 0, 0, B_L1, 0}, "Q Grenade does not dodge on vehicles"},
+        {9, B_L1 | B_R1, 0, {B_L1 | B_R1, B_CIRCLE, B_CIRCLE, B_L1 | B_R1, 0}, "F honks on vehicles instead of leaking Super"},
+        {30, B_TRIANGLE, B_TRIANGLE, {B_TRIANGLE, 0, 0, B_TRIANGLE, B_TRIANGLE}, "1 does not leak Triangle in vehicles"},
+        {31, B_TRIANGLE, 0, {B_TRIANGLE, 0, 0, B_TRIANGLE, 0}, "2 does not leak Triangle in vehicles"},
+        {32, B_TRIANGLE, 0, {B_TRIANGLE, 0, 0, B_TRIANGLE, 0}, "3 does not leak Triangle in vehicles"},
+        SAME(D1_BIND_MMB, B_R3, 0),
+        {D1_BIND_MB4, B_SQUARE, 0, {B_SQUARE, 0, 0, B_SQUARE, 0}, "unbound Mouse 4 does not dismount vehicles"},
+        {D1_BIND_MB5, B_CIRCLE, B_CIRCLE, {B_CIRCLE, 0, 0, B_CIRCLE, B_CIRCLE}, "unbound Mouse 5 does not honk on vehicles"},
         SAME(58, B_OPTIONS, B_OPTIONS), SAME(12, B_OPTIONS, B_OPTIONS), SAME(43, B_TOUCHPAD, B_TOUCHPAD),
         SAME(41, B_OPTIONS, B_CIRCLE), SAME(40, 0, B_CROSS), SAME(29, 0, B_L2), SAME(27, 0, B_R2),  // Esc Enter Z X
-        SAME(D1_BIND_MWU, B_TRIANGLE, B_UP),
+        {D1_BIND_MWU, B_TRIANGLE, B_UP, {B_TRIANGLE, 0, 0, B_TRIANGLE, B_UP}, "unbound wheel does not leak Triangle in vehicles"},
         {44, B_CROSS, 0, {B_CROSS, B_SQUARE, B_SQUARE, B_CROSS, 0}, "Space leaves a vehicle"},
-        {225, B_L3, B_L3, {B_L3, B_R2, B_L3, B_L3, B_L3}, "Shift brakes an unarmed vehicle"},
-        {8, 0, B_L2, {0, B_SQUARE, B_SQUARE, 0, B_L2}, "E leaves a vehicle with no prompt"},
-        {6, B_R1, 0, {B_R1, B_R1, B_R1, B_L2, 0}, "C blocks with a sword"},
+        {225, B_L3, B_L3, {B_L3, B_R2, 0, B_L3, B_L3}, "Shift brakes an unarmed vehicle and stays quiet on armed vehicles"},
+        SAME(8, 0, B_L2),                                                                    // E does not dismount vehicles
+        {6, B_R1, 0, {B_R1, 0, 0, B_L2, 0}, "C blocks with a sword and does not dodge on vehicles"},
         {D1_BIND_LMB, B_R2, B_CROSS, {B_R2, B_R2, B_R2, B_R1, B_CROSS}, "left button: light attack with a sword"},
         {D1_BIND_RMB, B_L2, B_TRIANGLE, {B_L2, B_L2, B_L2, B_R2, B_TRIANGLE}, "right button: heavy attack with a sword"},
         {82, B_UP, B_UP, {B_UP, B_UP, B_UP, B_UP, LSU}, "arrows move the menu cursor"},
@@ -459,22 +466,27 @@ int main(void) {
     assert((s.buttons & B_R2) && s.r2 == 255);
     event(0x402, 1, 0, 0);
 
-    // Exit vehicle: Space (44) and E (8) BOTH trigger Square even without interact prompt,
-    // and Reload (R = 21) still holds Square as it did before.
-    keys[21] = 1; assert(sample().buttons == B_SQUARE); keys[21] = 0;
-    keys[44] = 1; assert(sample().buttons & B_SQUARE); keys[44] = 0;
-    keys[8] = 1;  assert(sample().buttons & B_SQUARE); keys[8] = 0;
+    // Exit vehicle: Space (44) triggers Square; on-foot Reload (R), Interact (E), Grenade (Q),
+    // Melee (C), and Crouch (Left Ctrl) do NOT leak onto Sparrows!
+    keys[44] = 1; assert(sample().buttons == B_SQUARE); keys[44] = 0;
+    keys[8] = 1;  assert(!sample().buttons); keys[8] = 0;
+    keys[21] = 1; assert(!sample().buttons); keys[21] = 0;
+    keys[20] = 1; assert(!sample().buttons); keys[20] = 0;
+    keys[6] = 1;  assert(!sample().buttons); keys[6] = 0;
 
-    // Sparrow Horn: H (11) and Left Ctrl (224) trigger Circle.
-    keys[11] = 1;  assert(sample().buttons & B_CIRCLE); keys[11] = 0;
-    keys[224] = 1; assert(sample().buttons & B_CIRCLE); keys[224] = 0;
-    g_set.keys[D1_KEY_VEH_HORN][1] = 0;
-    keys[224] = 1; assert(sample().buttons == B_CIRCLE); keys[224] = 0;  // still Crouch's key
-    keys[11] = 1;  assert(sample().buttons & B_CIRCLE); keys[11] = 0;
+    // Sparrow Horn: F (9) triggers Circle only (never on-foot Super L1+R1); H (11) and Left Ctrl (224) do not honk by default.
+    keys[9] = 1;   assert(sample().buttons == B_CIRCLE); keys[9] = 0;
+    keys[11] = 1;  assert(!sample().buttons); keys[11] = 0;
+    keys[224] = 1; assert(!sample().buttons); keys[224] = 0;
 
-    // Side Dodge Left/Right: single tap A/D steers cleanly without dodging;
-    // double-tap A within 260 ms pulses L1, double-tap D within 260 ms pulses R1;
-    // slow taps (> 300 ms apart) never dodge; dedicated custom bind (Q = 20) triggers on single press!
+    // Side Dodge Left/Right (Destiny 2 PC behavior):
+    // - Vehicle dodge left/right are unbound by default; single tap A/D steers cleanly without dodging;
+    // - Double-tap A/D within 260 ms ALWAYS pulses L1/R1 (even with dodge binds unbound!);
+    // - Slow taps (> 300 ms apart) never dodge;
+    // - Rebinding Vehicle dodge left/right to A/D via d1_keys_bind never steals Move left/right,
+    //   never makes A/D dodge on first press, and keeps A/D working in menus;
+    // - Dedicated dodge binds (e.g. Q / E) trigger immediately on single press while double-tap A/D still works.
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 0);
     keys[4] = 1; s = sample(); assert(s.lx == 0 && !(s.buttons & B_L1)); keys[4] = 0; sample();
     replay_ms += 350; // slow second tap: still steering only (refresh live 30 Hz vehicle ctx)
     on_gameplay_layout_flags(r_veh, NULL);
@@ -492,14 +504,36 @@ int main(void) {
     replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL);
     s = sample(); assert(!(s.buttons & B_R1));
 
-    // Dedicated dodge bind (Q = 20) triggers immediately on single press:
-    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 20;
+    // Rebinding dodge left/right to A/D via d1_keys_bind keeps Move left/right intact and still requires double-tap:
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 4);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 7);
+    assert(g_set.keys[D1_KEY_LEFT][0] == 4 && g_set.keys[D1_KEY_RIGHT][0] == 7);
+    replay_ms += 350; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert(s.lx == 0 && !(s.buttons & B_L1)); keys[4] = 0; sample();
+    replay_ms += 120; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert((s.buttons & B_L1) != 0); keys[4] = 0;
+    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL); sample();
+    // Unbinding dodge left/right still preserves Move left/right and double-tap A/D:
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 0);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 0);
+    assert(g_set.keys[D1_KEY_LEFT][0] == 4 && g_set.keys[D1_KEY_RIGHT][0] == 7);
+    replay_ms += 350; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert(s.lx == 0 && !(s.buttons & B_L1)); keys[4] = 0; sample();
+    replay_ms += 120; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert((s.buttons & B_L1) != 0); keys[4] = 0;
+    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL); sample();
+
+    // Dedicated dodge bind (Q = 20, E = 8) triggers immediately on single press while double-tap A still works:
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 20);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 8);
     keys[20] = 1; assert((sample().buttons & B_L1) != 0); keys[20] = 0;
-    // Unbound dodge (0) never dodges even on fast double-tap:
-    g_set.keys[D1_KEY_VEH_DODGE_L][0] = 0;
-    keys[4] = 1; sample(); keys[4] = 0; sample();
-    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL);
-    keys[4] = 1; assert(!(sample().buttons & B_L1)); keys[4] = 0;
+    keys[8] = 1;  assert((sample().buttons & B_R1) != 0); keys[8] = 0;
+    replay_ms += 350; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert(s.lx == 0 && !(s.buttons & B_L1)); keys[4] = 0; sample();
+    replay_ms += 120; on_gameplay_layout_flags(r_veh, NULL);
+    keys[4] = 1; s = sample(); assert((s.buttons & B_L1) != 0); keys[4] = 0;
+    replay_ms += 100; on_gameplay_layout_flags(r_veh, NULL); sample();
+    d1_settings_default_keys();
 
     // Stale vehicle context (> 250 ms without 0x746A81, e.g. Orbit/loading) clears automatically:
     replay_ms += 300;
@@ -507,11 +541,12 @@ int main(void) {
     on_gameplay_layout_flags(r_veh, NULL);
     assert(d1_mouse_in_vehicle() == 1);
 
-    // Dismount (bx = 0x01 on-foot): restores on-foot R reload, Shift sprint, Ctrl crouch, Q grenade!
+    // Dismount (bx = 0x01 on-foot): restores on-foot R reload, F super, Shift sprint, Ctrl crouch, Q grenade!
     r_veh[12] = 0x0001ull;
     on_gameplay_layout_flags(r_veh, NULL);
     assert(d1_mouse_in_vehicle() == 0 && d1_mouse_in_sword() == 0);
     keys[21] = 1; assert(sample().buttons & B_SQUARE); keys[21] = 0;
+    keys[9] = 1;  assert(sample().buttons == (B_L1 | B_R1)); keys[9] = 0;
     keys[11] = 1; assert(!sample().buttons); keys[11] = 0;
 
     // Sword / Relic controls (Destiny 2 PC defaults, bx = 0x80):
@@ -546,7 +581,7 @@ int main(void) {
     event(0x401, 1, 0, 0); s = sample(); assert(s.buttons == B_R2); event(0x402, 1, 0, 0);
     keys[25] = 1; assert(sample().buttons == B_R1); keys[25] = 0;
 
-    // An armed vehicle (0x10): Shift is L3 as it was, never the weapon.
+    // An armed vehicle (0x10): Shift never fires the weapon and on-foot combat keys do not leak.
     d1_settings_default_keys();
     r_veh[12] = 0x0010ull;
     on_gameplay_layout_flags(r_veh, NULL);
@@ -555,15 +590,16 @@ int main(void) {
         PadState ps = {0, 128, 128, 128, 128, 0, 0};
         D1KbmGameplayState gp = {0};
         poll_kbm(&gp, &ps);
-        assert(gp.actions == (1u << D1_ACT_SPRINT));
+        assert(gp.actions == 0);
     }
     keys[225] = 0;
+    g_gp_wheel_btn = 0;
     queue_wheel_bind(225, 1);
-    assert(g_gp_wheel_btn == B_L3);
+    assert(g_gp_wheel_btn == 0);
     g_gp_wheel_until = 0;
-    // Grenade's and Melee's keys still dodge on a vehicle.
-    keys[20] = 1; assert(sample().buttons == B_L1); keys[20] = 0;
-    keys[6] = 1; assert(sample().buttons == B_R1); keys[6] = 0;
+    // Grenade's and Melee's keys do not leak into armed vehicle dodges either.
+    keys[20] = 1; assert(sample().buttons == 0); keys[20] = 0;
+    keys[6] = 1; assert(sample().buttons == 0); keys[6] = 0;
 
     // ESDF, fire on G, nothing set for vehicles or swords: they follow the player's keys.
     d1_settings_default_keys();
@@ -587,17 +623,16 @@ int main(void) {
 
     every_old_key();
 
-    // Square held since before mounting (Space, E, Reload, Mouse 4) does not dismount; a new press does.
+    // Exit vehicle (Space) held since before mounting does not dismount; a new press does.
     u64 r_mount[16] = {0};
-    const int held[] = {44, 8, 21, 0};
-    for (int i = 0; i < 4; i++) {
+    {
         replay_ms += 400;
         r_mount[12] = 0x0001; on_gameplay_layout_flags(r_mount, NULL);
-        if (held[i]) keys[held[i]] = 1; else event(0x401, 4, 0, 0);
+        keys[44] = 1;
         sample();
         r_mount[12] = 0x0020; on_gameplay_layout_flags(r_mount, NULL);
         assert(!(sample().buttons & B_SQUARE) && !(sample().buttons & B_SQUARE));
-        if (held[i]) keys[held[i]] = 0; else event(0x402, 4, 0, 0);
+        keys[44] = 0;
         sample();
         keys[44] = 1; assert(sample().buttons & B_SQUARE); keys[44] = 0;
         sample();

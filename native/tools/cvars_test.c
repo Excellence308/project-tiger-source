@@ -35,10 +35,12 @@ int main(void) {
     assert(g_set.keys[D1_KEY_VEH_FIRE][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_FIRE][1] == 0);
     assert(g_set.keys[D1_KEY_VEH_BOOST][0] == D1_BIND_RMB && g_set.keys[D1_KEY_VEH_BOOST][1] == 0);
     assert(g_set.keys[D1_KEY_VEH_BRAKE][0] == 225 && g_set.keys[D1_KEY_VEH_BRAKE][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 4 && g_set.keys[D1_KEY_VEH_DODGE_L][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_DODGE_R][0] == 7 && g_set.keys[D1_KEY_VEH_DODGE_R][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 8);
-    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11 && g_set.keys[D1_KEY_VEH_HORN][1] == 224);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_L][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_R][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_R][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9 && g_set.keys[D1_KEY_VEH_HORN][1] == 0);
+    // Sparrow horn (VEH context) shares F with on-foot Super without conflict.
+    assert(g_set.keys[D1_KEY_SUPER][0] == 9 && g_set.keys[D1_KEY_VEH_HORN][0] == 9);
     assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_SWORD_LIGHT][1] == 0);
     assert(g_set.keys[D1_KEY_SWORD_HEAVY][0] == D1_BIND_RMB && g_set.keys[D1_KEY_SWORD_HEAVY][1] == 0);
     assert(g_set.keys[D1_KEY_SWORD_BLOCK][0] == 6 && g_set.keys[D1_KEY_SWORD_BLOCK][1] == 0);
@@ -58,7 +60,7 @@ int main(void) {
         assert(strstr(readme, a->name) != NULL);
         if (a->ctx == D1_CTX_HOT) continue;
         assert(a->ctx == D1_CTX_VEH || a->ctx == D1_CTX_SWORD);
-        assert((a->from[0] || a->from[1]) && (g_set.follow >> i & 1));
+        assert(g_set.follow >> i & 1);
     }
     d1_keys_follow();
     for (int i = 0; i < D1_NACT; i++)
@@ -70,20 +72,44 @@ int main(void) {
     d1_keys_bind(D1_KEY_VEH_HORN, 0, D1_BIND_LMB);
     assert(g_set.keys[D1_KEY_FIRE][1] == D1_BIND_LMB && g_set.keys[D1_KEY_SWORD_LIGHT][1] == D1_BIND_LMB);
     assert(g_set.keys[D1_KEY_VEH_FIRE][0] == 0 && g_set.keys[D1_KEY_VEH_FIRE][1] == 0);
-    d1_keys_bind(D1_KEY_FWD, 0, 8);  // E: off Interact, and so off Exit, which goes on following
-    assert(!g_set.keys[D1_KEY_INTERACT][0] && !g_set.keys[D1_KEY_VEH_EXIT][1]);
+    d1_keys_bind(D1_KEY_FWD, 0, 8);  // E: off Interact, Exit still follows Jump (Space only)
+    assert(!g_set.keys[D1_KEY_INTERACT][0] && g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && !g_set.keys[D1_KEY_VEH_EXIT][1]);
     assert(g_set.follow >> D1_KEY_VEH_EXIT & 1);
-
-    // The horn's own H gives way to Exit, and comes back when H is free: it goes on following.
+    // Secondary Jump bind (e.g. Wheel Down) does not leak into Exit vehicle slot 2.
+    d1_keys_bind(D1_KEY_JUMP, 1, D1_BIND_MWD);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
+    // Jump cleared, or on the wheel with Space second: Exit keeps a key that can be held.
     d1_settings_default_keys();
-    d1_keys_bind(D1_KEY_JUMP, 0, 11);
-    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 11 && !g_set.keys[D1_KEY_VEH_HORN][0]);
+    d1_keys_bind(D1_KEY_JUMP, 0, 0);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 0 && g_set.keys[D1_KEY_VEH_EXIT][1] == 8);  // E
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_JUMP, 0, D1_BIND_MWD);
+    d1_keys_bind(D1_KEY_JUMP, 1, 44);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == D1_BIND_MWD && g_set.keys[D1_KEY_VEH_EXIT][1] == 44);
+    // Binding Vehicle dodge left/right to A/D never steals Move left/right (nor unbinding them).
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 4);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 7);
+    assert(g_set.keys[D1_KEY_LEFT][0] == 4 && g_set.keys[D1_KEY_RIGHT][0] == 7);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 4 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 7);
+    d1_keys_bind(D1_KEY_VEH_DODGE_L, 0, 0);
+    d1_keys_bind(D1_KEY_VEH_DODGE_R, 0, 0);
+    assert(g_set.keys[D1_KEY_LEFT][0] == 4 && g_set.keys[D1_KEY_RIGHT][0] == 7);
+
+    // The horn's own F gives way to Exit or a live-everywhere bind, and comes back when F is free;
+    // binding on-foot Grenade to F does NOT conflict with Sparrow horn.
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_GRENADE, 0, 9);
+    assert(g_set.keys[D1_KEY_GRENADE][0] == 9 && g_set.keys[D1_KEY_VEH_HORN][0] == 9);
+    d1_settings_default_keys();
+    d1_keys_bind(D1_KEY_JUMP, 0, 9);
+    assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 9 && !g_set.keys[D1_KEY_VEH_HORN][0]);
     d1_keys_bind(D1_KEY_JUMP, 0, 44);
-    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11);
-    d1_keys_bind(D1_KEY_MENU, 1, 11);  // an action live everywhere
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9);
+    d1_keys_bind(D1_KEY_MENU, 1, 9);  // an action live everywhere
     assert(!g_set.keys[D1_KEY_VEH_HORN][0] && (g_set.follow >> D1_KEY_VEH_HORN & 1));
     d1_keys_bind(D1_KEY_MENU, 1, 0);
-    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 11);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9);
 
     // Restore default keys also drops the other names' lines from a kept file.
     char alias_xml[256];
@@ -93,12 +119,12 @@ int main(void) {
     fputs("<cvars>\n<namespace name=\"key_bindings\">\n<cvar name=\"sword_light_attack\" value=\"g!unused\" />\n"
           "<cvar name=\"sparrow_horn\" value=\"j!unused\" />\n</namespace>\n</cvars>\n", af);
     fclose(af);
-    assert(d1_cvars_load(alias_xml) == 1 && g_set.keys[D1_KEY_SWORD_LIGHT][0] == 10);
+    assert(d1_cvars_load(alias_xml) == 1 && g_set.keys[D1_KEY_SWORD_LIGHT][0] == 10 && g_set.keys[D1_KEY_VEH_HORN][0] == 13);
     d1_settings_default_keys();
     assert(d1_cvars_save(alias_xml) == 0);
     d1_settings_default_keys();
     d1_cvars_load(alias_xml);
-    assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_HORN][0] == 11);
+    assert(g_set.keys[D1_KEY_SWORD_LIGHT][0] == D1_BIND_LMB && g_set.keys[D1_KEY_VEH_HORN][0] == 9);
     unlink(alias_xml);
     d1_settings_default_keys();
 
@@ -115,7 +141,7 @@ int main(void) {
     fclose(of);
     d1_settings_load();
     assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44 && g_set.keys[D1_KEY_VEH_EXIT][1] == 0);
-    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 22 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 9);
+    assert(g_set.keys[D1_KEY_VEH_DODGE_L][0] == 0 && g_set.keys[D1_KEY_VEH_DODGE_R][0] == 0);
     assert(g_set.keys[D1_KEY_SWORD_BLOCK][0] == 8);  // set explicitly: kept
     g_set.volume = 70;
     d1_keys_bind(D1_KEY_JUMP, 1, 10);
@@ -454,6 +480,70 @@ int main(void) {
     fclose(f);
     d1_settings_load();
     assert(g_set.keys[D1_KEY_PANEL][0] == 67);
+
+    // 7. Declarative token/alias normalization and order-independent precedence, as before:
+    //    a canonical line (even `unused`) beats an alias, regardless of XML line order, so a key the
+    //    player removed stays removed; an alias alone binds the action.
+    assert(d1_cvar_parse_key("left mouse button") == D1_BIND_LMB);
+    assert(d1_cvar_parse_key("  mouse  wheel  down ") == D1_BIND_MWD);
+    assert(d1_cvar_parse_key("caps lock") == 57);
+    assert(d1_cvar_parse_key("control") == 224 && d1_cvar_parse_key("shift") == 225 && d1_cvar_parse_key("alt") == 226);
+
+    for (int order = 0; order < 2; order++) {
+        f = fopen(xml_path, "w");
+        assert(f != NULL);
+        fprintf(f, "<?xml version=\"1.0\"?>\n<cvars>\n  <namespace name=\"key bindings\">\n");
+        if (order == 0) {
+            fprintf(f, "    <cvar name=\"toggle_crouch\" value=\"control!unused\" />\n"
+                       "    <cvar name=\"hold_crouch\" value=\"unused!unused\" />\n"
+                       "    <cvar name=\"hold_zoom\" value=\"x!unused\" />\n");
+        } else {
+            fprintf(f, "    <cvar name=\"hold_crouch\" value=\"unused!unused\" />\n"
+                       "    <cvar name=\"toggle_crouch\" value=\"control!unused\" />\n"
+                       "    <cvar name=\"hold_zoom\" value=\"x!unused\" />\n");
+        }
+        fprintf(f, "    <cvar name=\"vehicle_jump\" value=\"space!unused\" />\n"
+                   "    <cvar name=\"vehicle_honk\" value=\"f!unused\" />\n"
+                   "    <cvar name=\"melee_uncharged\" value=\"c!unused\" />\n"
+                   "    <cvar name=\"ui_gamepad_button_back\" value=\"tab!unused\" />\n"
+                   "    <cvar name=\"ui_abort_activity\" value=\"o!unused\" />\n"
+                   "    <cvar name=\"keep_unknown_cvar\" value=\"1\" />\n"
+                   "  </namespace>\n</cvars>\n");
+        fclose(f);
+        d1_settings_default_keys();
+        assert(d1_cvars_load(xml_path) > 0);
+        assert(g_set.keys[D1_KEY_CROUCH][0] == 0);  // hold_crouch = unused wins over the alias
+        assert(g_set.keys[D1_KEY_AIM][0] == 27);
+        assert(g_set.keys[D1_KEY_VEH_EXIT][0] == 44);
+        assert(g_set.keys[D1_KEY_VEH_HORN][0] == 9);
+        assert(g_set.keys[D1_KEY_MELEE][0] == 6);
+        assert(g_set.keys[D1_KEY_GHOST][0] == 43);
+        assert(g_set.keys[D1_KEY_ORBIT][0] == 18);
+    }
+    // Saving keeps unknown cvars; an explicit unbind is written as a canonical line and stays unbound.
+    d1_keys_bind(D1_KEY_VEH_HORN, 0, 0);
+    d1_keys_bind(D1_KEY_VEH_HORN, 1, 0);
+    assert(d1_cvars_save(xml_path) == 0);
+    f = fopen(xml_path, "r");
+    assert(f != NULL);
+    vlen = fread(vbuf, 1, sizeof vbuf - 1, f);
+    vbuf[vlen] = 0;
+    fclose(f);
+    assert(strstr(vbuf, "name=\"key bindings\"") != NULL);
+    assert(strstr(vbuf, "keep_unknown_cvar") != NULL);
+    d1_settings_default_keys();
+    assert(d1_cvars_load(xml_path) > 0);
+    assert(g_set.keys[D1_KEY_VEH_HORN][0] == 0 && g_set.keys[D1_KEY_VEH_HORN][1] == 0);
+    assert(g_set.keys[D1_KEY_CROUCH][0] == 0);
+
+    // Of two aliases for one action the last bound one wins, as on main.
+    f = fopen(xml_path, "w");
+    assert(f != NULL);
+    fputs("<cvars>\n<namespace name=\"key_bindings\">\n<cvar name=\"toggle_crouch\" value=\"z!unused\" />\n"
+          "<cvar name=\"toggle_crouch\" value=\"x!unused\" />\n</namespace>\n</cvars>\n", f);
+    fclose(f);
+    d1_settings_default_keys();
+    assert(d1_cvars_load(xml_path) > 0 && g_set.keys[D1_KEY_CROUCH][0] == 27);
 
     unlink(ini_path);
     unlink(xml_path);
