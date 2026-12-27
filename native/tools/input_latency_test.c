@@ -647,16 +647,77 @@ static void test_extract_x2_pipeline(void) {
     g_extract = (typeof(g_extract)){0};
     g_late_extract = 0;
 }
-#endif
+static void* uncap_80fps_notify(void* arg) {
+    u64 x6 = *(const u64*)arg;
+    const u64 ms = 1000000;
+    for (;;) {
+        pthread_mutex_lock(&g_input_lock);
+        int waiting = g_extract.waiting == EXTRACT_WAIT_READY;
+        pthread_mutex_unlock(&g_input_lock);
+        if (waiting) break;
+        sched_yield();
+    }
+    // Sleep 6 ms (well past the old 2 ms spin cap) to model an 80 FPS GPU-bound counter gate.
+    nanosleep(&(struct timespec){.tv_nsec = 6 * ms}, NULL);
+    u64 end = now_ns();
+    u64 begin = x6 + 3 * ms;
+    if (begin >= end) begin = end - ms;
+    overlap_ready(3, begin, end, end - begin, 42);
+    for (;;) {
+        pthread_mutex_lock(&g_input_lock);
+        int second = g_extract.waiting == EXTRACT_WAIT_HOLD;
+        int done = !g_extract.waiting && g_extract.x2 != 0;
+        if (second) d1_mouse_add(8, 0);
+        pthread_mutex_unlock(&g_input_lock);
+        if (second || done) break;
+        sched_yield();
+    }
+    return NULL;
+}
 
-// The game's job thread is never parked: both waits of one view share one short spin.
-static void test_extract_spin_budget(void) {
-    assert(g_extract_spin_ns == 2000000);
-    const u64 ms = 1000000, tick = 500 * ms, budget = 100 * ms, ready_after = 60 * ms;
-    g_extract_spin_ns = budget;
+// Both waits of one view sleep on a futex and share one bounded budget so GPU-bound
+// uncapped frames (~40..240+ FPS) wake on prior READY and execute the post-ready hold.
+static void test_extract_wait_budget(void) {
+    assert(g_extract_max_wait_ns == 25000000);
+    const u64 ms = 1000000;
+
+    // 1. Default 25 ms budget at realistic 30 Hz sim / ~80 FPS GPU-bound (12 ms frame):
+    //    must wake on prior READY after ~6 ms (not time out at 2 ms), hold for Phase 2,
+    //    capture mouse motion added during Phase 2, and preserve 2-frame history.
     g_late_extract = 2;
     g_native_look_ok = 1;
-    u64 start = now_ns(), prior = start - 100 * ms;
+    clear_motion();
+    cnt_take(&c_extract_waits);
+    cnt_take(&c_extract_ready);
+    cnt_take(&c_extract_holds);
+    cnt_take(&c_extract_late);
+    cnt_take(&c_extract_matched);
+    u64 tick30 = 33333333;
+    u64 start = now_ns(), prior = start - 5 * ms, x6 = start - ms;
+    g_prior_gate = (WorldGate){.gnm_ns = prior, .end = prior - 1};
+    g_producer = (typeof(g_producer)){.gnm_ns = prior, .addr = 11, .value = 42};
+    g_extract = (typeof(g_extract)){
+        .rendering = 3, .x6 = x6, .work = ms,
+        .last = {.ready = prior - 1, .interval = 12 * ms, .production = 4 * ms},
+        .prev = {.ready = prior - 12 * ms, .interval = 12 * ms, .production = 4 * ms},
+    };
+    g_last_look_ms = now_ms();
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, uncap_80fps_notify, &x6));
+    extract_begin(4, tick30);
+    assert(!pthread_join(worker, NULL));
+    assert(cnt_take(&c_extract_waits) == 1 && cnt_take(&c_extract_ready) == 1);
+    assert(cnt_take(&c_extract_holds) == 1 && !cnt_take(&c_extract_late));
+    assert(g_extract.last.ready && g_extract.prev.ready && !g_extract.rendering);
+    assert(g_extract.x2 >= start + 9 * ms && g_dx == 8);
+    cnt_take(&c_extract_matched);
+    clear_motion();
+
+    // 2. Both waits together still respect a tighter configured wait budget.
+    const u64 tick = 500 * ms, budget = 100 * ms, ready_after = 60 * ms;
+    g_extract_max_wait_ns = budget;
+    start = now_ns();
+    prior = start - 100 * ms;
     g_prior_gate = (WorldGate){.gnm_ns = prior, .end = prior - 1};
     g_producer = (typeof(g_producer)){.gnm_ns = prior, .addr = 11, .value = 42};
     g_extract = (typeof(g_extract)){
@@ -666,7 +727,6 @@ static void test_extract_spin_budget(void) {
     };
     g_last_look_ms = now_ms();
     u64 holds = cnt_take(&c_extract_holds);
-    pthread_t worker;
     assert(!pthread_create(&worker, NULL, overlap_notify, (void*)&ready_after));
     extract_begin(4, tick);
     assert(!pthread_join(worker, NULL));
@@ -679,6 +739,108 @@ static void test_extract_spin_budget(void) {
     g_extract = (typeof(g_extract)){0};
     g_late_extract = 0;
 }
+
+static void* brief_input_lock_holder(void* arg) {
+    _Atomic int* ready = arg;
+    pthread_mutex_lock(&g_input_lock);
+    atomic_store_explicit(ready, 1, memory_order_release);
+    u64 until = now_ns() + 20000ull; // 20 us deterministic brief contention (no timer-slack oversleep)
+    while (now_ns() < until) __builtin_ia32_pause();
+    pthread_mutex_unlock(&g_input_lock);
+    return NULL;
+}
+
+static void test_extract_resilience(void) {
+    const u64 ms = 1000000ull, tick = 33333333ull;
+    g_extract = (typeof(g_extract)){0};
+    g_late_extract = 2;
+    g_guest_timing = 1;
+    g_native_look_ok = 1;
+    g_last_look_ms = now_ms();
+    test_cap = 0;
+    panel_open = 0;
+    cnt_take(&c_extract_skip_lock);
+    cnt_take(&c_extract_skip_prod);
+    cnt_take(&c_extract_skip_hist);
+    cnt_take(&c_extract_matched);
+
+    // 1. Brief cross-thread contention on g_input_lock must NOT drop d1_flip_submitted()
+    //    or skip extract_begin() with skip_lock.
+    _Atomic int held = 0;
+    pthread_t th;
+    assert(pthread_create(&th, NULL, brief_input_lock_holder, &held) == 0);
+    while (!atomic_load_explicit(&held, memory_order_acquire)) sched_yield();
+    tl_in_world_flip = 1;
+    tl_world_gate = (WorldGate){.packet = 401, .record = 500, .end = 1000};
+    u64 stamp = now_ns();
+    d1_flip_submitted(500 + 0x30, stamp);
+    assert(pthread_join(th, NULL) == 0);
+    assert(tl_world_gate.gnm_ns == stamp && g_producer.gnm_ns == stamp);
+    tl_in_world_flip = 0;
+    tl_world_gate = (WorldGate){0};
+
+    held = 0;
+    assert(pthread_create(&th, NULL, brief_input_lock_holder, &held) == 0);
+    while (!atomic_load_explicit(&held, memory_order_acquire)) sched_yield();
+    extract_begin(402, tick);
+    assert(pthread_join(th, NULL) == 0);
+    assert(cnt_take(&c_extract_skip_lock) == 0 && g_extract.building == 402);
+
+    // 2. Train 2 matched mode-2 frames, then inject an isolated 1-frame transient prod mismatch.
+    //    EWMA cadence must be preserved so the next frame STILL has positive extract_slack()
+    //    instead of triggering 2-3 consecutive skip_hist frames.
+    g_extract = (typeof(g_extract)){0};
+    u64 base = now_ns();
+    for (int i = 0; i < 2; i++) {
+        u64 gnm = base + (u64)i * 10 * ms;
+        u64 pkt = 410 + (u64)i;
+        g_producer = (typeof(g_producer)){.gnm_ns = gnm, .addr = 11, .value = (u32)(60 + i)};
+        g_prior_gate = (WorldGate){.gnm_ns = gnm, .end = gnm - 100};
+        g_world_y6_end = gnm + 100;
+        extract_packet(pkt, gnm + 2 * ms, 1 * ms);
+        overlap_ready(pkt, gnm + 3 * ms, gnm + 10 * ms, 7 * ms, (u32)(60 + i));
+    }
+    assert(cnt_take(&c_extract_matched) == 2 && g_extract.ema_interval == 10 * ms);
+
+    // Isolated transient prod mismatch (wrong target): must count skip_prod, yet preserve slack!
+    u64 gnm2 = base + 20 * ms;
+    g_producer = (typeof(g_producer)){.gnm_ns = gnm2, .addr = 11, .value = 62};
+    g_prior_gate = (WorldGate){.gnm_ns = gnm2, .end = gnm2 - 100};
+    g_world_y6_end = gnm2 + 100;
+    extract_packet(412, gnm2 + 2 * ms, 1 * ms);
+    overlap_ready(412, gnm2 + 3 * ms, gnm2 + 10 * ms, 7 * ms, 999);
+    assert(cnt_take(&c_extract_skip_prod) == 1);
+    u64 iv = 0;
+    assert(extract_slack(tick, &iv) > 0 && iv == 10 * ms);
+    assert(g_extract.miss_streak == 1);
+
+    // 3rd consecutive prod mismatch clears EWMA safely.
+    for (int m = 0; m < 2; m++) {
+        u64 gm = base + (u64)(30 + m * 10) * ms;
+        extract_packet(413 + (u64)m, gm + 2 * ms, 1 * ms);
+        overlap_ready(413 + (u64)m, gm + 3 * ms, gm + 10 * ms, 7 * ms, 999);
+    }
+    assert(g_extract.ema_interval == 0 && g_extract.miss_streak == 0);
+
+    // 3. Slew-limiting caps single-frame Phase 2 hold jump to <= 1.5 ms while staying inside reserve.
+    g_extract = (typeof(g_extract)){
+        .prev = {.ready = base, .service = 8 * ms, .asleep = 6 * ms, .work = 1 * ms, .interval = 12 * ms, .production = 3 * ms},
+        .last = {.ready = base + 12 * ms, .service = 8 * ms, .asleep = 6 * ms, .work = 1 * ms, .interval = 12 * ms, .production = 3 * ms},
+        .ema_interval = 12 * ms,
+        .ema_production = 3 * ms,
+        .ema_ready = base + 12 * ms,
+        .last_hold_ns = 2 * ms,
+    };
+    // Raw slack = 9 ms -> target_hold = 6 ms, but slew cap limits it to 2 + 1.5 = 3.5 ms.
+    // Call extract_overlap at base + 12 ms + 4 ms (already past 3.5 ms slew-capped deadline):
+    // must return immediately without sleeping!
+    u64 t_check = base + 12 * ms + 4 * ms;
+    assert(extract_overlap(420, t_check, tick) == t_check);
+
+    g_extract = (typeof(g_extract)){0};
+    g_late_extract = 0;
+}
+#endif
 
 static void put_image(u64 va, const void* bytes, u32 n) {
     for (u64 page = (EB + va) & ~0xfffull; page < EB + va + n; page += 0x1000) {
@@ -777,12 +939,13 @@ int main(void) {
     test_flip_tracking();
 #ifdef __linux__
     test_gate();
-    test_extract_spin_budget();
-    g_extract_spin_ns = 200000000;  // the notifier threads below need time to be scheduled
+    test_extract_wait_budget();
+    g_extract_max_wait_ns = 200000000;  // the notifier threads below need time to be scheduled
     test_extract_budget();
     test_extract_overlap();
     test_capped_extract_and_gate_overlap();
     test_extract_x2_pipeline();
+    test_extract_resilience();
 #endif
     puts("input_latency_test: PASS");
     return 0;

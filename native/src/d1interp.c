@@ -73,7 +73,6 @@
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#include <x86intrin.h>
 #endif
 
 #include "d1.h"
@@ -1496,18 +1495,23 @@ static int gate_producer_matches(void) {
 // Optional X2 scheduling for the split render path. X6 waits for the previous
 // Y6, so X2..X5 can overlap that packet's counter wait. Delay only the start
 // of view extraction, before reading the camera, mouse, alpha or pose stash.
-// Keep two complete, consecutive world packets. A single hitch must never
-// create a budget. All state below is protected by g_input_lock.
+// Keep two complete, consecutive world packets plus a smoothed mode-2 cadence
+// estimate so an isolated transient producer mismatch never wipes history for
+// 2-3 frames, and slew-limit Phase 2 hold variance. Protected by g_input_lock.
 typedef struct { u64 ready, service, asleep, work, interval, production; } ExtractSample;
 static struct {
     u64 building, x2, x5;
     u64 rendering, x6, work;
     ExtractSample last, prev;
+    u64 ema_interval, ema_production, ema_ready, last_hold_ns;
+    u32 miss_streak;
     int waiting;
 } g_extract;
-static atomic_uint g_extract_event;  // bumped when the packet being waited for finishes
-// X2 runs on one of the game's job threads. It is never put to sleep: it spins, at most this long per view.
-static u64 g_extract_spin_ns = 2000000;
+static _Atomic u32 g_extract_event;  // bumped when the packet being waited for finishes
+// Maximum combined wait (Phase 1 ready wait + Phase 2 post-ready hold) per view.
+// X2 sleeps on a private CLOCK_MONOTONIC futex (0% CPU) and wakes immediately when
+// the prior packet hits READY; capped so a stall never parks a job worker for long.
+static u64 g_extract_max_wait_ns = 25000000;
 
 static int late_extract_mode(const char* env, int supported) {
     if (!supported || !env || (strcmp(env, "1") && strcmp(env, "2"))) return 0;
@@ -1546,15 +1550,25 @@ static u64 extract_slack(u64 tick, u64* interval) {
 
 enum { EXTRACT_WAIT_READY = 1, EXTRACT_WAIT_HOLD };
 
-// Entered and left with g_input_lock held. The caller keeps the deadline within the view's spin budget.
+// Entered and left with g_input_lock held. Sleeps on a private CLOCK_MONOTONIC futex
+// (0% CPU) until deadline or extract_finish() wakes it.
 static u64 extract_wait_until(u64 deadline, int phase) {
     u64 now = now_ns();
-    unsigned seen = atomic_load(&g_extract_event);
+    if (now >= deadline) return now;
+    u32 seen = atomic_load_explicit(&g_extract_event, memory_order_relaxed);
     g_extract.waiting = phase;
     pthread_mutex_unlock(&g_input_lock);
-    while (now < deadline && atomic_load(&g_extract_event) == seen) {
-        _mm_pause();
+    struct timespec until = {(time_t)(deadline / 1000000000ull), (long)(deadline % 1000000000ull)};
+    while (now < deadline && atomic_load_explicit(&g_extract_event, memory_order_acquire) == seen) {
+        long r = syscall(SYS_futex, &g_extract_event, FUTEX_WAIT_BITSET_PRIVATE, seen,
+                         &until, NULL, FUTEX_BITSET_MATCH_ANY);
+        int err = r ? errno : 0;
         now = now_ns();
+        if (r && err != EINTR && err != EAGAIN) {
+            if (err != ETIMEDOUT)
+                clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
     }
     pthread_mutex_lock(&g_input_lock);
     g_extract.waiting = 0;
@@ -1570,11 +1584,34 @@ static int late_extract_look(void) {
            !__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
 }
 
+// Bounded mutex acquire for extract_begin(): resolves brief cross-thread
+// microsecond contention on g_input_lock without dropping frames to skip_lock,
+// while timing out cleanly in 1 ms if the same thread already holds the lock.
+static int extract_lock_try(void) {
+    if (pthread_mutex_trylock(&g_input_lock) == 0) return 0;
+    struct timespec rt;
+    if (clock_gettime(CLOCK_REALTIME, &rt) != 0) return -1;
+    rt.tv_nsec += 1000000; // 1 ms bounded wait; all g_input_lock holders are non-blocking
+    if (rt.tv_nsec >= 1000000000l) {
+        rt.tv_nsec -= 1000000000l;
+        rt.tv_sec += 1;
+    }
+    return pthread_mutex_timedlock(&g_input_lock, &rt);
+}
+
+static void extract_reset_history(void) {
+    g_extract.prev = g_extract.last = (ExtractSample){0};
+    g_extract.ema_interval = g_extract.ema_production = g_extract.ema_ready = 0;
+    g_extract.last_hold_ns = 0;
+    g_extract.miss_streak = 0;
+}
+
 static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
     u64 interval, slack = extract_slack(tick, &interval);
-    // One limit for both waits: together they stay within the view's spin budget
-    // and half a simulation step.
-    u64 limit = now + (g_extract_spin_ns < tick / 2 ? g_extract_spin_ns : tick / 2);
+    // One limit for both waits: together they stay within the view's wait budget
+    // and one simulation step (covers cold start and steady state down to ~40 FPS).
+    u64 cap = g_extract_max_wait_ns < tick ? g_extract_max_wait_ns : tick;
+    u64 limit = now + cap;
     int gate_blocked = g_extract.rendering && packet != g_extract.rendering &&
                        atomic_load_explicit(&g_world_gate_packet, memory_order_acquire) == g_extract.rendering;
     if ((!slack || now < g_extract.last.ready || now - g_extract.last.ready >= tick) && !gate_blocked) {
@@ -1606,7 +1643,7 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
         if (g_extract.rendering) {
             // A blocked helper or a workload change can miss the first
             // deadline. Require fresh history before trying another wait.
-            g_extract.last = g_extract.prev = (ExtractSample){0};
+            extract_reset_history();
             return now;
         }
         if (g_extract.building != packet || !late_extract_look()) return now;
@@ -1615,16 +1652,31 @@ static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
         slack = extract_slack(tick, &interval);
         if (!slack) return now;
     }
+    if (g_extract.ema_interval > g_extract.ema_production) {
+        u64 ema_slack = g_extract.ema_interval - g_extract.ema_production;
+        if (ema_slack < slack) slack = ema_slack;
+    }
     u64 latest = g_extract.last.ready + slack;
-    u64 deadline = latest - slack / 3;
+    u64 target_hold = slack - slack / 3;
+    if (g_extract.ema_interval && g_extract.last_hold_ns) {
+        const u64 max_step = 1500000ull; // cap per-frame Phase 2 hold slew to +-1.5 ms
+        if (target_hold > g_extract.last_hold_ns + max_step)
+            target_hold = g_extract.last_hold_ns + max_step;
+        else if (target_hold + max_step < g_extract.last_hold_ns)
+            target_hold = g_extract.last_hold_ns - max_step;
+        if (target_hold > slack - slack / 3) target_hold = slack - slack / 3;
+    }
+    u64 deadline = g_extract.last.ready + target_hold;
     if (deadline > limit) deadline = limit;
+    // Also when the deadline has passed: else the slew limit could never climb past a late start.
+    g_extract.last_hold_ns = deadline - g_extract.last.ready;
     if (now >= deadline) return now;
     u64 end = extract_wait_until(deadline, EXTRACT_WAIT_HOLD);
     cnt_add(&c_extract_holds, 1);
     cnt_add(&c_extract_hold_ns, end - now);
     if (end >= latest) {
         cnt_add(&c_extract_late, 1);
-        g_extract.last = g_extract.prev = (ExtractSample){0};
+        extract_reset_history();
     }
     return end;
 }
@@ -1641,7 +1693,7 @@ static void extract_begin(u64 packet, u64 tick) {
     } else if (in_gate) {
         if (g_late_extract == 2) cnt_add(&c_extract_skip_gate, 1);
     }
-    if (pthread_mutex_trylock(&g_input_lock)) {
+    if (extract_lock_try()) {
         if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
         return;
     }
@@ -1658,9 +1710,10 @@ static void extract_begin(u64 packet, u64 tick) {
     g_extract.x2 = g_extract.x5 = 0;
     u64 end = now;
     if (overlap) end = extract_overlap(packet, now, tick);
-    else if (deadline)
-        end = extract_wait_until(deadline < now + g_extract_spin_ns ? deadline : now + g_extract_spin_ns,
-                                 EXTRACT_WAIT_READY);
+    else if (deadline) {
+        u64 cap = g_extract_max_wait_ns < tick ? g_extract_max_wait_ns : tick;
+        end = extract_wait_until(deadline < now + cap ? deadline : now + cap, EXTRACT_WAIT_READY);
+    }
     if (end > now) {
         tl_extract_wait_ns = end - now;
         cnt_add(&c_extract_waits, 1);
@@ -1679,12 +1732,13 @@ static void extract_finish(u64 packet, u64 ready, u64 asleep) {
         g_extract.prev = g_extract.last;
         g_extract.last = (ExtractSample){ready, ready - g_extract.x6, asleep, g_extract.work};
     } else {
-        g_extract.prev = g_extract.last = (ExtractSample){0};
+        extract_reset_history();
     }
     g_extract.rendering = 0;
     if (g_extract.waiting) {
         if (matched && g_extract.waiting == EXTRACT_WAIT_READY) cnt_add(&c_extract_ready, 1);
-        atomic_fetch_add(&g_extract_event, 1);
+        atomic_fetch_add_explicit(&g_extract_event, 1, memory_order_release);
+        syscall(SYS_futex, &g_extract_event, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
     }
 }
 
@@ -1718,11 +1772,35 @@ static void extract_mark(u64 key, unsigned stage, u64 now) {
                        g_prior_gate.gnm_ns <= g_extract.x6 && g_extract.x6 <= tl_world_gate.begin &&
                        tl_world_gate.begin < tl_world_gate.end &&
                        tl_gate.sleep_ns <= tl_world_gate.end - tl_world_gate.begin) {
-                g_extract.last.interval = tl_world_gate.end - g_prior_gate.gnm_ns;
-                g_extract.last.production = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                u64 iv = tl_world_gate.end - g_prior_gate.gnm_ns;
+                u64 pr = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                g_extract.last.interval = iv;
+                g_extract.last.production = pr;
+                if (!g_extract.ema_interval) {
+                    g_extract.ema_interval = iv;
+                    g_extract.ema_production = pr;
+                } else {
+                    g_extract.ema_interval = (g_extract.ema_interval * 3 + iv) / 4;
+                    g_extract.ema_production = (g_extract.ema_production * 3 + pr) / 4;
+                }
+                g_extract.ema_ready = g_extract.last.ready;
+                g_extract.miss_streak = 0;
                 cnt_add(&c_extract_matched, 1);
             } else {
                 cnt_add(&c_extract_skip_prod, 1);
+                // Preserve valid smoothed cadence across isolated 1-2 frame producer
+                // mismatches instead of forcing 2-3 consecutive skip_hist frames.
+                if (g_extract.ema_interval && g_extract.miss_streak < 2 &&
+                    g_extract.last.ready > g_extract.ema_ready &&
+                    g_extract.last.ready - g_extract.ema_ready < 100000000ull) {
+                    g_extract.last.interval = g_extract.ema_interval;
+                    g_extract.last.production = g_extract.ema_production;
+                    g_extract.miss_streak++;
+                } else {
+                    g_extract.ema_interval = g_extract.ema_production = g_extract.ema_ready = 0;
+                    g_extract.last_hold_ns = 0;
+                    g_extract.miss_streak = 0;
+                }
             }
         }
     }
@@ -1847,8 +1925,8 @@ static void input_queue_record(u64 record, u32 flip) {
 
 void d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
 #ifdef __linux__
-    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30 &&
-        !pthread_mutex_trylock(&g_input_lock)) {
+    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30) {
+        pthread_mutex_lock(&g_input_lock);
         tl_world_gate.gnm_ns = gnm_ns;
         g_producer = (typeof(g_producer)){.gnm_ns = gnm_ns};
         pthread_mutex_unlock(&g_input_lock);

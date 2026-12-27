@@ -1009,7 +1009,6 @@ int main(void) {
     test_swipes();
     test_capped_fp_alignment();
     test_shader_time_and_wind_gust();
-    puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
     test_wall_clock_alpha();
     puts("rigid, particle attachment, pose ownership, packet reuse, ADS, wall-alpha and swipe interpolation passed");
     return 0;
