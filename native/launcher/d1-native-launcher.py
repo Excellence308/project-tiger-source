@@ -2095,8 +2095,19 @@ def run_swap(moves, root, new, backup, journal, vt):
     """Publish the complete rollback plan once, before touching the install."""
     plan = rollback_plan(moves)
     tmp = Path(str(journal) + ".tmp")
-    tmp.write_text(json.dumps({"moves": plan, "done": len(plan), "version": vt, "new": str(new), "backup": str(backup)}))
+    with open(tmp, "w") as f:                          # on disk before the first rename: a power cut must find the plan
+        f.write(json.dumps({"moves": plan, "done": len(plan), "version": vt, "new": str(new), "backup": str(backup)}))
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, journal)
+    try:
+        fd = os.open(journal.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass                                           # no directory sync on Windows
     try:
         for kind, rel in moves:
             _move(kind, rel, root, new, backup)
