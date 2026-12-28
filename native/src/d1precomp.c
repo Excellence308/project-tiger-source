@@ -1258,6 +1258,7 @@ static void translate_and_submit(PrecompJob* j) {
         .sampler_binding_base = ps ? BIND_PS_SMP : BIND_VS_SMP,
         .flatten              = d1_draw_flatten(),
         .direct_vsharp        = d1_draw_direct_vsharp(),
+        .dynamic_vbuf_fmt     = d1_draw_dynamic_vbuf_fmt(),
         .dual_src             = 0,
         .no_min_lod           = !d1vk_min_lod(),
     };
@@ -1407,11 +1408,7 @@ int d1_precomp_start_workers(int n_threads) {
 }
 
 int d1_precomp_boot(void) {
-    const char* off = getenv("D1_NO_LOAD_PRECOMP");
-    if (off && *off && strcmp(off, "0") != 0) {
-        d1_log("[precomp] disabled via D1_NO_LOAD_PRECOMP");
-        return 0;
-    }
+    if (!d1_precomp_wanted()) return 0;
     if (atomic_load_explicit(&g_active, memory_order_acquire)) return 1;
 
     pthread_once(&g_init_once, init_sync_and_names);

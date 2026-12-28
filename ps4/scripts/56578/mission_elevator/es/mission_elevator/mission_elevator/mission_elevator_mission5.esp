@@ -12,6 +12,7 @@
 # scripts' usage, unverified).
 
 mission_elevator_objective_nav pf_objective_button_loot
+mission_elevator_interact pf_placement_button_loot
 encounter_handle bundle_9d6d5f70
 
 script init(): pass
@@ -21,7 +22,9 @@ script complete():
 
 script main():
     pf_objective_button_loot.announce()
-    sleep(10)  # open value: ours, nothing observed says what completes the loot
+    pf_placement_button_loot.arm()
+    sleep_until_timeout(pf_placement_button_loot.used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    pf_placement_button_loot.disarm()
     bundle_9d6d5f70.ride_elevator()  # for a start at this phase
     bundle_9d6d5f70.open_crate()  # one run of the live capture shows it once the loot button has been used
     pf_objective_button_loot.finish()

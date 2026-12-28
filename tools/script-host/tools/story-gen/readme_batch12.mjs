@@ -138,7 +138,7 @@ const RANGER = {
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what the disable triggers do; what completes the Tevis interaction in the real mission; the conditions of every trigger and monitor.",
   notWritten: [
     "The dialogue bundle and the music, the objectives' own incoming and completion lines beyond waiting on them, the two action points and the nav point.",
-    "The nine disable triggers and their volumes, the three enemy objectives of the push, the final's objective and its trigger, the three ambush announcement sequences with their action points, the restrict monitors and volumes, the infinite super hop-on.",
+    "The nine disable triggers and their volumes, the three enemy objectives of the push, the final's objective and its trigger, the three ambush announcement sequences with their action points, the restrict monitors and volumes.",
     "The firing areas and influencer sets, the squad groups (the rows list no children), the kill volumes and the globals.",
     COMMON_NOT_WRITTEN,
   ],
@@ -177,7 +177,7 @@ const FORGE = {
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what the lasers' sequences do; what kills the Vex in the kill phase (the world's squads are named for the ambush).",
   notWritten: [
     "The dialogue bundle and the music, the objectives' own incoming and completion lines beyond waiting on them, the two nav points and the action point `ap_forge`.",
-    "The two enemy objectives (pre-forge and ambush), the squad members (the goblins and clouds), the three devices, the two laser activation sequences, the laser origins, the infinite super hop-on.",
+    "The two enemy objectives (pre-forge and ambush), the squad members (the goblins and clouds), the three devices, the two laser activation sequences, the laser origins.",
     "The firing areas and influencer sets, the squad group (the rows list no children).",
     COMMON_NOT_WRITTEN,
   ],
@@ -211,7 +211,7 @@ const HONOR = {
   regionNote: "Regions: the world has one slice set.",
   replay: "`phase_fight` begins at 146 s, `phase_fight2` 233, `phase_boss` 297, `activity_complete` at about 324 s with 15 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s)",
   members: 92,
-  openValues: "- 10 s three times: what completes the console, the workshop and the turret activation. 3 s: the pause before the end. Open values, ours.\n- Which squads belong to which bomb and wave, and the order of the groups, are ours.\n",
+  openValues: "- 300 s: the longest wait for the scans of the console, the weapons table and the turret board. 3 s: the pause before the end. Open values, ours.\n- Which squads belong to which bomb and wave, and the order of the groups, are ours.\n",
   openList: "Open: everything about the order (the way to confirm it is a lab run); what the three untriggered objectives of the preparations are; the conditions of the three triggers; what the bombs' hack devices and capture zones do.",
   notWritten: [
     "The dialogue and music sequences (the 20-odd `s_*` sequences of the phases), the objectives' own incoming and completion lines beyond waiting on them, the six glyphs and the six nav points.",

@@ -114,10 +114,13 @@ describe("what the rules make of a squad's row", () => {
     // pilot alone is not enough: a pike rider is an enemy that is killed; a vehicle by archetype or by name is
     assert.ok(!t(row("sq_rider", "pilot")), "pilot alone, no vehicle name");
     assert.ok(!t(row("sq_pike", "pilot")));
-    assert.ok(!t(row("sq_pike_a", "skiff")), "pike in the name is never a transport");
-    assert.ok(!t(row("sq_tank", "skiff")) && !t(row("sq_skiff_tank", "skiff")), "tank");
-    assert.ok(!t(row("sq_cloud_gulch_cyclops", "cloud")) && !t(row("sq_cloud_minions", "cloud")) && !t(row("sq_final_anchor_cloud01", "cloud")));
-    assert.ok(!t(row("sq_cloud_boss", "cloud")), "a boss is not a transport");
+    assert.ok(!t(row("sq_drop_pike", "pilot")) && !t(row("sq_drop_tank", "pilot")), "nor beside pike or tank");
+    // a ship is a ship whatever it brings: the last fight of mission_fireworks waited for sq_skiff_tank_dropper_1 (28 December 2026)
+    for (const [name, kind] of [["sq_pike_a", "skiff"], ["sq_dropship_tank", "dropship"], ["sq_skiff_tank", "pilot"], ["sq_skiff_tank_dropper_1", "pilot"], ["sq_array_hive_ship", "pilot"], ["sq_warsat_cutter", "cutter"], ["sq_arena_dropship", "harvester"]]) assert.ok(t(row(name, kind)), name);
+    assert.ok(!t(row("sq_shipyard", "pilot")) && !t(row("sq_ship_left", "dreg")), "a fight at a ship is not a ship");
+    for (const name of ["sq_cloud_gulch_cyclops", "sq_cloud_minions", "sq_final_anchor_cloud01", "sq_cloud_boss"]) assert.ok(t(row(name, "cloud")), `${name}: a cloud, whatever it brings`);
+    assert.ok(!t(row("sq_cloud_minions", "cloud", "dreg")), "an enemy in it is waited on");
+    assert.ok(!t(row("sq_boss", "skiff")), "a boss is not a transport");
     assert.ok(t(row("sq_boss_skiff01", "skiff", "pilot")), "except a boss skiff, shown cycling in the capture");
     assert.ok(t(row("sq_boss_dropship_1", "pilot")), "and a boss's dropship");
     assert.ok(t(row("sq_drop_strength_cutter", "pilot")) && t(row("sq_hawk_1", "pilot")), "a vehicle by its name");

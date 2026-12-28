@@ -54,7 +54,22 @@ sets this up with `D1_PATROL_ENEMIES=1` ([what was seen](../../notes/ps4-56578-p
 Their public events are in the event bundles' scripts (`tools/script-host/tools/story-gen/events.mjs`): an objective has a countdown
 (`timer_activate(seconds)`, `timer_start()`, `timer_pause()`, `timer_clear()`, `timer_get_current()`, `timer_is_complete()`) and
 `set_public_event_tier(tier)`, `drop_squad(squad, n)` asks for n bodies as `place(n)` does, and a sequence's `stop()` goes to the
-game. LAB: `D1_SCRIPTHOST_EVENT_WAIT=60` has them come 60 s after the area starts and after one another.
+game. What a player uses there (the Ghost at a Warsat) comes as `interaction`, as on a patrol,
+and that a zone is captured as `capturable` (`capturable _zone`, bound to its object: `reset()`, `lock()`, `unlock()`, `is_captured()`).
+What hangs from a ship (the Walker) sits in the ship's `passenger` row: `seat(member)` before the member is placed, `release()` to let it fall.
+Its squad stands through it, without bodies of its own, and the member says how much health it has left (`get_health_fraction()`).
+The target goes from place to place by `set_task(n)`, the number of an order; `count_at_firing_area()` is 1 once he is there, and the
+objective's marker hangs on him (`nav_point_activate(member)`).
+`count_lost()` is how many of an event's squad are gone since it was placed (`squad_lost`), and `<objective>.count_incident(name)` how often the
+game said an incident of the event's: `vex_block_sacrifice` comes once for each Vex who gives himself up at a conflux (`event_incident`). A squad is told up to six
+temperaments.
+Enemies who are to go get `activate_temperament("temper_despawn")` and fade away; a mission's temperaments are not sent yet.
+`<objective>.announce(name)` has the host say one of the game's own lines to everybody in the area (`announce`), by an incident's name or its hash. It
+shows nothing of the objective itself.
+When one comes, and which, is the host's to say (`event_times.rs`, by the clock): `public_event` names it and `<objective>.is_due()` is true once. An event
+without an objective (the Pikes) has both on its squad.
+LAB, on the activity host: `D1_SCRIPTHOST_EVENT_WAIT=60` has them come in turn, 60 s after the area starts and after one another;
+`D1_SCRIPTHOST_EVENT_KIND=vex` with it only those whose rows' name has the word in it.
 
 **Patrols** (`ps4/scripts/56578/patrol_*`): a patrol's own host gives the missions of the beacons. `D1_AH_PUBLIC_AMBIENT=1` has them too,
 always on this runner (`python3`, which the host starts itself), also where the other activities run on `tools/script-host`. They need

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+import { SCAN, SCANNER } from "./common.mjs";
 import { READY } from "../strike-gen/build.mjs";
 import { NO_CAPTURE, buildBatch11, sections } from "./batch12_common.mjs";
 
@@ -28,25 +29,26 @@ export const spec = {
       name: "phase_prep",
       region: REGION,
       short: "the preparations: console to defence (the start)",
-      comment: `the start (inferred from its name, prep), so once the party is ready the activity goes live here. Five objectives in the order of the export's rows (ours): pobj_console (the library console; no trigger of its own: an open value of ours completes it), pobj_library (done when the phase's trigger pt_library has fired, bound to tv_library; inferred from the names; or after 180 s, ours: its waypoint, itself ours, is 1.3 m outside that volume, so the trigger may never fire), pobj_workshop (an open value of ours), pobj_activate_turrets (the five turret objects are raised, then an open value of ours) and pobj_defend (the ambush: it starts when pt_ambush has fired, bound to tv_ambush, inferred, and is done when the ambush squads are dead). Each objective has an incoming and a completion line and no trigger of its own. The launcher shell object is raised with the first. The ambush's three waves of squads, the hawk and the three skiffs are the encounter bundle's (${LAB}), placed in the order of their names (ours). The glyphs, the sequences, and the second and third library and workshop lines are not written.`,
+      comment: `the start (inferred from its name, prep), so once the party is ready the activity goes live here. Five objectives in the order of the export's rows (ours): pobj_console (done once a Ghost has scanned the library console, gl_library_console), pobj_library (done when the phase's trigger pt_library has fired, bound to tv_library; inferred from the names; or after 180 s, ours: its waypoint, itself ours, is 1.3 m outside that volume, so the trigger may never fire), pobj_workshop (a Ghost scans the weapons table, gl_weapons_table), pobj_activate_turrets (the five turret objects are raised; a Ghost scans gl_turret_billboard) and pobj_defend (the ambush: it starts when pt_ambush has fired, bound to tv_ambush, inferred, and is done when the ambush squads are dead). Each objective has an incoming and a completion line and no trigger of its own. The launcher shell object is raised with the first. The ambush's three waves of squads, the hawk and the three skiffs are the encounter bundle's (${LAB}), placed in the order of their names (ours). The glyphs, the sequences, and the second and third library and workshop lines are not written.`,
       objectives: ["pobj_console", "pobj_library", "pobj_workshop", "pobj_activate_turrets", "pobj_defend"],
       decls: [["object", "o_launcher_shell"]],
+      instances: [SCANNER("il_scan")],
       trigs: ["pt_library", "pt_ambush"],
       encs: [LAB],
       body: `${READY}
 pobj_console.announce()
 o_launcher_shell.create()
-sleep(10)  # open value: ours, nothing observed says what completes the console
+${SCAN("il_scan", "0x89C2DAB7", "phase_prep.gl_library_console")}
 pobj_console.finish()
 pobj_library.announce()
 sleep_until_timeout(pt_library.is_triggered(), 180)  # ours: the objective's waypoint is outside that volume
 pobj_library.finish()
 pobj_workshop.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the workshop
+${SCAN("il_scan", "0x89C2DAB7", "phase_prep.gl_weapons_table")}
 pobj_workshop.finish()
 pobj_activate_turrets.announce()
 ${LAB}.raise_turrets()
-sleep(10)  # open value: ours, nothing observed says what completes the turret activation
+${SCAN("il_scan", "0x89C2DAB7", "phase_prep.gl_turret_billboard")}
 pobj_activate_turrets.finish()
 pobj_defend.announce()
 sleep_until(pt_ambush.is_triggered())

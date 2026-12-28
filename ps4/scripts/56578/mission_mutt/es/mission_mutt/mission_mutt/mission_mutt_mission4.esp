@@ -6,13 +6,13 @@
 # Phase 4, mission_mutt_tomb_find_elevator_phase: the way to the elevator. Two objectives in the
 # order of their names (ours): mutt_tomb_goto_generic_objective (done once the tomb's duct squads,
 # the dropdown, mid-level, defence and anchor squads, are dead; inferred) and
-# mutt_tomb_find_elev_interact_objective (an interaction; what completes it is not known: an open
-# value of ours). The tomb bundle (bundle_eff29b22, slice 152) places the duct squads as the first
-# starts. The phase's monitor ghost link is not written.
+# mutt_tomb_find_elev_interact_objective (a Ghost scans the monitor, monitor_ghost_link). The tomb
+# bundle (bundle_eff29b22, slice 152) places the duct squads as the first starts.
 
 mission_mutt_objective mutt_tomb_goto_generic_objective
 nav_point mutt_tomb_goto_nav_point
 mission_mutt_objective_nav mutt_tomb_find_elev_interact_objective
+interactable_incident_listener il_scan
 encounter_handle bundle_eff29b22
 
 script init(): pass
@@ -27,5 +27,8 @@ script main():
     mutt_tomb_goto_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_tomb_goto_generic_objective.finish()
     mutt_tomb_find_elev_interact_objective.announce()
-    sleep(10)  # open value: ours, nothing observed says what completes the interaction
+    il_scan.bind_scan("0xDE5CC722", "mission_mutt_tomb_find_elevator_phase.monitor_ghost_link")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     mutt_tomb_find_elev_interact_objective.finish()

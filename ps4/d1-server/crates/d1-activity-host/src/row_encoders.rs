@@ -248,6 +248,13 @@ pub fn kill_epoch_byte(killed: i64) -> Option<u8> {
     (killed > 0).then(|| ((killed - 1) % 6 + 1) as u8)
 }
 
+/// The ghost link row, kind 63 (`gl_*`, `*_ghost_link`, build 56578): something a Ghost scans. Its A (`0x808030CC`) is `+0` an
+/// i32 and `+4` a bool, its B (`0x8080315E`) `+0` a bool, `+4` an f32 and `+8` an i32 (the descriptors).
+/// Seen in a lab game (Paradox, 28 Dec 2026): a new number with the bool set shows the "Scan" prompt; the client says the number
+/// back, with `+0` set while a Ghost is at it and `+4` how far it is.
+pub const KIND_GHOST_LINK: u8 = 63;
+pub const TAG_GHOST_LINK: u32 = 0x8080_30CC;
+
 /// The hop-on row, kind 24 (`ho_*`, build 56578): an effect the client attaches to every object a filter names, a
 /// boss's shield for one. Its A (`0x8080065C`, 96 bytes) is `+0` a bool, `+4` an i32 trigger count, `+8` the object
 /// filter row it reads and `+0x10` a typed value naming the targets instead of a filter. The client attaches and
@@ -298,6 +305,9 @@ pub const TAG_MARKER_COMMAND: u32 = 0x8080_2BA1;
 /// Where a player objective's value has a number the HUD's entry for it takes (56578 `0x40b01c` -> `0x992346`), 0 where nothing is
 /// told. Ours, by its likeness to the marker's: the kind of patrol mission, for the picture beside the text.
 pub const OBJECTIVE_PATROL: usize = 0x2C4;
+/// The kind of an objective's first waypoint, 0 to 15: 1 a mission's, which shows with the Ghost out, 3 a turn of the way there,
+/// 4 a public event's (by what the client does with it, and seen in the game on 27 Dec 2026).
+const OBJECTIVE_MARKER: usize = 0x40;
 /// Where an objective's first waypoint stands, three floats: its place while the nav point's area is not loaded.
 const OBJECTIVE_PLACE: usize = 0x50;
 /// And which of its definition's directives (title, text, look of the counter: 20 bytes each) it shows, 0 the first (56578 `0x40ae6d`).
@@ -306,6 +316,9 @@ pub const OBJECTIVE_DIRECTIVE: usize = 0x0C;
 /// after it that shows it. The HUD counts what is left, `base + offset - (offset + (now - start) x rate)`.
 const OBJECTIVE_TIMER: usize = 0x10;
 const OBJECTIVE_TIMER_SHOWN: usize = 0x2C;
+/// Which players of the instance take part in it, one bit each. To the others a public event is announced only, and the time it has
+/// left stands at its marker (56578 `0x40ba6e`, `0x40b714`).
+const OBJECTIVE_PLAYERS: usize = 0x2C0;
 /// The byte an objective's mode is in, and the mode "done".
 const OBJECTIVE_DONE: u8 = 4;
 /// What the client reports of a carried object, a component of the object's B: a bool (somebody has it), the holder's
@@ -333,6 +346,8 @@ pub struct SquadWire {
     pub binding: u32,
     /// The bodies the script asks for, per cell, in all since the generation began.
     pub cells: Vec<i64>,
+    /// The most cells it ever asked for.
+    widest: usize,
     asked: i64,
     objective: Option<MappedRef>,
     wave: u64,
@@ -371,6 +386,7 @@ impl SquadWire {
             empty: false,
             binding: u32::from(p.objective.is_some()),
             asked: p.asked(),
+            widest: p.cells.len(),
             cells: p.cells,
             objective: p.objective,
             wave: p.wave,
@@ -385,6 +401,7 @@ impl SquadWire {
     /// placement after one of them.
     fn step_leaving(&mut self, p: SquadPlacement) {
         let (before, asked) = (self.asked, p.asked());
+        self.widest = self.widest.max(p.cells.len());
         if p.killed > self.killed {
             self.bumps += 1;
             (self.policy, self.empty, self.gone) = (1, true, true);
@@ -411,6 +428,7 @@ impl SquadWire {
     /// each a new generation; more bodies are the same one.
     fn step(&mut self, p: SquadPlacement) {
         let (before, asked) = (self.asked, p.asked());
+        self.widest = self.widest.max(p.cells.len());
         let next = |s: &mut Self, policy: i8, empty: bool| {
             s.generation = s.generation.wrapping_add(1);
             (s.policy, s.empty) = (policy, empty);
@@ -632,16 +650,23 @@ fn put_timer_payload(image: &mut [u8], at: usize, t: ObjectTimer) {
     image[at + 0x1C..at + 0x20].copy_from_slice(&t.rate.to_le_bytes());
 }
 
+/// How many world ticks go by between two of the host's stamps. The client counts what an objective's timer shows in world
+/// ticks (56578 `0x12d2d0`: `offset + base - value`, by the rate of udt 2), but its clock in our stamps, as with a match's
+/// timer (pvp_wire.rs): in stamps alone a countdown showed, and lost, a third of its seconds.
+fn world_ticks_per_stamp() -> f64 {
+    crate::pvp_wire::world_ticks_per_second() / f64::from(crate::script_bridge::TICK_HZ)
+}
+
 /// `countdown {at, duration, remaining, running}` (seconds, `at` a tick of the run's clock) into an objective's image.
 fn put_objective_countdown(image: &mut [u8], c: &Value, now: u32) {
-    let ticks = |k: &str| (c.get(k).and_then(Value::as_f64).unwrap_or(0.0) * f64::from(crate::script_bridge::TICK_HZ)).round().max(0.0) as u32;
+    let ticks = |k: &str| (c.get(k).and_then(Value::as_f64).unwrap_or(0.0) * crate::pvp_wire::world_ticks_per_second()).round().max(0.0) as u32;
     let (max, left) = (ticks("duration"), ticks("remaining"));
     let running = c.get("running").and_then(Value::as_bool).unwrap_or(false);
     let start = c.get("at").and_then(Value::as_u64).map_or(now, |t| t as u32);
     let max = max.max(left);
     // The payload's first byte would be the objective's own directive, a number: it is put back.
     let directive = image[OBJECTIVE_DIRECTIVE];
-    put_timer_payload(image, OBJECTIVE_TIMER - 4, ObjectTimer { active: false, running, max, offset: max - left, start, rate: 1.0 });
+    put_timer_payload(image, OBJECTIVE_TIMER - 4, ObjectTimer { active: false, running, max, offset: max - left, start, rate: world_ticks_per_stamp() as f32 });
     image[OBJECTIVE_DIRECTIVE] = directive;
     image[OBJECTIVE_TIMER_SHOWN] = 1;
 }
@@ -657,10 +682,17 @@ pub fn shift_clock(kind: u8, image: &mut [u8], by: i64) {
     if kind == KIND_PLAYER_OBJECTIVE && image.len() > OBJECTIVE_TIMER_SHOWN && image[OBJECTIVE_TIMER] != 0 {
         let (offset, base, start) = (OBJECTIVE_TIMER + 0xC, OBJECTIVE_TIMER + 0x10, OBJECTIVE_TIMER + 0x14);
         let at = word(image, start) + by;
-        let gone = (-at).max(0).min(word(image, base));
+        let gone = (((-at).max(0) as f64 * world_ticks_per_stamp()).round() as i64).min(word(image, base));
         put_u32(image, start, at.max(0) as u32);
         put_u32(image, offset, (word(image, offset) + gone) as u32);
         put_u32(image, base, (word(image, base) - gone) as u32);
+    }
+}
+
+/// A public event's objective as it goes to somebody who does not take part in it.
+pub fn takes_no_part(image: &mut [u8]) {
+    if let Some(players) = image.get_mut(OBJECTIVE_PLAYERS..OBJECTIVE_PLAYERS + 4) {
+        players.fill(0);
     }
 }
 
@@ -699,6 +731,34 @@ pub fn push_timer_command(image: &mut [u8], t: ObjectTimer) -> bool {
     image[at..end].fill(0);
     put_u32(image, at, TAG_COUNTDOWN_COMMAND);
     put_timer_payload(image, at + 0x10, t);
+    true
+}
+
+/// A zone's order (`0x808029FE`, 24 bytes): an icon at +0, the lock's count at +4 and whether it is locked at +8, the resets'
+/// count at +0xC, the filter of who fills it at +0x10. The client takes the lock and the reset only when their count goes up
+/// (56578 `0x3e5de0`); a locked zone stays empty and says nothing (`0x3e5af4`), a reset one is nobody's. Its report in B is
+/// `0x8080244D`: owner, locked, the two counts, how full it is (`0x3e5fd0`).
+pub const TAG_ZONE_COMMAND: u32 = 0x8080_29FE;
+
+/// Put a zone's order in an image's command list, as [`push_timer_command`] does a timer's.
+fn push_zone_command(image: &mut [u8], zone: &Value) -> bool {
+    let n = (u32_at(image, COMMAND_COUNT).unwrap_or(0) as usize).min(COMMAND_CAPACITY);
+    let held = (0..n).find(|i| u32_at(image, COMMAND_FIRST + i * COMMAND_STRIDE) == Some(TAG_ZONE_COMMAND));
+    let slot = held.unwrap_or(n);
+    let at = COMMAND_FIRST + slot * COMMAND_STRIDE;
+    if slot >= COMMAND_CAPACITY || image.len() < at + 0x10 + 24 {
+        return false;
+    }
+    let count = |k: &str| zone.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
+    put_u32(image, COMMAND_COUNT, n.max(slot + 1) as u32);
+    let end = (at + COMMAND_STRIDE).min(image.len());
+    image[at..end].fill(0);
+    put_u32(image, at, TAG_ZONE_COMMAND);
+    put_u32(image, at + 0x10, count("icon"));
+    put_u32(image, at + 0x14, count("lockStamp"));
+    image[at + 0x18] = u8::from(zone.get("locked").and_then(Value::as_bool).unwrap_or(false));
+    put_u32(image, at + 0x1C, count("resetStamp"));
+    put_ref(image, at + 0x20, None);
     true
 }
 
@@ -1241,6 +1301,8 @@ pub struct RowEncoders {
     carried: HashSet<RowKey>,
     /// A public area's run: its objectives are public events' ([`RowEncoders::set_public_area`]).
     public_area: bool,
+    /// A public area's own objects can be used too (the Ghost at a Warsat): [`Self::set_public_uses`].
+    public_uses: bool,
     /// `D1_AH_SCRIPTS_HOP_ONS=1`: hop-on rows and the filters they read go out, timer rows too, and the client's report of a
     /// hop-on goes to the scripts.
     hop_ons: bool,
@@ -1331,6 +1393,7 @@ impl RowEncoders {
             carriers: false,
             carried: HashSet::new(),
             public_area: false,
+            public_uses: false,
             hop_ons: knob("D1_AH_SCRIPTS_HOP_ONS"),
             hard_wipe: false,
             rows_wanted: (knob("D1_AH_SCRIPTS_SQUAD_GENERATION"), knob("D1_AH_SCRIPTS_HOP_ONS")),
@@ -1385,6 +1448,12 @@ impl RowEncoders {
     /// This is a public area's run: an objective of its scripts is a public event's, with its countdown and what it paid.
     pub fn set_public_area(&mut self, on: bool) {
         self.public_area = on;
+    }
+
+    /// `D1_AH_SCRIPTS_INTERACTABLE` on a public area's run: what its scripts say of an object's use goes out with the
+    /// object. The run still takes no part in the mission bridge's own routes ([`Self::interactable`] stays off).
+    pub fn set_public_uses(&mut self, on: bool) {
+        self.public_uses = on;
     }
 
     /// What a member carries goes out, and the client's word on it goes to the scripts.
@@ -1442,7 +1511,7 @@ impl RowEncoders {
     }
 
     /// Whether hop-ons and the filters they read go out: `D1_AH_SCRIPTS_HOP_ONS`, not kept to `D1_AH_SCRIPTS_ROWS_ACTIVITIES`.
-    fn effects(&self) -> bool {
+    pub fn effects(&self) -> bool {
         self.hop_ons || self.rows_wanted.1
     }
 
@@ -1661,7 +1730,7 @@ impl RowEncoders {
                 if let Some(e) = expect(KIND_SQUAD) {
                     return e;
                 }
-                let known = ["wave", "bodies", "objective", "roster", "task", "taskInfluencer", "temperaments", "placedAt", "killed"];
+                let known = ["wave", "bodies", "objective", "roster", "task", "taskInfluencer", "temperaments", "placedAt", "killed", "spawnFrom"];
                 self.note_fields_rows(kind, state, &known, &["named", "drop", SPAWN_MODE]);
                 let wave = state.get("wave").and_then(Value::as_u64).unwrap_or(0);
                 let roster: Option<Vec<i64>> = state
@@ -1711,7 +1780,7 @@ impl RowEncoders {
                 // placement was 1 (hangar, 866 s), BullShcript's place() wave 0: generation =
                 // wave + 1.
                 put_u32(&mut image, 0x44, (wave + 1) as u32);
-                let mut emptied = false;
+                let (mut emptied, mut widest) = (false, 0);
                 if self.leaves() {
                     let all = self.squad_generation;
                     let placement = SquadPlacement {
@@ -1733,7 +1802,7 @@ impl RowEncoders {
                         }
                         std::collections::hash_map::Entry::Vacant(e) => e.insert(SquadWire::first(placement)),
                     };
-                    emptied = wire.empty;
+                    (emptied, widest) = (wire.empty, wire.widest);
                     put_u32(&mut image, 0x44, wire.generation);
                     if all || wire.bumps > 0 {
                         image[0x74] = wire.policy as u8;
@@ -1750,6 +1819,10 @@ impl RowEncoders {
                         put_ref(&mut image, 0x58, drop.and_then(|d| d.get("squads")?.get(0)).and_then(map));
                         put_u32(&mut image, 0x70, drop.and_then(|d| d.get("id")?.as_u64()).unwrap_or(0) as u32);
                     }
+                }
+                // The squad whose spawn places it uses (56578 0x179FB0; notes/ps4-56578-breach-sequences-2026-10-31.md).
+                if let Some(from) = state.get("spawnFrom").and_then(map) {
+                    put_ref(&mut image, 0x50, Some(from));
                 }
                 // The live host's tasks: +0x68 the task's influencer, +0x6C the task (both -1
                 // unplaced); hangar squads 6, 11 and 12 at 866/938 s match BullShcript's
@@ -1801,6 +1874,15 @@ impl RowEncoders {
                 if emptied {
                     image[0x30..0x30 + 2 * SQUAD_CELLS].fill(0);
                 }
+                // The client takes over the cells that are counted here and keeps what it was last asked for in the others
+                // (56578 0x103792), which a new generation fills again: a squad of three cells that was taken away with the
+                // bodies alone came back with two. So the cells it once had are counted too, with no one. In public areas alone until
+                // it was seen in a mission or a strike, whose squads come and go the same way.
+                let counted = u32_at(&image, 0x2C).unwrap_or(0) as usize;
+                if self.public_area && (1..widest.min(SQUAD_CELLS)).contains(&counted) {
+                    image[0x30 + 2 * counted..0x30 + 2 * SQUAD_CELLS].fill(0);
+                    put_u32(&mut image, 0x2C, widest.min(SQUAD_CELLS) as u32);
+                }
                 // The live host's squads named a kind-3 objective row at +0 (the group's own hash,
                 // kind 3, an index): BullShcript's SquadAuth ref0, the objective.
                 put_ref(&mut image, 0, state.get("objective").and_then(map));
@@ -1811,7 +1893,7 @@ impl RowEncoders {
                     return e;
                 }
                 let event = self.public_area;
-                let known = ["state", "navPoints", "progress", "banner", "patrol", "directive", "countdown", "tier"];
+                let known = ["state", "navPoints", "progress", "banner", "patrol", "directive", "countdown", "tier", "progressItem"];
                 self.note_fields(kind, state, if event { &known } else { &known[..6] });
                 // PlayerObjectiveStage: None 0, Incoming 1, Active 2, Complete 3, Failed 4.
                 // 56578 mode 1 shows the NEW MISSION banner with the title, 3 the title alone
@@ -1850,6 +1932,9 @@ impl RowEncoders {
                             };
                         image[0] = mode;
                         image[0x64] = n.kind;
+                        // What a public event's marker hangs on is an object, or the enemy it is about, and it is of a kind of its
+                        // own: the only one that shows from everywhere without the Ghost out (56578 0x3d8464, 0x3d85ca).
+                        image[OBJECTIVE_MARKER] = if event && matches!(n.kind, KIND_OBJECT | KIND_ACTOR) { 4 } else { 1 };
                         // Its place, if the script side knows it. The client takes the nav point's own while its area is
                         // loaded, and this one until then (56578 0x3d8a62): left zero, the marker stood at the world's
                         // origin (a Taken hunt on Venus: under the Citadel).
@@ -1904,6 +1989,11 @@ impl RowEncoders {
                     if let Some(c) = state.get("countdown").filter(|c| !c.is_null()) {
                         put_objective_countdown(&mut image, c, ctx.stamp_tick);
                     }
+                    // What it counts is an object's own: the HUD has that object fill in the bar (56578 `0x40b45d`). One to
+                    // capture gives how full it is and how many players hold it (`0x3e6c60`).
+                    if let Some(object) = state.get("progressItem").filter(|r| !r.is_null()).and_then(map) {
+                        put_ref(&mut image, 0x38, Some(object));
+                    }
                 }
                 with_a(TAG_PLAYER_OBJECTIVE, image)
             }
@@ -1911,12 +2001,13 @@ impl RowEncoders {
                 if let Some(e) = expect(KIND_OBJECT) {
                     return e;
                 }
-                let known: &[&str] = if self.interactable { &["incarnation", "present", "device", "interactable", "countdown", "objectTimer", "icon", "marker", "markerFaction", "markerNumber"] } else { &["incarnation", "present", "device", "countdown", "objectTimer"] };
-                self.note_fields_rows(kind, state, known, &["commands"]);
+                let usable = self.interactable || self.public_uses;
+                let known: &[&str] = if usable { &["incarnation", "present", "device", "interactable", "countdown", "objectTimer", "icon", "marker", "markerFaction", "markerNumber"] } else { &["incarnation", "present", "device", "countdown", "objectTimer"] };
+                self.note_fields_rows(kind, state, known, &["commands", "capturable"]);
                 // D1_AH_SCRIPTS_INTERACTABLE: the placement's mission-interactable command, from
                 // the script's own set_enabled_player_filter / set_disabled_player_filter / enable_all_players / clear.
                 let mut placement: Option<(i8, Option<MappedRef>, u32)> = None;
-                if self.interactable {
+                if usable {
                     if let Some(i) = state.get("interactable").filter(|i| !i.is_null()) {
                         // BullShcript's `enabled` is what it is for players no filter names: with a filter, the exclude form.
                         let mode = if i.get("enabled").and_then(Value::as_bool).unwrap_or(false) { 2 } else { 1 };
@@ -2042,6 +2133,11 @@ impl RowEncoders {
                 if let Some(t) = timer {
                     if !push_timer_command(&mut image, t) {
                         self.not_encoded(kind, "objectTimer (the command list is full)");
+                    }
+                }
+                if let Some(zone) = state.get("capturable").filter(|z| !z.is_null() && present && self.public_area) {
+                    if !push_zone_command(&mut image, zone) {
+                        self.not_encoded(kind, "capturable (the command list is full)");
                     }
                 }
                 with_a(TAG_OBJECT, image)
@@ -2351,6 +2447,16 @@ impl RowEncoders {
                 }
                 self.note_fields(kind, state, &["filter", "players", "once", "trigger"]);
                 with_a(TAG_HOP_ON, hop_on_image(state, map))
+            }
+            "ghostLink" if self.effects() => {
+                if let Some(e) = expect(KIND_GHOST_LINK) {
+                    return e;
+                }
+                self.note_fields(kind, state, &["enabled", "epoch"]);
+                let mut image = vec![0u8; 8];
+                put_u32(&mut image, 0, state.get("epoch").and_then(Value::as_i64).unwrap_or(0) as i32 as u32);
+                image[4] = u8::from(state.get("enabled").and_then(Value::as_bool).unwrap_or(false));
+                with_a(TAG_GHOST_LINK, image)
             }
             "safeZone" | "playerMonitor" if self.hop_ons => {
                 if let Some(e) = expect(if kind == "safeZone" { KIND_SAFE_ZONE } else { KIND_PLAYER_MONITOR }) {
@@ -2731,8 +2837,9 @@ fn command_atom(a: &Value, map: &dyn Fn(&Value) -> Option<MappedRef>) -> Result<
             }
         }
         // Order 9's payload is `0x808008D3` (d1-rsat's atom table of build 56578): the ability's name, its argument, a u32,
-        // the point set it is aimed at, an i8 slot (-1 any) and an i8 marker of the point set (-1 without one). The script
-        // runner sends one by name only with D1_AH_SCRIPTS_ABILITIES.
+        // the point set it is aimed at, an i8 for whom it is aimed at (client 0x14FE90: -1 nobody, 0 the actor's first
+        // target) and an i8 marker of the point set (-1 without one). The script runner sends one by name only with
+        // D1_AH_SCRIPTS_ABILITIES.
         (Some("ability"), _) => {
             put_u32(&mut b, 0, ATOM_ABILITY);
             put_u32(&mut b, 0x10, a.get("name").and_then(Value::as_u64).ok_or("ability with no name")? as u32);
@@ -3093,6 +3200,18 @@ mod squad_generation_tests {
     /// The rows of a carrier's trip as the live host sent them: the squad and its named member carried, let go, and the
     /// carrier with one squad, with another under the next number, and gone.
     #[test]
+    fn a_squad_names_the_squad_whose_spawn_places_it_uses() {
+        let sent = |state: Value| {
+            let Encoded::Row(Row { a: Some((_, image)), .. }) = RowEncoders::new().encode(KEY, "squad", &state, None, CTX, &map) else { panic!("no squad value") };
+            image[0x50..0x58].to_vec()
+        };
+        let mut state = json!({"wave": 0, "bodies": 1, "roster": [1], "placedAt": 5});
+        assert_eq!(sent(state.clone()), squad_default()[0x50..0x58], "its own");
+        state["spawnFrom"] = json!({"bundle": 7, "typeId": 1, "typeIndex": 6});
+        assert_eq!(sent(state), [7, 0, 0, 0, 1, 0, 6, 0]);
+    }
+
+    #[test]
     fn a_carrier_names_what_it_lets_go_and_the_squad_says_who_has_it() {
         let mut e = RowEncoders::new();
         e.set_squad_generation(true);
@@ -3312,6 +3431,38 @@ mod squad_generation_tests {
         assert_eq!(sent(&mut e, squad(2, 5, 70, 2)), (8, 1, 0), "killed");
         assert_eq!(sent(&mut e, squad(2, 0, 70, 2)), (8, 1, 0), "emptied");
         assert_eq!(sent(&mut e, squad(2, 5, 80, 2)), (9, 1, 5), "placed again");
+    }
+
+    #[test]
+    fn a_squad_that_is_taken_away_empties_all_its_cells() {
+        let counts = |e: &mut RowEncoders, state: Value| {
+            let i = image(e, KIND_SQUAD, "squad", state).unwrap();
+            let n = u32_at(&i, 0x2C).unwrap() as usize;
+            (u32_at(&i, 0x44).unwrap(), (0..n).map(|c| i16::from_le_bytes([i[0x30 + 2 * c], i[0x31 + 2 * c]])).collect::<Vec<_>>())
+        };
+        let mut mission = run_of(7);
+        counts(&mut mission, json!({"wave": 0, "roster": [2, 1, 2], "placedAt": 5}));
+        assert_eq!(counts(&mut mission, json!({"wave": 0, "bodies": 0, "placedAt": 5})), (2, vec![0]), "outside public areas as before");
+        let mut e = run_of(7);
+        e.set_public_area(true);
+        let mut counts = |state: Value| counts(&mut e, state);
+        assert_eq!(counts(json!({"wave": 0, "roster": [2, 1, 2], "placedAt": 5})), (1, vec![2, 1, 2]));
+        assert_eq!(counts(json!({"wave": 0, "bodies": 0, "placedAt": 5})), (2, vec![0, 0, 0]), "removed");
+        assert_eq!(counts(json!({"wave": 0, "bodies": 0, "placedAt": 5, "task": 3})), (2, vec![0, 0, 0]), "and stays so");
+        assert_eq!(counts(json!({"wave": 0, "roster": [1, 1], "placedAt": 9})), (3, vec![1, 1, 0]), "placed again");
+    }
+
+    #[test]
+    fn a_squad_that_stands_through_its_member_asks_for_nobody_and_leaves_him_alone() {
+        // The Fallen Walker's: its member is made from his own row, and the squad has his orders.
+        let mut e = run_of(7);
+        let mut sent = |state: Value| {
+            let i = image(&mut e, KIND_SQUAD, "squad", state).unwrap();
+            (u32_at(&i, 0x44).unwrap(), i[0x74] as i8, u32_at(&i, 0x2C).unwrap(), u16::from_le_bytes([i[0x30], i[0x31]]), u32_at(&i, 0x6C).unwrap())
+        };
+        assert_eq!(sent(json!({"wave": 0, "roster": [0], "named": true, "placedAt": 5, "task": 2, "taskInfluencer": 3})), (1, -1, 1, 0, 2));
+        assert_eq!(sent(json!({"wave": 0, "roster": [0], "named": true, "placedAt": 5, "task": 0, "taskInfluencer": 1})), (1, -1, 1, 0, 0), "other orders");
+        assert_eq!(sent(json!({"wave": 1, "roster": [0], "named": true, "placedAt": 9, "task": 2, "taskInfluencer": 3})), (2, -1, 1, 0, 2), "the next one stays");
     }
 
     #[test]
@@ -3857,6 +4008,20 @@ mod tests {
     }
 
     #[test]
+    fn a_public_events_marker_hangs_on_an_object_or_an_enemy_and_has_a_kind_of_its_own() {
+        let k = RowKey { group: 0x992B_B471, kind: 32, index: 7 };
+        let at = |public: bool, on: u8| {
+            let mut e = RowEncoders::new();
+            e.set_public_area(public);
+            let state = json!({"state": 2, "navPoints": [{"ref": {"bundle": 0x992B, "typeId": on, "typeIndex": 52}}]});
+            let i = image(&e.encode(k, "playerObjective", &state, None, CTX, &map)).to_vec();
+            (i[OBJECTIVE_MARKER], i[0x64])
+        };
+        assert_eq!((at(true, KIND_OBJECT), at(true, 0x2C), at(false, KIND_OBJECT)), ((4, KIND_OBJECT), (1, 0x2C), (1, KIND_OBJECT)));
+        assert_eq!((at(true, KIND_ACTOR), at(false, KIND_ACTOR)), ((4, KIND_ACTOR), (1, KIND_ACTOR)));
+    }
+
+    #[test]
     fn the_no_nav_knob_sends_the_objective_without_its_nav_point() {
         // #805: with D1_AH_OBJECTIVE_NO_NAV=1 an objective naming a nav point goes out as one with no navPoints.
         let k = RowKey { group: 0x992B_B471, kind: 32, index: 7 };
@@ -4276,7 +4441,6 @@ mod tests {
     #[test]
     fn a_public_areas_objective_has_a_countdown_and_what_the_event_paid() {
         let k = RowKey { group: 7, kind: KIND_PLAYER_OBJECTIVE, index: 0 };
-        let map = |_: &Value| None;
         let said = |area: bool, state: Value| {
             let mut e = RowEncoders::new();
             e.set_public_area(area);
@@ -4285,11 +4449,11 @@ mod tests {
         let clock = |left: f64, running: bool| json!({"state": 2, "countdown": {"at": 40, "duration": 60.0, "remaining": left, "running": running}});
         let runs = said(true, clock(45.0, true));
         assert_eq!((runs[0], runs[0x10], runs[0x2C]), (3, 1, 1));
-        assert_eq!([0x14, 0x18, 0x1C, 0x20, 0x24].map(|at| u32le(&runs, at)), [0, 600, 150, 450, 40]);
-        assert_eq!(f32::from_le_bytes(runs[0x28..0x2C].try_into().unwrap()), 1.0);
+        assert_eq!([0x14, 0x18, 0x1C, 0x20, 0x24].map(|at| u32le(&runs, at)), [0, 1800, 450, 1350, 40], "world ticks, from a stamp");
+        assert_eq!(f32::from_le_bytes(runs[0x28..0x2C].try_into().unwrap()), 3.0, "three world ticks to a stamp");
         // It stands: the HUD shows the base, what is left.
         let stands = said(true, clock(45.0, false));
-        assert_eq!((stands[0x10], u32le(&stands, 0x20), stands[0x2C]), (0, 450, 1));
+        assert_eq!((stands[0x10], u32le(&stands, 0x20), stands[0x2C]), (0, 1350, 1));
         assert_eq!(said(true, json!({"state": 1}))[0], 1, "event incoming");
         let gold = said(true, json!({"state": 3, "tier": 3}));
         assert_eq!((gold[0], u32le(&gold, OBJECTIVE_PATROL)), (4, 3));
@@ -4297,17 +4461,23 @@ mod tests {
         second["directive"] = json!(2);
         assert_eq!(u32le(&said(true, second), OBJECTIVE_DIRECTIVE), 2);
         assert_eq!(said(true, json!({"state": 4})), d1_oracle::sensor_objective::cleared());
+        // What it counts is an object's own.
+        let counts = json!({"state": 2, "progressItem": {"bundle": 0x992B, "typeId": 0x2C, "typeIndex": 52}});
+        let mut want = said(true, json!({"state": 2}));
+        put_ref(&mut want, 0x38, map(&counts["progressItem"]));
+        assert_eq!(said(true, counts.clone()), want);
         // A mission's objective is what it was.
+        assert_eq!(said(false, counts), said(false, json!({"state": 2})));
         assert_eq!(said(false, clock(45.0, true)), said(false, json!({"state": 2})));
         assert_eq!(said(false, json!({"state": 3, "tier": 3})), d1_oracle::sensor_objective::cleared());
 
-        // On another clock: 25 ticks behind, then so far behind that it began before it (90 of its 450 gone).
+        // On another clock: 25 stamps behind, then so far behind that it began 90 stamps before it (270 of its 1350 gone).
         let on = |by: i64| {
             let mut i = runs.clone();
             shift_clock(KIND_PLAYER_OBJECTIVE, &mut i, by);
             [0x1C, 0x20, 0x24].map(|at| u32le(&i, at))
         };
-        assert_eq!([on(-25), on(-130), on(-9000), on(5)], [[150, 450, 15], [240, 360, 0], [600, 0, 0], [150, 450, 45]]);
+        assert_eq!([on(-25), on(-130), on(-9000), on(5)], [[450, 1350, 15], [720, 1080, 0], [1800, 0, 0], [450, 1350, 45]]);
         let mut i = stands.clone();
         shift_clock(KIND_PLAYER_OBJECTIVE, &mut i, -9000);
         assert_eq!(i, stands, "a standing one has no time in it");
@@ -4318,6 +4488,43 @@ mod tests {
         put_u32(&mut line, 0, 300);
         shift_clock(KIND_SEQUENCE, &mut line, -250);
         assert_eq!(u32le(&line, 0), 50);
+    }
+
+    #[test]
+    fn a_public_areas_zone_is_locked_and_opened_beside_its_device() {
+        let k = RowKey { group: 7, kind: KIND_OBJECT, index: 0 };
+        let zone = |locked: bool, stamp: u32| json!({"icon": 0, "locked": locked, "lockStamp": stamp, "resetStamp": 1});
+        let mut e = RowEncoders::new();
+        e.set_public_area(true);
+        let Encoded::Row(row) = e.encode(k, "object", &json!({"incarnation": 1, "present": true, "capturable": zone(true, 1)}), None, CTX, &|_| None) else { panic!() };
+        let made = row.a.as_ref().unwrap().1.clone();
+        let words = |i: &[u8], at: usize| [0x10, 0x14, 0x18, 0x1C].map(|o| u32le(i, at + o));
+        assert_eq!((u32le(&made, 0x20), u32le(&made, 0x30), words(&made, 0x30)), (1, TAG_ZONE_COMMAND, [0, 1, 1, 1]));
+        assert_eq!((made[0x54], made[0x56], made[0x57]), (0xFF, 0xFF, 0xFF), "whoever comes fills it");
+        let state = json!({"incarnation": 1, "present": true, "device": {"position": 0.2, "revision": 2}, "capturable": zone(false, 2)});
+        let sends = image(&e.encode(k, "object", &state, Some(&row), CTX, &|_| None)).to_vec();
+        assert_eq!((u32le(&sends, 0x20), u32le(&sends, 0x30), u32le(&sends, 0x70)), (2, TAG_DEVICE_COMMAND, TAG_ZONE_COMMAND));
+        assert_eq!(words(&sends, 0x70), [0, 2, 0, 1]);
+        // A mission's object goes out as before.
+        let mission = image(&RowEncoders::new().encode(k, "object", &state, None, CTX, &|_| None)).to_vec();
+        assert_eq!(u32le(&mission, 0x20), 1);
+    }
+
+    #[test]
+    fn a_public_areas_own_object_can_be_used() {
+        let k = RowKey { group: 7, kind: KIND_OBJECT, index: 0 };
+        let state = json!({"incarnation": 1, "present": true, "interactable": {"enabled": true, "used": {"stamp": 1, "value": false}}});
+        let said = |on: bool| {
+            let mut e = RowEncoders::new();
+            e.set_interactable(false);
+            e.set_public_area(true);
+            e.set_public_uses(on);
+            let img = image(&e.encode(k, "object", &state, None, CTX, &|_| None)).to_vec();
+            assert!(!e.interactable());
+            (u32le(&img, 0x20), u32le(&img, 0x30), img[0x40])
+        };
+        assert_eq!(said(true), (2, TAG_INTERACTABLE_COMMAND, 2));
+        assert_eq!(said(false).0, 0);
     }
 
     #[test]

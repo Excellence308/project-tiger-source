@@ -20,7 +20,8 @@
 //! stands in.
 //!
 //! With `D1_AH_PUBLIC_AMBIENT` an area's own scripts run its events, when they come included (`ps4/scripts/56578/ambient_*`,
-//! `ScriptBridge::take_event_over`); of this module they use the incidents. The rotation below then still starts nothing.
+//! `ScriptBridge::take_event_over`), and [`crate::event_times`] says when; of this module they use the incidents. The rotation below then
+//! still starts nothing.
 //!
 //! ⚠ **Bungie's schedules were never published.** [`PLACEHOLDER_SCHEDULE`] is a labelled stand-in:
 //! its windows are not the game's, and its event names are the kinds of public event D1 had, not

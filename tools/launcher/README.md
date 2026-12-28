@@ -377,10 +377,10 @@ The Settings screen writes `%APPDATA%/ProjectTiger/launcher.env`, next to the la
 `D1_KEY=VALUE` line per emulator knob (an empty value unsets the knob), and these launcher-only keys,
 `D1_LAUNCHER_WIDTH`, `D1_LAUNCHER_HEIGHT` (the render size), `D1_LAUNCHER_TOWER_NPCS`, `D1_LAUNCHER_FPS60`, `D1_LAUNCHER_NATIVE` and `D1_LAUNCHER_START_ITEMS`, which are not passed on.
 `D1_LAUNCHER_START_ITEMS=1` ("Start the item manager with the launcher", off by default) starts the item manager when you press Play on the Test server on This PC (bundled Python, no console, stopped when the launcher exits), without a message box and without opening the page again when it is already up. It acts only there, with the bundled Python and the item manager present; the item manager is a Test server feature, so Our servers and This PC never start it.
-`D1_LAUNCHER_NATIVE=1` ("Run without the emulator (experimental)", off by default) makes Play on Our servers or the Test server run d1native (`native/`) instead of
+`D1_LAUNCHER_NATIVE=1` ("Run without the emulator (experimental)", off by default) makes Play run d1native (`native/`) instead of
 shadPS4. The release's `bin/native/` holds it under the emulator's file name (`shadPS4.exe`, with `SDL3.dll`, `libssl-3.dll` and `libcrypto-3.dll` beside it; `New-TesterRelease.ps1 -NativeExe -SdlZip`),
 and the launcher points `D1_SHADPS4` there for the start, so the relay, the Guardian name (`D1_PLAYER_NAME`), the patch (the 60 Hz lab-orbit file, which carries the unsigned-manifest flag) and the
-window are the emulator's own start (`Start-D1ContainedBoot.ps1` runs it as `-p PATCH -g eboot.bin`). Settings shows the option only when the release has `bin/native/`; without it Play uses the emulator. On This PC Play says so and uses the emulator. The option always uses the 60 Hz client patch (the Settings text says so). The two variables reach only that start's processes, and the Linux launcher has no toggle yet (`native/Play-Native.sh`).
+window are the emulator's own start (`Start-D1ContainedBoot.ps1` runs it as `-p PATCH -g eboot.bin`). Settings shows the option only when the release has `bin/native/`; without it Play uses the emulator. The option always uses the 60 Hz client patch (the Settings text says so). The two variables reach only that start's processes, and the Linux launcher has no toggle yet (`native/Play-Native.sh`).
 `D1_LAUNCHER_FPS60=1` ("Frame rate above 30 (experimental)", off by default) swaps the session's client patch for the 60 Hz engine clock one,
 `ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml` (`launch:CLIENT_PATCH` for orbit and tower, `-ClientPatch` for mission1); without it the stock 30 Hz clock runs,
 because above 30 the first mission's Breach to Divide transition crashes (#662). 
@@ -530,7 +530,7 @@ v1
 <message>
 ```
 
-The session also gets `D1_LAUNCHER_SERVERS` (`ours`, `this-pc` or `test`) and `D1_MARK_FILE` (`marks-<UTC yyyymmdd-hhmmss>.tsv` in `%LOCALAPPDATA%\ProjectTiger`, the
+The session also gets `D1_LAUNCHER_SERVERS` (`ours`, `this-pc`, `test` or `test-this-pc`; the native game's mods go by it) and `D1_MARK_FILE` (`marks-<UTC yyyymmdd-hhmmss>.tsv` in `%LOCALAPPDATA%\ProjectTiger`, the
 folder the bug report reads the launcher's logs from); a bug report includes the newest such file when it is under 256 KiB. To try it offline, serve a
 static file over https and set `D1_NOTICE_URL` to its address.
 

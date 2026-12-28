@@ -1403,6 +1403,16 @@ int d1_draw_direct_vsharp(void) {
     if (on < 0) on = env_on("D1_DIRECT_VSHARP") && !env_on("D1_DRAW_SPLIT_CHECK");
     return on;
 }
+// D1_DYNAMIC_VBUF_FMT=1: shaders decode the V#'s format for buffer_load_format_* at run time. Off by default: every
+// vertex attribute then runs the whole decoder, and what that costs on slower GPUs is not measured yet.
+int d1_draw_dynamic_vbuf_fmt(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = env_on("D1_DYNAMIC_VBUF_FMT");
+        if (on) d1_log("[draw] D1_DYNAMIC_VBUF_FMT=1: one translation for every V# format");
+    }
+    return on;
+}
 // Put the device address of the V#'s memory in place of its guest address, marked by address bit 47 (never set in a
 // guest address; GcnShaderIn.direct_vsharp). The shader reads nothing past the V#'s declared size and 16 bytes. 0: left as it
 // was, and the shader goes through the page table. Only on the thread that records the draw: the address is of the
@@ -2919,6 +2929,7 @@ static struct PipeJob *g_precomp_lo_head, *g_precomp_lo_tail;
 static struct PipeJob *g_lto_head, *g_lto_tail;
 static pthread_cond_t g_pj_done = PTHREAD_COND_INITIALIZER;
 static int g_pj_queued, g_urgent_workers, g_bg_workers_max, g_bg_active, g_urgent_active;
+static int g_precomp_on;  // D1_LOAD_PRECOMP; without it the workers are as many, and as eager, as before it
 static void pipe_bg_note_frame_draws(u64 cur_d) {
     u64 fd = cur_d >= g_frame_prev_draws ? cur_d - g_frame_prev_draws : 0;
     g_frame_prev_draws = cur_d;
@@ -3402,6 +3413,7 @@ static VkResult gpl_link_pipeline(const VkPipeline libs[4], u32 color_control, V
 #endif
 
 static int pipe_bg_limit_locked(int is_lto) {
+    if (!g_precomp_on) return 1;
     if (g_pj_head || g_urgent_active > 0) return 0;
     u64 fdraws = atomic_load_explicit(&g_frame_draws, memory_order_relaxed);
     // Loading/Orbit (< 500 draws/f): run all nice +10 background workers at full speed
@@ -3429,7 +3441,7 @@ static void* pipe_worker(void* arg) {
     int is_bg_worker = (wid >= g_urgent_workers);
     pthread_setname_np(pthread_self(), is_bg_worker ? "d1 pipe bg" : "d1 pipelines");
 #ifdef __linux__
-    if (is_bg_worker) setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+    if (is_bg_worker && g_precomp_on) setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
 #endif
     for (;;) {
         pthread_mutex_lock(&g_pj_m);
@@ -3472,7 +3484,7 @@ static void* pipe_worker(void* arg) {
                     g_bg_active < pipe_bg_limit_locked(1)) {
                     u64 now = now_ns();
                     u64 last_urg = atomic_load_explicit(&g_last_urgent_ns, memory_order_relaxed);
-                    u64 quiet = 500000000ull; // 500 ms quiet window after any live-draw miss
+                    u64 quiet = g_precomp_on ? 500000000ull : 0ull; // 500 ms quiet window after any live-draw miss
                     if (!last_urg || now < last_urg || (now - last_urg) >= quiet) {
                         j = g_lto_head;
                         g_lto_head = j->next;
@@ -3578,6 +3590,12 @@ static void pipe_async_init(void) {
     int bg = (int)ncpu - 2;
     if (bg < 1) bg = 1;
     if (bg > 6) bg = 6;
+    g_precomp_on = d1_precomp_wanted();
+    if (!g_precomp_on) {
+        int all = ncpu >= 8 ? 4 : ncpu == 7 ? 3 : 2;
+        urg = all >= 4 ? 2 : 1;
+        bg = all - urg;
+    }
     int n = urg + bg;
     g_urgent_workers = urg;
     g_bg_workers_max = bg;
@@ -4355,16 +4373,47 @@ static u64 tex_limit(void) {
     if (D.mem_budget_ok > 0 && D.tex_dyn && D.tex_dyn < lim) lim = D.tex_dyn;
     return lim;
 }
+
+// Each leaf of the eviction tree holds the oldest allocated texture in a small group.
+// After a removal only that group needs another scan. Nothing to maintain on a draw.
+enum { TEX_EVICT_GROUP = 32 };
+static int tex_group_oldest(int group) {
+    int first = group * TEX_EVICT_GROUP, end = first + TEX_EVICT_GROUP, best = -1;
+    if (end > g_ntex) end = g_ntex;
+    u64 used = 0;
+    for (int i = first; i < end; i++) {
+        const Tex* x = &g_tex[i];
+        if (x->live && x->bytes && (best < 0 || x->used < used)) {
+            best = i;
+            used = x->used;
+        }
+    }
+    return best;
+}
+static int tex_older(int a, int b) {
+    if (a < 0) return b;
+    if (b < 0) return a;
+    if (g_tex[a].used == g_tex[b].used) return a < b ? a : b;  // first slot wins a tie
+    return g_tex[a].used < g_tex[b].used ? a : b;
+}
 // make room: drop the textures used longest ago (never ones used during the last second)
 static void tex_evict(u64 need) {
     u64 lim = tex_limit();
-    while (D.tex_bytes + need > lim) {
-        int best = -1;
-        for (int i = 0; i < g_ntex; i++)
-            if (g_tex[i].live && g_tex[i].bytes && (best < 0 || g_tex[i].used < g_tex[best].used)) best = i;
+    if (D.tex_bytes + need <= lim || !g_ntex) return;
+    // Leaves start at groups. Each parent keeps the older of its children up to the root at 1.
+    static int tree[2 * ((MAX_TEX + TEX_EVICT_GROUP - 1) / TEX_EVICT_GROUP)];
+    int groups = (g_ntex + TEX_EVICT_GROUP - 1) / TEX_EVICT_GROUP;
+    for (int i = 0; i < groups; i++) tree[groups + i] = tex_group_oldest(i);
+    for (int i = groups - 1; i > 0; i--) tree[i] = tex_older(tree[2 * i], tree[2 * i + 1]);
+    for (;;) {
+        int best = tree[1];
         if (best < 0 || D.now - g_tex[best].used < 1000000000ull) return;
         tex_remove(best);
         D.tex_evicted++;
+        if (D.tex_bytes + need <= lim) return;
+        int group = best / TEX_EVICT_GROUP;
+        tree[groups + group] = tex_group_oldest(group);
+        for (int i = (groups + group) / 2; i > 0; i /= 2) tree[i] = tex_older(tree[2 * i], tree[2 * i + 1]);
     }
 }
 // A new texture over memory that older ones described: the game reused that memory (streaming),
@@ -4429,7 +4478,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
         u64 bytes = (u64)((lw + L->blk - 1) / L->blk) * ((lh + L->blk - 1) / L->blk) * L->bpe * (L->vol ? L->dep[l] : L->slices);
         need += (bytes + 15) & ~15ull;
     }
-    if (!need || need > TEX_STAGE_MAX_ONE) return -1;
+    if (!need || need > D.ts.ring_bytes / 2) return -1;
     u64 start_off = 0;
     TexStage* stage = tex_stage_take(&D.ts, &D.slot[D.cur].tstage, need, D.now, stage_reclaim_completed, stage_wait_oldest, NULL, &start_off);
     if (!stage) { D.tex_deferred++; D.tex_short = 1; return -2; }
@@ -6284,7 +6333,13 @@ int d1_draw_init(void) {
     if (make_placeholders()) return -1;
     // texture staging
     {
-        D.tex_on = tex_stage_init(&D.ts, D.dev, TEX_STAGE_RING, TEX_STAGE / NSLOT, TEX_STAGE_SPILL);
+        u64 ring = TEX_STAGE_RING;
+#ifdef _WIN32
+        // Windows shares at most half of the RAM with the GPU, and the game's own memory needs most of that
+        if (d1w_ram() < 12ull << 30) ring = TEX_STAGE_RING_SMALL;
+#endif
+        D.tex_on = tex_stage_init(&D.ts, D.dev, ring, TEX_STAGE / NSLOT, TEX_STAGE_SPILL) ||
+                   (ring > TEX_STAGE_RING_SMALL && tex_stage_init(&D.ts, D.dev, TEX_STAGE_RING_SMALL, TEX_STAGE / NSLOT, TEX_STAGE_SPILL));
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(d1vk_physical(), VK_FORMAT_BC1_RGBA_UNORM_BLOCK, &fp);
         D.bc_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;

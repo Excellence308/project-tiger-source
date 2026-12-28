@@ -341,6 +341,14 @@ describe("The Promethean Code places its squads when their slice is loaded", () 
     }
   });
 
+  it("\"Eliminate the Taken\" places the elevator hall's squads and counts them, not the snipers at the entry", () => {
+    const text = code(read("mission_turing_mission5.esp"));
+    assert.match(text, /clear_taken\.announce\(\)[^]*bundle_5e50029c\.place_elevator\(\)/);
+    assert.match(text, /sleep_until\(bundle_5e50029c\.elevator_cleared\(\)\)/);
+    const mind = code(read("bundle_5e50029c.es"));
+    for (const group of ["entry_anchor", "hall", "depths", "depths_anchor"]) assert.match(mind, new RegExp(`sleep_until\\(${group}_spawn_trigger\\.is_triggered\\(\\)\\)\\n\\s+place_squads`), group);
+  });
+
   it("the vendor bundle places nothing (the capture serves its two squads at the slice 144 load and never spawns them)", () => {
     const text = code(read("bundle_a21381dc.es"));
     assert.doesNotMatch(text, /@startup|place_vendor|sq_rasputin_vendor|sq_fotc_repairing/);
@@ -366,12 +374,13 @@ describe("The Dreadnaught waits for the nodes and for the link", () => {
   const dir = join(SCRIPTS, "mission_touchdown/es/mission_touchdown/mission_touchdown");
   const read = (n) => readFileSync(join(dir, `mission_touchdown_mission${n}.esp`), "utf8").replace(/\r/g, "");
 
-  it("arms all three node triggers before the first wait and removes each shell", () => {
+  it("arms all three node triggers first and removes each shell on its own, in any order", () => {
     const text = read(3);
-    const first = text.indexOf("sleep_until(passage_node_capture_trigger.is_triggered())");
+    const first = text.indexOf("sc_passage_node.wake()");
     for (const node of ["passage", "wall", "breech"]) {
       assert.ok(text.indexOf(`${node}_node_capture_trigger.reset()`) < first, `${node} is armed first`);
-      assert.match(text, new RegExp(`sleep_until\\(${node}_node_capture_trigger\\.is_triggered\\(\\)\\)[^]*${node}_shell\\.delete_object\\(\\)`));
+      assert.match(text, new RegExp(`script sc_${node}_node\\(\\):\\n    sleep_until\\(${node}_node_capture_trigger\\.is_triggered\\(\\)\\)\\n[^]*?${node}_shell\\.delete_object\\(\\)[^]*?${node}_done = true`));
+      assert.match(text, new RegExp(`sleep_until\\([^\\n]*${node}_done`));
     }
   });
 

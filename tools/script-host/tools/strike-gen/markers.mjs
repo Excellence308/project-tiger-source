@@ -214,6 +214,13 @@ export const CAPTURE = {
 };
 
 export const ANALOGY = {
+  quest_catalyst: {
+    "complex_phase/find_shade_objective": "lift_nav_point",
+  },
+  quest_sightline: {
+    "rocketyard_phase/rocketyard_kill_boss_objective": "fallback_nav_point",
+    "command_entrance_phase/hunt_taken_objective": "end_nav_point",
+  },
   act_venus_m07_northern_tides: {
     "phase_northern_tides_boss/pf_kill_gatekeeper": "ap_boss",
   },

@@ -13,12 +13,14 @@
 
 mission_darksnow_goto_nav goto_airfield_trigger_volume_objective
 encounter_handle bundle_0e747941
+encounter_handle bundle_15823806
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_15823806.open_door()
     sleep(0.4)
     bundle_0e747941.open_hall()
     sleep(11.6)  # 0.9 s, then 8.7 s of dialogue, then 2 s: the 56578 reference notes

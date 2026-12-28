@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_objective_bare.esu
+#
+# A phase objective as the bundle keeps it (rows <phase>.<objective>._player_objective): player
+# objective. The phase that owns it decides when it is done. Our name and our order; Bungie's are
+# unknown. Open values: how long a line may hold the objective before it moves on is not known
+# from the rows or any other source; 15 s is our placeholder.
+
+player_objective _player_objective
+
+def announce():
+    _player_objective.set_incoming()
+    _player_objective.set_active()
+
+def finish():
+    _player_objective.set_complete()
+    _player_objective.clear()

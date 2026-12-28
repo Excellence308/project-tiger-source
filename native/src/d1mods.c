@@ -14,9 +14,13 @@
 #endif
 
 #include "d1.h"
+#include "d1abilities.h"
 #include "d1mod.h"
 #include "d1mod_os.h"
 #include "d1mods.h"
+#include "d1rules.h"
+#include "d1sprint.h"
+#include "d1travel.h"
 #include "ui.h"
 
 static int g_on, g_capture, g_net_up, g_where;
@@ -37,7 +41,13 @@ static int h_send(void* u, const char* json, size_t n) { return d1_shadnet_mod_s
 // any thread: only a flag; the input thread acts on it (text input, held keys)
 static void h_capture(void* u, int on) { __atomic_store_n(&g_capture, on, __ATOMIC_RELAXED); }
 static int h_join(void* u, const char* session, const char* invitation) { return d1_invite_join(session, invitation); }
-static const D1ModHost k_host = {NULL, h_rect, h_text, h_width, h_clip, h_log, h_send, h_capture, h_join};
+static void h_abilities(void* u, int rgb) { d1_abilities_colour(rgb); }
+static void h_sprint(void* u, int cooldown) { d1_sprint_cooldown(cooldown); }
+static int h_travel(void* u, int ask, int activity) {
+    return ask == D1MOD_TRAVEL_HERE ? d1_travel_here() : ask == D1MOD_TRAVEL_MAY ? d1_travel_may(activity) : d1_travel_go(activity);
+}
+static int h_buttons(void* u, const char* controller) { return d1_prompts_pad(controller); }
+static const D1ModHost k_host = {NULL, h_rect, h_text, h_width, h_clip, h_log, h_send, h_capture, h_join, h_abilities, h_sprint, h_travel, h_buttons};
 
 static int is_folder(const char* path) {
     int kind = d1os_kind(path);
@@ -100,7 +110,7 @@ static int state_path(char out[1024]) {
 }
 
 void d1_mods_start(void) {
-    static char mods[1024], state[1024], server[1024];
+    static char mods[1024], state[1024], server[1024], launcher[1024];
     const char *folder = NULL, *file = NULL;
     char here[1024];
 #ifdef D1MOD_DEV
@@ -111,7 +121,7 @@ void d1_mods_start(void) {
     if (!folder && program_dir(here) && d1_mods_find(here, mods, sizeof mods)) folder = mods;
     if (!file && state_path(state)) file = state;
     if (!folder || !file) return;
-    int n = d1mod_start(&k_host, folder, NULL, file, env_utf8("D1_MODS_SERVER", server));
+    int n = d1mod_start(&k_host, folder, NULL, file, d1_mods_server(env_utf8("D1_MODS_SERVER", server), env_utf8("D1_LAUNCHER_SERVERS", launcher)));
     if (n < 0) {
         d1_log("[mods] could not start");
         return;
@@ -166,7 +176,7 @@ void d1_mods_frame(int win_w, int win_h) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     float scale = win_h / 1080.0f;
-    D1ModGame game = {k_where[__atomic_load_n(&g_where, __ATOMIC_RELAXED)], "", d1_user_name(), d1_mouse_menu()};
+    D1ModGame game = {k_where[__atomic_load_n(&g_where, __ATOMIC_RELAXED)], "", d1_user_name(), d1_mouse_menu(), d1_abilities_element()};
     d1mod_frame((float)win_w, (float)win_h, scale < 0.7f ? 0.7f : scale, (double)t.tv_sec + t.tv_nsec * 1e-9, &game);
 }
 

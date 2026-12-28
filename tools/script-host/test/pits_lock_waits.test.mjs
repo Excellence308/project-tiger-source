@@ -38,7 +38,7 @@ async function scan(phaseIndex = 1) {
 test("Summoning Pits: a reported defender holds each lock; missing companions can carry", {skip}, async()=>{
   const {tick,until,report,placed,phases}=await scan();
   for(const [held,next] of [["sq_wave_left01","sq_wave_right01"],["sq_wave_right01","sq_wave_rear01"],["sq_wave_rear01","sq_wave_boss"]]){
-    until(held); report(held,1); tick(320);
+    until(held); report(held,1); tick(200); // a lone one who does nothing is let go after 240 s
     assert.ok(!placed.has(next),held+" still standing: "+next+" must wait");
     report(held,0); until(next);
   }

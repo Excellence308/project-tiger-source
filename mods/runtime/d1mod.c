@@ -48,6 +48,7 @@ typedef struct {
     JSValue emit;
     double overrun[3];
     int overruns, unhandled, draws;
+    int no_sprint_cooldown; /* it wants none */
     double send_left, send_at, log_left, log_at;
 } Mod;
 
@@ -68,9 +69,11 @@ static struct {
     long long state_size, state_stamp;
     double next_poll, now;
     float w, h, scale;
-    char where[16], activity[128], player[64];
+    char where[16], activity[128], player[64], element[8];
     int in_menu, net_up;
+    Mod* icons; /* who chose the button icons */
     Mod* capture;
+    Mod* abilities; /* whose colour the ability boxes have */
     int drawing;
     unsigned char keys[512]; /* 0: up, 1: down and the game got it, 2: down and consumed */
     char swallow;            /* the text the key that opened a box would also type */
@@ -397,6 +400,66 @@ static JSValue h_capture(JSContext* c, JSValueConst self, int argc, JSValueConst
     return JS_NewBool(c, G.capture == m);
 }
 
+static int button_icons(Mod* m, const char* controller) {
+    int known = G.host.button_icons && G.host.button_icons(G.host.user, controller) == 1;
+    G.icons = known && controller ? m : NULL;
+    return known;
+}
+
+/* the last mod to choose wins; only that one can take its choice back */
+static JSValue h_button_icons(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    Mod* m = mod_of(c);
+    const char* controller = NULL;
+    if (!JS_IsNull(argv[0]) && !(controller = JS_ToCString(c, argv[0]))) return JS_EXCEPTION;
+    int known = !G.interrupted && (controller || G.icons == m) && button_icons(m, controller);
+    JS_FreeCString(c, controller);
+    return JS_NewBool(c, known);
+}
+
+static void ability_colour(Mod* m, int rgb) {
+    G.abilities = m;
+    if (G.host.ability_colour) G.host.ability_colour(G.host.user, rgb);
+}
+
+/* the last mod to ask wins; only that one can take its colour off again */
+static JSValue h_ability_colour(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    Mod* m = mod_of(c);
+    int32_t rgb;
+    if (JS_ToInt32(c, &rgb, argv[0])) return JS_EXCEPTION;
+    if (G.interrupted) return JS_UNDEFINED;
+    if (rgb >= 0) ability_colour(m, rgb & 0xffffff);
+    else if (G.abilities == m) ability_colour(NULL, -1);
+    return JS_UNDEFINED;
+}
+
+/* away while any running mod wants it away */
+static int sprint_cooldown(void) {
+    for (int i = 0; i < G.count; i++)
+        if (G.mods[i].no_sprint_cooldown) return 0;
+    return 1;
+}
+
+static void set_sprint_cooldown(Mod* m, int on) {
+    int was = sprint_cooldown();
+    m->no_sprint_cooldown = !on;
+    if (sprint_cooldown() != was && G.host.sprint_cooldown) G.host.sprint_cooldown(G.host.user, !was);
+}
+
+static JSValue h_sprint_cooldown(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    if (!G.interrupted) set_sprint_cooldown(mod_of(c), JS_ToBool(c, argv[0]));
+    return JS_UNDEFINED;
+}
+
+/* the way out of a social space; without one (no such host, a mod that was stopped) there is nowhere to go */
+static JSValue h_travel(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    Mod* m = mod_of(c);
+    int32_t ask, activity;
+    if (JS_ToInt32(c, &ask, argv[0]) || JS_ToInt32(c, &activity, argv[1])) return JS_EXCEPTION;
+    int answer = G.host.travel && !G.interrupted ? G.host.travel(G.host.user, ask, activity) : ask == D1MOD_TRAVEL_MAY ? -1 : 0;
+    if (ask == D1MOD_TRAVEL_GO && answer == 1) say(m->info.id, "asks for activity %d", (int)activity);
+    return answer < 0 ? JS_UNDEFINED : JS_NewBool(c, answer);
+}
+
 /* a bucket: up to burst at once, then rate per second */
 static int allowed(double* left, double* at, double rate, double burst) {
     double t = d1os_clock();
@@ -483,6 +546,9 @@ static void rejection(JSContext* c, JSValueConst promise, JSValueConst reason, b
 static void unload(Mod* m) {
     if (!m->rt) return;
     release(m);
+    if (G.icons == m) button_icons(NULL, NULL);
+    if (G.abilities == m) ability_colour(NULL, -1);
+    set_sprint_cooldown(m, 1);
     if (m->ctx) {
         JS_FreeValue(m->ctx, m->emit);
         JS_FreeContext(m->ctx);
@@ -577,6 +643,7 @@ static void emit_game(Mod* m) {
     JS_SetPropertyStr(m->ctx, o, "activity", JS_NewString(m->ctx, G.activity));
     JS_SetPropertyStr(m->ctx, o, "player", JS_NewString(m->ctx, G.player));
     JS_SetPropertyStr(m->ctx, o, "inMenu", JS_NewBool(m->ctx, G.in_menu));
+    JS_SetPropertyStr(m->ctx, o, "element", JS_NewString(m->ctx, G.element));
     emit(m, "game", o);
 }
 
@@ -648,9 +715,13 @@ static void load(Mod* m) {
     function(c, host, "size", h_size, 0);
     function(c, host, "keyName", h_key_name, 1);
     function(c, host, "capture", h_capture, 1);
+    function(c, host, "buttonIcons", h_button_icons, 1);
     function(c, host, "send", h_send, 1);
     function(c, host, "join", h_join, 2);
     function(c, host, "log", h_log, 1);
+    function(c, host, "abilityColour", h_ability_colour, 1);
+    function(c, host, "sprintCooldown", h_sprint_cooldown, 1);
+    function(c, host, "travel", h_travel, 2);
     JSValue make = JS_Eval(c, k_prelude_js, sizeof k_prelude_js - 1, "prelude.js", JS_EVAL_TYPE_GLOBAL);
     JSValue argv[2] = {host, JS_NewString(c, m->info.id)};
     m->emit = JS_Call(c, make, JS_UNDEFINED, 2, argv);
@@ -993,11 +1064,14 @@ void d1mod_frame(float w, float h, float ui_scale, double now, const D1ModGame* 
         const char* where = game->where ? game->where : "";
         const char* activity = game->activity ? game->activity : "";
         const char* player = game->player ? game->player : "";
+        const char* element = game->element ? game->element : "";
         if (strncmp(G.where, where, sizeof G.where - 1) || strncmp(G.activity, activity, sizeof G.activity - 1) ||
-            strncmp(G.player, player, sizeof G.player - 1) || G.in_menu != !!game->in_menu) {
+            strncmp(G.player, player, sizeof G.player - 1) || strncmp(G.element, element, sizeof G.element - 1) ||
+            G.in_menu != !!game->in_menu) {
             copy(G.where, sizeof G.where, where);
             copy(G.activity, sizeof G.activity, activity);
             copy(G.player, sizeof G.player, player);
+            copy(G.element, sizeof G.element, element);
             G.in_menu = !!game->in_menu;
             for (int i = 0; i < G.count; i++)
                 if (G.mods[i].rt) emit_game(&G.mods[i]);

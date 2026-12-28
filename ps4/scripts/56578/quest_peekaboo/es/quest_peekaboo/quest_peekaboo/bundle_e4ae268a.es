@@ -185,8 +185,8 @@ script carry_clock():
                 cw_4.give_up("l1_rear_captain_squad", l1_rear_captain_squad, true)
                 cw_5.give_up("l1_rear_trooper_squad", l1_rear_trooper_squad, true)
                 cw_6.give_up("l1_turret_squad", l1_turret_squad, true)
-                cw_7.give_up("l1_rear_sniper_squads[0]", l1_rear_sniper_squads[0], true)
-                cw_8.give_up("l1_rear_sniper_squads[1]", l1_rear_sniper_squads[1], true)
+                cw_7.give_up("l1_rear_sniper_squads[0]", l1_rear_sniper_squads[0], false)
+                cw_8.give_up("l1_rear_sniper_squads[1]", l1_rear_sniper_squads[1], false)
                 cw_10.give_up("l2_thrall_squads[0]", l2_thrall_squads[0], false)
                 cw_11.give_up("l2_thrall_squads[1]", l2_thrall_squads[1], true)
                 cw_12.give_up("l2_thrall_squads[2]", l2_thrall_squads[2], true)
@@ -213,10 +213,6 @@ def lone(sq):
     if sq == l1_rear_trooper_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l1_turret_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l1_rear_sniper_squads[0]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == l1_rear_sniper_squads[1]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == l2_boss_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -251,7 +247,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == l0_captain_squad:
         return cw_0.still_for()
@@ -322,8 +318,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

@@ -127,7 +127,7 @@ def squad_gone(sq):
     if sq == sq_dropship_turret:
         return cw_14.skip("sq_dropship_turret")
     if sq == sq_dropship_tank:
-        return cw_15.gone(sq_dropship_tank, "sq_dropship_tank", false, "")
+        return cw_15.skip("sq_dropship_tank")
     if sq == sq_tank:
         return cw_16.gone(sq_tank, "sq_tank", false, "")
     return sq.alive_count() == 0
@@ -152,15 +152,14 @@ script carry_clock():
         held = cw_11.observe(sq_fallen_shanks01, "sq_fallen_shanks01", false, "") or held
         held = cw_12.observe(sq_fallen_shanks02, "sq_fallen_shanks02", false, "") or held
         held = cw_13.observe(sq_fallen_anticheese01, "sq_fallen_anticheese01", false, "") or held
-        held = cw_15.observe(sq_dropship_tank, "sq_dropship_tank", false, "") or held
         held = cw_16.observe(sq_tank, "sq_tank", false, "") or held
         if held:
             n = n + 1
             if n >= 60:
                 n = 0
                 print("strike_starfish: no squad report from the game yet in this world: waits hold")
-        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_15.pending():
-            if idle_after([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01, sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_dropship_tank, sq_tank], []) > 0:
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending():
+            if idle_after([sq_fallen_left01, sq_fallen_left02, sq_fallen_right01, sq_fallen_right02, sq_fallen_mid01, sq_fallen_mid02, sq_fallen_mid03, sq_fallen_mid04, sq_fallen_mid05, sq_fallen_rear01, sq_fallen_door01, sq_fallen_shanks01, sq_fallen_shanks02, sq_fallen_anticheese01, sq_tank], []) > 0:
                 cw_0.give_up("sq_fallen_left01", sq_fallen_left01, false)
                 cw_1.give_up("sq_fallen_left02", sq_fallen_left02, false)
                 cw_2.give_up("sq_fallen_right01", sq_fallen_right01, false)
@@ -175,7 +174,6 @@ script carry_clock():
                 cw_11.give_up("sq_fallen_shanks01", sq_fallen_shanks01, true)
                 cw_12.give_up("sq_fallen_shanks02", sq_fallen_shanks02, true)
                 cw_13.give_up("sq_fallen_anticheese01", sq_fallen_anticheese01, false)
-                cw_15.give_up("sq_dropship_tank", sq_dropship_tank, true)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
@@ -184,8 +182,6 @@ def lone(sq):
     if sq == sq_fallen_shanks01:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_fallen_shanks02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_dropship_tank:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_tank:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -202,7 +198,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_fallen_left01:
         return cw_0.still_for()
@@ -232,8 +228,6 @@ def squad_still(sq):
         return cw_12.still_for()
     if sq == sq_fallen_anticheese01:
         return cw_13.still_for()
-    if sq == sq_dropship_tank:
-        return cw_15.still_for()
     if sq == sq_tank:
         return cw_16.still_for()
     return -1
@@ -261,8 +255,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

@@ -45,8 +45,16 @@
 quest_radium_mission1 phase_radium_intro
 quest_radium_mission2 phase_radium_main
 quest_radium_mission3 phase_radium_boss
+encounter_handle bundle_1a6154a3  # recorded sequences
 
 @startup()
 script ss_quest_radium():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_1a6154a3.seq_music_outro.cue_start()
+# end of recorded sequences

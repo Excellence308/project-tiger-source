@@ -123,8 +123,9 @@ sleep_until(exit_trigger.is_triggered())`,
         ["trigger_volume", "bridge_volume"], ["player_trigger", "bridge_trigger"],
         ["trigger_volume", "end_volume"], ["player_trigger", "end_trigger"],
       ],
-      encs: [SENTRY],
-      body: `${SENTRY}.place_sentries()
+      encs: [SENTRY, RING],
+      body: `${RING}.cloak()
+${SENTRY}.place_sentries()
 sleep_until(interior_trigger.is_triggered() or bridge_trigger.is_triggered())
 goto_lens_objective.finish()
 lens_get_key_objective.announce()
@@ -161,7 +162,8 @@ lens_goto_funeral_objective.finish()`,
 sarcophagus_object.create()
 ${FUNERAL}.arm_chants()
 ${FUNERAL}.begin_funeral()
-sleep_until(${FUNERAL}.funeral_cleared())
+sleep_until(${FUNERAL}.funeral_cleared() or ${FUNERAL}.at_tomb())
+sleep(6)  # ours: the essence is taken
 coffin_ghost_link_objective.finish()`,
     },
     {
@@ -171,7 +173,9 @@ coffin_ghost_link_objective.finish()`,
       comment: `the bomb phase. One objective, survive_taken_objective (announced in the order one run of the live capture shows it, never shown active; scripted as reached, labelled so). The plant-bomb objective (lens_plant_bomb_objective) never activates in that run and is not scripted (open). The Taken effect object, the five blights and the ring controller object (the bundle ${RING}) are placed as the phase starts (ours). The Taken squads (the bundle ${FUNERAL}) are placed in the steps that run shows them change, each once the one before is dead (ours: that the steps are sequential is not observed), and the objective is done once the last is dead. The phase's teleport success volume and monitor are not written.`,
       objectives: ["survive_taken_objective"],
       encs: [FUNERAL, RING],
-      body: `${FUNERAL}.arm_bomb()
+      body: `${RING}.uncloak()
+${FUNERAL}.end_funeral()
+${FUNERAL}.arm_bomb()
 ${RING}.arm_ring()
 survive_taken_objective.announce()
 ${FUNERAL}.begin_bomb()
@@ -236,6 +240,8 @@ def arm_checkpoints():
       body(e) {
         e.bools.push("funeral_done = false", "bomb_done = false");
         e.obj("deathsinger_chants_a", "deathsinger_chants_b", "deathsinger_chants_c", "deathsinger_chants_d");
+        e.decl("hop_on", "tomb_activated_hop_on");
+        e.decl("trigger_volume", "tomb_activated_volume");
         e.obj("teleport_point", "teleport_point_1", "teleport_point_2", "teleport_point_3");
         const steps = BOMB_STEPS.map((s) => `    ${e.P(...s)}\n    sleep_until(${e.D(...s)})`).join("\n");
         return `def arm_chants():
@@ -246,6 +252,18 @@ def arm_checkpoints():
 
 def begin_funeral():
     sc_funeral.wake()
+    tomb_activated_hop_on.set_volume(tomb_activated_volume)
+
+# Somebody stands at the tomb: the client reports the effect of the tomb's volume. The party is cloaked and is meant to walk past the
+# funeral, not to kill it. Ours: that being there is enough (the original has the crystal used there, a ghost link no script type reads).
+def at_tomb():
+    return tomb_activated_hop_on.is_active()
+
+# Ours: whoever is left of the funeral is gone once the essence is taken and the Taken come.
+def end_funeral():
+    tomb_activated_hop_on.clear_filter()
+    for sq in ${e.L ? e.L(...FUNERAL_SQUADS) : `[${FUNERAL_SQUADS.join(", ")}]`}:
+        sq.remove()
 
 # The squads in the order one run of the live capture shows them change; the placement is ours, the order is capture.
 script sc_funeral():
@@ -284,7 +302,17 @@ def arm_teleports():
       header: `The ring controller: the bundle 0x7cfedd66 (slice set 32; no name found for it). Written: the ring controller object one run of the live capture shows change. Not written: the failure teleport object, the failed sequence, the invisibility and failure hop-ons and the player filter: one run of the live capture does not show them change, or the language has no verb for them.`,
       body(e) {
         e.obj("ring_controller_object");
-        return `def arm_ring():
+        e.decl("hop_on", "invisibility_hop_on");
+        return `# The cloak of this mission: the Hive here are far too strong to fight and are passed unseen, until the essence is taken at the
+# tomb (a description of the original, destinypedia.com/Last_Rites: who is detected loses it for some seconds, and the mission
+# goes on). The effect is the row's; that it is kept on everybody from the lens to the tomb is ours.
+def cloak():
+    invisibility_hop_on.keep_all_players()
+
+def uncloak():
+    invisibility_hop_on.clear_filter()
+
+def arm_ring():
     ring_controller_object.create()`;
       },
     },

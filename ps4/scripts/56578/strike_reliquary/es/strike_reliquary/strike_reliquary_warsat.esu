@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_reliquary\strike_reliquary_warsat.esu
+#
+# The strike's own Warsat (pf_private_countdown_hive_shore): it falls, the fight starts when a player reaches it, and its bar
+# (the game's own, "Transmatting WARSAT") fills while somebody stands in the ring. The rows are the package's; the orders are
+# the patrol Warsat's (ambient_cosmo_event_warsat_only_3.esu); the times and what starts it are ours. In the original a Ghost
+# starts it: that is the row gl_countdown_ghost, a ghost link, which no script type reads.
+
+static_array<object, 5> o_warsat_cover
+object o_event_countdown_object_spawner
+object o_event_countdown_beacon
+capturable _zone
+player_trigger pt_event_engaged
+
+def user_import():
+    _zone.import_only_bind(o_event_countdown_object_spawner)
+
+def move(position):
+    o_event_countdown_object_spawner.set_device_position(position)
+    for cover in o_warsat_cover:
+        cover.set_device_position(position)
+
+def falls():
+    o_event_countdown_object_spawner.create()
+    _zone.reset()
+    _zone.lock()  # until a player is there
+    for cover in o_warsat_cover:
+        cover.create()
+    sleep(13)
+    move(0.1)
+    o_event_countdown_beacon.create()
+    pt_event_engaged.reset()
+    sleep_until_timeout(pt_event_engaged.is_triggered(), 90)
+    _zone.unlock()
+    o_event_countdown_object_spawner.set_device_position(0.2)
+
+# One player fills the bar in about three minutes; should the word of a full bar never come, the strike goes on after four.
+def spent():
+    sleep_until_timeout(_zone.is_captured(), 240)
+    move(0.3)
+    o_event_countdown_beacon.set_device_position(1)

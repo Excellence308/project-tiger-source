@@ -1,0 +1,227 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_venus\ambient_venus_event_vex.esu
+#
+# "Prevent Vex Sacrifices" (rows <event>.*). A conflux stands there with a few Goblins around it;
+# once somebody comes, Vex appear out of clouds on all sides and walk to it to give themselves up,
+# more and stronger ones as time goes on. For 4 minutes they have to be stopped; the tenth who
+# gets through ends it. Players' notes of 2014: all of that, that they kneel first, and that gold
+# takes none getting through. Content: the squads, the clouds, the eight points they come at and
+# the ones for the big groups and the guards, the orders. Recorded: the lines, and what the
+# conflux and its cover are told; from the Vault of Glass: how Vex behave who go for a Conflux.
+# Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is
+# ours. Not Bungie's script.
+
+ambient_venus_event_vex_preset pf_preset
+static_array<ambient_venus_event_vex_cloud, 3> pf_point
+squad sq_goblin_double
+squad sq_goblin_triple
+squad sq_hobgoblin_goblin_double
+squad sq_minotaur_single
+squad sq_minotaur_goblin_double
+squad sq_big_wave_1st
+squad sq_big_wave_2nd
+squad sq_big_wave_3rd
+squad sq_harpies
+squad sq_hydra
+squad sq_initial_vex
+objective obj_vex_block
+object o_vex_block
+static_array<object, 6> o_vex_cov
+object o_event_beacon
+trigger_volume tv_engagement
+player_trigger pt_engagement bind(tv_engagement)
+action_point ps_initial_drop_point
+action_point ps_big_wave_drop
+action_point ps_guards_drop
+static_array<action_point, 8> ps_drop_point
+
+bool fighting = false
+bool leaving = false
+int point = 0  # goes on from one event to the next
+
+def arm():
+    sc_small.wake()
+    sc_big.wake()
+    sc_guards.wake()
+    sc_gone.wake()
+
+# Those who go for the conflux walk to it whatever they are shot with; the others stay around it.
+def ready():
+    for sq in [sq_goblin_double, sq_goblin_triple, sq_hobgoblin_goblin_double, sq_minotaur_single, sq_minotaur_goblin_double, sq_big_wave_1st, sq_big_wave_2nd, sq_big_wave_3rd]:
+        sq.set_objective(obj_vex_block)
+        sq.set_task("0x44F6FE73")
+        for name in ["temper_vex_block_sacrifice", "temper_always_walk", "temper_combat_no_teleport_path", "0xE41EE95C", "0x8FBE64B1", "0x61902440"]:
+            sq.activate_temperament(name)
+    for sq in [sq_harpies, sq_hydra, sq_initial_vex]:
+        sq.set_objective(obj_vex_block)
+        sq.set_task("0x28BB3C5F")
+
+def elapsed():
+    return 240 - pf_preset.po_event_vex_block.timer_get_current()
+
+# A small group every few seconds, on another side each time, unless it is still out itself or too many are on their way. One that
+# is gone is cleared away a moment later (ours).
+script sc_small():
+    while true:
+        sleep_until(fighting)
+        groups = [sq_goblin_double, sq_goblin_triple, sq_hobgoblin_goblin_double, sq_minotaur_single, sq_minotaur_goblin_double]
+        bodies = [2, 3, 4, 1, 2]
+        came = [-1, -1, -1, -1, -1]
+        gone = [0, 0, 0, 0, 0]
+        next = 0
+        wait = 0
+        while fighting:
+            out = 0
+            for i in range(0, 5):
+                if came[i] >= 0:
+                    left = bodies[i] - groups[i].count_lost()
+                    if left <= 0:
+                        gone[i] = gone[i] + 1
+                    elif elapsed() - came[i] > 75:
+                        gone[i] = 5
+                    else:
+                        out = out + left
+                    if gone[i] >= 5:
+                        groups[i].remove()
+                        came[i] = -1
+            wait = wait - 1
+            if wait <= 0 and out < 10:
+                tries = 0
+                while came[next] >= 0 and tries < 5:
+                    next = (next + 1) % 5
+                    tries = tries + 1
+                if came[next] < 0:
+                    came[next] = elapsed()
+                    gone[next] = 0
+                    point = (point + 3) % 8
+                    pf_point[0].bring(groups[next], bodies[next], ps_drop_point[point])
+                    next = (next + 1) % 5
+                    wait = 16
+                    if elapsed() > 160:
+                        wait = 10
+                    elif elapsed() > 80:
+                        wait = 13
+                    wait = wait - 4  # a cloud took so long
+            sleep(1)
+
+script sc_big():
+    while true:
+        sleep_until(fighting)
+        sleep_until(not fighting or elapsed() >= 55)
+        if fighting:
+            pf_point[1].bring(sq_big_wave_1st, 4, ps_big_wave_drop)
+        sleep_until(not fighting or elapsed() >= 120)
+        if fighting:
+            pf_point[1].bring(sq_big_wave_2nd, 6, ps_big_wave_drop)
+        sleep_until(not fighting or elapsed() >= 185)
+        if fighting:
+            pf_point[1].bring(sq_big_wave_3rd, 6, ps_big_wave_drop)
+        sleep_until(not fighting)
+
+script sc_guards():
+    while true:
+        sleep_until(fighting)
+        sleep_until(not fighting or elapsed() >= 35)
+        if fighting:
+            pf_point[2].bring(sq_harpies, 3, ps_guards_drop)
+        sleep_until(not fighting or elapsed() >= 95)
+        if fighting:
+            pf_point[2].bring(sq_hydra, 1, ps_guards_drop)
+        sleep_until(not fighting or elapsed() >= 155)
+        if fighting and sq_harpies.count_lost() >= 3:
+            sq_harpies.remove()
+            sleep(1)
+            pf_point[2].bring(sq_harpies, 3, ps_guards_drop)
+        sleep_until(not fighting)
+
+script sc_gone():
+    while true:
+        sleep_until(leaving)
+        leaving = false
+        sleep(10)  # open value, ours
+        o_event_beacon.delete_object()
+        o_event_beacon.set_device_position(0)
+        o_vex_block.delete_object()
+        o_vex_block.set_device_position(0)
+        for cover in o_vex_cov:
+            cover.delete_object()
+            cover.set_device_position(0)
+
+def conflux_goes():
+    pf_preset.po_event_vex_block.nav_point_clear()
+    o_event_beacon.set_device_position(1)
+    o_vex_block.set_device_position(0.5)
+    for cover in o_vex_cov:
+        cover.set_device_position(0.4)
+    pt_engagement.disable()
+    leaving = true
+
+# Until the time is up or the last sacrifice is made: how many there were. The game says each one (its incident "vex_block_sacrifice").
+def hold_off():
+    before = pf_preset.po_event_vex_block.count_incident("vex_block_sacrifice")
+    through = 0
+    said = false
+    while through < 10 and not pf_preset.po_event_vex_block.timer_is_complete():
+        sleep(0.5)
+        now = pf_preset.po_event_vex_block.count_incident("vex_block_sacrifice") - before
+        if now > 10:
+            now = 10
+        if now != through:
+            through = now
+            pf_preset.po_event_vex_block.progress_update(10 - through)
+        if not said and through >= 5:
+            said = true
+            pf_preset.seq_vex_block_update_hostile.start()
+    return through
+
+def run():
+    ready()
+    pf_preset.announce()
+    sleep(20)
+    o_vex_block.create()
+    for cover in o_vex_cov:
+        cover.create()
+    o_event_beacon.create()
+    sleep(1)  # the marker hangs on the conflux, and the game has to have it first; the beacon is 13 m below the ground (content)
+    pf_preset.po_event_vex_block.nav_point_activate(o_vex_block)
+    for cloud in pf_point:
+        cloud.starts()
+    pt_engagement.reset()
+    pf_preset.stands()
+    pf_point[0].bring(sq_initial_vex, 3, ps_initial_drop_point)
+    sleep_until_timeout(pt_engagement.is_triggered() or sq_initial_vex.count_lost() > 0, 55)
+    came = pt_engagement.is_triggered() or sq_initial_vex.count_lost() > 0
+    through = 0
+    if came:
+        pf_preset.engage()
+        fighting = true
+        through = hold_off()
+        fighting = false
+    for cloud in pf_point:
+        cloud.stops()
+    conflux_goes()
+    if not came:  # it goes as it came, with no result
+        pf_preset.over()
+    elif through == 0:
+        pf_preset.result(3)
+    elif through <= 3:
+        pf_preset.result(2)
+    elif through < 10:
+        pf_preset.result(1)
+    else:
+        pf_preset.result(0)
+    everyone = [sq_goblin_double, sq_goblin_triple, sq_hobgoblin_goblin_double, sq_minotaur_single, sq_minotaur_goblin_double, sq_big_wave_1st, sq_big_wave_2nd, sq_big_wave_3rd, sq_harpies, sq_hydra, sq_initial_vex]
+    for sq in everyone:
+        for name in ["temper_vex_block_sacrifice", "temper_always_walk", "temper_combat_no_teleport_path", "0xE41EE95C", "0x8FBE64B1", "0x61902440"]:
+            sq.deactivate_temperament(name)
+        sq.activate_temperament("temper_despawn")
+    sleep(6)
+    sleep_until_timeout(pf_point[0].is_free() and pf_point[1].is_free() and pf_point[2].is_free(), 15)
+    for sq in everyone:
+        sq.remove()
+        sq.deactivate_temperament("temper_despawn")
+    if came:
+        sleep(2)
+        pf_preset.over()

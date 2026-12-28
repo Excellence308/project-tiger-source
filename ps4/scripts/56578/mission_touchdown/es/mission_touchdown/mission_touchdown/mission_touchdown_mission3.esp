@@ -14,8 +14,8 @@
 # shroud's three nodes have each had their capture trigger fire (inferred from the row names; one
 # run of the live capture shows none of them). The three triggers are armed together as the
 # objective goes up, so a node the party reaches early still counts. Each node's shell object is
-# placed at the start of the phase and removed once its node is reached (the passage, wall and
-# breech order, and the holds, are the 56578 reference notes'). As one run of the live capture
+# placed at the start of the phase and removed once its node is reached, in any order (the holds are
+# the 56578 reference notes'). As one run of the live capture
 # shows (capture): the three conduits are created up as the phase starts, and so is the ring's
 # floor; each node's shell device moves to 1 when the node is begun (the trigger as the moment is
 # inferred), then its light comes on and its conduit goes out as the shell goes; the breech door
@@ -59,6 +59,39 @@ script init(): pass
 
 script complete(): pass
 
+bool passage_done = false
+bool wall_done = false
+bool breech_done = false
+
+script sc_passage_node():
+    sleep_until(passage_node_capture_trigger.is_triggered())
+    bundle_9e7d3c02.after_passage()
+    passage_shell_device.set_device_position(1)
+    sleep(18)
+    passage_shell.delete_object()
+    passage_light_device.set_device_position(1)
+    passage_conduit_device.set_device_position(0)
+    passage_done = true
+
+script sc_wall_node():
+    sleep_until(wall_node_capture_trigger.is_triggered())
+    wall_shell_device.set_device_position(1)
+    sleep(12)  # capture, one run
+    wall_shell.delete_object()
+    wall_light_device.set_device_position(1)
+    wall_conduit_device.set_device_position(0)
+    wall_done = true
+
+script sc_breech_node():
+    sleep_until(breech_node_capture_trigger.is_triggered())
+    bundle_9e7d3c02.after_breech_node()
+    breech_shell_device.set_device_position(1)
+    sleep(47)
+    breech_shell.delete_object()
+    breech_light_device.set_device_position(1)
+    breech_conduit_device.set_device_position(0)
+    breech_done = true
+
 script main():
     bundle_4612a11e.close_breech_door()
     passage_shell_device.set_device_position(0)
@@ -90,27 +123,11 @@ script main():
     passage_node_capture_trigger.reset()
     wall_node_capture_trigger.reset()
     breech_node_capture_trigger.reset()
-    # each node's shell goes once its node is reached; the holds are the 56578 reference notes'
-    sleep_until(passage_node_capture_trigger.is_triggered())
-    bundle_9e7d3c02.after_passage()
-    passage_shell_device.set_device_position(1)
-    sleep(18)
-    passage_shell.delete_object()
-    passage_light_device.set_device_position(1)
-    passage_conduit_device.set_device_position(0)
-    sleep_until(wall_node_capture_trigger.is_triggered())
-    wall_shell_device.set_device_position(1)
-    sleep(12)  # capture, one run
-    wall_shell.delete_object()
-    wall_light_device.set_device_position(1)
-    wall_conduit_device.set_device_position(0)
-    sleep_until(breech_node_capture_trigger.is_triggered())
-    bundle_9e7d3c02.after_breech_node()
-    breech_shell_device.set_device_position(1)
-    sleep(47)
-    breech_shell.delete_object()
-    breech_light_device.set_device_position(1)
-    breech_conduit_device.set_device_position(0)
+    # in any order, as the tester's notes on the original have it; each node's shell goes on its own once its node is reached, and the holds are the 56578 reference notes'
+    sc_passage_node.wake()
+    sc_wall_node.wake()
+    sc_breech_node.wake()
+    sleep_until(passage_done and wall_done and breech_done)
     sleep(1)
     bundle_9e7d3c02.core_falls()
     sleep(3)

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+import { SCAN, SCANNER } from "./common.mjs";
 import { READY } from "../strike-gen/build.mjs";
 import { NO_CAPTURE, buildBatch10, sections } from "./batch10_common.mjs";
 
@@ -64,16 +65,18 @@ obj_goto_graveyard.finish()`,
       name: "phase_scan_graveyard",
       region: "graveyard",
       short: "scan the bodies",
-      comment: `the graveyard. One objective, obj_scannables (no trigger of its own): the scan-body and hacked-ghost objects are created with it; it is done once the phase's scan trigger (pt_scan_body) has fired (inferred from the names; in game this wait would stall if the trigger never fires). The graveyard bundle (${CUTTERS}, slice 56) places its three cutter squads and their dudes as it starts (ours).`,
+      comment: `the graveyard. One objective, obj_scannables (no trigger of its own): the scan-body and hacked-ghost objects are created with it; once the phase's scan trigger (pt_scan_body) has fired a Ghost scans the stalk (gl_siva_stalk), which completes it (inferred from the names). The graveyard bundle (${CUTTERS}, slice 56) places its three cutter squads and their dudes as it starts (ours).`,
       ...OBJ("obj_scannables"),
       decls: [["object", "o_scan_body"], ["object", "o_invisible_ghost_hack"]],
       trigs: ["pt_scan_body"],
+      instances: [SCANNER("il_scan")],
       encs: [CUTTERS],
       body: `obj_scannables.announce()
 o_scan_body.create()
 o_invisible_ghost_hack.create()
 ${CUTTERS}.begin_cutters()
 sleep_until(pt_scan_body.is_triggered())
+${SCAN("il_scan", "0xE2277A66", "phase_scan_graveyard.gl_siva_stalk")}
 obj_scannables.finish()`,
     },
     {
@@ -106,11 +109,12 @@ obj_kill_hive.finish()`,
       region: "rocketyard",
       short: "the sensor grid, clear out the hostiles (inferred last)",
       outro: true,
-      comment: `the end of the rocketyard (inferred last: its name says reveal). Two objectives in the order of the names (ours): obj_sensor_grid (no trigger of its own; what completes it is not known: an open value of ours) and obj_clear_out_hostiles (done once the rocketyard bundle's Fallen squads, the Vandals, the three Fallen groups, the reinforcements and the ambush Vandals, are dead, each group once the one before is dead; ours). The activity is completed once they are dead: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
+      comment: `the end of the rocketyard (inferred last: its name says reveal). Two objectives in the order of the names (ours): obj_sensor_grid (done once a Ghost has scanned gl_sensor_grid) and obj_clear_out_hostiles (done once the rocketyard bundle's Fallen squads, the Vandals, the three Fallen groups, the reinforcements and the ambush Vandals, are dead, each group once the one before is dead; ours). The activity is completed once they are dead: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["obj_sensor_grid", "obj_clear_out_hostiles"],
+      instances: [SCANNER("il_scan")],
       encs: [ROCKETYARD],
       body: `obj_sensor_grid.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the sensor grid
+${SCAN("il_scan", "0x9CF102D4", "gl_sensor_grid")}
 obj_sensor_grid.finish()
 obj_clear_out_hostiles.announce()
 ${ROCKETYARD}.begin_hostiles()

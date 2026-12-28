@@ -257,6 +257,37 @@ def raid_chests(name, encounters):
     return out
 
 
+# The Vault of Glass before Age of Triumph (year 1 items), as a tester who played it to the end wrote it down (#2138); no second
+# source. The community lists are Age of Triumph's (level 42). Left out: "any exotic weapon" (Atheon, the secret chest), since how
+# often one came is not known, and a list has every piece equally likely.
+VAULT_TESTER = "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+VAULT_WEAPONS = [152628833, 3807770941, 892741686, 3695068318]  # Corrective Measure, Hezen Vengeance, Found Verdict, Praedyth's Revenge
+VAULT_HARD_WEAPONS = [1603229152, 3892023023, 1267053937]  # Praedyth's Timepiece, Fatebringer, Praetorian Foil
+VAULT_ARMOUR = [3833808556, 1835128980, 1698410142, 3367833896, 3851493600, 2504856474, 4079606241, 1883484055, 3267664569]  # chest, gloves, boots: Hunter, Titan, Warlock
+VAULT_HELMETS = [1096028869, 2147998057, 2486746566]
+VAULT_CLASS_ITEMS = [2237496545, 774963973, 991704636]
+VAULT_MATERIALS = [1893498008] * 3 + [258181985] * 3  # Ascendant Energy, Ascendant Shards
+VAULT_ATHEON = [3074713346, 2149012811, 671526060, 1202967480, 407626698]  # Atheon's Epilogue, Vision of Confluence, "Glass Minuet", XV0 "Timebreaker", Chatterwhite
+VAULT_ATHEON_HARD = [346443849, 671526061]  # Vex Mythoclast, "Aspect of Glass"
+VAULT_BOSS = (VAULT_WEAPONS + VAULT_ARMOUR, VAULT_HARD_WEAPONS + VAULT_HELMETS)
+VAULT_YEAR_1 = {  # normal, and what hard adds
+    'confluxes': (VAULT_ARMOUR, VAULT_HELMETS), 'oracles': VAULT_BOSS, 'templar': VAULT_BOSS, 'gatekeepers': VAULT_BOSS,
+    'atheon': (VAULT_ATHEON, VAULT_HELMETS + VAULT_ATHEON_HARD),
+}
+
+
+def vault_loot_by_level(d, levels):
+    """`levels`: activity hash -> level. The lists that are there are for level 42; the others get year 1's."""
+    of = lambda want: sorted(h for h, level in levels.items() if want(level))
+    normal, hard, triumph = of(lambda n: n < 30), of(lambda n: 30 <= n < 42), of(lambda n: n >= 42)
+    rows = {e['id']: e for e in d['encounters']}
+    if 'rewards' in rows['confluxes']:
+        rows['oracles']['rewards'] = [dict(r) for r in rows['confluxes']['rewards']]  # the section is "Confluxes / Oracles"
+    year_1 = lambda label, hashes, items: {'label': label, 'activity_hashes': hashes, 'items': items + VAULT_MATERIALS, 'evidence': ev('community', VAULT_TESTER)}
+    for row, (base, more) in [(rows[k], v) for k, v in VAULT_YEAR_1.items()] + [(c, (VAULT_CLASS_ITEMS, [])) for c in d.get('chests', [])]:
+        row['rewards'] = [{'label': r['label'], 'activity_hashes': triumph, **{k: v for k, v in r.items() if k != 'label'}} for r in row.get('rewards', [])]
+        row['rewards'] += [year_1('year 1, normal', normal, base), year_1('year 1, hard', hard, base + more)]
+
 # The project's own raid scripts (ps4/scripts/56578/<folder>); read from the repo, not the third-party tree.
 RAID_SCRIPTS_DIR = ROOT / 'ps4' / 'scripts' / '56578'
 
@@ -388,6 +419,8 @@ def raid_defs(catalog, sequences, community, prior=None):
         chests = raid_chests(name, encounters)
         if chests:
             d['chests'] = chests
+        if community and name == 'Vault of Glass':
+            vault_loot_by_level(d, {r['hash']: r['level'] for r in rows})
         d['needs_evidence'] = need
         out.append(d)
     return out

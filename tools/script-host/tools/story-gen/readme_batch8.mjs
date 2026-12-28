@@ -240,7 +240,7 @@ const REGICIDE = {
     ["2", "`phase_topknot_assault_wall`", "`wall` (152)", "assault the gateway, enter the gateway", "`bundle_71a2d9c5`", "the eight squad steps one at a time (ours); the gateway trigger activates the gateway (inferred); the gateway volume"],
     ["3", "`phase_topknot_goto_tower`", "`block` (0)", "go to the tower", "`bundle_9e35e180`", "the courtyard's six squads; the tower volume"],
     ["4", "`phase_topknot_assault_tower`", "`tower` (136)", "kill the AI", "`bundle_9caeadd0`", "the four door steps one at a time (ours)"],
-    ["5", "`phase_topknot_henchmen_tower`", "`tower` (136)", "pursue Oryx, kill the henchmen (the second announced only)", "`bundle_9caeadd0`, `bundle_a8d24bcb`", "the visage, the Oryx spawn line trigger (inferred); the henchmen and arena steps one at a time (ours)"],
+    ["5", "`phase_topknot_henchmen_tower`", "`tower` (136)", "pursue Oryx, kill the henchmen (the second announced only)", "`bundle_9caeadd0`", "the visage dead, or 30 s (ours); the henchmen and arena steps one at a time (ours)"],
     ["6", "`phase_topknot_goto_shroud`", "`tower` (136)", "go to the shroud", "none", "the shroud volume"],
     ["7", "`phase_topknot_goto_orb`", "`tower` (136)", "go to the orb", "`bundle_efe9269e`", "the orb volume; then the shroud door's squads"],
     ["8", "`phase_topknot_deadking_opening_orb`", "`orb` (104)", "the opening stage", "`bundle_d07a6888`", "the first stage's squads and the Dead King; done once the stage is dead (ours)"],
@@ -250,7 +250,7 @@ const REGICIDE = {
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
   replay: "`phase_topknot_assault_wall` begins at 23 s, `phase_topknot_goto_tower` 236, `phase_topknot_assault_tower` 259, `phase_topknot_henchmen_tower` 342, `phase_topknot_goto_shroud` 448, `phase_topknot_goto_orb` 470, `phase_topknot_deadking_opening_orb` 492, `phase_topknot_deadking_closing_orb` 535, `phase_topknot_cri_outro` 659, `activity_complete` at about 660 s with 32 assists (the first phase begins at 0 s)",
   members: 119,
-  openValues: "- That the squad steps are sequential, which objective each squad belongs to, what counts as killing the henchmen and the Dead King's stages and that the Oryx spawn line trigger gates the pursuit are ours.\n- Which turret squads the first stage's turrets are (read as the first two minions') and which Hive plateau patrol squads changed (all four placed): open.\n",
+  openValues: "- That the squad steps are sequential, which objective each squad belongs to, what counts as killing the henchmen and the Dead King's stages and that the visage's death (or 30 s) ends the pursuit are ours.\n- Which turret squads the first stage's turrets are (read as the first two minions') and which Hive plateau patrol squads changed (all four placed): open.\n",
   openList: "Open: the conditions of every trigger; what the rapture hop-on and the gateway's push objects do; whether the gateway trigger activates the gateway; the Oryx and henchmen performances; what the mass change on entering 105 is; the cinematics but the outro's.",
   notWritten: [
     "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them.",

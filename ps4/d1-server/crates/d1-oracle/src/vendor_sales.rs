@@ -273,13 +273,12 @@ pub fn parse_offers(b: &[u8]) -> Result<Vec<(usize, u32)>> {
         .collect())
 }
 
-/// The quest step an interaction turns in: sale `-1` and condition tokens that START with
+/// The quest step an interaction turns in: condition tokens that START with
 /// `(10, Q) (11, 100 * (step + 1)) (8, -1)`, not negated (`(2, 0)`): unlock value `Q`, the
-/// questline's, is at that step. Returns `(Q, step)`. An interaction with a sale is the sale's own
-/// condition, not a turn-in.
-pub fn turned_in_step(tokens: &[(u32, i32)], sale: i32) -> Option<(u32, u32)> {
-    match (sale, tokens) {
-        (-1, [(10, q), (11, v), (8, -1), rest @ ..]) if *v >= 100 && *v % 100 == 0 && rest.first() != Some(&(2, 0)) => {
+/// questline's, is at that step. Returns `(Q, step)`. A group of sales it carries is the step's reward.
+pub fn turned_in_step(tokens: &[(u32, i32)]) -> Option<(u32, u32)> {
+    match tokens {
+        [(10, q), (11, v), (8, -1), rest @ ..] if *v >= 100 && *v % 100 == 0 && rest.first() != Some(&(2, 0)) => {
             Some((u32::try_from(*q).ok()?, *v as u32 / 100 - 1))
         }
         _ => None,
@@ -328,12 +327,16 @@ pub fn other_conditions(tokens: &[(u32, i32)]) -> String {
     }
 }
 
-/// One vendor definition's turn-ins: `(interaction index, quest id, step, other conditions)`.
-pub fn parse_turn_ins(b: &[u8]) -> Result<Vec<(usize, u32, u32, String)>> {
+/// One vendor definition's turn-ins: `(interaction index, quest id, step, other conditions, sales)`.
+/// The interaction names a group of sales (`+0x48` of a sale), -1 none; the player takes one of them.
+pub fn parse_turn_ins(b: &[u8]) -> Result<Vec<(usize, u32, u32, String, Vec<usize>)>> {
+    let (count, first) = list(b, 0x28)?;
+    let groups = (0..count).map(|i| Ok(u32_at(b, first + i * SALE_ELEMENT + 0x48)? as i32)).collect::<Result<Vec<_>>>()?;
+    let of = |group: i32| (0..count).filter(|i| group >= 0 && groups[*i] == group).collect();
     Ok(parse_interactions(b)?
         .iter()
         .enumerate()
-        .filter_map(|(a, (tokens, sale))| turned_in_step(tokens, *sale).map(|(q, step)| (a, q, step, other_conditions(tokens))))
+        .filter_map(|(a, (tokens, sale))| turned_in_step(tokens).map(|(q, step)| (a, q, step, other_conditions(tokens), of(*sale))))
         .collect())
 }
 
@@ -353,18 +356,21 @@ pub fn parse_quest_hashes(g: &[u8]) -> Result<std::collections::BTreeMap<u32, u3
 pub struct Quests {
     /// `(vendor, interaction, questline hash)` for every offer whose quest has a hash.
     pub offers: Vec<(usize, usize, u32)>,
-    /// `(questline hash, unlock value index)`: the quest id is the index the conditions read.
-    pub lines: Vec<(u32, u32)>,
-    /// `(vendor, interaction, questline hash, step, other conditions)` for every turn-in of a quest
-    /// with a hash.
-    pub turn_ins: Vec<(usize, usize, u32, u32, String)>,
+    /// `(questline hash, unlock value index, profile slot)`: the quest id is the index the conditions
+    /// read, the slot its row in the globals' second table (the character's values).
+    pub lines: Vec<(u32, u32, Option<usize>)>,
+    /// `(vendor, interaction, questline hash, step, other conditions, sales)` for every turn-in of a
+    /// quest with a hash.
+    pub turn_ins: Vec<(usize, usize, u32, u32, String, Vec<usize>)>,
 }
 
 pub fn read_quests(content: &mut crate::oodle::Content) -> Result<Quests> {
     let (_, _, _, g) = content.entry_bytes_for_tag(GLOBALS_TAG)?;
     let hashes = parse_quest_hashes(&g)?;
     let (_, _, _, table) = content.entry_bytes_for_tag(VENDOR_TABLE_TAG)?;
-    let mut lines: Vec<(u32, u32)> = hashes.iter().map(|(q, h)| (*h, *q)).collect();
+    let (n, first) = list(&g, 0x18)?;
+    let slots = (0..n).map(|i| u32_at(&g, first + i * 8 + 4)).collect::<Result<Vec<_>>>()?;
+    let mut lines: Vec<(u32, u32, Option<usize>)> = hashes.iter().map(|(q, h)| (*h, *q, slots.iter().position(|s| s == q))).collect();
     lines.sort_unstable();
     let (mut offers, mut turn_ins) = (Vec::new(), Vec::new());
     for v in parse_vendor_table(&table)? {
@@ -376,36 +382,39 @@ pub fn read_quests(content: &mut crate::oodle::Content) -> Result<Quests> {
         let found = parse_offers(&def).map_err(shape)?;
         offers.extend(found.into_iter().filter_map(|(a, q)| hashes.get(&q).map(|h| (v.index, a, *h))));
         let found = parse_turn_ins(&def).map_err(shape)?;
-        turn_ins.extend(found.into_iter().filter_map(|(a, q, step, c)| hashes.get(&q).map(|h| (v.index, a, *h, step, c))));
+        turn_ins.extend(found.into_iter().filter_map(|(a, q, step, c, sale)| hashes.get(&q).map(|h| (v.index, a, *h, step, c, sale))));
     }
     Ok(Quests { offers, lines, turn_ins })
 }
 
-/// The questlines TSV: `questline_hash value_index`.
-pub fn render_quest_lines_tsv(rows: &[(u32, u32)], generator: &str) -> String {
+/// The questlines TSV: `questline_hash value_index profile_slot`.
+pub fn render_quest_lines_tsv(rows: &[(u32, u32, Option<usize>)], generator: &str) -> String {
     let mut s = String::from(
         "# questlines: value_index is the unlock value the vendors' conditions read for the line (100 * (step + 1) at a step).\n\
-         # questline_hash = the questline item's hash (the key of rewards/tables/quests.tsv).\n",
+         # questline_hash = the questline item's hash (the key of rewards/tables/quests.tsv).\n\
+         # profile_slot = where the character's profile keeps that value: s32 at +0x5DC0 + 4 * slot (0x28C095 reads it); `-` = not a character's.\n",
     );
     s.push_str(&format!("# GENERATED by {generator} - do not hand-edit.\n"));
-    s.push_str("questline_hash\tvalue_index\n");
-    for (h, v) in rows {
-        s.push_str(&format!("{h:#010x}\t{v}\n"));
+    s.push_str("questline_hash\tvalue_index\tprofile_slot\n");
+    for (h, v, slot) in rows {
+        s.push_str(&format!("{h:#010x}\t{v}\t{}\n", slot.map_or("-".into(), |s| s.to_string())));
     }
     s
 }
 
-/// The turn-ins TSV: `vendor interaction questline_hash step conditions`.
-pub fn render_turn_ins_tsv(rows: &[(usize, usize, u32, u32, String)], generator: &str) -> String {
+/// The turn-ins TSV: `vendor interaction questline_hash step conditions sales`.
+pub fn render_turn_ins_tsv(rows: &[(usize, usize, u32, u32, String, Vec<usize>)], generator: &str) -> String {
     let mut s = String::from(
-        "# quest turn-ins: an interaction (904 `a`) with no sale whose conditions start with the line's unlock value = 100 * (step + 1).\n\
-         # step is 0-based, the position in the questline (rewards/tables/quests.tsv).\n\
-         # conditions: what else must hold, `v<index>=<n>` an unlock value, `f<index>` / `!f<index>` an unlock flag; `-` none, `?...` undecoded.\n",
+        "# quest turn-ins: an interaction (904 `a`) whose conditions start with the line's unlock value = 100 * (step + 1).\n\
+         # step is 0-based, by that value; five lines skip a number, so the step held is the one of the objective the next condition names (unlock value of the line + 1 + objective).\n\
+         # conditions: what else must hold, `v<index>=<n>` an unlock value, `f<index>` / `!f<index>` an unlock flag; `-` none, `?...` undecoded.\n\
+         # sales = the vendor's sales the interaction offers with it, one of them taken (vendor-sales.tsv); `-` none.\n",
     );
     s.push_str(&format!("# GENERATED by {generator} - do not hand-edit.\n"));
-    s.push_str("vendor\tinteraction\tquestline_hash\tstep\tconditions\n");
-    for (v, a, h, step, conditions) in rows {
-        s.push_str(&format!("{v}\t{a}\t{h:#010x}\t{step}\t{conditions}\n"));
+    s.push_str("vendor\tinteraction\tquestline_hash\tstep\tconditions\tsales\n");
+    for (v, a, h, step, conditions, sales) in rows {
+        let sales = if sales.is_empty() { "-".into() } else { sales.iter().map(usize::to_string).collect::<Vec<_>>().join(",") };
+        s.push_str(&format!("{v}\t{a}\t{h:#010x}\t{step}\t{conditions}\t{sales}\n"));
     }
     s
 }
@@ -429,12 +438,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_turn_in_is_a_saleless_interaction_at_a_step_of_the_line() {
-        assert_eq!(turned_in_step(&[(10, 795), (11, 200), (8, -1), (10, 797), (11, 0), (8, -1), (4, -1)], -1), Some((795, 1)));
-        assert_eq!(turned_in_step(&[(10, 795), (11, 300), (8, -1)], 23), None, "a sale's condition");
-        assert_eq!(turned_in_step(&[(10, 795), (11, 0), (8, -1)], -1), None, "an offer");
-        assert_eq!(turned_in_step(&[(10, 795), (11, 200), (8, -1), (2, 0)], -1), None, "not at that step");
-        assert_eq!(turned_in_step(&[(10, 795), (11, 150), (8, -1)], -1), None);
+    fn a_turn_in_is_an_interaction_at_a_step_of_the_line() {
+        assert_eq!(turned_in_step(&[(10, 795), (11, 200), (8, -1), (10, 797), (11, 0), (8, -1), (4, -1)]), Some((795, 1)));
+        assert_eq!(turned_in_step(&[(10, 795), (11, 0), (8, -1)]), None, "an offer");
+        assert_eq!(turned_in_step(&[(10, 795), (11, 200), (8, -1), (2, 0)]), None, "not at that step");
+        assert_eq!(turned_in_step(&[(10, 795), (11, 150), (8, -1)]), None);
     }
 
     #[test]

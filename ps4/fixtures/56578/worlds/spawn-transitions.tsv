@@ -1,5 +1,5 @@
 # The spawn point a mission's start or area move names (the client takes `default` without one). Hash = FNV-1 of the name; `-` = name not known.
-# evidence: capture = a retail capture of this world, or of the activity it is a variant of (mars_portal_1_com01, strike_lobster, …) where this world has the point too; name = the world's static area has a spawn point of the mission's own name (insertion-points.tsv)
+# evidence: capture = a retail capture of this world, or of the activity it is a variant of (mars_portal_1_com01, strike_lobster, …) where this world has the point too; name = the world's static area has a spawn point of the mission's own name (insertion-points.tsv); place = the point lies in the volume the world's own script rows name for the start (strike_kingpin: tv_spawn_platform)
 # slice_set `phase:NAME` = the point that script phase's own move names
 world	slice_set	hash	name	evidence
 act_cosmo_m0_5_hangar	48	0xa9276ae3	-	capture
@@ -123,6 +123,7 @@ mission_beagle	start	0xe2277a66	mission_beagle	name
 mission_darksnow	0	0xad82cd01	-	capture
 mission_darksnow	8	0x9ce8fecb	stronghold_to_base	capture
 mission_darksnow	24	0x60ed6561	starting_spawn	capture
+mission_deja	start	0xff0bf112	mission_deja	name
 mission_destroyer	start	0xe6c56183	breech_lz	capture
 mission_destroyer	0	0xad197109	-	capture
 mission_destroyer	8	0xe6c56183	breech_lz	capture
@@ -214,6 +215,7 @@ quest_lithium	start	0xb8003963	-	capture
 quest_lithium	8	0xb8003963	-	capture
 quest_lithium	112	0xa22cc678	mesa_to_rubicon	capture
 quest_lithium	160	0xffb42173	battleground_to_rubicon	capture
+quest_nightcrawler	start	0xe7906b54	nightcrawler_wormway	name
 quest_nitrogen	start	0x716941ba	nitrogen_upper_garden	capture
 quest_nitrogen	104	0xb72b95e3	lowergarden_to_uppergarden	capture
 quest_nitrogen	200	0x716941ba	nitrogen_upper_garden	capture
@@ -236,6 +238,7 @@ quest_safari	80	0x5f17faf0	-	capture
 quest_safari	128	0xd008c72e	-	capture
 quest_safari	224	0x0385bdb2	-	capture
 quest_scissors	start	0x574349b8	spawn_quest_scissors_start	name
+quest_screw_dlc01	start	0x49317b4d	screw_strength	name
 quest_sightline	32	0x74361971	rocketyard_to_command	capture
 raid_epiphany	start	0x567c32f0	-	capture
 raid_epiphany	16	0x65ca56c1	-	capture
@@ -250,6 +253,7 @@ strike_dolphin_dlc03	0	0xea3edd0c	-	capture
 strike_dolphin_dlc03	72	0xb60fcbec	-	capture
 strike_dolphin_dlc03	80	0x94409313	-	capture
 strike_dolphin_dlc03	88	0xd8d69cf5	-	capture
+strike_kingpin	start	0xddf00d89	-	place
 strike_lobster	start	0x9cf72400	-	capture
 strike_lobster	40	0x12192073	-	capture
 strike_lobster	56	0x531cd6a3	plaza_to_engineering	capture

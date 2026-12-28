@@ -379,7 +379,7 @@ float displayPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
                                "Uses the 60 Hz game clock so the in-game frame-rate setting can go above 30. Known issue: a crash in the first mission between the Breach and the Divide (#662).",
                                &s.fps60},
                               {"##native", "Run without the emulator (experimental)",
-                               "Plays on Our servers or the Test server with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock, as Frame rate above 30 does (the rate is set in the game's settings panel). Needs this release's native files; without them Play uses the emulator.",
+                               "Plays with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock, as Frame rate above 30 does (the rate is set in the game's settings panel). Needs this release's native files; without them Play uses the emulator.",
                                &s.native},
                               {"##startitems", "Start the item manager with the launcher (Test server only)",
                                "On a Test server Play on This PC, the item manager starts and opens in your browser when you press Play.",

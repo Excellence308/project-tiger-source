@@ -66,6 +66,7 @@ int d1_detour(u64 va, const u8* span, u32 len, void (*cb)(u64* regs, float* xmm)
 
 int d1_draw_flatten(void)       { return 1; }
 int d1_draw_direct_vsharp(void) { return 1; }
+int d1_draw_dynamic_vbuf_fmt(void) { return 0; }
 int d1vk_min_lod(void)          { return 1; }
 int d1vk_vs_features(void)      { return GCN_VS_CLIP | GCN_VS_CULL | GCN_VS_PSIZE; }
 
@@ -757,7 +758,7 @@ static void test_multi_order_b_and_builtin_table(void) {
     arena_destroy();
 }
 
-// ---- Test 5: Boot byte-pinning, D1_NO_LOAD_PRECOMP opt-out, and partial detour rollback ----
+// ---- Test 5: Boot byte-pinning, D1_LOAD_PRECOMP opt-in, and partial detour rollback ----
 
 static void test_boot_validation_and_rollback(void) {
     static const struct { u64 va; u32 len; u8 bytes[8]; } sites[7] = {
@@ -778,13 +779,13 @@ static void test_boot_validation_and_rollback(void) {
 
     for (int i = 0; i < 7; i++) memcpy(g_arena + sites[i].va, sites[i].bytes, sites[i].len);
 
-    // 1. D1_NO_LOAD_PRECOMP=1 disables boot without touching any site.
-    setenv("D1_NO_LOAD_PRECOMP", "1", 1);
+    // 1. Without D1_LOAD_PRECOMP=1, boot touches no site.
+    unsetenv("D1_LOAD_PRECOMP");
     g_detour_calls = 0;
     g_detour_fail_at = -1;
     assert(d1_precomp_boot() == 0);
     assert(g_detour_calls == 0);
-    unsetenv("D1_NO_LOAD_PRECOMP");
+    setenv("D1_LOAD_PRECOMP", "1", 1);
 
     // 2. One mismatched byte disables boot all-or-nothing without installing any detour.
     g_arena[sites[5].va + 2] ^= 0xffu;

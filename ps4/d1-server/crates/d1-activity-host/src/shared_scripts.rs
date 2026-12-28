@@ -440,10 +440,10 @@ impl ScriptHandle {
     }
 
     /// See [`ScriptBridge::restart_arrived`].
-    pub fn restart_arrived(&self, epoch: u8) {
+    pub fn restart_arrived(&self, epoch: u8, now: Instant) {
         self.with(|s| {
             s.bridge.set_reporter(s.players.get(&self.member).copied());
-            s.bridge.restart_arrived(epoch);
+            s.bridge.restart_arrived(epoch, now);
         });
     }
 

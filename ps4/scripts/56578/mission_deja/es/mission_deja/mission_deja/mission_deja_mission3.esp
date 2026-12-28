@@ -11,13 +11,14 @@
 # reinforcement squads, the first boss thrall squad, the second boss thrall squad with the four
 # boss anchors, and Oryx's squad, in the order that run shows them change, as the first objective
 # starts (one step at a time, ours); it is done once the boss squad is dead. The boss door (an
-# object, created shut as the party enters the selection) opens as the first objective goes
-# active, as both runs of the live capture show (capture). The phase's quarantine volume is not
-# written.
+# object, created as the party enters the selection) is shut here by the original (both runs of
+# the live capture order position 1); ours leaves it open, as no order opens it again and the way
+# out is behind it. The phase's quarantine volume is not written.
 
 mission_deja_objective kill_boss_objective
 mission_deja_objective gather_shard_objective
 encounter_handle bundle_72133705
+encounter_handle bundle_28edd4dd  # recorded sequences
 
 script init(): pass
 
@@ -25,10 +26,16 @@ script complete(): pass
 
 script main():
     kill_boss_objective.announce()
-    bundle_72133705.open_boss_door()
     bundle_72133705.begin_boss()
     sleep_until(bundle_72133705.boss_cleared())
     kill_boss_objective.finish()
     gather_shard_objective.announce()
     sleep(10)  # open value: ours, nothing observed says what completes the shard
     gather_shard_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(gather_shard_objective.seq_is_done())
+    bundle_28edd4dd.dialog_40_sequence.cue_start()
+# end of recorded sequences

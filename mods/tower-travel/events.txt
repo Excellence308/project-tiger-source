@@ -1,0 +1,20 @@
+# A short session for modrun:  modrun mods/tower-travel mods/tower-travel/events.txt
+where orbit
+key m
+frame
+where world
+frame
+# in the Tower, as the one who leads the fireteam: the game lets this one into 93 and 96, not into 94
+travel 93 96 !94
+frame
+key m
+frame
+key down
+frame
+key right
+frame
+key left
+key enter
+frame
+where loading
+frame

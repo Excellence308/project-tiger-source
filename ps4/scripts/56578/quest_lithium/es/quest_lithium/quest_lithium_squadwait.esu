@@ -13,7 +13,7 @@
 # reports, and a count above 0 in that time starts the 3 s again). A squad reported alive has no
 # cap. In this world an ordinary fight that was ended by a clock before (squads_spent() and
 # fight_idle(); never a boss or a tank) also goes on once nothing in it has changed for 180 s: no
-# loss, no new body, no new squad (ours); with one body left in the whole wait, 600 s. The time
+# loss, no new body, no new squad (ours); with one body left in the whole wait, 240 s. The time
 # starts over after nobody was in the squads' area (was_away(): the script's threads stand still
 # then) and while a player is down. A squad the client has not reported alive 60 s after ITS
 # placement (never reported, or reported only at 0) is carried on: the wait ends and the script

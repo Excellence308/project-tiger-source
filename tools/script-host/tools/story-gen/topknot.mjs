@@ -171,15 +171,15 @@ kill_ai.finish()`,
       name: "phase_topknot_henchmen_tower",
       region: "tower",
       short: "pursue Oryx, kill the henchmen",
-      comment: `the henchmen. Two objectives, pursue_oryx_tower and kill_henchmen (no trigger of its own), both in slice 136. One run of the live capture shows the tower objectives overlap in time; here they run one after the other (ours). The first is announced and done once the Oryx spawn line trigger (oryx_spawn_line_trigger, with its volume; the bundle ${ORYX}) has fired (inferred from the name; trigger firing is never on the wire) after the visage squad is placed (ours). The second is announced in that run but never shown active: it is scripted as reached, labelled so; its squads (the gladiator and ogre, then the arena anchors and minion, in the order that run shows them change) are placed one step at a time, each once the one before is dead (ours). The phase's quarantine monitor and trigger and the look trigger and points are not written.`,
+      comment: `the henchmen. Two objectives, pursue_oryx_tower and kill_henchmen (no trigger of its own), both in slice 136. One run of the live capture shows the tower objectives overlap in time; here they run one after the other (ours). The first is announced and done once the visage squad is dead, 30 s after it is placed at the latest (ours). The second is announced in that run but never shown active: it is scripted as reached, labelled so; its squads (the gladiator and ogre, then the arena anchors and minion, in the order that run shows them change) are placed one step at a time, each once the one before is dead (ours). The phase's quarantine monitor and trigger and the look trigger and points are not written.`,
       objectives: ["pursue_oryx_tower", "kill_henchmen"],
-      encs: [TOWER, ORYX],
+      encs: [TOWER],
       handles: [ARENA],
       body: `pursue_oryx_tower.announce()
 ${ARENA}.open_arena_door()  # again, for a start at this phase (one run of the live capture shows it as this objective starts)
 ${ARENA}.rest_gateway()
 ${TOWER}.place_visage()
-sleep_until_timeout(${ORYX}.oryx_line_crossed(), 180)  # ours: the waypoint is outside this volume
+sleep_until_timeout(${TOWER}.visage_gone(), 30)  # ours; oryx_spawn_line_volume lies in another area, so it is no use here
 # One run of the live capture shuts the arena door again after the visage appears; not written, so that nobody is shut out.
 pursue_oryx_tower.finish()
 kill_henchmen.announce()
@@ -353,6 +353,9 @@ def door_cleared():
 
 def place_visage():
     ${e.P("visage_squad")}
+
+def visage_gone():
+    return ${e.D("visage_squad")}
 
 def begin_henchmen():
     sc_henchmen.wake()

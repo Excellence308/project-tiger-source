@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower\quest_deadflower_mission4.esp
+#
+# Phase 4, plant2_core_phase: the beacon in the Hall of Souls.
+
+quest_deadflower_objective plant_beacon2
+object _object
+object _generic_ring
+interactable _use
+encounter_handle bundle_3fb99687
+encounter_handle bundle_e617722b
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    _use.import_only_bind(_object)
+
+script main():
+    bundle_3fb99687.open_door()
+    bundle_e617722b.open_door()
+    plant_beacon2.announce()
+    plant_beacon2._player_objective.nav_point_activate(_object)
+    _generic_ring.create()
+    _object.create()
+    _use.enable_all_players()
+    sleep_until(_use.is_active())
+    _use.disable_all_players()
+    _generic_ring.delete_object()
+    plant_beacon2._player_objective.nav_point_clear()
+    plant_beacon2.finish()

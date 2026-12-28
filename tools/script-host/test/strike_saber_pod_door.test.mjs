@@ -116,7 +116,7 @@ async function run(world, { hold = () => false, until = () => false, seconds = 3
 
 describe("Fallen S.A.B.E.R. with the assist off", { skip }, () => {
   it("arms the pod door's volume, holds without the client's report, places the door after it, holds for the use, then completes", async () => {
-    const WITHHOLD = 400; // script seconds the report of the volume and of the use are held back (ours, a replay value)
+    const WITHHOLD = 700; // (the Warsat before it takes 240 s here: this client never reports its bar full) script seconds the report of the volume and of the use are held back (ours, a replay value)
     const held = await run(SAB, {
       hold: (name, now) => (name === "pt_door_entry" || name === "o_pod_door") && now < WITHHOLD,
       until: (_, now) => now >= WITHHOLD - 1,

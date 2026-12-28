@@ -1,10 +1,52 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { loadWorld, Bundle, L } from "./lib.mjs";
+import { loadWorld, Bundle, L, HDR, OUT, write } from "./lib.mjs";
 import { esus, root, mission, encounter, deviceOrders } from "./common.mjs";
 const W = "strike_reliquary";
 const world = loadWorld(W);
 esus(W);
+write(`${OUT}/${W}/es/${W}/${W}_warsat.esu`, `${HDR}#
+# es\\${W}\\${W}_warsat.esu
+#
+# The strike's own Warsat (pf_private_countdown_hive_shore): it falls, the fight starts when a player reaches it, and its bar
+# (the game's own, "Transmatting WARSAT") fills while somebody stands in the ring. The rows are the package's; the orders are
+# the patrol Warsat's (ambient_cosmo_event_warsat_only_3.esu); the times and what starts it are ours. In the original a Ghost
+# starts it: that is the row gl_countdown_ghost, a ghost link, which no script type reads.
+
+static_array<object, 5> o_warsat_cover
+object o_event_countdown_object_spawner
+object o_event_countdown_beacon
+capturable _zone
+player_trigger pt_event_engaged
+
+def user_import():
+    _zone.import_only_bind(o_event_countdown_object_spawner)
+
+def move(position):
+    o_event_countdown_object_spawner.set_device_position(position)
+    for cover in o_warsat_cover:
+        cover.set_device_position(position)
+
+def falls():
+    o_event_countdown_object_spawner.create()
+    _zone.reset()
+    _zone.lock()  # until a player is there
+    for cover in o_warsat_cover:
+        cover.create()
+    sleep(13)
+    move(0.1)
+    o_event_countdown_beacon.create()
+    pt_event_engaged.reset()
+    sleep_until_timeout(pt_event_engaged.is_triggered(), 90)
+    _zone.unlock()
+    o_event_countdown_object_spawner.set_device_position(0.2)
+
+# One player fills the bar in about three minutes; should the word of a full bar never come, the strike goes on after four.
+def spent():
+    sleep_until_timeout(_zone.is_captured(), 240)
+    move(0.3)
+    o_event_countdown_beacon.set_device_position(1)
+`);
 const LIVE = `    sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
 `;
@@ -17,8 +59,8 @@ const LIVE = `    sleep_until(c_player_script_utilities.all_players_are_ready())
   B.one("o_pod_door");
   B.one("pt_door_entry");
   for (const d of ["device_hive_shore_door", "device_door_rumble"]) B.one(d);
-  encounter(W, "enc_hive_shore_reliquary", "0x3E36929D", `The Hive shore: the encounter of warsat_hiveshore and goto_hiveshore, in the bundle whose group id is 0x3e36929d (slice set 120, region hive_shore; its name was not found, so the file name is ours and the bundle is written as its hash). The war satellite's three waves (the squads named sq_warsat_wave1 to 3 with their anchors, two cutters and a skiff), and the pod door (o_pod_door, with the volume pt_door_entry) the party opens to leave. The bundle holds a Taken and a Fallen variant of each wave (sq_taken_warsat_*, sq_fallen_warsat_*) and a private countdown prefab: only the unprefixed squads are placed, which of the three the strike plays is open. Authored from the row names; the order inside a wave is ours. Not written: the countdown prefab (its sequences, its monitor and its cover objects), the blight prefabs, the Taken mines, the ammo crates and the fx object. The Hive shore door and its rumble are device rows, ordered at the moments one run of the live capture has them: the door open on the way to the Hive shore, the rumble on as the pod door objective is shown and off about two seconds later (inferred: nothing the capture shows ends it). One run of the live capture lowers the door to 0.45 as the rumble starts; not written, so that nobody is shut out.`,
-    B.decls().replace(/^/, "bool warsat_done = false\n") + "interactable _pod_use\n", `
+  encounter(W, "enc_hive_shore_reliquary", "0x3E36929D", `The Hive shore: the encounter of warsat_hiveshore and goto_hiveshore, in the bundle whose group id is 0x3e36929d (slice set 120, region hive_shore; its name was not found, so the file name is ours and the bundle is written as its hash). The Warsat (pf_private_countdown_hive_shore) falls, its three waves come once a player reaches it, and it is done when they are dead and its bar is full; the war satellite's three waves (the squads named sq_warsat_wave1 to 3 with their anchors, two cutters and a skiff), and the pod door (o_pod_door, with the volume pt_door_entry) the party opens to leave. The bundle holds a Taken and a Fallen variant of each wave (sq_taken_warsat_*, sq_fallen_warsat_*) and a private countdown prefab: only the unprefixed squads are placed, which of the three the strike plays is open. Authored from the row names; the order inside a wave is ours. Not written: the countdown prefab's sequences, monitor and trigger, the blight prefabs, the Taken mines, the ammo crates and the fx object. The Hive shore door and its rumble are device rows, ordered at the moments one run of the live capture has them: the door open on the way to the Hive shore, the rumble on as the pod door objective is shown and off about two seconds later (inferred: nothing the capture shows ends it). One run of the live capture lowers the door to 0.45 as the rumble starts; not written, so that nobody is shut out.`,
+    B.decls().replace(/^/, "bool warsat_done = false\n") + `interactable _pod_use\n${W}_warsat pf_private_countdown_hive_shore\n`, `
 def user_import():
     _pod_use.import_only_bind(o_pod_door)
 
@@ -26,9 +68,11 @@ def begin_warsat():
     sc_warsat.wake()
 
 script sc_warsat():
+    pf_private_countdown_hive_shore.falls()
     fight(${L(w1)})
     fight(${L(w2)})
     fight(${L(w3)})
+    pf_private_countdown_hive_shore.spent()
     warsat_done = true
 
 def warsat_cleared():

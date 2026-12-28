@@ -916,6 +916,9 @@ export const AT_REST = {
   "act_moon_m1_launchtubes/bundle_43f9e8c0": "o_gate_exit_ketch o_gate_exit o_gate_blocker o_gate_lock01 o_gate_lock02 o_gate_lock03",
   "act_moon_m3_lowercitadel/enc_strength_m3": "o_gate_rush o_gate_intro o_gate_selection o_gate_selection_b",
   "act_moon_m5_strength/enc_strength_m5": "o_gate_rush o_gate_intro o_gate_selection o_gate_selection_b",
+  // The recording raises this one (1) at the gate's objective and takes it down again (0) later, at a step nobody knows: raised, it
+  // shut the party in (tester's clip, 56578, 27 December 2026).
+  "mars_portal_3/enc_lowergarden_portal3": "o_lowergarden_door",
   "mars_portal_3/enc_uppergarden_portal3": "o_door_x1 o_door_x2 o_door_y1 o_door_y2",
 };
 
@@ -942,7 +945,7 @@ export const LEFT_OUT = {
   rows: {
     "on only during one step; whether it then blocks the way is not known": "act_mars_m05_warbase:specops_warbase_key.o_laser",
     "its name says it blocks": "strike_reliquary:device_mind_a_strikeroom_grenade_blocker",
-    "a wall raised for one fight and lowered again": "mission_paradox:alt_wall_object mission_paradox:wall_object",
+    "a wall raised for one fight and lowered again": "mars_portal_3:o_lowergarden_door mission_paradox:alt_wall_object mission_paradox:wall_object",
     "boss arena mechanism that the original cycles with the fight": "strike_reliquary:o_capacitor_1 strike_reliquary:o_capacitor_2 strike_reliquary:o_capacitor_3 strike_reliquary:o_cover_blind strike_reliquary:o_cover_sliding strike_reliquary:o_cover_stage1 strike_reliquary:o_cover_stage2 strike_reliquary:o_cover_stage3 strike_reliquary:o_shankdoor_boss strike_reliquary:o_shankdoor_coverside strike_reliquary:o_shankdoor_coversniper strike_reliquary:o_shankdoor_floor strike_reliquary:o_shankdoor_trapside strike_reliquary:o_shankdoor_trapsniper",
     "puzzle blocks that cycle on a timer": "mission_paradox:blocks[0].o_block mission_paradox:blocks[1].o_block mission_paradox:blocks[2].o_block mission_paradox:blocks[3].o_block mission_paradox:blocks[4].o_block mission_paradox:blocks[5].o_block mission_paradox:blocks[6].o_block mission_paradox:blocks[7].o_block mission_paradox:fake_blocks[0].o_block mission_paradox:fake_blocks[1].o_block mission_paradox:fake_blocks[2].o_block",
     "ordered as the boss appears; whether on opens it or shuts the party in is not known": "mars_portal_3:o_containment_wall mars_portal_3_com01:o_containment_wall",
@@ -962,6 +965,7 @@ export const LEFT_OUT = {
     "switched on and back to 0 some five minutes later": "act_mars_m05_warbase:specops_warbase_key.o_cable",
     "switched on mid-fight and off again 84 seconds later": "act_moon_m6_reactor:o_capacitor_b",
     "on it raises a wall across the way, lowered again 84 seconds later; no step of ours is either moment": "mars_portal_3_com01:d_door_x1",
+    "shut by the original for the boss; left open, as no order opens it again and the way out is behind it": "mission_deja:boss_door_object",
     "ordered in the secret branch's clear-ketch objective, which we do not script": "mission_deja:entrance_door_device mission_deja:exit_door_device",
     "a console the script runs; a position written before its use is not known to be harmless": "strike_overlord:o_device_control_1 strike_overlord:o_device_control_2 strike_overlord:o_device_control_3 strike_overlord:o_device_control_4 strike_overlord:o_device_control_5 strike_overlord:o_device_control_6",
     "the progress of a scan, driven through partial positions": "act_cosmo_m4_dome_c:o_terminal_invis_device",

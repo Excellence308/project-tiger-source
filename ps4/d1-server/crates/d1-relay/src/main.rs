@@ -289,6 +289,7 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
                 tracing::info!(port, "items stream offered");
                 state = state.with_items_port(port);
             }
+            state.own_names();
             let state = Arc::new(state);
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let admin = match admin_cfg {

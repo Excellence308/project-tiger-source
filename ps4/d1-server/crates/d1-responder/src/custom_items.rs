@@ -500,8 +500,9 @@ mod tests {
         std::fs::write(&path, r#"{"on": true, "items": {"0x10": {}, "0x20": {}}}"#).unwrap();
         assert!(in_use());
         assert_eq!(current().len(), 2);
-        std::fs::write(&path, r#"{"on": true, "items": {"0x30": {"perks": [9]}}}"#).unwrap();
-        assert_eq!(current()[&0x30].perks, [9]);
+        // another length than before: two writes within one tick of the system clock have the same time
+        std::fs::write(&path, r#"{"on": true, "items": {"0x30": {"perks": [9, 10]}}}"#).unwrap();
+        assert_eq!(current()[&0x30].perks, [9, 10]);
         std::fs::write(&path, "not json").unwrap();
         assert!(current().is_empty());
         std::env::remove_var("D1_CUSTOM_ITEMS");

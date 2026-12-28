@@ -81,6 +81,10 @@
      "rewards": [
       {
        "label": "Confluxes / Oracles",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         1898539128,
         100312097,
@@ -90,6 +94,64 @@
        "evidence": {
         "kind": "community",
         "source": "nruble/cryptarch-guide activityPageData.json (GPL-3.0): a community stand-in"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1096028869,
+        2147998057,
+        2486746566,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
        }
       }
      ]
@@ -109,7 +171,95 @@
      "evidence": {
       "kind": "live-capture",
       "source": "darkness (the hard-wipe row) armed 996-1537 s of a live run (Vault-of-Glass, 51539, five players); name and order are D1 knowledge, which segment is which encounter is our reading. LAB stand-in: a scripted run opens it at script phase bridge_phase02 of venus_raid_1 (ours)"
-     }
+     },
+     "rewards": [
+      {
+       "label": "Confluxes / Oracles",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
+       "items": [
+        1898539128,
+        100312097,
+        3253433517,
+        3107297018
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "nruble/cryptarch-guide activityPageData.json (GPL-3.0): a community stand-in"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        152628833,
+        3807770941,
+        892741686,
+        3695068318,
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        152628833,
+        3807770941,
+        892741686,
+        3695068318,
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1603229152,
+        3892023023,
+        1267053937,
+        1096028869,
+        2147998057,
+        2486746566,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      }
+     ]
     },
     {
      "id": "templar",
@@ -133,6 +283,10 @@
      "rewards": [
       {
        "label": "Templar (Boss)",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2512322824,
         1288233773,
@@ -158,6 +312,75 @@
        "evidence": {
         "kind": "community",
         "source": "nruble/cryptarch-guide activityPageData.json (GPL-3.0): a community stand-in"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        152628833,
+        3807770941,
+        892741686,
+        3695068318,
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        152628833,
+        3807770941,
+        892741686,
+        3695068318,
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1603229152,
+        3892023023,
+        1267053937,
+        1096028869,
+        2147998057,
+        2486746566,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
        }
       }
      ]
@@ -215,6 +438,10 @@
      "rewards": [
       {
        "label": "Gatekeeper",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2399369391,
         1370460719,
@@ -227,6 +454,75 @@
        "evidence": {
         "kind": "community",
         "source": "nruble/cryptarch-guide activityPageData.json (GPL-3.0): a community stand-in"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        152628833,
+        3807770941,
+        892741686,
+        3695068318,
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        152628833,
+        3807770941,
+        892741686,
+        3695068318,
+        3833808556,
+        1835128980,
+        1698410142,
+        3367833896,
+        3851493600,
+        2504856474,
+        4079606241,
+        1883484055,
+        3267664569,
+        1603229152,
+        3892023023,
+        1267053937,
+        1096028869,
+        2147998057,
+        2486746566,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
        }
       }
      ]
@@ -250,6 +546,10 @@
      "rewards": [
       {
        "label": "Atheon (Boss)",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2512322824,
         1288233773,
@@ -277,6 +577,58 @@
         "kind": "community",
         "source": "nruble/cryptarch-guide activityPageData.json (GPL-3.0): a community stand-in"
        }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        3074713346,
+        2149012811,
+        671526060,
+        1202967480,
+        407626698,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        3074713346,
+        2149012811,
+        671526060,
+        1202967480,
+        407626698,
+        1096028869,
+        2147998057,
+        2486746566,
+        346443849,
+        671526061,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
       }
      ]
     }
@@ -303,6 +655,10 @@
      "rewards": [
       {
        "label": "chest-entrance",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         1898539128,
         100312097,
@@ -333,6 +689,49 @@
         "kind": "stand-in",
         "source": "what a raid chest drew from is not known: the list of confluxes, templar (ours)"
        }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
       }
      ],
      "evidence": {
@@ -346,6 +745,10 @@
      "rewards": [
       {
        "label": "chest-hidden",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2512322824,
         1288233773,
@@ -371,6 +774,49 @@
        "evidence": {
         "kind": "stand-in",
         "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
        }
       }
      ],
@@ -385,6 +831,10 @@
      "rewards": [
       {
        "label": "chest-obvious",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2512322824,
         1288233773,
@@ -410,6 +860,49 @@
        "evidence": {
         "kind": "stand-in",
         "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
        }
       }
      ],
@@ -424,6 +917,10 @@
      "rewards": [
       {
        "label": "chest-vault",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2512322824,
         1288233773,
@@ -450,6 +947,49 @@
         "kind": "stand-in",
         "source": "what a raid chest drew from is not known: the list of templar (ours)"
        }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
       }
      ],
      "evidence": {
@@ -463,6 +1003,10 @@
      "rewards": [
       {
        "label": "chest-templar",
+       "activity_hashes": [
+        856898338,
+        4038697181
+       ],
        "items": [
         2512322824,
         1288233773,
@@ -488,6 +1032,49 @@
        "evidence": {
         "kind": "stand-in",
         "source": "what a raid chest drew from is not known: the list of templar (ours)"
+       }
+      },
+      {
+       "label": "year 1, normal",
+       "activity_hashes": [
+        2659248071
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
+       }
+      },
+      {
+       "label": "year 1, hard",
+       "activity_hashes": [
+        2659248068,
+        2659248069
+       ],
+       "items": [
+        2237496545,
+        774963973,
+        991704636,
+        1893498008,
+        1893498008,
+        1893498008,
+        258181985,
+        258181985,
+        258181985
+       ],
+       "evidence": {
+        "kind": "community",
+        "source": "a tester's account of the original (#2138), no second source; items: the year 1 rows of the manifest"
        }
       }
      ],

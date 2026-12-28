@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_sightline\quest_sightline\quest_sightline_mission1.esp
+#
+# Phase 1, rocketyard_phase: Tsugoth, Gauntlet of Oryx, with four squads. Done when all are dead.
+
+quest_sightline_objective rocketyard_kill_boss_objective
+nav_point fallback_nav_point
+encounter_handle bundle_3fdf251c
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    rocketyard_kill_boss_objective.announce()
+    rocketyard_kill_boss_objective._player_objective.nav_point_activate(fallback_nav_point)  # waypoint: by analogy (ours)
+    bundle_3fdf251c.begin_boss()
+    sleep_until(bundle_3fdf251c.boss_cleared())
+    rocketyard_kill_boss_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
+    rocketyard_kill_boss_objective.finish()

@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_catalyst\quest_catalyst\quest_catalyst_mission3.esp
+#
+# Phase 3, tower_blocks_phase: the climb. The platforms and the middle group are placed; done when
+# a player reaches the first platform, or the middle group is dead (ours), with which the way up,
+# find_shade_objective, is done.
+
+quest_catalyst_objective find_shade_objective
+encounter_handle bundle_c6348bb7
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    bundle_c6348bb7.begin_climb()
+    sleep_until(bundle_c6348bb7.platform_reached() or bundle_c6348bb7.climb_cleared())
+    find_shade_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
+    find_shade_objective.finish()

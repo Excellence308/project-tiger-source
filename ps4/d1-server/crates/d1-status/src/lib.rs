@@ -13,6 +13,7 @@
 //! The small picture, the first that applies: fireteam (2 or more players); native (put on by d1native
 //! itself); testing (Test servers); host (servers on this PC); solo.
 
+pub mod names;
 pub mod reset;
 
 use std::collections::HashMap;

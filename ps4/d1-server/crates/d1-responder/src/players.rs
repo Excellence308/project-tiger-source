@@ -184,6 +184,12 @@ pub fn note_activity(activity: Option<u16>) {
     }
 }
 
+/// The current player's activity, as the host last said (`D1_ROSTER_ACTIVITY`).
+pub fn activity_now() -> Option<u16> {
+    let account = current().unwrap_or_else(primary).account;
+    activities().lock().ok()?.get(&account).copied()
+}
+
 /// Of a player who is on only: an offline friend's card is the viewer's own.
 pub fn activity_of(account: u64) -> Option<u16> {
     of_account(account)?;

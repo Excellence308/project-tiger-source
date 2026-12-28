@@ -6,10 +6,12 @@
 # Phase 3, phase_engineering_get_cache: the antenna (inferred from the objective's name,
 # pf_obj_find_antenna; an incoming and a completion line, no trigger of its own). The engineering
 # bundle (bundle_7e4ce41d, slice set 56) raises the antenna and its light, places the antenna's
-# three squads, the upstairs squads (on the spawn trigger pt_eng_upstairs_spawn, inferred from the
-# name) and arms the antenna's interaction (pf_placement_find_antenna, an object with an
-# interactable): the objective is done once a player has used it and the squads that leave (on
-# pt_eng_leaving_spawn, inferred) are dead. The order is ours. The nav point is not written.
+# three squads and, once they are dead, arms the antenna's interaction (pf_placement_find_antenna,
+# an object with an interactable): the objective is done once a player has used it. The upstairs
+# squads (on pt_eng_upstairs_spawn) and the squads that leave (on pt_eng_leaving_spawn; both
+# inferred from the names) come if somebody walks into their trigger, and nothing waits for them:
+# a player who never did could not use the antenna. The order is ours. The nav point is not
+# written.
 
 quest_rock_objective_nav pf_obj_find_antenna
 encounter_handle bundle_7e4ce41d
@@ -23,13 +25,11 @@ script main():
     pf_obj_find_antenna.announce()
     bundle_7e4ce41d.raise_antenna()
     bundle_7e4ce41d.begin_antenna()
+    bundle_7e4ce41d.begin_upstairs()
     # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
     sleep_until(bundle_7e4ce41d.antenna_cleared() or bundle_ff87b71e.passed())
-    bundle_7e4ce41d.begin_upstairs()
-    sleep_until(bundle_7e4ce41d.upstairs_cleared() or bundle_ff87b71e.passed())
     bundle_7e4ce41d.arm_antenna()
     sleep_until(bundle_7e4ce41d.antenna_used() or bundle_ff87b71e.passed())
     bundle_7e4ce41d.antenna_disarm()
     bundle_7e4ce41d.begin_leaving()
-    sleep_until(bundle_7e4ce41d.leaving_cleared() or bundle_ff87b71e.passed())
     pf_obj_find_antenna.finish()

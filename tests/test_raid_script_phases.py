@@ -8,6 +8,7 @@
 - Regenerating from the committed file changes nothing in begins_on/ends_on/script (the generator carries
   the curated capture data forward).
 """
+import copy
 import importlib.util
 import json
 from pathlib import Path
@@ -93,7 +94,15 @@ class RaidScriptPhases(unittest.TestCase):
 
     def test_a_raids_chests_are_the_generators(self):
         for name, r in self.raids.items():
-            self.assertEqual(self.gen.raid_chests(name, r['encounters']), r.get('chests', []), name)
+            d = copy.deepcopy(r)
+            for e in d['encounters']:  # the lists as the community tables give them; the Vault's by level come after the chests
+                e['rewards'] = [{k: v for k, v in w.items() if k != 'activity_hashes'} for w in e.get('rewards', []) if not w['label'].startswith('year 1')]
+            d['chests'] = self.gen.raid_chests(name, d['encounters'])
+            if name == 'Vault of Glass':
+                levels = {h: n for n, h in ((26, 2659248071), (30, 2659248068), (31, 2659248069), (42, 856898338), (42, 4038697181))}
+                self.gen.vault_loot_by_level(d, levels)
+                self.assertEqual([e.get('rewards', []) for e in d['encounters']], [e.get('rewards', []) for e in r['encounters']])
+            self.assertEqual(d['chests'], r.get('chests', []), name)
         chests = self.raids['Vault of Glass']['chests']
         self.assertEqual(len({c['incident'] for c in chests}), len(chests), 'each has an incident of its own')
         seen = {c['incident'] for c in chests if 'NOT seen' not in c['evidence']['source']}

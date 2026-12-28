@@ -15,11 +15,11 @@
 # fired: inferred from the row name) and the two ambush groups (once the ambush trigger has fired:
 # inferred), placed as the goto-bridge objective starts, which is done once its own trigger has
 # fired; and the mid-section squads (once the mid-section spawn trigger has fired: inferred),
-# placed as the gantry objective starts, which is done once they are dead (ours: nothing observed
-# says what completes it). The phase's skip-gantry trigger (with its volume) and ball monitor are
-# declared; what they gate is not observed. The doors and the elevator are ordered in the ball's
-# bundle. The pipes object, the gantry ghost link and the phase's own elevator device are not
-# written.
+# placed as the gantry objective starts. That objective is the scan of the circuit box
+# (gantry_ghost_link, on with start_scan()), and it is done after 120 s in any case or at the
+# phase's skip-gantry trigger (inferred from its name). The ball monitor is declared; what it
+# gates is not observed. The doors and the elevator are ordered in the ball's bundle. The pipes
+# object and the phase's own elevator device are not written.
 
 mission_elevator_goto_nav goto_ball
 mission_elevator_objective elevator_objective
@@ -28,6 +28,7 @@ mission_elevator_objective gantry_objective
 nav_point circuit_box_nav_point
 trigger_volume skip_gantry_volume
 player_trigger skip_gantry_trigger bind(skip_gantry_volume)
+interactable_incident_listener il_gantry
 encounter_handle bundle_4a0f2dd9
 encounter_handle bundle_73410941
 encounter_handle bundle_9d6d5f70
@@ -38,6 +39,9 @@ script init(): pass
 
 script complete(): pass
 
+def user_import():
+    il_gantry.bind_scan("0x5BF0AA06", "gantry_ball_phase.gantry_ghost_link")
+
 script main():
     goto_ball.announce()
     # one run of the live capture creates the hangar door and the three lower elevator doors at 1 during this objective (the elevator doors with nothing the party did just before)
@@ -45,20 +49,25 @@ script main():
     bundle_9d6d5f70.open_elevator_doors()
     bundle_9d6d5f70.rest_devices()  # ours: at 0 before the later phases move them
     bundle_9d6d5f70.ride_elevator()
+    bundle_9d6d5f70.begin_bridge()  # waits for its triggers itself; the first lies ahead of this objective's end (a hosted run, 27 December 2026)
     bundle_4a0f2dd9.begin_second()
-    sleep_until(bundle_4a0f2dd9.second_cleared())
+    # or the party ran past them (ours): who isn't killed stays behind, and the way goes on
+    sleep_until(bundle_4a0f2dd9.second_cleared() or goto_ball.reached())
     bundle_73410941.begin_psions()
-    sleep_until(bundle_73410941.psions_cleared())
+    sleep_until(bundle_73410941.psions_cleared() or goto_ball.reached())
     sleep_until(goto_ball.reached())
     goto_ball.finish()
     goto_bridge.announce()
-    bundle_9d6d5f70.begin_bridge()
     sleep_until(goto_bridge.reached())
     goto_bridge.finish()
     gantry_objective.announce()
     gantry_objective._player_objective.nav_point_activate(circuit_box_nav_point)  # waypoint: the live capture's
     bundle_9d6d5f70.begin_gantry()
-    sleep_until(bundle_9d6d5f70.gantry_cleared())
+    # the Ghost at the circuit box; the mid-section squads can't end it, they stand beyond the gantry this lowers (hosted runs, 27 December 2026)
+    il_gantry.start_scan()
+    skip_gantry_trigger.reset()
+    sleep_until_timeout(il_gantry.is_scanned() or skip_gantry_trigger.is_triggered(), 120)  # open value: ours; the scan here is not seen yet
+    il_gantry.stop_scan()
     gantry_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     gantry_objective.finish()
 

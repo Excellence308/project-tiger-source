@@ -988,6 +988,7 @@ function chunkByClassName(
 }
 
 const ARRAY_ELEMENT_FIELD = /^(.+)\[\d+\]$/;
+const STATIC_ARRAY_LENGTH = /^static_array<.*,\s*(\d+)\s*>$/;
 const ARRAY_ELEMENT_TYPE = /^(?:static|dynamic)_array<\s*([A-Za-z_]\w*)\s*[,>]/;
 
 // The script class a member is declared with, as Bungie's instance tree
@@ -1690,9 +1691,13 @@ export function resolveArrayField(
   bundles: readonly ActivityBundleTag[],
   parent?: HksBytecode
 ): LuaTable | undefined {
+  // Project Tiger: no longer than declared; the rest of another bundle's longer list of the same name is not this one's.
+  const type = parent && schemaOf(self, parent)?.members.find((m) => m.name === field)?.type;
+  const length = Number(STATIC_ARRAY_LENGTH.exec(type || "")?.[1] ?? Number.POSITIVE_INFINITY);
   const exists = (index: number) =>
-    resolveInstanceField(bundles, prefix, `${field}[${index}]`, namespaces) !==
-      undefined || childScripts?.has(`${field}[${index}]`) === true;
+    index < length &&
+    (resolveInstanceField(bundles, prefix, `${field}[${index}]`, namespaces) !==
+      undefined || childScripts?.has(`${field}[${index}]`) === true);
   if (!exists(0)) {
     return;
   }

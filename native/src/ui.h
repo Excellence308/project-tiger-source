@@ -42,6 +42,8 @@ int d1_fov_available(void);
 void d1_mouse_cursor_norm(float* nx, float* ny);
 void d1_mouse_sync_cursor_norm(float nx, float ny);
 void d1_mouse_modal_set_cursor(float nx, float ny);
+void d1_mouse_modal_clear_cursor(void);
+int d1_mouse_modal_cursor(float* nx, float* ny);
 u32 d1_mouse_modal_hit_button(void);
 int d1_mouse_modal_hover_rect(float* x0, float* y0, float* x1, float* y1, float* fade_out, u64* key_out);
 // d1rate.c

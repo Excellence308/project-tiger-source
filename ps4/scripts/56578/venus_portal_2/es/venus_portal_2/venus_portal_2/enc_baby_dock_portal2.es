@@ -82,8 +82,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_back_bottom:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_mid_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_mid02:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_mid_anchor:
@@ -101,7 +99,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_back_anchor_ledge:
         return cw_0.still_for()
@@ -146,8 +144,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -177,7 +175,7 @@ script carry_clock():
                 cw_2.give_up("sq_back_anchor_bottom", sq_back_anchor_bottom, true)
                 cw_3.give_up("sq_back_bottom", sq_back_bottom, true)
                 cw_4.give_up("sq_center", sq_center, false)
-                cw_5.give_up("sq_mid_snipers", sq_mid_snipers, true)
+                cw_5.give_up("sq_mid_snipers", sq_mid_snipers, false)
                 cw_6.give_up("sq_mid01", sq_mid01, false)
                 cw_7.give_up("sq_mid02", sq_mid02, true)
                 cw_8.give_up("sq_mid_anchor", sq_mid_anchor, true)

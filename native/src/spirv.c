@@ -110,6 +110,9 @@ SpvId spv_float(Spv* m, int bits) { return cached(m, SpvOpTypeFloat, (uint32_t[]
 SpvId spv_vec(Spv* m, SpvId c, int n) { return cached(m, SpvOpTypeVector, (uint32_t[]){c, n}, 2, 1); }
 SpvId spv_ptr(Spv* m, uint32_t sc, SpvId t) { return cached(m, SpvOpTypePointer, (uint32_t[]){sc, t}, 2, 1); }
 SpvId spv_func_type0(Spv* m, SpvId ret) { return cached(m, SpvOpTypeFunction, (uint32_t[]){ret}, 1, 1); }
+SpvId spv_func_type1(Spv* m, SpvId ret, SpvId p0) {
+    return cached(m, SpvOpTypeFunction, (uint32_t[]){ret, p0}, 2, 1);
+}
 SpvId spv_array(Spv* m, SpvId e, uint32_t len) {
     return cached(m, SpvOpTypeArray, (uint32_t[]){e, spv_const_u32(m, len)}, 2, 1);
 }
@@ -126,6 +129,11 @@ SpvId spv_const_u64(Spv* m, uint64_t v) {
 }
 SpvId spv_const_bool(Spv* m, int v) {
     return cached(m, v ? SpvOpConstantTrue : SpvOpConstantFalse, (uint32_t[]){spv_bool(m)}, 1, 0);
+}
+SpvId spv_const_composite(Spv* m, SpvId type, const SpvId* parts, int n) {
+    uint32_t ops[5] = {type};
+    for (int i = 0; i < n && i < 4; i++) ops[i + 1] = parts[i];
+    return cached(m, SpvOpConstantComposite, ops, n + 1, 0);
 }
 
 SpvId spv_type(Spv* m, uint32_t op, const uint32_t* ops, int n) { return cached(m, op, ops, n, 1); }

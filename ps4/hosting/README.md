@@ -318,6 +318,15 @@ The responder that next serves or saves the player renames `account-<id>.json` a
 wait until no set using that store folder runs, move the new `account-<id>.json` and `.prev` away and rename the
 `pre-reset` files back. `identities.json`, friends, chat and roster records are not touched.
 
+### A player's name
+
+The shared servers file a player under their Guardian name, and that name can change. The relay writes whose it is (the
+tester id behind the key, `#2` for a second PC) to `<D1H_STORE_ROOT>/.names/<store folder>/<player>`, for every key when it
+starts and at each sign-in. The responder keeps that owner in `identities.json` (`owners`) and moves the player to their new
+name, so they keep their Guardians; whoever takes a freed name starts their own. Where the relay does not own the store
+root, make the folder once: `install -d -o d1relay -g d1srv -m 0755 <D1H_STORE_ROOT>/.names`. A Guardian reset asked for
+under the old name and not applied yet is not carried over: ask again under the new one.
+
 ### Playing together
 
 The relay's `together` session is one shared set for everybody who picks it (`sessions/together.env` makes it offered). `d1-set-run`

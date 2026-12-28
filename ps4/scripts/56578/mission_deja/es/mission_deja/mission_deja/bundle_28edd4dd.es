@@ -9,4 +9,5 @@
 sequence dialog_10_sequence  # recorded sequences
 sequence dialog_30_sequence  # recorded sequences
 sequence dialog_33_sequence  # recorded sequences
+sequence dialog_40_sequence  # recorded sequences
 sequence dialog_60_sequence  # recorded sequences

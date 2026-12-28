@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_venus\ambient_venus_event_vex_preset.esu
+#
+# What is said and shown of the Vex's sacrifices (rows <event>.pf_preset.*): the objective, the
+# Ghost's lines and the music. Recorded (one event, on Venus, won with silver): the lines at the
+# announcement, as somebody comes and at the end, and the music. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+player_objective po_event_vex_block
+sequence seq_intro_behavior
+sequence seq_vex_block_announce
+sequence seq_vex_block_engage
+sequence seq_vex_block_update_hostile
+sequence seq_vex_block_complete_gold
+sequence seq_vex_block_complete_silver
+sequence seq_vex_block_complete_bronze
+sequence seq_vex_block_complete_failure
+sequence seq_vex_block_music1
+
+def announce():
+    po_event_vex_block.set_incoming()
+    seq_intro_behavior.start()
+    seq_vex_block_announce.start()
+
+def clock(seconds):
+    po_event_vex_block.timer_activate(seconds)
+    po_event_vex_block.timer_start()
+
+# The count is of the sacrifices that are left (players' notes: "Sacrifices Remaining").
+def stands():
+    seq_intro_behavior.stop()
+    po_event_vex_block.progress_activate(10, 10)
+    po_event_vex_block.set_active()
+    clock(60)
+
+def engage():
+    seq_vex_block_engage.start()
+    seq_vex_block_music1.start()
+    clock(240)
+
+# The tiers: none got through gold, a few silver, else bronze (0 none, 1 bronze, 2 silver, 3 gold; the split of the last two is ours).
+def result(tier):
+    seq_vex_block_music1.stop()
+    if tier == 0:
+        po_event_vex_block.set_failed()
+        seq_vex_block_complete_failure.start()
+    else:
+        po_event_vex_block.set_public_event_tier(tier)
+        po_event_vex_block.set_complete()
+        if tier == 3:
+            seq_vex_block_complete_gold.start()
+        elif tier == 2:
+            seq_vex_block_complete_silver.start()
+        else:
+            seq_vex_block_complete_bronze.start()
+
+def over():
+    seq_intro_behavior.stop()
+    seq_vex_block_music1.stop()
+    po_event_vex_block.clear()

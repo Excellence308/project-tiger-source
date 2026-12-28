@@ -38,7 +38,8 @@ const WORLDS = (() => {
     const inTurn = (phase) => at(phase, 0x63e75cfa, [45, 40, 50, 55, 41], 1);
     return [
       ...strength("goto_selection_phase"),
-      ...at("selection_entrance_phase", 0x72133705, [0], 0), ...at("selection_boss_phase", 0x72133705, [0], 1),
+      // The original orders 1 (shut) in selection_boss_phase. Ours leaves it open: no order opens it again and the way out is behind it.
+      ...at("selection_entrance_phase", 0x72133705, [0], 0),
       ...strength("selection_escape_phase"), ...at("selection_escape_phase", 0x63e75cfa, [45, 50, 55], 0.1),
       ...strength("strength_escape_a_phase"), ...inTurn("strength_escape_a_phase"), ...at("strength_escape_a_phase", 0xff0bf112, [5], 1),
       ...inTurn("strength_escape_b_phase"), ...at("strength_escape_b_phase", 0xff0bf112, [5], 1),
@@ -58,7 +59,9 @@ const WORLDS = (() => {
       ...at(p("disable_core"), 0x4612a11e, [0], 0),
       ...nodes.flatMap(([s, l, c]) => [...core([s, l], 0), ...core([c], 1)]),
       ...at(p("disable_core"), 0x9e7d3c02, [75, 76, 77, 78, 79, 80], 1), // the ring's floor
-      ...nodes.flatMap(([s, l, c]) => [...core([s, l], 1), ...core([c], 0)]),
+      // all three reached at once: the shells move together, then each light and conduit after its own hold (wall 12 s, passage 18, breech 47)
+      ...nodes.flatMap(([s]) => core([s], 1)),
+      ...[nodes[1], nodes[0], nodes[2]].flatMap(([, l, c]) => [...core([l], 1), ...core([c], 0)]),
       ...at(p("disable_core"), 0x4612a11e, [0], 1),
       ...at(p("goto_breech"), 0x4612a11e, [0], 1),
       // the stern door, ordered by this script before: 0.4, then 1

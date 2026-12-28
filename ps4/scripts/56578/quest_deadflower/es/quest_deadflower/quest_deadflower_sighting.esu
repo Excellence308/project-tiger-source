@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_sighting.esu
+#
+# The lookout: the count goes up for as long as somebody stands there, ten seconds in all, as on patrol.
+
+player_objective _player_objective
+nav_point _nav_point
+player_monitor pm_bubble
+
+def run():
+    done = 0
+    _player_objective.nav_point_activate(_nav_point)
+    _player_objective.progress_activate(0, 100)
+    _player_objective.set_incoming()
+    sleep(2)
+    _player_objective.set_active()
+    sleep_until(pm_bubble.test_any_inside())
+    left = 240  # half seconds; stand-in, ours: once there, an unreported stay never stops the mission
+    while done < 100 and left > 0:
+        sleep(0.5)
+        left = left - 1
+        if pm_bubble.test_any_inside():
+            done = done + 5
+            _player_objective.progress_update(done)
+    _player_objective.nav_point_clear()
+    _player_objective.show_complete()
+    sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

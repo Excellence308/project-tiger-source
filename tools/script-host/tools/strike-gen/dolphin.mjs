@@ -46,7 +46,8 @@ ${P(0)}_m1.finish()`,
       objectives: [P(1) + "_m1"],
       trigs: ["pt_md_10_40", "pt_cue3_start", "pt_objective_start01", "pt_dome_c_central01"],
       encs: [DC],
-      body: `sleep_until(pt_md_10_40.is_triggered())
+      body: `${DC}.open_way()
+sleep_until(pt_md_10_40.is_triggered())
 sleep_until(pt_cue3_start.is_triggered())
 ${DC}.begin_ground()
 sleep_until(${DC}.ground_cleared())
@@ -224,8 +225,13 @@ script sc_array():
 def array_cleared():
     return array_done
 
+# The door stands on the way in, before pt_md_10_40 (row positions). Open from the start: so it is in the recordings of this
+# area in the year 1 strike (cosmo_portal_2) and in the story mission act_cosmo_m2_dome_c; this version has none.
+def open_way():
+    o_basement_door01.create()
+    o_basement_door01.set_device_position(1)
+
 def begin_end():
-    o_basement_door01.create()  # stands shut until the last squad is down
     sc_end.wake()
 
 # The last Fallen squad, then the Hive trash at the first trash volume and the rest,
@@ -233,9 +239,6 @@ def begin_end():
 script sc_end():
 ${lateArms("pt_hivetrash01", "pt_hivetrash02")}
     ${e.P("sq_objective_endsquad")}
-    # the way on opens before the fights that wait on a volume (stand-in: the moment and the 180 s are ours)
-    sleep_until_timeout(${e.D("sq_objective_endsquad")}, 180)
-    o_basement_door01.set_device_position(1)
     sleep_until(${e.D("sq_objective_endsquad")})
     sleep_until(pt_hivetrash01.is_triggered())
     ${e.F(/^sq_hive_trash0[0-2]$/)}

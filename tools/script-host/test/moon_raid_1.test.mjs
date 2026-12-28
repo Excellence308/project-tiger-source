@@ -325,16 +325,20 @@ describe("the Crota's End replay on the content export", { skip: skipReplay }, (
     const { World } = await import("./raid_client.mjs");
     const P = await import("./moon_raid_1_parties.mjs");
     const w = new World({ activity: "moon_raid_1", file: bundlesFile, seed: 1 });
-    const parts = [P.bridge({ leave: 1 }), P.hall(), P.council({ slow: 1, stats: {} }), P.crota({ stats: {} })];
-    let since, wipedAt, sealedAt;
+    const parts = [P.bridge({ leave: 1 }), P.hall({ kps: 0.1 }), P.council({ kps: 0.1, slow: 1, stats: {} }), P.crota({ stats: {} })];
+    let since, wipedAt, sealedAt, crowd;
+    const leftBehind = new Set([ENCOUNTERS.raid1_lens_bridge, ENCOUNTERS.raid1_lens_hall, ENCOUNTERS.raid1_lens_council]);
     await w.start(PHASES.indexOf("raid1_lens_bridge_phase"));
     await w.run(LIMIT_SECONDS, (world) => {
       for (const part of parts) part(world);
       if (world.phase !== "raid1_lens_finale_phase") return;
       since ??= world.now;
+      const standing = [...world.squads.values()].filter((s) => s.alive.length > 0);
+      if (standing.some((s) => s.row.name === "sq_ultra_knight")) crowd ??= standing.filter((s) => leftBehind.has(s.row.bundle >>> 0)).map((s) => s.row.name);
       if (wipedAt === undefined && world.now - since > 1000) { sealedAt = since; wipedAt = world.lines.length; world.dead = true; }
     }, (world) => world.complete || world.errors.length > 0 || world.wiped > 9);
     assert.deepEqual([w.errors, w.complete], [[], true]);
+    assert.deepEqual(crowd, [], "nobody of the fights before stands when Crota comes");
     const tokens = (name) => w.cues.filter((c) => c.name === name)
       .map((c) => ({ part: c.id === undefined ? "-" : String(c.mask), id: c.id }))
       .filter((c, i, all) => c.part !== all[i - 1]?.part);

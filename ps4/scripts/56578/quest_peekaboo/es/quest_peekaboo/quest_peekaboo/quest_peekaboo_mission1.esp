@@ -10,6 +10,7 @@
 quest_peekaboo_objective destroy_blights_objective
 encounter_handle bundle_feb5625c
 encounter_handle bundle_047e61e7
+encounter_handle quest_peekaboo  # recorded sequences
 
 script init(): pass
 
@@ -23,3 +24,10 @@ script main():
     bundle_feb5625c.begin_attack()
     sleep_until(bundle_feb5625c.attack_cleared())
     destroy_blights_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(destroy_blights_objective.seq_is_done())
+    quest_peekaboo.dialog_20_10_sequence.cue_start()
+# end of recorded sequences

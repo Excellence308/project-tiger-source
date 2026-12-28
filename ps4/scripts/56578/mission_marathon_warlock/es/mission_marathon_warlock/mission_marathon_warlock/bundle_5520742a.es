@@ -8,10 +8,10 @@
 # squads), the infinite-cycle squads of the left and the right (with their dropships), the seekers
 # (with their dropships) and the spawn trigger with its volume. Encounters 0, 1 and 2 in that
 # order (1 after the spawn trigger), the dropships placed before the squads and not waited on, and
-# the cycle and the seekers placed and left running are ours (inferred from the names). Not
-# written: the pilots, the infinite super hop-on, the cycle monitors, the firing areas and
-# influencer sets, the dropship squad groups, the encounter volumes and the objectives: nothing
-# says what places them.
+# the cycle and the seekers placed and left running are ours (inferred from the names). The
+# infinite super hop-on is on for everyone in the last phase (ours, from its name). Not written:
+# the pilots, the cycle monitors, the firing areas and influencer sets, the dropship squad groups,
+# the encounter volumes and the objectives: nothing says what places them.
 
 @activity_bundle(0x5520742a)
 bool ambient_done = false
@@ -54,6 +54,7 @@ squad _sq_dropship_encounter_infinite_cycle_right_hogoblins
 static_array<squad, 2> _sq_seekers
 squad _sq_dropship_seekers_1
 squad _sq_dropship_seekers_2
+hop_on _ho_infinite_super
 mission_marathon_warlock_squadwait cw_0
 mission_marathon_warlock_squadwait cw_1
 mission_marathon_warlock_squadwait cw_2
@@ -164,7 +165,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == _sq_encounter_0_fodder_a:
         return cw_0.still_for()
@@ -207,8 +208,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):
@@ -326,3 +327,9 @@ script sc_seekers():
 
 def seekers_cleared():
     return seekers_done
+
+def super_on():
+    _ho_infinite_super.keep_all_players()
+
+def super_off():
+    _ho_infinite_super.clear_filter()

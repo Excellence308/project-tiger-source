@@ -18,6 +18,8 @@ bool ambient_done = false
 bool boss_done = false
 bool escape_done = false
 object boss_door_object
+object taken_fx_object
+squad_member boss_squad__boss
 static_array<squad, 6> ambient_squads
 static_array<squad, 3> ambient_reinforcement_squads
 static_array<squad, 2> boss_thrall_squads
@@ -108,13 +110,11 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+# The door is a wall of smoke and its position 1 is shut (seen by a tester, 28 December 2026: the script shut it with the party still 35 m in
+# front of it). The original shuts it in the boss phase. Ours leaves it open: no order opens it again and the way out is behind it.
 def create_boss_door():
     boss_door_object.create()
     boss_door_object.set_device_position(0)
-
-def open_boss_door():
-    boss_door_object.set_device_position(1)
-
 def begin_ambient():
     sc_ambient.wake()
 
@@ -137,7 +137,11 @@ script sc_boss():
     place_squads([boss_thrall_squads[0]], [])
     place_squads([boss_thrall_squads[1], boss_anchor_squads[0], boss_anchor_squads[1], boss_anchor_squads[2], boss_anchor_squads[3]], [])
     place_squads([oryx_squad], [])
-    sleep_until(squads_dead([boss_squad], []))
+    sleep_until_timeout(boss_squad__boss.is_alive(), 30)
+    sleep_until(boss_squad__boss.get_health_fraction() < 0.05 or squads_dead([boss_squad], []))  # Oryx takes him: he cannot be killed
+    taken_fx_object.create()
+    sleep(4)
+    boss_squad.remove()
     boss_done = true
 
 def boss_cleared():

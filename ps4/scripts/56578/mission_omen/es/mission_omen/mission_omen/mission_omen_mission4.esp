@@ -14,9 +14,10 @@
 # the spawn-two-thrall trigger of the bundle has fired (inferred from the row name: it is the wall
 # entry); the turret, second pillar and wizard squads are placed as the second starts, done once
 # the Rocksteady's retreat trigger has fired (inferred from the row name); the third is done once
-# the phase's trigger pt_scan_first_statue has fired (inferred). Nothing observed says what
-# completes the last: its wait is an open value of ours. The gate triggers (pt_gate,
-# pt_enter_gate), the statue objects and ghost links and the wall's other rows are not written.
+# a Ghost has scanned the first statue; the last once it has scanned two more, one after the
+# other, at two of the nine places at random (three statues in all: destinypedia, Enemy of My
+# Enemy; that the places are drawn is from their name, ap_random_statue). The gate triggers
+# (pt_gate, pt_enter_gate) and the wall's other rows are not written.
 
 mission_omen_objective pf_obj_scout_wall
 nav_point ap_rocksteady_fight
@@ -25,6 +26,9 @@ nav_point ap_approach_gate
 mission_omen_objective pf_obj_scan_first_statue
 nav_point ap_statue
 mission_omen_objective pf_obj_scan_other_statues
+static_array<nav_point, 9> ap_random_statue
+int first
+int second
 encounter_handle bundle_14d44d70
 encounter_handle bundle_3fb99687
 trigger_volume tv_gate
@@ -56,12 +60,25 @@ script main():
     pf_obj_scout_rupture.finish()
     pf_obj_scan_first_statue.announce()
     pf_obj_scan_first_statue._player_objective.nav_point_activate(ap_statue)  # waypoint: the live capture's
-    pt_scan_first_statue.reset()
-    sleep_until(pt_scan_first_statue.is_triggered())
+    bundle_14d44d70.show_first_statue()
+    sleep_until_timeout(bundle_14d44d70.statue_scanned(), 300)  # open value: ours
+    bundle_14d44d70.hide_statue()
     pf_obj_scan_first_statue._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_scan_first_statue.finish()
     pf_obj_scan_other_statues.announce()
-    sleep(10)  # open value: ours, nothing observed says what completes the other statues
+    first = mathlib.random_int_inclusive(0, 8)
+    second = first + mathlib.random_int_inclusive(1, 8)
+    if second > 8:
+        second = second - 9
+    bundle_14d44d70.show_statue(first)
+    pf_obj_scan_other_statues._player_objective.nav_point_activate(ap_random_statue[first])
+    sleep_until_timeout(bundle_14d44d70.statue_scanned(), 300)  # open value: ours
+    bundle_14d44d70.hide_statue()
+    bundle_14d44d70.show_statue(second)
+    pf_obj_scan_other_statues._player_objective.nav_point_activate(ap_random_statue[second])
+    sleep_until_timeout(bundle_14d44d70.statue_scanned(), 300)  # open value: ours
+    bundle_14d44d70.hide_statue()
+    pf_obj_scan_other_statues._player_objective.nav_point_clear()
     pf_obj_scan_other_statues.finish()
 
 # recorded sequences (tools/strike-gen/sequences.tsv)

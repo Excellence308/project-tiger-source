@@ -8,7 +8,10 @@ match to that size: two teams with you on Alpha (even players), or everyone alon
 nav mesh (navscan.py, kept per world), places the bots (bodylab.py --do bots:N) and runs their brains (brainsrun.py)
 until the client leaves the world (the brains stop themselves when it does). Then it waits for the next match.
 
-    matchbots.py [once]          'once' handles one match and exits (tests); without it, it runs for the session
+    matchbots.py [once] [keys] [people]
+        once    handles one match and exits (tests); without it, it runs for the session
+        keys    gives each bot a key of its own: the match host credits and scores each of them
+        people  makes each bot somebody (people.py), who comes back another day; with keys
 Env: CB_MAX_BOTS (cap, default 11), CB_HUMANS (players who are people, default 1).
 Log: bodylab/matchbots.txt
 
@@ -28,6 +31,7 @@ APP = os.path.normpath(os.path.join(MOD, json.load(open(os.path.join(MOD, 'mod.j
 SHAD = os.path.join(APP, 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt')   # where a Windows release has it; guest.log_path() knows the others
 CRUCIBLE = os.path.join(APP, 'ps4', 'fixtures', '56578', 'activities', 'crucible.json')
 OUT = os.path.join(HERE, 'matchbots.txt')
+PEOPLE = ['people'] if 'people' in sys.argv[1:] else []      # every bot is somebody (people.py), with a key of its own
 sys.path.insert(0, os.path.join(MOD, 'lab'))
 sys.path.insert(0, os.path.join(MOD, 'director'))
 import guest  # noqa: E402
@@ -52,6 +56,18 @@ def shad_log():
     if time.time() - GAME['at'] > 10:
         GAME.update(at=time.time(), client=guest.find())
     return guest.log_path(GAME['client'], SHAD)
+
+
+LOG = [None]
+
+
+def worlds():
+    """How many worlds the game has loaded, since this was first asked (gamelog.py)."""
+    import gamelog
+    path = shad_log()
+    if LOG[0] is None or LOG[0].path != path:
+        LOG[0] = gamelog.GameLog(path)
+    return LOG[0].read()[2]
 
 
 def client():
@@ -258,6 +274,16 @@ def bot_join_lines(n, ffa):
     return out
 
 
+def invite(env, n, mode, team_of):
+    """With `people`: who the n bots of this match are, told to the programs that add and play them (people.seated)."""
+    if not PEOPLE or n < 1:
+        return
+    import people
+    who = people.Roster(people.home()).cast(range(1, n + 1), team_of, mode)
+    env['CB_PEOPLE'] = ','.join(who[i].p.name if i in who else '' for i in range(1, n + 1))
+    say('people: ' + ', '.join(f'{p.p.name} ({p.p.kind})' for _, p in sorted(who.items())))
+
+
 def one_match(world):
     h = launched()
     mode = mode_for(h) if h is not None else None
@@ -270,9 +296,10 @@ def one_match(world):
     key = 'default' if world == 'pvp_factory' else world          # Rusted Lands kept its old key (navmesh-factory.json)
     env = dict(os.environ, CB_MAP_KEY=key, CB_TEAM_MODE='ffa' if ffa else 'two')
     env.update(mode_env(mode))                     # 16 Dec: revives by mode; zone play only in Control
-    if 'keys' in sys.argv[1:]:
+    if 'keys' in sys.argv[1:] or PEOPLE:
         env['CB_BOT_KEYS'] = '1'
     # CB_BOT_KEYS=1 (phantom.build_record) gives each bot its own scoreboard key; off: bots stopped fighting with it (14 Dec 11:20)
+    invite(env, n, 'pvp', (lambda i: i) if ffa else (lambda i: i % 2))
     say(f'{mode["name"]} on {world}: {mode["max_players"]} players ({"free-for-all" if ffa else str(mode["teams"]) + " teams of " + str(mode["team_size"])}), '
         f'{n} bots')
     ensure_mesh(world, key)
@@ -316,8 +343,8 @@ def crucible_join_and_run(world, key, n, ffa, env, mode):
     try:
         import lab
         cf = lab.run_folder()[1]
-        with open(cf, 'a', encoding='utf-8') as f:
-            f.writelines(bot_join_lines(n, ffa))
+        import session
+        session.order(cf, ''.join(bot_join_lines(n, ffa)))
         say(f'{n} bots joined the match before placement (the match starts once they have)')
     except BaseException as e:  # noqa: BLE001
         say(f'early bot join failed ({e})')
@@ -345,7 +372,7 @@ def crucible_join_and_run(world, key, n, ffa, env, mode):
     rc, out = py('bodylab.py', '--attach', '--do', f'bots:{n}', env=env, timeout=900)
     say(f'bots placed: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
     secs = int(mode.get('time_limit_s') or 900) + 600       # the brains stop by themselves when the world goes
-    rc, out = py('brainsrun.py', str(secs), 'localallies', f'map={key}', env=env)   # 17:40: lock-on (godaim) on; CB_GOD=0 turns it off
+    rc, out = py('brainsrun.py', str(secs), 'localallies', f'map={key}', *PEOPLE, env=env)   # 17:40: lock-on (godaim) on; CB_GOD=0 turns it off
     say(ended(rc, out))
 
 
@@ -526,9 +553,11 @@ def one_pve(world, kind, h):
     say(f'{kind} {name} on {world}: fireteam of {size}, {n} bot(s); '
         + (f'they lead along your route {route} ({why})' if route else f'they follow you ({why})'))
     env = dict(os.environ, CB_MAP_KEY=world, **({'CB_SHARED_BOTS': '1'} if shared else {}))
+    invite(env, n, 'pve', lambda i: 0)
     ensure_mesh(world, world)
     rec = None
-    if cfg.get('record_pve', True) and not cfg.get('record') and not recorder_running():
+    if cfg.get('record_pve', True) and not cfg.get('record') and not recorder_running() \
+            and os.path.exists(os.path.join(MOD, 'recorder', 'recorder.py')):          # (it is not in the repository)
         try:
             stop_ = os.path.join(MOD, 'training', 'stop')
             if os.path.exists(stop_):
@@ -547,7 +576,7 @@ def one_pve(world, kind, h):
             args.append(f"leash={cfg.get('arena_leash_m', 30)}")
         elif kind == 'raid':
             args.append(f"leash={cfg.get('raid_leash_m', 40)}")
-        rc, out = py('brainsrun.py', *args, env=env)
+        rc, out = py('brainsrun.py', *args, *PEOPLE, env=env)
         say(ended(rc, out))
     finally:
         if shared:
@@ -632,6 +661,7 @@ def main():
                 return
             time.sleep(10); continue
         st, world = client()
+        came = worlds()
         # a matchmade search with nobody to find. With "solo_matchmaking" (prepare.py) the game starts it by itself
         # within seconds; solo_launch (off) was the old memory skip. A search still running after 45 s is worth a line.
         if st == 'setup:matchmaking':
@@ -691,7 +721,7 @@ def main():
                 if once:
                     return
                 st, world = client()
-        last = st
+        last = st if worlds() == came else None           # (you left while the bots played, and are back in a world already: that is a new one)
         time.sleep(1 if st and st.startswith("setup:") else 3)   # 17:45: the lobby is re-read every second in orbit
 
 

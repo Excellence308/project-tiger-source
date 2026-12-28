@@ -280,7 +280,7 @@ const LIGHT = {
   openList: "Open: the secret branch (the explore-ketch and clear-ketch objectives, the secret door trigger and volume, activity 239); what completes the shard, the dummy objective and the escape; the moon bay trigger; the conditions of every trigger; the cinematics.",
   notWritten: [
     "The music row and the objectives' own incoming and completion lines beyond waiting on them.",
-    "The secret door device (the strength and launch-tubes doors are ordered, as are the boss door, the first to fourth doors and their locks; the device rows need D1_AH_SCRIPTS_DEVICE_ROWS=1), the nav points and the quarantine, third-door, approaching-surface, approaching-arena, secret-door and trans-to-selection volumes (no phase prefix) and the secret door trigger.",
+    "The secret door device (the strength and launch-tubes doors are ordered, as are the first to fourth doors and their locks; the boss door is left open, ours; the device rows need D1_AH_SCRIPTS_DEVICE_ROWS=1), the nav points and the quarantine, third-door, approaching-surface, approaching-arena, secret-door and trans-to-selection volumes (no phase prefix) and the secret door trigger.",
     "The lower citadel's AI objective and volumes; the strength bundle's other ambient squads, keys, receptacles and monitor; the selection's crystal and blight objects, spawners, performances and triggers; the launch tubes' F suppressor, E suppressors, E and F triggers.",
     "The secret-path bundles and the two unused bundles.",
     "The squad groups and firing areas (the rows list no children).",

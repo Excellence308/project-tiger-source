@@ -1,0 +1,8 @@
+# A short session for modrun:  modrun mods/ability-colours mods/ability-colours/events.txt
+where orbit
+element arc
+where world
+element solar
+where world menu
+element void
+element

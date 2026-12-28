@@ -372,13 +372,9 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_stair_upper:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_ext_sniper_1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ext_support_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ext_turret_1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_ext_sniper_2:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ext_support_2:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -394,8 +390,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ext_polyp_add:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_ext_blight_sniper:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ext_named_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ext_named_2:
@@ -409,12 +403,6 @@ def lone(sq):
     if sq == sq_int_shadow_2:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_int_shadow_3:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_int_sniper_1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_int_sniper_2:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_int_sniper_3:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_int_exit_taken_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -437,7 +425,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_initial_taken_1:
         return cw_0.still_for()
@@ -552,8 +540,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -629,10 +617,10 @@ script carry_clock():
                 cw_13.give_up("sq_bottom_1", sq_bottom_1, true)
                 cw_14.give_up("sq_harpy1", sq_harpy1, true)
                 cw_15.give_up("sq_stair_upper", sq_stair_upper, true)
-                cw_16.give_up("sq_ext_sniper_1", sq_ext_sniper_1, true)
+                cw_16.give_up("sq_ext_sniper_1", sq_ext_sniper_1, false)
                 cw_17.give_up("sq_ext_support_1", sq_ext_support_1, true)
                 cw_18.give_up("sq_ext_turret_1", sq_ext_turret_1, true)
-                cw_19.give_up("sq_ext_sniper_2", sq_ext_sniper_2, true)
+                cw_19.give_up("sq_ext_sniper_2", sq_ext_sniper_2, false)
                 cw_20.give_up("sq_ext_support_2", sq_ext_support_2, true)
                 cw_21.give_up("sq_ext_turret_2", sq_ext_turret_2, true)
                 cw_22.give_up("sq_ext_polyp_1", sq_ext_polyp_1, true)
@@ -642,7 +630,7 @@ script carry_clock():
                 cw_26.give_up("sq_ext_polyp_add", sq_ext_polyp_add, true)
                 cw_27.give_up("sq_ext_beast_add", sq_ext_beast_add, false)
                 cw_28.give_up("sq_ext_blight_beast", sq_ext_blight_beast, false)
-                cw_29.give_up("sq_ext_blight_sniper", sq_ext_blight_sniper, true)
+                cw_29.give_up("sq_ext_blight_sniper", sq_ext_blight_sniper, false)
                 cw_30.give_up("sq_ext_named_1", sq_ext_named_1, true)
                 cw_31.give_up("sq_ext_named_2", sq_ext_named_2, true)
                 cw_32.give_up("sq_turret_minions", sq_turret_minions, true)
@@ -650,9 +638,9 @@ script carry_clock():
                 cw_34.give_up("sq_int_shadow_1", sq_int_shadow_1, true)
                 cw_35.give_up("sq_int_shadow_2", sq_int_shadow_2, true)
                 cw_36.give_up("sq_int_shadow_3", sq_int_shadow_3, true)
-                cw_37.give_up("sq_int_sniper_1", sq_int_sniper_1, true)
-                cw_38.give_up("sq_int_sniper_2", sq_int_sniper_2, true)
-                cw_39.give_up("sq_int_sniper_3", sq_int_sniper_3, true)
+                cw_37.give_up("sq_int_sniper_1", sq_int_sniper_1, false)
+                cw_38.give_up("sq_int_sniper_2", sq_int_sniper_2, false)
+                cw_39.give_up("sq_int_sniper_3", sq_int_sniper_3, false)
                 cw_40.give_up("sq_int_exit_taken_1", sq_int_exit_taken_1, true)
                 cw_41.give_up("sq_int_exit_taken_2", sq_int_exit_taken_2, true)
                 cw_42.give_up("sq_int_exit_vex", sq_int_exit_vex, true)

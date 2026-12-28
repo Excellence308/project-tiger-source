@@ -24,3 +24,6 @@ content/
 # Traces of a run (positions of everybody, what the game's memory held as it ended): yours, never in the repository.
 _private/
 *.gz
+
+# What a scan of a map leaves when it found nothing: made on each PC.
+bodylab/navmesh-*.none

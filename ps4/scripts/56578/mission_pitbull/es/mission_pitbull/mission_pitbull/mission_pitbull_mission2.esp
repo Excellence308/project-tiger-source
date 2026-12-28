@@ -23,7 +23,8 @@ script complete(): pass
 script main():
     pitbull_penthouse_interactable_objective.announce()
     bundle_88fb49f0.begin_upper()
-    sleep(10)  # open value: ours, nothing observed says what completes the interaction
+    sleep_until_timeout(bundle_88fb49f0.interactable_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    bundle_88fb49f0.disarm_interactable()
     pitbull_penthouse_interactable_objective.finish()
     pitbull_penthouse_terminal_objective.announce()
     bundle_88fb49f0.begin_lower()

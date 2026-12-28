@@ -29,6 +29,7 @@ script complete(): pass
 
 script main():
     enc_dolphin_dome_c_dlc03.place_area_2()
+    enc_dolphin_dome_c_dlc03.open_way()
     pt_md_10_40.reset()
     sleep_until(pt_md_10_40.is_triggered())
     pt_cue3_start.reset()

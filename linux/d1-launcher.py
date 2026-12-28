@@ -372,7 +372,7 @@ def check_update(path, game):
     return True   # blank: one merged dump, or the default "<game>-UPDATE" next to it (the script decides)
 
 
-def version_problem(env, hosted):
+def version_problem(env):
     """What stops Play when the start would run the old 1.00 game, else "" (also when that cannot be told)."""
     game = env.get("D1_GAME", "")
     if not check_game(game):
@@ -383,9 +383,9 @@ def version_problem(env, hosted):
         if not update:
             update = raw + ("-patch" if not os.path.isdir(raw + "-UPDATE") and os.path.isdir(raw + "-patch") else "-UPDATE")
         game, update = os.path.realpath(game), os.path.realpath(update)
-    # d1-linux.sh's is_native_emu (a release zip ignores your own D1_EMU_BIN) or its Settings switch for a project's-servers start
+    # d1-linux.sh's is_native_emu (a release zip ignores your own D1_EMU_BIN) or its Settings switch
     own = env.get("D1_EMU_BIN", "") if not REL or env.get("D1_USE_OWN") == "1" else ""
-    native = not MAC and (hosted and native_on(env) or bool(own) and os.path.basename(os.path.realpath(own)) == "d1native-emu.sh")
+    native = not MAC and (native_on(env) or bool(own) and os.path.basename(os.path.realpath(own)) == "d1native-emu.sh")
     state, words, _label = bridge.game_version_check(game, update, native,
                                                      str(data_dir(env) / "eboot-build.json"))
     return words if state == "bad" else ""
@@ -471,7 +471,7 @@ def native_folder(env):
 
 
 def native_on(env):
-    """Settings > Run without the emulator: d1-linux.sh hosted starts d1native, which has no contained network of its own on Linux."""
+    """Settings > Run without the emulator: d1-linux.sh starts d1native, which has no contained network of its own on Linux."""
     return env.get("D1_LAUNCHER_NATIVE") == "1" and native_folder(env) is not None
 
 
@@ -807,7 +807,6 @@ def friendly(line):
 
 PROGRESS = [
     (r"d1native: checking the build", "Building the native game runner (the first time can take a minute)..."),
-    (r"Playing with the emulator\.$", "Run without the emulator needs Our servers or the Test server. Playing with the emulator."),
     (r"unpacking the emulator", "Unpacking the emulator (once)..."),
     (r"connecting to our servers", "Connecting to the project's servers..."),
     (r"relay ready", "Connected. Starting the game..."),
@@ -1400,17 +1399,48 @@ def _move(kind, rel, root, new, backup):
     os.replace(Path(src) / rel, dst)
 
 
-_UNDO = {"backup": "unbackup", "install": "uninstall"}
+def rollback_plan(moves):
+    """Keep the first move for each path. Older launchers can undo the whole list at any point:
+    restore a replacement directly from its backup (if made), or take a newly added file out.
+    Listing an install after a backup would let them take out an untouched original."""
+    plan = []
+    for i, move in enumerate(moves):
+        if not isinstance(move, (list, tuple)) or len(move) != 2:
+            raise ValueError("invalid swap move")
+        kind, rel = move
+        if kind not in ("backup", "install") or not isinstance(rel, str) or rel_path_ok(rel) != rel:
+            raise ValueError("invalid swap move")
+        if i and moves[i - 1][1] == rel:
+            if moves[i - 1][0] != "backup" or kind != "install":
+                raise ValueError("invalid swap order")
+            continue
+        plan.append(move)
+    return plan
 
 
-def rollback(moves, done, root, new, backup):
-    for kind, rel in reversed(moves[:done]):
+def rollback(plan, root, new, backup):
+    """A rename leaves its destination in place and its source absent. Undo only those moves,
+    so the same journal also works if the rollback itself was interrupted."""
+    def present(path):
         try:
-            if kind == "install" and not (Path(root) / rel).exists():
+            path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    error = None
+    for kind, rel in reversed(plan):
+        try:
+            if kind == "backup" and not present(backup / rel):
                 continue
-            _move(_UNDO[kind], rel, root, new, backup)
-        except OSError:
-            pass
+            if present(root / rel) and not present(new / rel):
+                _move("uninstall", rel, root, new, backup)
+            if kind == "backup":
+                _move("unbackup", rel, root, new, backup)
+        except OSError as e:
+            error = e
+    if error:
+        raise error                                      # keep the journal and backups for the next start
 
 
 def recover_interrupted(root):
@@ -1421,12 +1451,18 @@ def recover_interrupted(root):
         return ""
     try:
         j = json.loads(journal.read_text())
-        moves, done = [list(m) for m in j["moves"]], int(j["done"])
-        newdir, backup = Path(j.get("new", "")), Path(j.get("backup", ""))
-    except (OSError, ValueError, KeyError, TypeError):
+        # Older journals count individual moves. Include the one possibly in flight.
+        moves, done = j["moves"], j["done"]
+        if not isinstance(moves, list) or type(done) is not int or not 0 <= done <= len(moves):
+            raise ValueError("invalid swap progress")
+        plan = rollback_plan(moves[:done + 1])
+        if not j["new"] or not j["backup"]:
+            raise ValueError("missing swap folders")
+        newdir, backup = Path(j["new"]), Path(j["backup"])
+    except (ValueError, KeyError, TypeError):
         journal.unlink(missing_ok=True)
         return ""
-    rollback(moves, min(done + 1, len(moves)), root, newdir, backup)   # the move that was running may or may not have happened
+    rollback(plan, Path(root), newdir, backup)
     journal.unlink(missing_ok=True)
     return j.get("version", "")
 
@@ -1692,8 +1728,15 @@ def install_tree(root, tree, rels, upd, backup, vt, progress):
                 raise UpdateError(f"{p.relative_to(root)} is a file in this install but a folder in the release")
             p = p.parent
     journal = upd / "swap-journal.json"
-    backup.mkdir(parents=True, exist_ok=True)
+    backup.mkdir(parents=True)                         # only this swap may have left files here
     run_swap(moves, root, tree, backup, journal, vt)
+
+
+def clear_update(work, backup):
+    if (work.parent / "swap-journal.json").exists():
+        raise UpdateError("an unfinished update needs recovery. Restart the launcher before updating again")
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 def do_update(info, root, progress, cancelled):
@@ -1702,20 +1745,14 @@ def do_update(info, root, progress, cancelled):
     vt = version_text(info["version"])
     upd = root / ".update"
     work, backup = upd / vt, upd / ("backup-" + vt)
-    shutil.rmtree(work, ignore_errors=True)
-    shutil.rmtree(backup, ignore_errors=True)
+    clear_update(work, backup)
     work.mkdir(parents=True, exist_ok=True)
     try:
         tree, rels, _ = stage_release(info, work, progress, cancelled)
         install_tree(root, tree, rels, upd, backup, vt, progress)
-    except UpdateError:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise UpdateError(f"{e.__class__.__name__}: {e}")
+    except (UpdateError, OSError) as e:
+        clear_update(work, backup)
+        raise e if isinstance(e, UpdateError) else UpdateError(f"{e.__class__.__name__}: {e}")
     appimage = root / "bin" / "linux" / "shadPS4.AppImage"
     if appimage.is_file():
         forget_old_unpacks(appimage)
@@ -1837,22 +1874,16 @@ def apply_staged(root, ready, progress=lambda text, pct: None):
     vt = version_text(parse_release_tag(ready["tag"]))
     upd = root / ".update"
     work, backup = upd / vt, upd / ("backup-" + vt)
+    clear_update(work, backup)
     try:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
         upd.mkdir(parents=True, exist_ok=True)
         os.replace(root / STAGING / ready["tag"], work)
         shutil.rmtree(root / STAGING, ignore_errors=True)    # the staged copy is spent whatever happens: no endless retry
         tree = work / "tree"
         install_tree(root, tree, tree_rels(tree), upd, backup, vt, progress)
-    except UpdateError:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise
-    except OSError as e:
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        raise UpdateError(f"{e.__class__.__name__}: {e}")
+    except (UpdateError, OSError) as e:
+        clear_update(work, backup)
+        raise e if isinstance(e, UpdateError) else UpdateError(f"{e.__class__.__name__}: {e}")
     appimage = root / "bin" / "linux" / "shadPS4.AppImage"
     if appimage.is_file():
         forget_old_unpacks(appimage)
@@ -2131,26 +2162,30 @@ def client_knobs_for_start(say=lambda text: None):
 
 
 def run_swap(moves, root, new, backup, journal, vt):
-    """Do the moves in order; on a failure put back what was done. The journal says how far it got (and where the folders are), so a
-    start after a crash can put the files back too."""
-    done = 0
-
-    def note():
-        tmp = Path(str(journal) + ".tmp")
-        tmp.write_text(json.dumps({"moves": moves, "done": done, "version": vt, "new": str(new), "backup": str(backup)}))
-        os.replace(tmp, journal)
-
-    note()
+    """Publish the complete rollback plan once, before touching the install."""
+    plan = rollback_plan(moves)
+    tmp = Path(str(journal) + ".tmp")
+    with open(tmp, "w") as f:                          # on disk before the first rename: a power cut must find the plan
+        f.write(json.dumps({"moves": plan, "done": len(plan), "version": vt, "new": str(new), "backup": str(backup)}))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, journal)
+    try:
+        fd = os.open(journal.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass                                           # no directory sync on Windows
     try:
         for kind, rel in moves:
             _move(kind, rel, root, new, backup)
-            done += 1
-            note()
+        journal.unlink(missing_ok=True)
     except Exception as e:
-        rollback(moves, done, root, new, backup)
-        Path(journal).unlink(missing_ok=True)
+        rollback(plan, root, new, backup)
+        journal.unlink(missing_ok=True)
         raise UpdateError(f"a file could not be replaced ({e}); nothing was changed")
-    Path(journal).unlink(missing_ok=True)
 
 
 class UpdateCheckThread(QThread):
@@ -4117,8 +4152,8 @@ class Launcher(QMainWindow):
             if native_folder(read_env()) is not None:
                 self.f["D1_LAUNCHER_NATIVE"] = Switch()
                 cl.addWidget(toggle_row("Run without the emulator (experimental)", "Plays with d1native. The Linux release brings it ready-built; a source "
-                                        "checkout builds it on the first start that uses it (about a minute; needs gcc, make and the Vulkan development files). Our servers and "
-                                        "the Test server only; This PC always uses the emulator. Uses the 60 Hz game clock. Off by default.",
+                                        "checkout builds it on the first start that uses it (about a minute; needs gcc, make and the Vulkan development files). "
+                                        "Uses the 60 Hz game clock. Off by default.",
                                         self.f["D1_LAUNCHER_NATIVE"]))
             self.f["D1_TELEPORT"] = Switch()
             self.teleport_row = toggle_row(teleport_title(), "Adds a Teleport forward button to the in-game settings panel (F10 unless you changed it), for getting past "
@@ -4662,7 +4697,7 @@ class Launcher(QMainWindow):
         miss = missing_tools("run", self.lite())
         out["tools"] = ("ok", "all present") if not miss else ("todo", "missing: " + ", ".join(miss))
         hosted = self.rb_hosted.isChecked()
-        problem = version_problem(env, hosted)
+        problem = version_problem(env)
         if problem:
             out["folders"] = ("todo", problem)
         else:
@@ -5268,8 +5303,8 @@ class Launcher(QMainWindow):
         env = read_env()
         if not check_game(env.get("D1_GAME", "")):
             out.append("Choose your game folder (Setup page, Browse).")
-        elif version_problem(env, hosted):
-            out.append(version_problem(env, hosted))
+        elif version_problem(env):
+            out.append(version_problem(env))
         elif not check_update(env.get("D1_UPDATE", ""), env.get("D1_GAME", "")):
             out.append("The update folder on the Settings tab was not found. Fix it or leave it blank.")
         elif not self.folders_ok():

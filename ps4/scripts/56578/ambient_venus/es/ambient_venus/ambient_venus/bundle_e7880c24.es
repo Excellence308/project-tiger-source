@@ -30,6 +30,37 @@ script sc_patrol_beacons():
     patrol_beacons[0].create()
     patrol_beacons[1].create()
     patrol_beacons[2].create()
+bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make 5 squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [simple_bridge_front, simple_north_back_squad, simple_north_hobs_and_gobs, simple_north_snipers, simple_south_goblins, simple_south_minotaurs, vexcloud_bridge_ambient, vexcloud_bridge_guardians, vexcloud_hydra_bridge]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > 5:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(6)
+        for group in [simple_bridge_front, simple_north_back_squad, simple_north_hobs_and_gobs, simple_north_snipers, simple_south_goblins, simple_south_minotaurs, vexcloud_bridge_ambient, vexcloud_bridge_guardians, vexcloud_hydra_bridge]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
 
 @startup()
 script sc_ambient():
@@ -51,68 +82,87 @@ script sc_ambient():
     sc_vexcloud_bridge_ambient.wake()
     sc_vexcloud_bridge_guardians.wake()
     sc_vexcloud_hydra_bridge.wake()
+    sc_makes_room.wake()
 
 script sc_simple_bridge_front():
     sleep_until_timeout(simple_bridge_front.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     simple_bridge_front.start()
     while true:
-        sleep_until(simple_bridge_front.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and simple_bridge_front.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         simple_bridge_front.start()
 
 script sc_simple_north_back_squad():
     sleep_until_timeout(simple_north_back_squad.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     simple_north_back_squad.start()
     while true:
-        sleep_until(simple_north_back_squad.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and simple_north_back_squad.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         simple_north_back_squad.start()
 
 script sc_simple_north_hobs_and_gobs():
     sleep_until_timeout(simple_north_hobs_and_gobs.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     simple_north_hobs_and_gobs.start()
     while true:
-        sleep_until(simple_north_hobs_and_gobs.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and simple_north_hobs_and_gobs.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         simple_north_hobs_and_gobs.start()
 
 script sc_simple_north_snipers():
     sleep_until_timeout(simple_north_snipers.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     simple_north_snipers.start()
     while true:
-        sleep_until(simple_north_snipers.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and simple_north_snipers.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         simple_north_snipers.start()
 
 script sc_simple_south_goblins():
     sleep_until_timeout(simple_south_goblins.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     simple_south_goblins.start()
     while true:
-        sleep_until(simple_south_goblins.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and simple_south_goblins.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         simple_south_goblins.start()
 
 script sc_simple_south_minotaurs():
     sleep_until_timeout(simple_south_minotaurs.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     simple_south_minotaurs.start()
     while true:
-        sleep_until(simple_south_minotaurs.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and simple_south_minotaurs.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         simple_south_minotaurs.start()
 
 script sc_vexcloud_bridge_ambient():
     sleep_until_timeout(vexcloud_bridge_ambient.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     vexcloud_bridge_ambient.start()
     while true:
-        sleep_until(vexcloud_bridge_ambient.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and vexcloud_bridge_ambient.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         vexcloud_bridge_ambient.start()
 
 script sc_vexcloud_bridge_guardians():
     sleep_until_timeout(vexcloud_bridge_guardians.reached(), 35)  # open value, ours
+    if held:
+        sleep_until(not held)
     vexcloud_bridge_guardians.start()
     while true:
-        sleep_until(vexcloud_bridge_guardians.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and vexcloud_bridge_guardians.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         vexcloud_bridge_guardians.start()
 
 script sc_vexcloud_hydra_bridge():
     sleep_until_timeout(vexcloud_hydra_bridge.reached(), 50)  # open value, ours
+    if held:
+        sleep_until(not held)
     vexcloud_hydra_bridge.start()
     while true:
-        sleep_until(vexcloud_hydra_bridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and vexcloud_hydra_bridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         vexcloud_hydra_bridge.start()
 
 # objects a recording of the original has from the moment the area loads: made when it first does

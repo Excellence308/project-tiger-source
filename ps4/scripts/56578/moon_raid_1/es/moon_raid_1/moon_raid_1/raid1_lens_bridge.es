@@ -138,6 +138,14 @@ def furnish():
 # at one of them has not been here.
 def behind():
     to_far_side_hop_on.deactivate()
+    # who is left here goes, so that nobody adds to the next fights' crowd (raid1_lens_council.leave)
+    for sc in [sc_near_waves, sc_far_waves, sc_swords, sc_arrivals, sc_gatekeepers]:
+        sc.kill()
+    for sq in [sq_red_knight, sq_cliff_thrall, sq_cliff_thrall_upper, sq_cliff_thrall_lower, sq_near_lower_exploder, sq_near_upper_exploder, sq_near_mid_exploder, sq_far_left_wizard, sq_far_right_wizard, sq_boss_left, sq_boss_right]:
+        sq.remove()
+    for row in [sq_blue_knight, sq_near_lower_aco, sq_near_lower_thrall, sq_near_lower_knight, sq_near_upper_aco, sq_near_upper_thrall, sq_near_upper_knight, sq_near_mid_thrall, sq_near_mid_aco, sq_far_left_aco, sq_far_left_thrall, sq_far_left_knight, sq_far_right_aco, sq_far_right_thrall, sq_far_right_knight, sq_far_mid_aco, sq_far_mid_thrall, sq_far_mid_knight]:
+        for sq in row:
+            sq.remove()
 
 def begin():
     sc_party.wake()

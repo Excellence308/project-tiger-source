@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_catalyst\quest_catalyst\quest_catalyst_mission5.esp
+#
+# Phase 5, tower_boss_phase: the Echo of Oryx (the rows call it the Shade), with six small waves
+# for as long as it lives. The mission is done with it.
+
+quest_catalyst_objective kill_shade_objective
+encounter_handle bundle_c6348bb7
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    kill_shade_objective.announce()
+    bundle_c6348bb7.begin_echo()
+    sleep_until(bundle_c6348bb7.echo_cleared())
+    kill_shade_objective.finish()
+    sleep(3)  # ours, as in other quests
+    set_activity_complete()

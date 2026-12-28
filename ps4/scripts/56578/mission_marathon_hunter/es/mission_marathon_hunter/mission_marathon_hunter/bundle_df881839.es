@@ -8,9 +8,8 @@
 # three spawn monitors with their volumes. The order, the groups and which group waits for which
 # monitor (the one of its own name) are ours (inferred from the names). Not written: the final
 # objective (obj_final and its trigger), the three ambush announcement sequences and their action
-# points, the restrict monitors and volumes, the infinite super hop-on, the squad groups, the
-# firing areas and influencer sets, the kill volume and the globals: nothing says what places
-# them.
+# points, the restrict monitors and volumes, the squad groups, the firing areas and influencer
+# sets, the kill volume and the globals: nothing says what places them.
 
 @activity_bundle(0xdf881839)
 bool final_done = false
@@ -32,6 +31,7 @@ squad sq_final_anchors03_mid
 squad sq_final_anchors03_left
 squad sq_final_anchors04
 squad sq_final_cloud03
+hop_on ho_infinite_super
 trigger_volume tv_final_anchors01_spawn
 player_monitor pm_final_anchors01_spawn bind(tv_final_anchors01_spawn)
 trigger_volume tv_final_ambush02_spawn
@@ -111,7 +111,7 @@ def squad_gone(sq):
     if sq == sq_final_anchors02:
         return cw_5.gone(sq_final_anchors02, "sq_final_anchors02", false, "")
     if sq == sq_final_anchor_cloud01:
-        return cw_6.gone(sq_final_anchor_cloud01, "sq_final_anchor_cloud01", false, "")
+        return cw_6.skip("sq_final_anchor_cloud01")
     if sq == sq_final_tevis_ambush02a:
         return cw_7.gone(sq_final_tevis_ambush02a, "sq_final_tevis_ambush02a", false, "")
     if sq == sq_final_tevis_ambush02b:
@@ -144,7 +144,6 @@ script carry_clock():
         held = cw_1.observe(sq_final_tevis_ambush01b, "sq_final_tevis_ambush01b", false, "") or held
         held = cw_4.observe(sq_final_anchors01, "sq_final_anchors01", false, "") or held
         held = cw_5.observe(sq_final_anchors02, "sq_final_anchors02", false, "") or held
-        held = cw_6.observe(sq_final_anchor_cloud01, "sq_final_anchor_cloud01", false, "") or held
         held = cw_7.observe(sq_final_tevis_ambush02a, "sq_final_tevis_ambush02a", false, "") or held
         held = cw_8.observe(sq_final_tevis_ambush02b, "sq_final_tevis_ambush02b", false, "") or held
         held = cw_11.observe(sq_final_tevis_ambush03, "sq_final_tevis_ambush03", true, "in the last fight of this world, before its end") or held
@@ -157,13 +156,12 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_marathon_hunter: no squad report from the game yet in this world: waits hold")
-        if cw_0.pending() or cw_1.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending():
-            if idle_after([sq_final_tevis_ambush01a, sq_final_tevis_ambush01b, sq_final_anchors01, sq_final_anchors02, sq_final_anchor_cloud01, sq_final_tevis_ambush02a, sq_final_tevis_ambush02b, sq_final_tevis_ambush03, sq_final_anchors03_right, sq_final_anchors03_mid, sq_final_anchors03_left, sq_final_anchors04], []) > 0:
+        if cw_0.pending() or cw_1.pending() or cw_4.pending() or cw_5.pending() or cw_7.pending() or cw_8.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending():
+            if idle_after([sq_final_tevis_ambush01a, sq_final_tevis_ambush01b, sq_final_anchors01, sq_final_anchors02, sq_final_tevis_ambush02a, sq_final_tevis_ambush02b, sq_final_tevis_ambush03, sq_final_anchors03_right, sq_final_anchors03_mid, sq_final_anchors03_left, sq_final_anchors04], []) > 0:
                 cw_0.give_up("sq_final_tevis_ambush01a", sq_final_tevis_ambush01a, false)
                 cw_1.give_up("sq_final_tevis_ambush01b", sq_final_tevis_ambush01b, false)
                 cw_4.give_up("sq_final_anchors01", sq_final_anchors01, false)
                 cw_5.give_up("sq_final_anchors02", sq_final_anchors02, false)
-                cw_6.give_up("sq_final_anchor_cloud01", sq_final_anchor_cloud01, true)
                 cw_7.give_up("sq_final_tevis_ambush02a", sq_final_tevis_ambush02a, true)
                 cw_8.give_up("sq_final_tevis_ambush02b", sq_final_tevis_ambush02b, false)
                 cw_11.give_up("sq_final_tevis_ambush03", sq_final_tevis_ambush03, false)
@@ -174,8 +172,6 @@ script carry_clock():
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == sq_final_anchor_cloud01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_final_tevis_ambush02a:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_final_anchors04:
@@ -193,7 +189,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_final_tevis_ambush01a:
         return cw_0.still_for()
@@ -203,8 +199,6 @@ def squad_still(sq):
         return cw_4.still_for()
     if sq == sq_final_anchors02:
         return cw_5.still_for()
-    if sq == sq_final_anchor_cloud01:
-        return cw_6.still_for()
     if sq == sq_final_tevis_ambush02a:
         return cw_7.still_for()
     if sq == sq_final_tevis_ambush02b:
@@ -244,8 +238,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):
@@ -300,6 +294,7 @@ def begin_final():
     sc_final.wake()
 
 script sc_final():
+    ho_infinite_super.keep_all_players()
     fight([sq_final_tevis_ambush01a, sq_final_tevis_ambush01b, sq_final_cloud01a, sq_final_cloud01b], [])
     sleep_until(pm_final_anchors01_spawn.test_any_inside())
     fight([sq_final_anchors01, sq_final_anchors02, sq_final_anchor_cloud01], [])
@@ -307,6 +302,7 @@ script sc_final():
     fight([sq_final_tevis_ambush02a, sq_final_tevis_ambush02b, sq_final_cloud02a, sq_final_cloud02b], [])
     sleep_until(pm_final_ambush03_spawn.test_any_inside())
     fight([sq_final_tevis_ambush03, sq_final_anchors03_right, sq_final_anchors03_mid, sq_final_anchors03_left, sq_final_anchors04, sq_final_cloud03], [])
+    ho_infinite_super.clear_filter()
     final_done = true
 
 def final_cleared():

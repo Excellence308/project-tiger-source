@@ -30,9 +30,10 @@ const ORDER = [
   "seq_d_o2_s03", // once the line before it is done
   "seq_hive_wave_announce", // the basement's first arrival trigger, a lane of its own
   "seq_d_o3_s012", // the third objective reached
+  "seq_d_o3_s05", // over the results, from recordings of the original (tools/strike-gen/sequences.tsv)
 ];
 // reference lines that start from point triggers this script does not declare: never started here
-const SKIPPED = ["seq_d_o3_s01", "seq_d_o3_s016", "seq_d_o3_s05", "seq_m_outro"];
+const SKIPPED = ["seq_d_o3_s01", "seq_d_o3_s016", "seq_m_outro"];
 
 describe("The Dark Within's dialogue script text", () => {
   const phase = readFileSync(join(DIR, `${world}_mission1.esp`), "utf8");

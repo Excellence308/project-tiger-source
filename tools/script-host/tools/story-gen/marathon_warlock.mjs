@@ -110,14 +110,16 @@ sleep_until(pf_135f_lit.done())`,
       comment: `unleashing the arc (inferred from its number, 03), the last phase: the activity is completed when it is done. One objective, pf_obj_unleash_arc (an incoming and a completion line, no trigger of its own). The phase's start and kill-the-Vex sequences play, the alpha, beta and gamma arc waves of the meditation bundle (${MEDITATE}) are raised one after the other (ours), and the all-dead and finish sequences play (ours: what kills the Vex here is not known, so the wait before them is an open value). The lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["pf_obj_unleash_arc"],
       seqs: ["_seq_start_unleash", "_seq_kill_the_vex", "_seq_all_vex_dead", "_seq_finish_unleash"],
-      encs: [MEDITATE],
+      encs: [MEDITATE, ENCOUNTERS],
       body: `pf_obj_unleash_arc.announce()
 _seq_start_unleash.start()
 sleep_until_timeout(_seq_start_unleash.is_done(), 15)  # open value: ours (the objective classes' placeholder)
+${ENCOUNTERS}.super_on()
 ${MEDITATE}.begin_waves()
 _seq_kill_the_vex.start()
 sleep_until(${MEDITATE}.waves_cleared())
 sleep(10)  # open value: ours, nothing observed says what ends the unleashing
+${ENCOUNTERS}.super_off()
 _seq_all_vex_dead.start()
 sleep_until_timeout(_seq_all_vex_dead.is_done(), 15)  # open value: ours
 _seq_finish_unleash.start()
@@ -158,7 +160,8 @@ def waves_cleared():
     {
       bundle: ENCOUNTERS,
       id: 0x5520742a,
-      header: `The encounters: the bundle 0x5520742a (slice set 0; no name found for it). Written: the ambient squads (the rear and the interior), encounters 0, 1 and 2 (their fodder squads and dropship squads), the infinite-cycle squads of the left and the right (with their dropships), the seekers (with their dropships) and the spawn trigger with its volume. Encounters 0, 1 and 2 in that order (1 after the spawn trigger), the dropships placed before the squads and not waited on, and the cycle and the seekers placed and left running are ours (inferred from the names). Not written: the pilots, the infinite super hop-on, the cycle monitors, the firing areas and influencer sets, the dropship squad groups, the encounter volumes and the objectives: nothing says what places them.`,
+      header: `The encounters: the bundle 0x5520742a (slice set 0; no name found for it). Written: the ambient squads (the rear and the interior), encounters 0, 1 and 2 (their fodder squads and dropship squads), the infinite-cycle squads of the left and the right (with their dropships), the seekers (with their dropships) and the spawn trigger with its volume. Encounters 0, 1 and 2 in that order (1 after the spawn trigger), the dropships placed before the squads and not waited on, and the cycle and the seekers placed and left running are ours (inferred from the names). The infinite super hop-on is on for everyone in the last phase (ours, from its name). Not written: the pilots, the cycle monitors, the firing areas and influencer sets, the dropship squad groups, the encounter volumes and the objectives: nothing says what places them.`,
+      extraDecls: ["hop_on _ho_infinite_super"],
       body(e) {
         e.trig("pt_spawn_encounters_1_2:_tr_spawn_encounter");
         return sections(e, {
@@ -168,7 +171,13 @@ def waves_cleared():
           e2: [{ p: [/^_sq_dropship_encounter_2_/] }, { pw: [/^_sq_encounter_2_/] }],
           cycle: [{ p: [/^_sq_encounter_infinite_cycle_/, /^_sq_dropship_encounter_infinite_cycle_/] }],
           seekers: [{ p: [/^_sq_seekers/, /^_sq_dropship_seekers_/] }],
-        });
+        }) + `
+
+def super_on():
+    _ho_infinite_super.keep_all_players()
+
+def super_off():
+    _ho_infinite_super.clear_filter()`;
       },
     },
     {

@@ -135,11 +135,11 @@ const NIGHTCRAWLER = {
   replay: "`phase_lowercitadel` begins at 149 s, `phase_lowercitadel_end` 600, `activity_complete` at about 603 s with 39 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s)",
   members: 78,
   openValues: "- 3 s: the pause before the end. Open value, ours.\n- The order of the squads, which trigger each hall waits for, that the halls run while the party goes to the ledge and that the arena, the deck and the captain's chamber follow one another are ours.\n",
-  openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); which slice set the party starts in (the world table's 24 is a stand-in); what the door object does; the conditions of every trigger and monitor.",
+  openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); which slice set the party starts in (the world table's 24 is a stand-in); the conditions of every trigger and monitor.",
   notWritten: [
     "The other eleven slice sets' bundles (slice sets 8 to 104 except 40: most of the world's 357 squad rows, among them the hellmouth, strength, upper citadel and wisdom slice sets): no phase plays in them, so nothing says what places them. They are not part of these scripts.",
     "The mission's dialogue and music (`landing_dialog`, `lowercitadel_enter_dialog`, `mission_done_dialog`, `music_intro`, `music_outro`), the lower citadel's entry volume and location, the phase's ledge nav point and the two nav points of the objectives.",
-    "The wormway door object, the squad groups, the enemy objectives, the ten dynamic objects, the loot monitor and filter, the strike front and bouncers triggers, the kill volumes, the firing areas and influencer sets, the dropships' paths, and the three prefab objectives, monitors and volumes.",
+    "The squad groups, the enemy objectives, the ten dynamic objects, the loot monitor and filter, the strike front and bouncers triggers, the kill volumes, the firing areas and influencer sets, the dropships' paths, and the three prefab objectives, monitors and volumes.",
     COMMON_NOT_WRITTEN,
   ],
 };

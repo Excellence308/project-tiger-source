@@ -1,7 +1,7 @@
 # A Guardian Rises (164), then Fight Through the Wall (objective 14), the Breach Fallen, the Divide (17 on slice 96) and Find the Ship (20, marker 52, on slice 104), driven by the client's incidents (891 = cinematic stopped/skipped), with timeouts
 164  0        0x4786c0e0  sensor-clients-act_cosmo_m0_highway-r113-cine.txt
-164  @891,1726|70  0x4786c0e0  agr-step1.txt
-164  @891,1726|45  0x4786c0e0  agr-step2.txt
+164  @891,1726|180  0x4786c0e0  agr-step1.txt
+164  @891,1726|90  0x4786c0e0  agr-step2.txt
 164  +5       0x4786c0e0  agr-step3t.txt  112
 164  ^0x992bb471/0x1d/30|900  0x4786c0e0  agr-wall-done.txt
 164  +4  0x4786c0e0  agr-breach.txt

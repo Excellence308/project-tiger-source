@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_cosmo\ambient_cosmo_event_pikes_place.esu
+#
+# A place on the way of a band of Pikes (rows <event>.pf_point[..].*). Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+objective obj_pike_path

@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_scissors\quest_scissors_warpgate.esu
+#
+# The big Vex gate as the bundle keeps it (row <name>.warpgate_large_animated): the one object the script creates. Our
+# name for the class.
+
+object warpgate_large_animated
+
+# position 1 takes the gate away again (seen in the lab, 28 Dec 2026): it stays at 0
+def place():
+    warpgate_large_animated.create()

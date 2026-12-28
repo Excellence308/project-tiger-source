@@ -20,6 +20,8 @@ object deathsinger_chants_a
 object deathsinger_chants_b
 object deathsinger_chants_c
 object deathsinger_chants_d
+hop_on tomb_activated_hop_on
+trigger_volume tomb_activated_volume
 object teleport_point
 object teleport_point_1
 object teleport_point_2
@@ -225,8 +227,8 @@ script carry_clock():
                 cw_5.give_up("left_pit_patrol_squad", left_pit_patrol_squad, true)
                 cw_6.give_up("center_pit_patrol_squad", center_pit_patrol_squad, true)
                 cw_7.give_up("right_pit_patrol_squad", right_pit_patrol_squad, true)
-                cw_8.give_up("taken_right_sniper_squad", taken_right_sniper_squad, true)
-                cw_9.give_up("taken_left_sniper_squad", taken_left_sniper_squad, true)
+                cw_8.give_up("taken_right_sniper_squad", taken_right_sniper_squad, false)
+                cw_9.give_up("taken_left_sniper_squad", taken_left_sniper_squad, false)
                 cw_10.give_up("taken_bottom_squad", taken_bottom_squad, true)
                 cw_11.give_up("taken_right_thrall_squad", taken_right_thrall_squad, true)
                 cw_12.give_up("taken_left_thrall_squad", taken_left_thrall_squad, true)
@@ -254,10 +256,6 @@ def lone(sq):
     if sq == center_pit_patrol_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == right_pit_patrol_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == taken_right_sniper_squad:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == taken_left_sniper_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == taken_bottom_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -294,7 +292,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == wizard_squad:
         return cw_0.still_for()
@@ -367,8 +365,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):
@@ -427,6 +425,18 @@ def arm_chants():
 
 def begin_funeral():
     sc_funeral.wake()
+    tomb_activated_hop_on.set_volume(tomb_activated_volume)
+
+# Somebody stands at the tomb: the client reports the effect of the tomb's volume. The party is cloaked and is meant to walk past the
+# funeral, not to kill it. Ours: that being there is enough (the original has the crystal used there, a ghost link no script type reads).
+def at_tomb():
+    return tomb_activated_hop_on.is_active()
+
+# Ours: whoever is left of the funeral is gone once the essence is taken and the Taken come.
+def end_funeral():
+    tomb_activated_hop_on.clear_filter()
+    for sq in [wizard_squad, left_catwalk_patrol_squad, right_catwalk_patrol_squad, left_tower_patrol_squad, right_tower_patrol_squad, left_pit_patrol_squad, center_pit_patrol_squad, right_pit_patrol_squad]:
+        sq.remove()
 
 # The squads in the order one run of the live capture shows them change; the placement is ours, the order is capture.
 script sc_funeral():

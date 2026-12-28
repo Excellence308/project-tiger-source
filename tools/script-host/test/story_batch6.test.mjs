@@ -375,9 +375,9 @@ describe("Paradox: the vault and the scan wait on the player", () => {
     assert.ok(!read(1).includes("sleep(10)"));
   });
 
-  it("the scan waits for an interaction with the ghost link, capped", () => {
-    assert.ok(read(7).includes('il_remains_scan.import_only_bind("pit_scan_phase.remains_ghost_link")'));
-    assert.match(read(7), /sleep_until_timeout\(il_remains_scan\.get_count\(\) > 0, 60\)[^\n]*\n +scan_remains_objective\.finish\(\)/);
+  it("the scan waits for a Ghost at the ghost link, capped", () => {
+    assert.ok(read(7).includes('il_remains.bind_scan("0x36F21793", "pit_scan_phase.remains_ghost_link")'));
+    assert.match(read(7), /start_scan\(\)\n +sleep_until_timeout\(il_remains\.is_scanned\(\), 300\)[^\n]*\n +il_remains\.stop_scan\(\)\n[^\n]*\n? *scan_remains_objective\.finish\(\)/);
   });
 });
 
@@ -413,7 +413,7 @@ describe("Paradox: the vault and the scan on the content export", { skip: skipCo
     assert.ok(finished(), "the report finishes the vault objective");
   });
 
-  it("finishes on an interaction that names the ghost link row, and not before", async () => {
+  it("finishes on a scan of the ghost link, and not before", async () => {
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(paradoxBundles);
     const link = bundles.bundles.flatMap((b) => b.rows).find((r) => r.name === "pit_scan_phase.remains_ghost_link");
@@ -435,8 +435,8 @@ describe("Paradox: the vault and the scan on the content export", { skip: skipCo
     const done = (out) => out.some((m) => m.type === "phase" && m.name === "buffer_phase");
     session.handle({ type: "start" });
     session.handle({ key: "0", type: "player_spawned" });
-    assert.ok(!done(run(30)), "no interaction: still on the scan after 30 s");
-    session.handle({ names: [link.nameHash], type: "interaction" });
-    assert.ok(done(run(10)), "the interaction ends the scan well before the 60 s cap");
+    assert.ok(!done(run(30)), "no scan: still there after 30 s");
+    session.handle({ bundle: 0x36f21793, done: true, epoch: 1, type: "ghost_scan", type_index: link.typeIndex });
+    assert.ok(done(run(10)), "the scan ends it well before the cap");
   });
 });

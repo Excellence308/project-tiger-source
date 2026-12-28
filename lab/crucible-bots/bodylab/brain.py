@@ -17,6 +17,8 @@ kept the target in front) and prefers what worked (epsilon-greedy), saved to bod
 """
 import json, math, os, random, re, struct, time
 import actions
+import gamelog
+import guest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEM = os.path.join(HERE, 'brain-memory.json')
@@ -159,6 +161,9 @@ def team_of(i):
     return i % 2          # 0: team A (player 0 and even bots), 1: team B
 
 
+WHO = {}                  # bot -> people.Player: who plays it (brainsrun.py ... people). Empty: every bot is the same
+
+
 class Brain:
     def __init__(self, game, index, act, memory):
         self.g, self.i, self.act, self.mem = game, index, act, memory
@@ -180,6 +185,8 @@ class Brain:
         self.burst_until, self.burst_pause = 0.0, 0.0
         self.shots = 0
         self.k = dict(KNOBS)
+        self.who = WHO.get(index)           # a person of people.py, or None: as good as it gets, and like every other bot
+        self.sights = {}                    # who: {target: (when it was last in sight, when this person is ready for it)}
         self.aim_off, self.last_shot = 0.0, None
         self.lab_corr, self.lab_settled = (0.0, 0.0), 0
         self.ammo_seen = {}
@@ -710,7 +717,7 @@ class Brain:
                 you = actions.pose(self.g, 0)
             except OSError:
                 you = None
-            if you and math.dist(me[:2], you[0][:2]) > 7.0:
+            if you and math.dist(me[:2], you[0][:2]) > (self.who.follow_m() if self.who else 7.0):
                 return you[0]
             return None
         best, bd = None, 1e9
@@ -974,6 +981,13 @@ class Brain:
             self._look_on = (tgt[0], time.time(), time.time())                       # (the next shot waits for its own look)
         return ok_
 
+    def back_to_you(self, me):
+        """Your place, when this bot is a person on your side who likes to be nearer to you than this; else None."""
+        most, you = self.who.side_m(), POSES.get(0)
+        if most is None or you is None or self.team != team_of(0) or math.dist(you[:2], me[:2]) <= most:
+            return None
+        return tuple(you[:3])
+
     def decide_state(self, tgt, me, dist, hidden_, juking, fwd, strafe, now):
         """States: aggressive in a fight, flee to cover/team/high ground to reload and regenerate, hunt,
         ambush... Picks this bot's state and returns the move (fwd, strafe) for it.
@@ -1025,7 +1039,7 @@ class Brain:
             st = 'reposition'
         elif self.state == 'disengage' and (now < self.flee_until or now - last_hit < SHIELD_REGEN):
             st = 'disengage'
-        elif seen_state_ and ((dmg3 >= SHIELD_BREAK and (near_en > near_tm or dealt3 < dmg3))
+        elif seen_state_ and ((dmg3 >= (self.who.shield_break(SHIELD_BREAK, now) if self.who else SHIELD_BREAK) and (near_en > near_tm or dealt3 < dmg3))
                        or (mag == 0 and dist < 15 and dist > MELEE_LUNGE)
                        # 15:45 (good players): outnumbered by two or more and not winning -> fall back to the team and
                        # make them come through a corner one at a time, instead of taking the 1v3 in the open
@@ -1045,6 +1059,10 @@ class Brain:
             elif old == 'ambush' and now - self.state_since < 4.0 and not self.target_sees_me(tgt, me):
                 st = 'ambush'
         elif self.last_seen and now - self.last_seen[0] < 15.0:
+            st = 'hunt'
+        elif self.who and self.back_to_you(me):
+            # nobody in sight, and you are far: whoever plays to play with you comes to you instead (as a hunt that ends where you stand)
+            self.last_seen = (now - 14.5, self.back_to_you(me))
             st = 'hunt'
         elif tgt and HUNT_ALWAYS:
             # 13 Dec 21:17 (600 s run: 'roam' 210-285 s per bot, 'fight' 6-17 s, 5 kills): a bot that has a target but has
@@ -1322,6 +1340,18 @@ class Brain:
             return speed <= 7.0
         return speed <= LAB_MOVE_FIRE and abs(vz) <= 0.4
 
+    def catch_sight(self, tgt, now):
+        """A person needs a moment when somebody comes into sight: until react_at the lock-on and the trigger wait. Out of sight for less
+        than 0.8 s is still the same sight. Kept for each target: looking from one to another and back doesn't make anybody quicker."""
+        before, ready = self.sights.get(tgt[0], (-99.0, -99.0))
+        if now - before > 0.8:
+            wait_ = self.who.reaction(now, expected=now - before < 6.0 or self.state == 'ambush')
+            ready = now + wait_
+            self.who.new_target(ready)
+            SC.setdefault('person_react', {}).setdefault(self.i, []).append(round(wait_, 3))
+        self.sights[tgt[0]] = (now, ready)
+        self.react_at = max(self.react_at, ready)
+
     def lab_gate(self, tgt, me, aim, dist, now):
         """13 Dec (aimlab.py): fire only when the body's REAL look (unit +0x150) is inside a fraction of the torso for 2
         steps running and the target's motion is steady; meanwhile correct the command by the real error (integral)."""
@@ -1382,7 +1412,8 @@ class Brain:
             # torso. No settling, no waiting for the target to be steady, no easing off: volume of fire, as a streamer.
             # 15:10: the angle never falls under MIN_TOL rad (at 40+ m a fraction of a torso is a few mrad: the MIDA was
             # never 'on' there and the bots walked in first). Flinched or not: the REAL look decides (15:20).
-            on_ = abs(e_y) < max(MIN_TOL, math.atan2(0.28 * STREAM_K, d_)) and abs(e_p) < max(MIN_TOL, math.atan2(0.45 * STREAM_K, d_))
+            wide_ = self.who.tolerance(now) if self.who else 1.0        # a person shoots when it looks right to them
+            on_ = abs(e_y) < wide_ * max(MIN_TOL, math.atan2(0.28 * STREAM_K, d_)) and abs(e_p) < wide_ * max(MIN_TOL, math.atan2(0.45 * STREAM_K, d_))
             # no shot while the bot is rising or falling. In the air the eye
             # point we write (+0xA0, refreshed per brain step) and the body part apart, and D1's own air spread is large.
             if self.air_now and not air_fire_ok():   # a jump rises/falls at 4-6 m/s; slopes and steps stay under ~1
@@ -2192,13 +2223,16 @@ class Brain:
                 self.los_blocks = getattr(self, 'los_blocks', 0) + 1
         else:
             self.los_wait = 0.0
+        if self.who and tgt and not hidden_:
+            self.catch_sight(tgt, now)
         lab_ok = True
         god_on = False
         self.magnet = False
         # while its hands are at work (a revive, a sword to pick up or to carry) it looks where that says: the lock-on would turn
         # its head to an enemy twenty times a second, and its steps with it
         hands_ = now - (getattr(self, '_steered', None) or (0.0, -9.0))[1] < 0.3 or getattr(self, 'reviving', False)
-        if GODAIM and GOD_ON and tgt and not hands_ and not isinstance(tgt[0], tuple) and GOD_BAD.get(self.i, 0.0) < now:
+        if GODAIM and GOD_ON and tgt and not hands_ and not isinstance(tgt[0], tuple) and GOD_BAD.get(self.i, 0.0) < now \
+                and not (self.who and now < self.react_at):
             # 13 Dec 10:55: the in-game aim (godaim.py) points this bot at the target every sim tick
             v_ = (0.0, 0.0, 0.0)
             if len(self.tgt_hist) >= 2 and self.tgt_hist[-1][0] - self.tgt_hist[0][0] > 0.1:
@@ -2220,14 +2254,21 @@ class Brain:
             # 15 Dec 23:55 (own-grenade hits now 2-4 m from the thrower ~2 s after: short throws into cover in front):
             # lob - aim NADE_LOB m higher per metre of distance while throwing, so the arc clears low cover
             az_ = GOD_AIM_Z + (NADE_LOB * math.dist(me[:2], tgt[1][:2]) if throwing_ else 0.0)
+            if self.who:
+                # the lock-on is exact, a hand is not. The cave aims at the target's place plus velocity x lead: a person's error goes in there
+                off_, up_ = self.who.off_target(now, math.dist(me[:2], tgt[1][:2]))
+                dx_, dy_ = tgt[1][0] - me[0], tgt[1][1] - me[1]
+                n_ = max(math.hypot(dx_, dy_), 0.1) * max(GOD_LEAD, 0.02)
+                v_ = (v_[0] - dy_ * off_ / n_, v_[1] + dx_ * off_ / n_, v_[2])
+                az_ += up_
             god_on = GODAIM.aim(self.i, tgt[0], eye=GOD_EYE[0], aim_z=az_, lead=GOD_LEAD, vel=v_, fwd=nf_,
-                                set_eye=not self.magnet)
+                                set_eye=not self.magnet, game_vel=not self.who)
             if god_on and not GODAIM.sane(self.i):
                 # 17:40: a bad value from the cave: off for this bot for the rest of the run (Python aim takes over)
                 GODAIM.clear(self.i); god_on = False
                 GOD_BAD[self.i] = now + 5.0; SC['god_insane'] = SC.get('god_insane', 0) + 1
         elif GODAIM and GOD_ON and PVE_LOCK and tgt and not hands_ and isinstance(tgt[0], tuple) and tgt[0] in ENEMIES \
-                and ENEMIES[tgt[0]].get('th') is not None and GOD_BAD.get(self.i, 0.0) < now:
+                and ENEMIES[tgt[0]].get('th') is not None and GOD_BAD.get(self.i, 0.0) < now and not (self.who and now < self.react_at):
             # the in-game lock-on was for players only, AI targets got the slower Python aim.
             # The cave aims at any transform (godaim.aim_at): the enemy's own live transform position (+0xE0, its
             # transform_handle from the squad reader), every sim tick, PVE_AIM_Z above its feet.
@@ -3282,7 +3323,7 @@ def you_down_update(now, poses, bots, say):
     if by is None or poses.get(by) is None:
         far = (lambda j: RAID.way(poses[j], y['pos'])) if RAID is not None and RAID.on else (lambda j: math.dist(poses[j][:2], y['pos'][:2]))
         # a bot holding a plate is the last to leave it for a revive (+60 m in the choice)
-        live = [(far(j) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0) + (300.0 if RAID is not None and RAID.needed(j) else 0.0) + (40.0 if now - y.get('late', {}).get(j, -99.0) < 15.0 else 0.0), j)
+        live = [((WHO[j].way_to_help(far(j)) if j in WHO else far(j)) + (60.0 if HOLD_JOB.get('spots', {}).get(j) else 0.0) + (300.0 if RAID is not None and RAID.needed(j) else 0.0) + (40.0 if now - y.get('late', {}).get(j, -99.0) < 15.0 else 0.0), j)
                 for j in bots if poses.get(j) is not None and (RAID is None or RAID.can_reach(poses[j], y['pos']))]
         # where nobody respawns, whoever is nearest comes, however far; elsewhere you are back by yourself in a few seconds,
         # so only one that is close by and holds no plate
@@ -3980,9 +4021,35 @@ REVIVE_MODE = os.environ.get('CB_MODE', '') in ('', 'skirmish', 'elimination', '
 REVIVE_HOLD_S = float(os.environ.get('CB_REVIVE_S', '2.0'))   # interact hold for a revive (not measured on 56578 yet)
 REVIVE_WINDOW = 15.0  # s a downed bot waits for a teammate before the normal respawn
 REVIVE_REACH = 40.0   # m: teammates further than this do not go
-REBUILD_GAP = 10.0    # 22:01: 5 s crashed the game (0x65B7F2) on the 2nd rebuild 5 s after the 1st: keep 10
+REBUILD_GAP = float(os.environ.get('CB_REBUILD_GAP', '0'))    # s between two new bodies; 0: rebuild_gap's
 BLOCK_PULLS = 10       # trigger pulls at one target without a hit before it counts as behind cover
-SPREAD_AT_START = True # kill every bot once at the start so each one respawns at a spawn point (not all in one spot)
+SPREAD_AT_START = True # who begins in somebody's way is dropped once and comes back at a spawn point (in_the_way)
+ENEMY_NEAR, MATE_NEAR = 15.0, 1.5       # m: nobody begins this near to somebody of the other side, or to one of their own
+
+
+def in_the_way(places, team):
+    """Who has to begin somewhere else: of two that stand too near to each other the one with the higher number; you (0) stay. places: {player: (x, y, z)
+    or None}. bodylab.py puts each at a spawn point of their own already where the map's are known. Dropping them all cost an eleventh bot 110 s: they come
+    back one at a time."""
+    stay, go = [], []
+    for i in sorted(places):
+        if places[i] is None:
+            continue
+        near = any(math.dist(places[i][:3], places[j][:3]) < (MATE_NEAR if team(i) == team(j) else ENEMY_NEAR) for j in stay)
+        (go if near and i else stay).append(i)
+    return go
+
+
+def rebuild_gap(bots):
+    """Seconds between two new bodies in a match of so many bots. 22:01: 5 s crashed the game (0x65B7F2) on the 2nd rebuild 5 s after the 1st. That place has a
+    guard since (guard65b.py), and in a 6v6 (28 Dec) 64 bodies 5 s apart did not lead there once; with more than six bots 10 s keeps too many of them out."""
+    return REBUILD_GAP or (5.0 if bots > 6 else 10.0)
+
+
+def next_back(waiting):
+    """Whose turn it is to get a body: of {bot: down since} whoever waits longest. (In the order of their numbers the last four of eleven never came back.)"""
+    return min(waiting, key=lambda i: (waiting[i], i), default=None)
+
 SUPER_SLOT = False   # 18:55: the 'new gun = super' test fired 14-34 times in 90 s (false), so slot 3 is not forced
 KNOBS = {'LEAD': 0.12, 'AIM_SETTLE': 0.85, 'AIM_JITTER': 0.006, 'GATE_M': 0.35, 'RELOAD_AFTER': 2.5,
          'MELEE_M': 2.8, 'AIM_START': 1.0, 'ENGAGE_M': 10.0, 'SWITCH_AFTER': 3.0, 'HEAD_Z': 1.65, 'RUSH_M': 4.0}
@@ -5059,7 +5126,7 @@ class Learner:
         if self.m.get('crit_n', 0) >= 5:
             # the head height is measured, not tried
             k['HEAD_Z'], k['HEAD_LEARNED'] = self.m['crit_z'], True
-        b.k = k
+        b.k = b.who.knobs(k, now) if b.who else k
         self.trial[b.i] = {'t0': now, 'kills': 0, 'deaths': 0, 'hits': 0, 'crits': 0, 'shots0': b.shots}
 
     def hit(self, i, crit):
@@ -5087,6 +5154,9 @@ class Learner:
         # 19:05: hits come from the game's own damage events now (dmghook): accuracy and crits count, kills most
         score = (3 * tr['kills'] + 0.4 * tr['hits'] + 0.6 * tr['crits'] - 2 * (1 if died else 0) + 0.02 * life) / (life / 60.0) \
             + 4 * acc
+        if b.who:                                 # a person misses on purpose: nothing for the others to learn from
+            say(f'brains: {b.who.p.name} (bot {b.i}) life {life:.0f} s, kills {tr["kills"]}, hits {tr["hits"]}, died {died}')
+            return
         self.m['lives'] += 1
         n = self.m['lives']
         rate = 0.3 if score > self.m['best_score'] else 0.05
@@ -5270,6 +5340,8 @@ def register_down(i, now, last_pose, poses, bots, say):
               if j != i and j not in busy_ and poses.get(j) is not None and team_of(j) == team_of(i)
               and not HOLD_JOB.get('spots', {}).get(j)]      # a bot on a plate stays on it
     mates_ = [m_ for m_ in mates_ if m_[0] < REVIVE_REACH]
+    if WHO:                     # the one who cares, not just the nearest
+        mates_ = sorted(mates_, key=lambda m_: WHO[m_[1]].way_to_help(m_[0]) if m_[1] in WHO else m_[0])[:1]
     if mates_:
         BOT_DOWN[i]['reviver'] = min(mates_)[1]
         BOT_REVIVES['assigned'] += 1
@@ -5548,7 +5620,20 @@ AIM_JITTER = 0.006
 AIM_START = 1.0
 RELOAD_AFTER = 2.5
 MELEE_M = 2.8
-GAME_TEAM = {0: 0, 1: 1}   # brain team -> game team byte (you are 0: team A)
+GAME_TEAM = {0: 0, 1: 1}   # brain team -> game team byte (you are 0: team A), where the host names no teams
+CRUCIBLE_TEAM_BASE = 16    # and where it does: Alpha 16, Bravo 17 (d1-activity-host, scoreboard_rows.rs has the same number)
+YOUR_BYTE = [None]         # the team the game has you on, as last read (there is none while you are down)
+
+
+def game_team(team, yours):
+    """The game's number for one of the brain's teams, from the number it has for you. Your side is always yours: with 0 and 1 written over a
+    match whose teams are 16 and 17, everybody was your enemy (27 Dec, seen in a Skirmish)."""
+    if yours is None or yours < CRUCIBLE_TEAM_BASE:
+        return GAME_TEAM.get(team, team)
+    if team == team_of(0):
+        return yours
+    others = [CRUCIBLE_TEAM_BASE + k for k in range(16) if CRUCIBLE_TEAM_BASE + k != yours]
+    return others[team - 1]
 
 
 def is_local(game, i):
@@ -5596,13 +5681,15 @@ def match_join(bots, say, raid=False):
     if not path:
         return
     order = [i for i in bots if team_of(i) != team_of(0)] + [i for i in bots if team_of(i) == team_of(0)]
-    with open(path, 'a', encoding='utf-8') as f:
-        for i in order:
-            # one fireteam per side: the host keeps a fireteam together, so the first of each side picks its team
-            ft = 0xCB0BE00000000000 if team_of(i) != team_of(0) else 0xCB0BA00000000000
-            if TEAM_MODE == 'ffa':
-                ft = 0xCB0BF00000000000 | i          # free-for-all: a fireteam of one
-            f.write(f'crucible-bot-join {BOT_ID | i:#x} {ft:#x}\n')
+    text = ''
+    for i in order:
+        # one fireteam per side: the host keeps a fireteam together, so the first of each side picks its team
+        ft = 0xCB0BE00000000000 if team_of(i) != team_of(0) else 0xCB0BA00000000000
+        if TEAM_MODE == 'ffa':
+            ft = 0xCB0BF00000000000 | i          # free-for-all: a fireteam of one
+        text += f'crucible-bot-join {BOT_ID | i:#x} {ft:#x}\n'
+    import session
+    session.order(path, text)
     say(f'brains: bots {order} ' + ('are named to the host: a player bundle for each' if raid else 'join the Crucible match (other side first)'))
 
 
@@ -5610,23 +5697,33 @@ def match_report(i, incidents, say):
     path = _control_file()
     if not path:
         return
-    with open(path, 'a', encoding='utf-8') as f:
-        f.write(f'crucible-bot-report {BOT_ID | i:#x} ' + ' '.join(str(t) for t in incidents) + '\n')
+    import session
+    try:
+        session.order(path, f'crucible-bot-report {BOT_ID | i:#x} ' + ' '.join(str(t) for t in incidents) + '\n')
+    except OSError as e:                     # a kill that isn't counted: the match goes on
+        say(f'brains: bot {i}: the host did not get the report ({e})')
 
 
-_SHAD_LOG = os.environ.get('CB_SHAD_LOG') or os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
+_SHAD_LOG = os.environ.get('CB_SHAD_LOG')      # else the one the running client writes (guest.py), looked for once
+_USUAL_LOG = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'd1reimagined', 'app', 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))
 
 
 def _game_state():
     """The client's last 'Entering state' from the emulator log (as hudtest.py reads it); None when unknown."""
-    try:
-        with open(_SHAD_LOG, 'rb') as f:
-            f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 400000))
-            d = f.read().replace(b'\0', b'')
-        i = d.rfind(b"Entering state '")
-        return d[i + 16:d.index(b"'", i + 16)].decode() if i >= 0 else None
-    except (OSError, ValueError):
-        return None
+    return _game_log()[0]
+
+
+def _game_log():
+    """(state, world, how many worlds were loaded) as the game's log has it (gamelog.py)."""
+    global _SHAD_LOG
+    if _SHAD_LOG is None:
+        _SHAD_LOG = guest.log_path(guest.find(), _USUAL_LOG)
+    if GAMELOG[0] is None or GAMELOG[0].path != _SHAD_LOG:
+        GAMELOG[0] = gamelog.GameLog(_SHAD_LOG)
+    return GAMELOG[0].read()
+
+
+GAMELOG = [None]
 
 
 CONTROL = None             # 15 Dec: ControlZones when CB_CONTROL is set (Control mode: take and hold zones)
@@ -6079,6 +6176,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         guardbe10.install(game, say)
         import guard65b                    # 13 Dec 21:25 the 0x65B7F2 crash guard (null object after a bot rebuild)
         guard65b.install(game, say)
+        import guard5f5                    # the 0x5F50C3 crash guard: an ability of a bot, and the record only the player has
+        guard5f5.install(game, say)
         import guard65c                    # 13 Dec 23:45 the 0x65BDDC crash, only on its own path (guard65a was too wide)
         guard65c.install(game, say)
         import guard7de                    # 13 Dec 23:20 the 0x7DE8EF crash (stale object/index after rebuilds)
@@ -6102,6 +6201,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
             say(f'brains: the crash catcher did not start: {e_!r}')
     log, t0, last_shot, k = [], time.time(), time.time(), 0
     dead_since, respawns = {}, {}
+    no_spot = {}                    # bot -> when there was no place for it: the others go first then
+    gap = rebuild_gap(len(brains))
     last_pose = {}
     # game teams (14:45): the disposition test 0x1D9CE0 reads a team byte per player; you are 0, bots start at
     # -1 (no team). Bots get the game team that matches team_of, so the game itself sorts friend from foe.
@@ -6147,9 +6248,13 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     def apply_teams():
         if not game_teams:
             return
+        try:
+            YOUR_BYTE[0] = game.p.u(firetest.body_team_slot(game, 0), 'B')
+        except Exception:  # noqa: BLE001 (you are down)
+            pass
         for b_ in brains:
             try:
-                t_ = GAME_TEAM.get(team_of(b_.i), team_of(b_.i))
+                t_ = game_team(team_of(b_.i), YOUR_BYTE[0])
                 if FOLLOW:   # 06:00 strike: YOUR own team byte here (not 0 as in Crucible: team 0 showed as enemies)
                     t_ = game.p.u(firetest.body_team_slot(game, 0), 'B')
                 if firetest.set_body_team(game, b_.i, t_):
@@ -6333,11 +6438,17 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     spread_drop = {}     # 07:15 (13 Dec): bots dropped to spread them at the start are placements, not deaths: not reported
     # not on a strike route
     if SPREAD_AT_START and len(smap.spawns) >= 4 and not STRIKE_ROUTE:
-        say(f'brains: spreading the bots over {len(smap.spawns)} spawn points (each is dropped once and respawns at one)')
-        # 22:20: never drop every body at once: with you dead there was nothing left to copy a transform from
-        keep_ = None if actions.pose(game, 0) else brains[0].i
-        for b_ in brains:
-            if b_.i == keep_:
+        at_ = {}
+        for i_ in [0] + [b_.i for b_ in brains]:
+            try:
+                got_ = actions.pose(game, i_)
+                at_[i_] = got_[0] if got_ else None
+            except Exception:  # noqa: BLE001
+                at_[i_] = None
+        go_ = set(in_the_way(at_, team_of))
+        say(f'brains: {len(go_)} of the bots begin in somebody\'s way, and come back at one of {len(smap.spawns)} spawn points')
+        for b_ in brains:                  # (22:20: never every body at once: whoever is not in the way stays)
+            if b_.i not in go_:
                 continue
             try:
                 firetest.drop(game, b_.i)
@@ -6357,7 +6468,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
     ammo_cache, last_refill = {}, 0.0      # bot -> (unit handle, ammo slots); refilled every 3 s (08:59: they ran dry)
     import firetest
     ctl = os.path.join(HERE, 'brain-control.txt')     # write 'stop' into it to end a run early
-    _state_check = [0.0, None]
+    _state_check = [0.0, None, _game_log()[2]]
     _drops, _teardown = [], [0.0]
     try:
         if not JOINED_EARLY[0]:
@@ -6385,7 +6496,10 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 # them then made salt-less bodies (handle 0xN), which crashed the game before. Stop the brains.
                 if now >= _state_check[0]:
                     _state_check[0] = now + 2.0
-                    st_ = _game_state()
+                    st_, _, loads_ = _game_log()
+                    if loads_ != _state_check[2]:
+                        say('brains: you left the map, and are in another (or back): brains stop')
+                        break
                     if st_ is not None and st_ != 'activity:in_world':
                         if _state_check[1] is None:
                             _state_check[1] = now
@@ -6634,6 +6748,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                     for b_ in brains:
                         if team_of(b_.i) != team_of(j) and now - b_.fired_at.get(j, 0) < 2.0:
                             learner.kill(b_.i)
+                            if b_.who:
+                                b_.who.kill(now)
                             kills_by[b_.i] = kills_by.get(b_.i, 0) + 1
                             say(f'brains: player {j} down; credit bot {b_.i}')
                             TRADE[team_of(j)] = (b_.i, now)      # 16 Dec 10:35 (B13 trading): who just killed a teammate
@@ -6649,6 +6765,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             match_report(max(hit_)[1], [INC_KILL], say)
                     for b_ in brains:
                         if b_.i == j:
+                            if b_.who:
+                                b_.who.death(now)
                             learner.end(b_, now, True, say)
             for b_ in brains:                 # what the game really holds in each bot's action (diagnostic)
                 try:
@@ -7172,7 +7290,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         trap_from.setdefault(b.i, list(alive[0][:3]))
                         # 00:40: and it has not got anywhere (under 4 m from where it entered) - a spawn perch the
                         # floor graph has no exit for yet is walked off within seconds
-                        if now - trap_since[b.i] > TRAP_DROP_S and now - last_rebuild[0] > REBUILD_GAP \
+                        if now - trap_since[b.i] > TRAP_DROP_S and now - last_rebuild[0] > gap \
                                 and math.dist(alive[0][:2], trap_from[b.i][:2]) < 4.0:
                             trap_from.pop(b.i, None)
                             say(f'brains: bot {b.i} stuck in a trap cell {NAV.cell(alive[0][:3])} for {now - trap_since[b.i]:.0f} s: kill plane')
@@ -7214,8 +7332,11 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                 # 14:11: rebuilding a local bot crashed the game (0x65B7F2), twice right after another rebuild;
                 # 14:22: the game never revives local bots itself. So: one rebuild at a time, 10 s apart, with
                 # the bot's own identity back for the rebuild; it gets yours again 3 s later.
-                if now - last_rebuild[0] < REBUILD_GAP:
+                if now - last_rebuild[0] < gap:
                     continue
+                if next_back({i_: max(t_, no_spot.get(i_, 0.0)) for i_, t_ in dead_since.items() if i_ == b.i or
+                              now - t_ > 6 and respawns.get(i_, 0) < MAX_RESPAWNS and i_ not in BOT_DOWN}) != b.i:
+                    continue                       # somebody has waited longer
                 dn_ = BOT_DOWN.get(b.i)
                 if dn_ and dn_.get('reviver') is not None and poses.get(dn_['reviver']) is None:
                     dn_['reviver'] = None                    # the reviver died too
@@ -7244,6 +7365,7 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                         if RAID is not None and p0_ is not None:
                             p0_ = RAID.comes_back(b.i, p0_)            # out there, when it has to open the way home
                         if p0_ is None or NAV is None or not hasattr(NAV, 'near_spot'):
+                            no_spot[b.i] = now
                             continue
                         fspot = NAV.near_spot(p0_, avoid=[e_['pos'] for e_ in ENEMIES.values() if e_.get('pos')])
                         if fspot is None and poses.get(0) is not None and math.dist(p0_[:3], poses[0][:3]) < 1.5:
@@ -7251,7 +7373,8 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
                             # rest of the run): a few steps back on your own way
                             fspot = safe_spots(act, [q_ for q_ in (steps_back(4.0), steps_back(6.0), steps_back(2.5), steps_back(9.0)) if q_])
                         if fspot is None:
-                            last_rebuild[0] = now - REBUILD_GAP + 2      # look again in 2 s
+                            last_rebuild[0] = now - gap + 2      # look again in 2 s
+                            no_spot[b.i] = now
                             continue
                     elif OBJECTIVE and NAV is not None and hasattr(NAV, 'near_spot'):
                         # 21:35 hold run (35% held): bots respawned at map spawns and spent their lives walking back.
@@ -7545,6 +7668,12 @@ def run_team(game, bots, say, secs=60, hz=None, shot_every=0, shot_dir=None, sho
         say(f'brains: WEAPON per kind of enemy and range (slot: shots, hits, damage per s of trigger): {WEAP.table()}'); say(f'brains: AIM HEIGHT per kind (m over the part: shots, damage a shot): {AIMZ.table()}')
         say(f'brains: WEAK SPOT per enemy (where from its body part; critical hits of all): {WEAK.table()}')
         say(f"brains: hits on enemies {SC.get('pve_hits', 0)}, critical {SC.get('pve_crits', 0)} = {100 * SC.get('pve_crits', 0) / max(1, SC.get('pve_hits', 0)):.0f} %")
+    for b_ in brains:
+        if b_.who:
+            r_ = sorted(SC.get('person_react', {}).get(b_.i, []))
+            h_ = sum(getattr(b_, 'hits_by_slot', {}).values())
+            say(f'people: bot {b_.i} team {b_.team} {b_.who}: {b_.who.kills} kills, {b_.who.deaths} deaths, hit with {h_} of {b_.real_shots} real shots, '
+                f'reaction {_med(r_)} s over {len(r_)} sights ({r_[:1]} to {r_[-1:]}), mood {b_.who.mood:+.2f}')
     rs_ = sum(b_.real_shots for b_ in brains); hs_ = sum(v_[0] for v_ in hit_stats.values())
     say(f'brains: hits on YOU (player 0) per bot: {HIT_YOU}')
     say(f'brains: explore {EXPLORE}: frontier goals {SC.get("frontiers", 0)}; wall-hug re-goals {SC.get("wall_hugs", 0)}')

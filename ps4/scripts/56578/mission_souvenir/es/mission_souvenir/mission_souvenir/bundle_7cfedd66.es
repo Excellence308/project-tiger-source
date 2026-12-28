@@ -11,6 +11,7 @@
 
 @activity_bundle(0x7cfedd66)
 object ring_controller_object
+hop_on invisibility_hop_on
 
 def arm_squad(sq):
     pass
@@ -56,6 +57,15 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+# The cloak of this mission: the Hive here are far too strong to fight and are passed unseen, until the essence is taken at the
+# tomb (a description of the original, destinypedia.com/Last_Rites: who is detected loses it for some seconds, and the mission
+# goes on). The effect is the row's; that it is kept on everybody from the lens to the tomb is ours.
+def cloak():
+    invisibility_hop_on.keep_all_players()
+
+def uncloak():
+    invisibility_hop_on.clear_filter()
 
 def arm_ring():
     ring_controller_object.create()

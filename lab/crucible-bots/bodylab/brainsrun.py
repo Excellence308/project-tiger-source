@@ -204,4 +204,16 @@ if os.environ.get('CB_AIMLOG') == '1' and ('pveonly' in sys.argv[2:] or brain.PV
         say(f'aim trace: {os.path.basename(_al)}')
     except OSError as _e:
         say(f'no aim trace: {_e}')
-brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)
+ROSTER = None
+if 'people' in sys.argv[2:]:       # each bot is somebody (people.py): a character, a mood, and what they remember of you
+    import people
+    ROSTER = people.Roster(people.home())
+    names = {i: n for i, n in people.seated().items() if i in BOTS}         # who they were added as; by hand nobody was asked yet
+    brain.WHO.update(ROSTER.seat(names) if names else ROSTER.cast(BOTS, brain.team_of, 'pve' if brain.PVE_ONLY else 'pvp'))
+    for i, who in sorted(brain.WHO.items()):
+        say(f'people: bot {i} is {who}, on {"your" if brain.team_of(i) == brain.team_of(0) else "the other"} side')
+try:
+    brain.run_team(g, BOTS, say, float(sys.argv[1]) if len(sys.argv) > 1 else 300)
+finally:
+    if ROSTER is not None:
+        ROSTER.remember(brain.WHO, brain.team_of)

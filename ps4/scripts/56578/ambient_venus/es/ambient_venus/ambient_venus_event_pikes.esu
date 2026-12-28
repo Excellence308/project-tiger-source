@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_venus\ambient_venus_event_pikes.esu
+#
+# "A roving band of Pikes" (rows <event>.*): 3 Dregs on Pikes come into the area, drive from place
+# to place and go again. The patrol's enemies stay. Whoever shoots a Dreg off can take his Pike.
+# Nobody takes part in it and nothing is paid, beyond what they drop. Players' notes: all of that.
+# Content: the squad, where it comes in, the places on its way and the game's four lines.
+# Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is
+# ours. Not Bungie's script.
+
+static_array<squad, 1> sq_event_pike
+static_array<ambient_venus_event_pikes_place, 3> pf_point
+
+def arm():
+    goes_to(0)
+
+def goes_to(place):
+    sq_event_pike[0].set_objective(pf_point[place].obj_pike_path)
+    sq_event_pike[0].set_task("0xC4C03BC2")
+
+# How many are gone says it, not how many are there: the game counts those who stand where their orders are, and these are on their way most of
+# the time.
+def all_down():
+    return sq_event_pike[0].count_lost() >= 3
+
+def run():
+    sq_event_pike[0].announce("0xD1850EC0")
+    sleep(20)
+    sq_event_pike[0].announce("0x3619F493")
+    sleep(10)
+    goes_to(0)
+    sq_event_pike[0].place(3)
+    sq_event_pike[0].announce("0xC6844918")
+    place = 0
+    stops = 0
+    while stops < 12 and not all_down():
+        sleep_until_timeout(all_down(), 20)
+        stops = stops + 1
+        place = place + 1
+        if place == 3:
+            place = 0
+        if stops < 12 and not all_down():
+            goes_to(place)
+    # Whoever is left goes. The Pikes of the others stay for whoever wants one.
+    if not all_down():
+        sq_event_pike[0].announce("0xC0D6A787")
+        goes_to(1)
+        sleep(8)
+        sq_event_pike[0].activate_temperament("temper_despawn")
+        sleep(6)
+        sq_event_pike[0].remove()
+        sq_event_pike[0].deactivate_temperament("temper_despawn")

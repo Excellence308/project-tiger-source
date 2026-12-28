@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
-import { INTERACT_CLASS, consoleDefs, consoleWait } from "./common.mjs";
+import { INTERACT_CLASS, SCAN, SCANNER, consoleDefs, consoleWait } from "./common.mjs";
 import { NO_CAPTURE, buildBatch10, sections } from "./batch10_common.mjs";
 
 export const W = "mission_mutt";
@@ -75,15 +75,16 @@ mutt_fortress_goto_generic_objective.finish()`,
       name: "mission_mutt_tomb_find_elevator_phase",
       region: "tomb",
       short: "find the elevator",
-      comment: `the way to the elevator. Two objectives in the order of their names (ours): mutt_tomb_goto_generic_objective (done once the tomb's duct squads, the dropdown, mid-level, defence and anchor squads, are dead; inferred) and mutt_tomb_find_elev_interact_objective (an interaction; what completes it is not known: an open value of ours). The tomb bundle (${TOMB}, slice 152) places the duct squads as the first starts. The phase's monitor ghost link is not written.`,
+      comment: `the way to the elevator. Two objectives in the order of their names (ours): mutt_tomb_goto_generic_objective (done once the tomb's duct squads, the dropdown, mid-level, defence and anchor squads, are dead; inferred) and mutt_tomb_find_elev_interact_objective (a Ghost scans the monitor, monitor_ghost_link). The tomb bundle (${TOMB}, slice 152) places the duct squads as the first starts.`,
       objectives: ["mutt_tomb_goto_generic_objective", "mutt_tomb_find_elev_interact_objective"],
+      instances: [SCANNER("il_scan")],
       encs: [TOMB],
       body: `mutt_tomb_goto_generic_objective.announce()
 ${TOMB}.begin_hvac()
 sleep_until(${TOMB}.hvac_cleared())
 mutt_tomb_goto_generic_objective.finish()
 mutt_tomb_find_elev_interact_objective.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the interaction
+${SCAN("il_scan", "0xDE5CC722", "mission_mutt_tomb_find_elevator_phase.monitor_ghost_link")}
 mutt_tomb_find_elev_interact_objective.finish()`,
     },
     {
@@ -118,11 +119,12 @@ mutt_tomb_find_button_objective.finish()`,
       name: "mission_mutt_tomb_boss_phase",
       region: "tomb",
       short: "the button, the axe, the Iron Lords",
-      comment: `the boss. Three objectives in the order of their names (ours): mutt_tomb_press_button_objective (what completes it is not known: an open value of ours), mutt_tomb_pick_up_axe_objective (the four axe artifact objects are created with it; what completes it is an open value of ours) and mutt_tomb_boss_generic_objective (done once the three Iron Lord squads and the three waves of adds, one wave after the other, each once the one before is dead, are dead; inferred from the names). The phase's replicator ghost link is not written.`,
+      comment: `the boss. Three objectives in the order of their names (ours): mutt_tomb_press_button_objective (a Ghost scans the replicator, replicator_ghost_link), mutt_tomb_pick_up_axe_objective (the four axe artifact objects are created with it; what completes it is an open value of ours) and mutt_tomb_boss_generic_objective (done once the three Iron Lord squads and the three waves of adds, one wave after the other, each once the one before is dead, are dead; inferred from the names).`,
       objectives: ["mutt_tomb_press_button_objective", "mutt_tomb_pick_up_axe_objective", "mutt_tomb_boss_generic_objective"],
+      instances: [SCANNER("il_scan")],
       encs: [TOMB],
       body: `mutt_tomb_press_button_objective.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the button
+${SCAN("il_scan", "0xDE5CC722", "mission_mutt_tomb_boss_phase.replicator_ghost_link")}
 mutt_tomb_press_button_objective.finish()
 mutt_tomb_pick_up_axe_objective.announce()
 ${TOMB}.arm_axes()

@@ -24,14 +24,19 @@ pub fn stamp(file: &Path) -> io::Result<u64> {
     }
 }
 
-/// Write `at` to `file`, whole or not at all, readable by the server sets' account.
+/// Write `at` to `file` ([`write_line`]).
 pub fn write(file: &Path, at: u64) -> io::Result<()> {
+    write_line(file, &at.to_string())
+}
+
+/// Write one line to `file`, whole or not at all, readable by the server sets' account.
+pub(crate) fn write_line(file: &Path, line: &str) -> io::Result<()> {
     let dir = file.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
     let made: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}.tmp", file.file_name().unwrap_or_default().to_string_lossy()));
     let mut f = std::fs::File::create(&tmp)?;
-    io::Write::write_all(&mut f, format!("{at}\n").as_bytes())?;
+    io::Write::write_all(&mut f, format!("{line}\n").as_bytes())?;
     f.sync_all()?;
     drop(f);
     // Not the writer's umask: the sets run as another account.

@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_catalyst\quest_catalyst\quest_catalyst_mission2.esp
+#
+# Phase 2, lower_tower_phase: the juncture. Four waves of Taken; the lift opens once they are dead
+# (destinypedia: the lift's force field dissipates). Done when a player is in the tower.
+
+location tower
+player_trigger tower_trigger
+encounter_handle bundle_588daa41
+encounter_handle bundle_c6348bb7
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    tower_trigger.import_only_bind(tower)
+
+script main():
+    bundle_588daa41.begin_waves()
+    tower_trigger.reset()
+    sleep_until(tower_trigger.is_triggered() or bundle_c6348bb7.platform_reached())

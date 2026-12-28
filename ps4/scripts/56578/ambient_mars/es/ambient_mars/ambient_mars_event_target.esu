@@ -1,0 +1,130 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_mars\ambient_mars_event_target.esu
+#
+# "Eliminate the Target" (rows <event>.*). One strong enemy goes from place to place and gets away
+# at the last one, or when 5 minutes are up; until then he has to be killed. He stays at each
+# place for his share of the time, and runs for it once he is badly hurt. Players' notes of 2014:
+# the minutes, the places and the way out, the run. Content: who he is, where he appears, his
+# orders, one for each place of his way, and the object at the last one. Recorded: the lines.
+# Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is
+# ours. Not Bungie's script.
+
+ambient_mars_event_target_preset pf_preset
+squad sq_boss
+squad_member sq_boss__cell_boss
+objective obj_boss_path
+object o_goal
+
+int places = 0
+bool from_the_end = false
+bool other_way_out = false
+int way_out = 0  # gets_away_by()'s
+
+def arm():
+    sq_boss.set_objective(obj_boss_path)
+
+def goes_to(n, reversed):
+    places = n
+    from_the_end = reversed
+
+def gets_away_by(orders):
+    way_out = orders
+    other_way_out = true
+
+# His orders for a place: on some ways those after the first have the last place first.
+def goes_on_to(place):
+    sq_boss.activate_temperament("temper_always_move")
+    if other_way_out and place + 1 == places:
+        sq_boss.set_objective(way_out)
+        sq_boss.set_task(0)
+    elif from_the_end:
+        sq_boss.set_task(places - place)
+    else:
+        sq_boss.set_task(place)
+
+# Until he is killed, gets away or the time is up: his health at the end, 0 when he is killed, or 2 when nobody hurt him. The count of
+# his squad is of those who stand where their orders are, so it goes to 0 as he leaves and is 1 once he is there; his own health says
+# whether he lives. A host that keeps back a count of 0 never says that he left.
+def hunt():
+    stay = 270 / (places - 1)
+    at = 0
+    there = false
+    left = false
+    away = false
+    under_way = 0
+    engaged = false
+    halfway = false
+    runs = false
+    health = 1
+    while health > 0 and not away and not pf_preset.po_event_patrol.timer_is_complete():
+        sleep(1)
+        health = sq_boss__cell_boss.get_health_fraction()
+        if not engaged and health < 1:
+            engaged = true
+            pf_preset.engage()
+        if health > 0 and not runs and health <= 0.33:
+            runs = true
+            sq_boss.activate_temperament("temper_combat_flee")
+            sq_boss.activate_temperament("temper_combat_no_melee")
+        go = false
+        if health > 0 and not there:
+            under_way = under_way + 1
+            standing = sq_boss.count_at_firing_area()
+            if standing == 0:
+                left = true
+            if standing > 0 and (left or under_way >= 30):
+                there = true
+                if not runs:
+                    sq_boss.deactivate_temperament("temper_always_move")
+                pf_preset.po_event_patrol.progress_update(at + 1)
+                if at + 1 == places:
+                    away = true
+                elif engaged and at + 2 == places:
+                    pf_preset.seq_patrol_ending_progress.start()
+                elif engaged and not halfway and (at + 1) * 2 >= places:
+                    halfway = true
+                    pf_preset.seq_patrol_update_progress.start()
+            elif under_way >= 60 and at + 1 < places:
+                go = true
+        elif health > 0:
+            go = runs or pf_preset.po_event_patrol.timer_get_current() <= 300 - stay * (at + 1)
+        if go:
+            at = at + 1
+            goes_on_to(at)
+            there = false
+            left = false
+            under_way = 0
+    if not engaged:
+        return 2
+    return health
+
+def run():
+    pf_preset.announce()
+    sleep(20)
+    arm()
+    sq_boss.set_task(0)
+    o_goal.create()
+    sq_boss__cell_boss.place()
+    pf_preset.begins(places)
+    pf_preset.po_event_patrol.nav_point_activate(sq_boss__cell_boss)
+    health = hunt()
+    pf_preset.po_event_patrol.nav_point_clear()
+    if health <= 0:
+        pf_preset.result(3)
+    elif health <= 0.25:
+        pf_preset.result(2)
+    elif health <= 1:
+        pf_preset.result(1)
+    else:
+        pf_preset.result(0)
+    if health > 0:
+        sq_boss.activate_temperament("temper_despawn")
+    sleep(6)
+    sq_boss__cell_boss.remove()
+    for name in ["temper_always_move", "temper_combat_flee", "temper_combat_no_melee", "temper_despawn"]:
+        sq_boss.deactivate_temperament(name)
+    o_goal.delete_object()
+    sleep(2)
+    pf_preset.over()

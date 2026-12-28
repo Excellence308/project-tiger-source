@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_race.esu
+#
+# The race for data: each spike gives 10% of the charge, which runs out by 1% a second, as on patrol. The overcharges after it and the golden spikes are not written.
+
+player_objective _player_objective
+nav_point _nav_pt
+static_array<quest_deadflower_spike, 17> _patrol_race_trigger
+
+def run():
+    charge = 0  # hundredths of a percent
+    _player_objective.nav_point_activate(_nav_pt)
+    _player_objective.progress_activate(0, 100)
+    _player_objective.set_incoming()
+    for spike in _patrol_race_trigger:
+        spike.put_out()
+    sleep(2)
+    _player_objective.set_active()
+    left = 600  # half seconds; stand-in, ours: unreported spikes never stop the mission
+    while charge < 10000 and left > 0:
+        sleep(0.5)
+        left = left - 1
+        charge = charge - 50
+        for spike in _patrol_race_trigger:
+            if spike.step():
+                charge = charge + 1000
+        if charge < 0:
+            charge = 0
+        _player_objective.progress_update(charge / 100)
+    for spike in _patrol_race_trigger:
+        spike.take_away()
+    _player_objective.nav_point_clear()
+    _player_objective.show_complete()
+    sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

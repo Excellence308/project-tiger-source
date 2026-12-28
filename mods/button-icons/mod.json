@@ -1,0 +1,15 @@
+{
+    "id": "button-icons",
+    "name": "Button icons",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "The game shows the buttons of your controller instead of the PS4's. It changes the pictures only, not what the buttons do.",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "test", "this-pc"],
+    "settings": [
+        { "key": "controller", "type": "choice", "label": "Your controller", "options": ["Xbox 360", "Xbox One", "PS3"], "default": "Xbox One" }
+    ]
+}

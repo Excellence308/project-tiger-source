@@ -44,6 +44,7 @@ mission_topknot_squadwait cw_9
 mission_topknot_squadwait cw_10
 mission_topknot_squadwait cw_11
 mission_topknot_squadwait cw_12
+mission_topknot_squadwait cw_13
 encounter_handle bundle_a8d24bcb  # recorded sequences
 
 def arm_squad(sq):
@@ -67,16 +68,18 @@ def carry_mark(sq):
         cw_6.mark()
     if sq == door_minion5_squad:
         cw_7.mark()
-    if sq == gladiator_squad:
+    if sq == visage_squad:
         cw_8.mark()
-    if sq == ogre_squad:
+    if sq == gladiator_squad:
         cw_9.mark()
-    if sq == arena_anchor1_squad:
+    if sq == ogre_squad:
         cw_10.mark()
-    if sq == arena_minion1_squad:
+    if sq == arena_anchor1_squad:
         cw_11.mark()
-    if sq == arena_anchor4_squad:
+    if sq == arena_minion1_squad:
         cw_12.mark()
+    if sq == arena_anchor4_squad:
+        cw_13.mark()
     pass
 
 def squad_gone(sq):
@@ -96,16 +99,18 @@ def squad_gone(sq):
         return cw_6.gone(door_minion4_squad, "door_minion4_squad", false, "")
     if sq == door_minion5_squad:
         return cw_7.gone(door_minion5_squad, "door_minion5_squad", false, "")
+    if sq == visage_squad:
+        return cw_8.gone(visage_squad, "visage_squad", false, "")
     if sq == gladiator_squad:
-        return cw_8.gone(gladiator_squad, "gladiator_squad", false, "")
+        return cw_9.gone(gladiator_squad, "gladiator_squad", false, "")
     if sq == ogre_squad:
-        return cw_9.gone(ogre_squad, "ogre_squad", false, "")
+        return cw_10.gone(ogre_squad, "ogre_squad", false, "")
     if sq == arena_anchor1_squad:
-        return cw_10.gone(arena_anchor1_squad, "arena_anchor1_squad", false, "")
+        return cw_11.gone(arena_anchor1_squad, "arena_anchor1_squad", false, "")
     if sq == arena_minion1_squad:
-        return cw_11.gone(arena_minion1_squad, "arena_minion1_squad", false, "")
+        return cw_12.gone(arena_minion1_squad, "arena_minion1_squad", false, "")
     if sq == arena_anchor4_squad:
-        return cw_12.gone(arena_anchor4_squad, "arena_anchor4_squad", false, "")
+        return cw_13.gone(arena_anchor4_squad, "arena_anchor4_squad", false, "")
     return sq.alive_count() == 0
 
 @startup()
@@ -122,18 +127,19 @@ script carry_clock():
         held = cw_5.observe(door_anchor1_squad, "door_anchor1_squad", false, "") or held
         held = cw_6.observe(door_minion4_squad, "door_minion4_squad", false, "") or held
         held = cw_7.observe(door_minion5_squad, "door_minion5_squad", false, "") or held
-        held = cw_8.observe(gladiator_squad, "gladiator_squad", false, "") or held
-        held = cw_9.observe(ogre_squad, "ogre_squad", false, "") or held
-        held = cw_10.observe(arena_anchor1_squad, "arena_anchor1_squad", false, "") or held
-        held = cw_11.observe(arena_minion1_squad, "arena_minion1_squad", false, "") or held
-        held = cw_12.observe(arena_anchor4_squad, "arena_anchor4_squad", false, "") or held
+        held = cw_8.observe(visage_squad, "visage_squad", false, "") or held
+        held = cw_9.observe(gladiator_squad, "gladiator_squad", false, "") or held
+        held = cw_10.observe(ogre_squad, "ogre_squad", false, "") or held
+        held = cw_11.observe(arena_anchor1_squad, "arena_anchor1_squad", false, "") or held
+        held = cw_12.observe(arena_minion1_squad, "arena_minion1_squad", false, "") or held
+        held = cw_13.observe(arena_anchor4_squad, "arena_anchor4_squad", false, "") or held
         if held:
             n = n + 1
             if n >= 60:
                 n = 0
                 print("mission_topknot: no squad report from the game yet in this world: waits hold")
-        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending():
-            if idle_after([door_minion1_squad, door_minion2_squad, door_minion3_squad, door_minion6_squad, door_minion7_squad, door_anchor1_squad, door_minion4_squad, door_minion5_squad, gladiator_squad, ogre_squad, arena_anchor1_squad, arena_minion1_squad, arena_anchor4_squad], []) > 0:
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending():
+            if idle_after([door_minion1_squad, door_minion2_squad, door_minion3_squad, door_minion6_squad, door_minion7_squad, door_anchor1_squad, door_minion4_squad, door_minion5_squad, visage_squad, gladiator_squad, ogre_squad, arena_anchor1_squad, arena_minion1_squad, arena_anchor4_squad], []) > 0:
                 cw_0.give_up("door_minion1_squad", door_minion1_squad, true)
                 cw_1.give_up("door_minion2_squad", door_minion2_squad, true)
                 cw_2.give_up("door_minion3_squad", door_minion3_squad, true)
@@ -142,11 +148,12 @@ script carry_clock():
                 cw_5.give_up("door_anchor1_squad", door_anchor1_squad, true)
                 cw_6.give_up("door_minion4_squad", door_minion4_squad, true)
                 cw_7.give_up("door_minion5_squad", door_minion5_squad, true)
-                cw_8.give_up("gladiator_squad", gladiator_squad, true)
-                cw_9.give_up("ogre_squad", ogre_squad, true)
-                cw_10.give_up("arena_anchor1_squad", arena_anchor1_squad, true)
-                cw_11.give_up("arena_minion1_squad", arena_minion1_squad, true)
-                cw_12.give_up("arena_anchor4_squad", arena_anchor4_squad, true)
+                cw_8.give_up("visage_squad", visage_squad, true)
+                cw_9.give_up("gladiator_squad", gladiator_squad, true)
+                cw_10.give_up("ogre_squad", ogre_squad, true)
+                cw_11.give_up("arena_anchor1_squad", arena_anchor1_squad, true)
+                cw_12.give_up("arena_minion1_squad", arena_minion1_squad, true)
+                cw_13.give_up("arena_anchor4_squad", arena_anchor4_squad, true)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
@@ -165,6 +172,8 @@ def lone(sq):
     if sq == door_minion4_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == door_minion5_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == visage_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == gladiator_squad:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -189,7 +198,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == door_minion1_squad:
         return cw_0.still_for()
@@ -207,16 +216,18 @@ def squad_still(sq):
         return cw_6.still_for()
     if sq == door_minion5_squad:
         return cw_7.still_for()
-    if sq == gladiator_squad:
+    if sq == visage_squad:
         return cw_8.still_for()
-    if sq == ogre_squad:
+    if sq == gladiator_squad:
         return cw_9.still_for()
-    if sq == arena_anchor1_squad:
+    if sq == ogre_squad:
         return cw_10.still_for()
-    if sq == arena_minion1_squad:
+    if sq == arena_anchor1_squad:
         return cw_11.still_for()
-    if sq == arena_anchor4_squad:
+    if sq == arena_minion1_squad:
         return cw_12.still_for()
+    if sq == arena_anchor4_squad:
+        return cw_13.still_for()
     return -1
 
 # the seconds without a change after which this fight counts as idle, once it has had them; 0 before
@@ -242,8 +253,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):
@@ -325,6 +336,9 @@ def door_cleared():
 
 def place_visage():
     place_squads([visage_squad], [])
+
+def visage_gone():
+    return squads_dead([visage_squad], [])
 
 def begin_henchmen():
     sc_henchmen.wake()

@@ -6,15 +6,15 @@
 # The Wall: the bundle 0x14d44d70 (slice set 152; no name found for it). Written: the squads one
 # run of the live capture shows change, in that order, and the two triggers with volumes it
 # crosses (pt_spawn_two_thrall_on_wall_entry and pt_start_rocksteady_retreat). The squads are
-# split into the groups the phases place by our reading of their names. Not written: the statue
-# objects and ghost links, the gateway prefab's objects (its device is ordered), the blight
-# objects, the first-tier-only and second-tier squads that run does not show (_t2, the explosive
-# thrall, the Taken thrall 1 and 3, the cheese punish squads other than the one under the portal,
-# the boss knights), the wall trigger, the Rocksteady's death trigger, the thrall trackers, the
-# boss performance and the portal anchors' spawn information: one run of the live capture does not
-# show them change and what places them is not in the rows, or they have no volume row. The boss
-# fodder squads are the six whose names start _sq_hive_boss_fodder_ and do not name a Taken thrall
-# (open: whether that run's list means those six).
+# split into the groups the phases place by our reading of their names. Not written: the gateway
+# prefab's objects (its device is ordered), the blight objects, the first-tier-only and
+# second-tier squads that run does not show (_t2, the explosive thrall, the Taken thrall 1 and 3,
+# the cheese punish squads other than the one under the portal, the boss knights), the wall
+# trigger, the Rocksteady's death trigger, the thrall trackers, the boss performance and the
+# portal anchors' spawn information: one run of the live capture does not show them change and
+# what places them is not in the rows, or they have no volume row. The boss fodder squads are the
+# six whose names start _sq_hive_boss_fodder_ and do not name a Taken thrall (open: whether that
+# run's list means those six).
 
 @activity_bundle(0x14d44d70)
 bool contain_done = false
@@ -51,6 +51,9 @@ squad _sq_hive_boss_fodder_turret_rear
 squad _sq_hive_boss_fodder_taken_thrall_2
 squad _sq_hive_boss_cheese_punish_under_portal
 mission_omen_gate pf_gateway
+object o_hive_statue_static_first
+static_array<object, 9> o_hive_statue
+interactable_incident_listener il_statue
 mission_omen_squadwait cw_0
 mission_omen_squadwait cw_1
 mission_omen_squadwait cw_2
@@ -136,7 +139,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == _sq_hive_portal_thrall_bot:
         return cw_0.still_for()
@@ -173,8 +176,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):
@@ -252,6 +255,22 @@ def place_rupture():
 
 def retreat_started():
     return pt_start_rocksteady_retreat.is_triggered()
+
+def show_first_statue():
+    o_hive_statue_static_first.create()
+    il_statue.bind_scan("0x14D44D70", "gl_first_statue")
+    il_statue.start_scan()
+
+def show_statue(n):
+    o_hive_statue[n].create()
+    il_statue.bind_scan("0x14D44D70", "gl_statues", n)
+    il_statue.start_scan()
+
+def statue_scanned():
+    return il_statue.is_scanned()
+
+def hide_statue():
+    il_statue.stop_scan()
 
 def begin_contain():
     sc_contain.wake()

@@ -271,10 +271,6 @@ def squad_gone(sq):
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
-    if sq == sq_ledge_sniper01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_ledge_sniper02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_shock_daggers01:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_shock_daggers02:
@@ -290,10 +286,6 @@ def lone(sq):
     if sq == sq_taken_ranged01:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_ranged02:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_sniper01:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_taken_sniper02:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken_fodder_top01:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -338,7 +330,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_fallen_init:
         return cw_0.still_for()
@@ -439,8 +431,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -495,8 +487,8 @@ script carry_clock():
             if idle_after([sq_fallen_init, sq_vex, sq_ledge_sniper01, sq_ledge_sniper02, sq_shock_daggers01, sq_shock_daggers02, sq_shock_shanks01, sq_shock_shanks02, sq_init_taken, sq_taken_melee01, sq_taken_melee02, sq_taken_ranged01, sq_taken_ranged02, sq_taken_sniper01, sq_taken_sniper02, sq_taken_fodder_top01, sq_taken_fodder_top02, sq_taken_mid_fodder_top, sq_taken_fodder_btm01, sq_taken_fodder_btm02, sq_taken_mid_fodder_btm01, sq_taken_mid_fodder_btm02, sq_taken_anchor, sq_taken_anchor_tier2, sq_taken_heavy, sq_taken_heavy_tier2, sq_boss_servitor, sq_boss_shanks_top01, sq_boss_shanks_top02, sq_boss_servitor_tier2, sq_boss_shanks_btm01, sq_boss_shanks_btm02, sq_boss_invis_vandals_top, sq_boss_invis_vandals_btm01, sq_boss_invis_vandals_btm02, sq_boss_captains, sq_boss_captains_tier2], []) > 0:
                 cw_0.give_up("sq_fallen_init", sq_fallen_init, false)
                 cw_1.give_up("sq_vex", sq_vex, false)
-                cw_2.give_up("sq_ledge_sniper01", sq_ledge_sniper01, true)
-                cw_3.give_up("sq_ledge_sniper02", sq_ledge_sniper02, true)
+                cw_2.give_up("sq_ledge_sniper01", sq_ledge_sniper01, false)
+                cw_3.give_up("sq_ledge_sniper02", sq_ledge_sniper02, false)
                 cw_4.give_up("sq_shock_daggers01", sq_shock_daggers01, true)
                 cw_5.give_up("sq_shock_daggers02", sq_shock_daggers02, true)
                 cw_6.give_up("sq_shock_shanks01", sq_shock_shanks01, true)
@@ -506,8 +498,8 @@ script carry_clock():
                 cw_10.give_up("sq_taken_melee02", sq_taken_melee02, true)
                 cw_11.give_up("sq_taken_ranged01", sq_taken_ranged01, true)
                 cw_12.give_up("sq_taken_ranged02", sq_taken_ranged02, true)
-                cw_13.give_up("sq_taken_sniper01", sq_taken_sniper01, true)
-                cw_14.give_up("sq_taken_sniper02", sq_taken_sniper02, true)
+                cw_13.give_up("sq_taken_sniper01", sq_taken_sniper01, false)
+                cw_14.give_up("sq_taken_sniper02", sq_taken_sniper02, false)
                 cw_15.give_up("sq_taken_fodder_top01", sq_taken_fodder_top01, true)
                 cw_16.give_up("sq_taken_fodder_top02", sq_taken_fodder_top02, true)
                 cw_17.give_up("sq_taken_mid_fodder_top", sq_taken_mid_fodder_top, false)

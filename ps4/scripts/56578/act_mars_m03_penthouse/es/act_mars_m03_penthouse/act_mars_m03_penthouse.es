@@ -57,12 +57,17 @@ act_mars_m03_penthouse_mission5 phase_m03_penthouse_goto
 act_mars_m03_penthouse_mission6 phase_m03_penthouse
 act_mars_m03_penthouse_mission7 phase_m03_penthouse_darkness
 act_mars_m03_penthouse_mission8 phase_m03_penthouse_close
+encounter_handle enc_atrium_m03
 encounter_handle bundle_c588d132  # recorded sequences
 
 @startup()
 script ss_act_mars_m03_penthouse():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+@startup()
+script sc_recorded():
+    enc_atrium_m03.make_area()
 
 # recorded sequences (tools/strike-gen/sequences.tsv)
 @startup()

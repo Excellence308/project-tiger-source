@@ -20,7 +20,7 @@ re-deriving and review before anything here is trusted or wired into the launche
 3. **Body.** `phantom.spawn_body` builds a biped for the record at a position (`at=`) or an offset from
    you. A dead bot's body is rebuilt the same way, **no sooner than about 6 s after death**: rebuilding at
    once crashed the client (0x65B7F2) in two lab runs.
-4. **Teams.** `firetest.set_body_team` writes the body-team byte (array at `[eboot+0x25D9CC0]`, indexed by
+4. **Teams.** (With a host that names teams, Alpha is 16 and Bravo 17; `brain.game_team` goes by yours.) `firetest.set_body_team` writes the body-team byte (array at `[eboot+0x25D9CC0]`, indexed by
    biped handle & 0x1FFF). You are team 0; bot *i* is `i % 2`. The game then blocks friendly fire itself.
 5. **Localize.** A bot's record +0x620 set to the local identity (`firetest.localize`) is what lets bots
    damage each other, not only you.
@@ -64,7 +64,8 @@ re-deriving and review before anything here is trusted or wired into the launche
 - **Spawns** (`spawnmap.py`).
   - Learns spawn points (position and facing) from where real players respawn.
   - Bots pick spawns far from enemies and near friends.
-  - At the start of a match each bot is dropped once, so they don't all begin in one spot.
+  - At the start of a match a bot in somebody's way (an enemy within 15 m, or right in a teammate) is dropped once and comes back at one of them.
+  - New bodies are built one at a time, for whoever has been down longest: 10 s apart, 5 s with more than six bots (`CB_REBUILD_GAP`).
   - `spawnscan.py N` finds a map's spawns quickly: it drops you N times and parks an enemy bot on each
     spawn already used.
 - **`noafk.py`** turns off the inactivity kick. It also puts in a guard for a null component read
@@ -98,6 +99,36 @@ and the `crucible-bot-join` / `crucible-bot-report` control lines only do someth
 
 This is a lab tool: every bot lives inside your one client, so a match simulates a 6v6 rather than exercising
 Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would test that, later.
+
+## Who they are (`people.py`)
+
+`matchbots.py people` makes every bot somebody, out of a cast of 1,000 made-up players (`names.py`). One brain plays them all; a person is what differs:
+
+| Kind | Wants | Reaction (median) | Plays |
+|---|---|---|---|
+| grinder | to play with you | 0.35 to 0.45 s | stays near you, average aim |
+| sherpa | everybody to get through | 0.3 to 0.4 s | calm, first at whoever is down |
+| sweat | to win | about 0.27 s | exact, goes for the head, goes their own way, stubborn when it goes badly |
+| casual | to have fun | about 0.5 s | loose aim, wanders, runs when it hurts |
+
+- **Reaction.** It counts from the moment somebody comes into sight, is never twice the same, shorter when they knew where to look, longer when surprised, and slower
+  after a bad run. Until then neither the lock-on nor the trigger works. The aim has an error of its own, which settles on a target. The medians are from
+  five matches (56578, d1native on Windows, 27 Dec); all the numbers behind them are ours, not measurements of players.
+- **Name and guns.** The name goes into the record a bot joins with. The guns (`GUNS`) go into its gear list with the item tables' own stats and dyes, and the game's own
+  function makes the body's configuration from it (`phantom.build_own`). They have no perks yet, and class and subclass are still yours. `CB_PEOPLE_GUNS=0`: your guns.
+- **Armour.** Five pieces and a shader (`looks.py`), drawn by the name's own seed out of pools for each class and kind: a sweat has an exotic of Year 3 with armour of the
+  Trials and the Iron Banner, a sherpa what drops in the raids, a grinder what the Vanguard, the factions and the strikes give, a casual whatever they picked up. Never
+  more than one exotic. The same name always wears the same; only where two in one place would look alike does the later one change (about two in a hundred, with 16 people
+  out of a thousand). `how_many` counts the looks in the pools: 1.2 to 65 million for each kind in each class. It is for your class, the one they all have. `CB_PEOPLE_LOOKS=0`:
+  your armour. How a body comes by its armour was read in the code of 56578 (`phantom.py`, above `SHADER`). Seen in Skirmishes with five of them, all Titans: everybody
+  in armour and colours of their own, after a respawn too. Hunters and Warlocks have not been seen.
+- **What they remember.** Matches with you and against you, in `people.json` in `%LOCALAPPDATA%\matchmaking-bots`. About half of the seats go to people you
+  have met, and who has often been on your side turns up more, sits with you more and stays closer. Delete the file and they start over.
+- `people` includes `keys`: the host scores each bot. For the score on the HUD the host has to give each bot a seat of its own (`MatchRegistry::seat_for`): without that they
+  all sat on the player's, and it stayed at 0.
+
+Seen in a Skirmish with five of them: names, reactions, teams, guns with their own magazines, armour, and the score. Not seen: strikes and raids with `people`, more than five, and
+whether they feel right to play with.
 
 ## Bots every player sees (`together.py`)
 
@@ -137,7 +168,7 @@ else asks it. The addresses are the same in both clients.
 
 | | With the emulator | Without it (`native/`) |
 |---|---|---|
-| Windows | played, before `guest.py`; with it only tried against a stand-in for the game | the same code; not tried with a match yet |
+| Windows | played, before `guest.py`; with it only tried against a stand-in for the game | played: a Skirmish on The Anomaly with five bots (27 Dec) |
 | Linux | written; not tried in the game | every hook goes into the real program and it runs on, tried without a level; no match yet |
 | macOS | written; never run. Needs `sudo`, and an emulator that lets itself be opened | (there is no such client) |
 
@@ -295,6 +326,8 @@ The Crucible, strikes and patrols use the same brains. These are not behind a se
   between two frames: the game packs its memory while it runs, and a write from outside once hit memory that had just been used again.
   Without the brains' hook they are made from outside, as before.
 - `guardcac.py` is installed with the other crash guards: a body with no type that leaves the world (0xCAC832) no longer ends the game.
+- `guard5f5.py` as well: some abilities write to a record only the player has when they begin and end (0x5F541A, 0x5F50C3), and a bot that used one ended the
+  game. Seen once, with eleven bots; whether it is every time isn't known.
 - Aiming at the game's own enemies: the lock-on and the check of it read the same body part; one that reads as no place is left out for
   2 s, not for good; how high on each kind of enemy is learned from the damage done there; a bot that lost the lock-on has it back after
   5 s. A bot stays with its enemy unless another one is 8 m better (`CB_STAY_M`).
@@ -390,6 +423,7 @@ a row says otherwise.
 | `raid/sidecar.mjs`, `raid/raid_state.mjs`, `raid/raid_people.mjs`, `raid/raid_hands.mjs` | The raid's way in: the project's script sidecar with the bots' view of the raid, the volumes' counts, who carries what and the party's death |
 | `raid/bundletags.py`, `raid/raid_places.py`, `raid/point_sets.py`, `raid/nav_from_packages.py`, `raid/bundle_volumes.py` | Your own places, patrol ways and walking map out of your packages |
 | `bodylab/bodyops.c`, `bodylab/bodyops.py` | Writes into bodies, made by the game's own thread between two frames. The second carries the first compiled; `tests/test_crucible_bots_bodyops.py` runs both on a made-up world and compares |
+| `bodylab/yourprompts.py` | Only what you can use puts a prompt on your screen, not what a bot stands at. Put in with the first bot |
 | `bodylab/guardcac.py`, `bodylab/crashcatch.py` | A guard for a crash at an area change; who called whom when the game ends (`CB_CRASHCATCH=1`) |
 | `bodylab/floorspot.py` | Where the bots are put beside you: only where there is floor |
 | `bodylab/navmerge.py` | Scans the loaded world's nav mesh again when you are off the kept one (a raid's next region) and adds the new tiles |
@@ -403,6 +437,7 @@ a row says otherwise.
 | `bodylab/brainsrun.py` | Runs a match on an open game |
 | `bodylab/goto.py`, `bodylab/shot.py`, `bodylab/noafk.py` | Positions, window screenshots, the inactivity kick |
 | `lab/lab.py`, `director/director.py`, `perf/sampler.py`, `unlock/unlock_crucible.py` | Shared helpers: the game attach, entity probes, frame timing, the memory reader loader |
+| `bodylab/gamelog.py` | Where you are, by the game's log |
 | `bodylab/navscan.py`, `bodylab/navmesh.py` | The nav-data memory scan and routes (Rusted Lands only so far) |
 | `bodylab/guard*.py` | Crash guards (code caves) for client crashes seen in bot sessions |
 | `bodylab/godaim.py` | Lab-only aim probe: chains into the action cave, patches no game code itself |

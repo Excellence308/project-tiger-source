@@ -76,7 +76,7 @@ obj_investigate_wall.finish()
 ${LINES}.ghost_lines()
 obj_get_weapon.announce()
 o_weapon.create()
-sleep(3)  # open value: ours, nothing observed says what completes the weapon objective
+sleep_until_timeout(obj_get_weapon.reached(), 120)  # ours: at the weapon; at most this long
 obj_get_weapon.finish()`,
     },
     {

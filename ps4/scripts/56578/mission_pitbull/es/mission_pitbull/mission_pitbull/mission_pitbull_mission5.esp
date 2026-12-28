@@ -5,13 +5,14 @@
 #
 # Phase 5, pitbull_atrium_defend_phase: the defence. Two objectives in the order of their names
 # (ours): pitbull_atrium_get_data_objective (no trigger of its own; the get-data placement object
-# is created with it; an open value of ours completes it) and pitbull_atrium_clear_again_objective
-# (done once the three waves of engineering squads, one wave after the other, each once the one
-# before is dead, are dead; ours). The phase's archive ghost link and clear volume are not
-# written.
+# is created with it; a Ghost's scan of the archive, archive_ghost_link, completes it) and
+# pitbull_atrium_clear_again_objective (done once the three waves of engineering squads, one wave
+# after the other, each once the one before is dead, are dead; ours). The phase's clear volume is
+# not written.
 
 mission_pitbull_objective_nav pitbull_atrium_get_data_objective
 mission_pitbull_objective pitbull_atrium_clear_again_objective
+interactable_incident_listener il_scan
 encounter_handle bundle_e45dbdc3
 
 script init(): pass
@@ -21,7 +22,10 @@ script complete(): pass
 script main():
     pitbull_atrium_get_data_objective.announce()
     bundle_e45dbdc3.arm_data()
-    sleep(10)  # open value: ours, nothing observed says what completes the get-data objective
+    il_scan.bind_scan("0xAF720CF5", "pitbull_atrium_defend_phase.archive_ghost_link")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     pitbull_atrium_get_data_objective.finish()
     pitbull_atrium_clear_again_objective.announce()
     bundle_e45dbdc3.begin_waves()

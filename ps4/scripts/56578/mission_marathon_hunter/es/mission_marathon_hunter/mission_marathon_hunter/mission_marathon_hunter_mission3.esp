@@ -9,7 +9,8 @@
 # spawn monitors (pm_final_*_spawn, bound to the volumes of the same name; inferred from the
 # names; in game these waits would stall if nobody enters) see a player inside, each group after
 # the one before is dead (ours). The objective is done when every squad is dead. The two action
-# points, the three ambush announcement sequences and the infinite super hop-on are not written.
+# points, the three ambush announcement sequences are not written; the infinite super hop-on is on
+# for everyone during the final (ours, from its name).
 
 mission_marathon_hunter_objective pf_obj_kill_vex
 encounter_handle bundle_df881839

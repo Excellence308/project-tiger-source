@@ -10,12 +10,22 @@
 #    missed trigger volume cannot hold the mission.
 #  - the outro: registered when the client reports slice 105, at the latest after the 40 s it always waited in a
 #    black screen before (#1419).
+#  - the two opening films: 99.3 s and 47.4 s from start to end report (2681 to 891, run gh42), 99.2 s and 47.3 s live.
+#    The fallback only serves a client that never reports the end. It counts from the step before, about 11 s ahead of the
+#    first film's start, so 70 s and 45 s ended both films early (the first after 60 s, its last four shots never shown).
+#  - the first film is stopped a step before the second plays. In one list the game starts the second, then stops the first,
+#    and a film's end takes the view off the film camera (0x8E39F0): the second film then played without its camera.
+#  - the first film plays once the client reports from the world (udt 6), not with the first list. When the client enters the
+#    world it empties the films' player records (0x7659C0); a film that has begun by then finds no player and leaves out the
+#    Ghost. The live host also sent the film idle first.
 # agr-steps-divide.txt with the Breach served by its own triggers (tools/ps4_setup/d1-breach-waves.py, issue #185):
 # after the rifle, the nine wave triggers are armed and each one places its squads when the client reports it.
 # A Guardian Rises (164), then Fight Through the Wall (objective 14), the Breach Fallen, the Divide (17 on slice 96) and Find the Ship (20, marker 52, on slice 104), driven by the client's incidents (891 = cinematic stopped/skipped), with timeouts
-164  0        0x4786c0e0  sensor-clients-act_cosmo_m0_highway-r113-cine.txt
-164  @891,1726|70  0x4786c0e0  agr-step1.txt
-164  @891,1726|45  0x4786c0e0  agr-step2.txt
+164  0        0x4786c0e0  agr-step0-idle.txt
+164  ~|30     0x4786c0e0  sensor-clients-act_cosmo_m0_highway-r113-cine.txt
+164  @891,1726|180  0x4786c0e0  agr-step1-stop.txt
+164  +1  0x4786c0e0  agr-step1.txt
+164  @891,1726|90  0x4786c0e0  agr-step2.txt
 164  +5       0x4786c0e0  agr-step3t.txt  112
 164  ^0x992bb471/0x1d/30|900  0x4786c0e0  agr-wall-done.txt
 164  +4  0x4786c0e0  agr-breach.txt

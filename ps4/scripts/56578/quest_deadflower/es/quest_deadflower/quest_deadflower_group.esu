@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_group.esu
+#
+# Three blights of the Taken hunt.
+
+static_array<quest_deadflower_blight, 3> _blight
+
+def begin():
+    for b in _blight:
+        b.begin()
+
+def dead():
+    return _blight[0].dead() and _blight[1].dead() and _blight[2].dead()
+
+def finish():
+    for b in _blight:
+        b.finish()
+
+def place_of():
+    return _blight[0]._blight

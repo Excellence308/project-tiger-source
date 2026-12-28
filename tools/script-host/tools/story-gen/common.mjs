@@ -175,3 +175,11 @@ def used():
 def one_used():
     return _use0.is_active() or _use1.is_active()
 `;
+
+// The lines of a step a Ghost's scan completes (src/ghost_scans.mjs); `il` is an interactable_incident_listener il_* of the file. The
+// 300 s are ours: a scan the game never reports does not stop the mission.
+export const SCAN = (il, bundle, row) => `${il}.bind_scan("${bundle}", "${row}")
+${il}.start_scan()
+sleep_until_timeout(${il}.is_scanned(), 300)  # open value: ours
+${il}.stop_scan()`;
+export const SCANNER = (il) => ["interactable_incident_listener", il];

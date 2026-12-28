@@ -3,23 +3,29 @@
 #
 # es\ambient_cosmo\ambient_cosmo\bundle_ed3c5b0a.es
 #
-# The Cosmodrome, slice set 56: its public events (bundle 0xed3c5b0a), one after the other: the
-# extraction crews, 2 variations. Capture: the first comes 465 s after the area's start. Ours: the
-# order, and 480 s from one's end to the next. Not written: the bundle's other events. Generated
+# The Cosmodrome, slice set 56: its public events (bundle 0xed3c5b0a): the extraction crews, 2
+# variations. When one comes, and which, is the host's to say (event_times.rs). Ours: 60 s from
+# its end until the patrol's enemies come back. Not written: the bundle's other events. Generated
 # (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
 # Bungie's script.
 
 @activity_bundle(0xed3c5b0a)
+encounter_handle bundle_d7f68da0
 static_array<ambient_cosmo_event_crews_3, 2> pf_event_dropship_multipoint_fallen
-int first_event = 465
-int next_event = 480
 
 @startup()
 script sc_public_events():
     for event in pf_event_dropship_multipoint_fallen:
         event.arm()
-    sleep(first_event)
     while true:
-        for event in pf_event_dropship_multipoint_fallen:
-            event.run()
-            sleep(next_event)
+        sleep(1)
+        if pf_event_dropship_multipoint_fallen[0].pf_preset.po_event_dropship_multipoint.is_due():
+            bundle_d7f68da0.make_room()
+            pf_event_dropship_multipoint_fallen[0].run()
+            sleep(60)
+            bundle_d7f68da0.event_is_over()
+        if pf_event_dropship_multipoint_fallen[1].pf_preset.po_event_dropship_multipoint.is_due():
+            bundle_d7f68da0.make_room()
+            pf_event_dropship_multipoint_fallen[1].run()
+            sleep(60)
+            bundle_d7f68da0.event_is_over()

@@ -64,11 +64,40 @@ fn offers() -> &'static std::collections::HashMap<(u8, i16), u32> {
     })
 }
 
+/// Whether a character of `class` may take the sale (a package has no class of its own).
+pub(super) fn sale_fits(vendor: u8, sale: u16, class: u32) -> bool {
+    sales().get(&(vendor, sale)).is_some_and(|r| (r.bucket == TEMPORARY && !r.instanced) || !r.instanced || class_fits(r.item, class))
+}
+
+/// The three packages of the starter quest: Titan's Field Issue, Hunter's Cache, Warlock's Initiation.
+const STARTER_PACKAGES: [u16; 3] = [3437, 3438, 3439];
+
+/// What a quest's sale puts in the bag: its item, or what is in the package.
+/// shortcut: a package's contents are in no game file. The starter's "set of plate, and a stash of Glimmer"
+/// is the cheapest of each armour piece the same vendor sells the class; any other package gives nothing.
+fn quest_gifts(vendor: u8, sale: u16, class: u32) -> Vec<(u16, u32)> {
+    let Some(row) = sales().get(&(vendor, sale)) else { return Vec::new() };
+    if row.bucket != TEMPORARY || row.instanced {
+        return vec![(row.item, u32::from(!row.instanced))];
+    }
+    if !STARTER_PACKAGES.contains(&row.item) {
+        return Vec::new();
+    }
+    let piece = |bucket: u8| {
+        sales().iter().filter(|(k, r)| k.0 == vendor && r.bucket == bucket && r.instanced && class_fits(r.item, class))
+            .min_by_key(|(k, r)| (r.costs.first().map_or(u32::MAX, |c| c.1), k.1)).map(|(_, r)| (r.item, 0))
+    };
+    (0x07..=0x0a).filter_map(piece).chain(crate::content::item_index(GLIMMER).map(|g| (g, PACKAGE_GLIMMER))).collect()
+}
+
 /// Accepting a quest in a vendor's conversation: the questline's first step, once.
 fn accept_quest(s: &mut Snapshot, vendor: u8, a: i16, line: u32, template: &[u8]) -> Result<String, Refusal> {
     use super::starter_quest as q;
     if let Some((instance, step)) = q::held_line(s, line) {
         return Ok(format!("vendor {vendor} interaction {a}: questline {line:#x} already held (step {step}, {instance:#x}); nothing given"));
+    }
+    if q::is_done(s, line) {
+        return Ok(format!("vendor {vendor} interaction {a}: questline {line:#x} is finished; nothing given"));
     }
     let content = match q::line_step(line, 0) {
         Ok(c) => c,
@@ -242,13 +271,21 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
     // An answer in a vendor's conversation that sells nothing (the reply's sale flag is 0 in the
     // vendor's definition): the live server acknowledged it. shortcut: a gift it may carry (one did,
     // live) is not given, until the item is known.
-    if sale == -1 {
-        use super::starter_quest as q;
-        if b == 0 && q::values_enabled() {
-            if let Some(what) = q::turn_in(s, v.index, a, template)? {
-                return Ok(format!("vendor {} interaction {a}: {what}", v.index));
+    use super::starter_quest as q;
+    // A quest step's turn-in; the sale it names is its reward, free whatever its price.
+    if b == 0 && q::values_enabled() && q::turn_in_offers(v.index, a, sale) {
+        let gifts = match u16::try_from(sale) {
+            Ok(n) if !sale_fits(v.index, n, s.class_type) => {
+                return Err(Refusal::new(Status::NotAvailable, format!("vendor {} sale {sale} is another class's", v.index)));
             }
+            Ok(n) => quest_gifts(v.index, n, s.class_type),
+            Err(_) => Vec::new(),
+        };
+        if let Some(what) = q::turn_in(s, v.index, a, &gifts, template)? {
+            return Ok(format!("vendor {} interaction {a}: {what}", v.index));
         }
+    }
+    if sale == -1 {
         if let Some(&line) = offers().get(&(v.index, a)) {
             // The offer's first reply accepts; any other gives nothing.
             if b != 0 {

@@ -77,12 +77,13 @@ goto_door_charge.finish()`,
       name: "clear_taken_mind_a_phase",
       region: "mind_a",
       short: "clear the Taken",
-      comment: `clearing the Taken. One objective, clear_taken (no trigger of its own). Ours: it is done once the entry's two snipers one run of the live capture serves (entry_upper_sniper_squad, entry_lower_sniper_squad) are dead; which squads it counts is not observed. The mind's strike door is ordered open again (for a start at this phase). The phase's volume (clear_taken_volume) is not written.`,
+      comment: `clearing the Taken. One objective, clear_taken (no trigger of its own). Ours: it places the elevator hall's two anchors and its left and right squads, where the objective is given, and is done once they are dead; which squads it counts is not observed. The mind's strike door is ordered open again (for a start at this phase). The phase's volume (clear_taken_volume) is not written.`,
       objectives: ["clear_taken"],
       encs: [MIND],
       body: `${MIND}.open_strike_door()
 clear_taken.announce()
-sleep_until(${MIND}.entry_cleared())
+${MIND}.place_elevator()
+sleep_until(${MIND}.elevator_cleared())
 clear_taken.finish()`,
     },
     {
@@ -151,9 +152,17 @@ def open_strike_doors():
     {
       bundle: MIND,
       id: 0x5e50029c,
-      header: `The mind: the encounter of the phases in slice 128, in the bundle 0x5e50029c (no name found for it). Written: the entry's upper and lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), the squads one run of the live capture serves on the load of slice 128, and the strike door (turing_strikedoor_device). Not written: the rest of the entry, the hall, the elevator, the depths and the malice squads, the vendor squad, the elevator device, the spawn and summon triggers, the boss teleport point set and the vendor's performance sensor: one run of the live capture does not serve them and what places them is not in the rows.`,
+      header: `The mind: the encounter of the phases in slice 128, in the bundle 0x5e50029c (no name found for it). Written: the entry's upper and lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), the squads one run of the live capture serves on the load of slice 128, the strike door (turing_strikedoor_device), and the rest of the entry, the hall, the depths and the elevator's squads. That run does not serve those: that each group comes at the spawn trigger of its name is inferred from the rows. Not written: elevator_vandal_squad and malice_thrall_squad (no spawn point found), the other malice squads, the vendor squad, the elevator device, the summon trigger, the boss teleport point set and the vendor's performance sensor.`,
       body(e) {
         e.decl("device", "turing_strikedoor_device");
+        e.trig("entry_anchor_spawn_trigger:entry_anchor_spawn_volume", "hall_spawn_trigger:hall_spawn_volume", "depths_spawn_trigger:depths_spawn_volume", "depths_anchor_spawn_trigger:depths_anchor_spawn_volume");
+        const at = (group, ...squads) => `# ours: the squads named for this trigger come when a player reaches it
+@startup()
+script ss_${group}():
+    ${group}_spawn_trigger.reset()
+    sleep_until(${group}_spawn_trigger.is_triggered())
+    ${e.P(...squads)}`;
+        const elevator = ["elevator_anchor_squad01", "elevator_anchor_squad02", "elevator_left_squad", "elevator_right_squad"];
         return `def close_strike_door():
     turing_strikedoor_device.set_device_position(0)
 
@@ -163,8 +172,19 @@ def open_strike_door():
 def place_entry():
     ${e.P("entry_upper_sniper_squad", "entry_lower_sniper_squad")}
 
-def entry_cleared():
-    return ${e.D("entry_upper_sniper_squad", "entry_lower_sniper_squad")}`;
+def place_elevator():
+    ${e.P(...elevator)}
+
+def elevator_cleared():
+    return ${e.D(...elevator)}
+
+${at("entry_anchor", "entry_front_anchor_squad", "entry_lower_squad01", "entry_lower_squad02", "entry_anchor_squad", "entry_anchor_adds_squad")}
+
+${at("hall", "hall_thrall_squad", "hall_sniper_squad")}
+
+${at("depths", "depths_top_squad", "depths_top_right_squad", "depths_top_left_squad", "depths_sniper_mid_squad", "depths_sniper_rear_squad")}
+
+${at("depths_anchor", "depths_anchor_btm_squad", "depths_btm_squad")}`;
       },
     },
   ],

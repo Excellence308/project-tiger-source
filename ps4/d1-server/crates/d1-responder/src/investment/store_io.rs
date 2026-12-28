@@ -46,6 +46,7 @@ pub fn load(instances: &[u64], mint: usize) -> anyhow::Result<Snapshot> {
             account_instances: a.slot_instances.clone(),
             attributes: c.attributes.iter().filter(|(k, _)| k.starts_with("investment.")).map(|(k, v)| (k.clone(), v.clone())).collect(),
             bounties: c.bounties.iter().map(|(h, b)| (*h, (b.objectives.clone(), b.completed))).collect(),
+            completions: c.completions.keys().copied().collect(),
             ..Snapshot::default()
         };
         let items: BTreeMap<u64, Vec<u8>> = c.items.iter().map(|i| (i.soid, i.element.clone())).collect();

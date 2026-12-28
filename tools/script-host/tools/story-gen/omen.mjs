@@ -91,7 +91,7 @@ _pf_obj_enter_ship.finish()`,
       name: "use_hold_computer_phase",
       region: START,
       short: "use the computer in the hold",
-      comment: `the computer in the hold. One objective, _pf_obj_use_computer (no trigger of its own), active in the start slice and then in slice 96. The hold's bundle (${HOLD}) is served on the entry to slice 96: its squads, in the order that run shows them change (the front room, the mid room and the final room's lure psions and terminal squads), are placed as the objective starts (ours) and it is done once they are dead (ours: what counts as using the computer is not observed). The terminal object and its ghost link and the room triggers are not written.`,
+      comment: `the computer in the hold. One objective, _pf_obj_use_computer (no trigger of its own), active in the start slice and then in slice 96. The hold's bundle (${HOLD}) is served on the entry to slice 96: its squads, in the order that run shows them change (the front room, the mid room and the final room's lure psions and terminal squads), are placed as the objective starts (ours). Once they are dead a Ghost scans the terminal (gl_cabal_terminal), which is what completes the objective. The room triggers are not written.`,
       objectives: ["_pf_obj_use_computer"],
       decls: [["location", "wall"]],
       encs: [HOLD],
@@ -104,6 +104,9 @@ breech_door_device.set_device_position(1)  # again, for a start at this phase
 # One run of the live capture shuts the breech door as this objective starts (and opens it about 9 seconds later); the shutting is not written, so that nobody is shut out.
 ${HOLD}.begin_fight()
 sleep_until(${HOLD}.fight_cleared())
+${HOLD}.show_terminal()
+sleep_until_timeout(${HOLD}.terminal_scanned(), 300)  # open value: ours
+${HOLD}.hide_terminal()
 _pf_obj_use_computer.finish()
 wall_door_device.set_device_position(1)  # one run of the live capture shows it as this objective ends and the walk to the Wall starts`,
     },
@@ -130,9 +133,10 @@ _pf_obj_goto_wall.finish()`,
       name: "activate_rupture_phase",
       region: "wall",
       short: "scout the wall and the rupture, scan the statues",
-      comment: `the Wall. Four objectives in the order one run of the live capture shows them, all active in slice 152: pf_obj_scout_wall, pf_obj_scout_rupture, pf_obj_scan_first_statue and pf_obj_scan_other_statues (none has a trigger of its own). The phase's other three objectives (pf_obj_approach_rupture, pf_obj_contain_rupture, pf_obj_enter_rupture) never activate in that run and are not scripted (open). The wall's bundle (${WALL}, served on the entry to slice 152) holds the fight: its first squads (the Rocksteady, the fodder, the range squads, the ambient squads and the two single thralls, in the order that run shows them change) are placed as the first objective starts, which is done once the spawn-two-thrall trigger of the bundle has fired (inferred from the row name: it is the wall entry); the turret, second pillar and wizard squads are placed as the second starts, done once the Rocksteady's retreat trigger has fired (inferred from the row name); the third is done once the phase's trigger pt_scan_first_statue has fired (inferred). Nothing observed says what completes the last: its wait is an open value of ours. The gate triggers (pt_gate, pt_enter_gate), the statue objects and ghost links and the wall's other rows are not written.`,
+      comment: `the Wall. Four objectives in the order one run of the live capture shows them, all active in slice 152: pf_obj_scout_wall, pf_obj_scout_rupture, pf_obj_scan_first_statue and pf_obj_scan_other_statues (none has a trigger of its own). The phase's other three objectives (pf_obj_approach_rupture, pf_obj_contain_rupture, pf_obj_enter_rupture) never activate in that run and are not scripted (open). The wall's bundle (${WALL}, served on the entry to slice 152) holds the fight: its first squads (the Rocksteady, the fodder, the range squads, the ambient squads and the two single thralls, in the order that run shows them change) are placed as the first objective starts, which is done once the spawn-two-thrall trigger of the bundle has fired (inferred from the row name: it is the wall entry); the turret, second pillar and wizard squads are placed as the second starts, done once the Rocksteady's retreat trigger has fired (inferred from the row name); the third is done once a Ghost has scanned the first statue; the last once it has scanned two more, one after the other, at two of the nine places at random (three statues in all: destinypedia, Enemy of My Enemy; that the places are drawn is from their name, ap_random_statue). The gate triggers (pt_gate, pt_enter_gate) and the wall's other rows are not written.`,
       objectives: ["pf_obj_scout_wall", "pf_obj_scout_rupture", "pf_obj_scan_first_statue", "pf_obj_scan_other_statues"],
       trigs: ["pt_gate", "pt_enter_gate", "pt_scan_first_statue"],
+      instances: [["static_array<nav_point, 9>", "ap_random_statue"], ["int", "first"], ["int", "second"]],
       encs: [WALL],
       handles: [BOW],
       body: `pf_obj_scout_wall.announce()
@@ -146,10 +150,24 @@ ${WALL}.place_rupture()
 sleep_until(${WALL}.retreat_started())
 pf_obj_scout_rupture.finish()
 pf_obj_scan_first_statue.announce()
-sleep_until(pt_scan_first_statue.is_triggered())
+${WALL}.show_first_statue()
+sleep_until_timeout(${WALL}.statue_scanned(), 300)  # open value: ours
+${WALL}.hide_statue()
 pf_obj_scan_first_statue.finish()
 pf_obj_scan_other_statues.announce()
-sleep(10)  # open value: ours, nothing observed says what completes the other statues
+first = mathlib.random_int_inclusive(0, 8)
+second = first + mathlib.random_int_inclusive(1, 8)
+if second > 8:
+    second = second - 9
+${WALL}.show_statue(first)
+pf_obj_scan_other_statues._player_objective.nav_point_activate(ap_random_statue[first])
+sleep_until_timeout(${WALL}.statue_scanned(), 300)  # open value: ours
+${WALL}.hide_statue()
+${WALL}.show_statue(second)
+pf_obj_scan_other_statues._player_objective.nav_point_activate(ap_random_statue[second])
+sleep_until_timeout(${WALL}.statue_scanned(), 300)  # open value: ours
+${WALL}.hide_statue()
+pf_obj_scan_other_statues._player_objective.nav_point_clear()
 pf_obj_scan_other_statues.finish()`,
     },
     {
@@ -232,7 +250,8 @@ def place_advance():
     {
       bundle: HOLD,
       id: 0x1c988963,
-      header: `The hold: the bundle 0x1c988963 (slice set 96; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 96, in that order: the front room's floor fodder and phalanx, the mid room's catwalk legionary and under-catwalk fodder, the final room's lure psions, the terminal phalanx and core and the terminal psions. Not written: the front room's psions and nook fodder, the mid room's catwalk anchor, the second-tier squads (_t2), the terminal object and its ghost link, the four room triggers and the objective row: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The hold: the bundle 0x1c988963 (slice set 96; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 96, in that order: the front room's floor fodder and phalanx, the mid room's catwalk legionary and under-catwalk fodder, the final room's lure psions, the terminal phalanx and core and the terminal psions. Not written: the front room's psions and nook fodder, the mid room's catwalk anchor, the second-tier squads (_t2), the four room triggers and the objective row: one run of the live capture does not show them change and what places them is not in the rows.`,
+      extraDecls: ["object o_cabal_terminal", "interactable_incident_listener il_terminal"],
       body(e) {
         e.bools.push("hold_done = false");
         const all = ["_sq_front_room_floor_fodder", "_sq_front_room_phalanx", "_sq_mid_room_catwalk_legionary", "_sq_mid_room_under_catwalk_fodder", "_sq_final_room_lure_psions", "_sq_final_room_terminal_phalanx", "_sq_final_room_terminal_core", "_sq_final_room_terminal_psions"];
@@ -246,14 +265,25 @@ ${all.map((n) => `    ${e.P(n)}`).join("\n")}
     hold_done = true
 
 def fight_cleared():
-    return hold_done`;
+    return hold_done
+
+def show_terminal():
+    o_cabal_terminal.create()
+    il_terminal.bind_scan("0x1C988963", "gl_cabal_terminal")
+    il_terminal.start_scan()
+
+def terminal_scanned():
+    return il_terminal.is_scanned()
+
+def hide_terminal():
+    il_terminal.stop_scan()`;
       },
     },
     {
       bundle: WALL,
       id: 0x14d44d70,
-      header: `The Wall: the bundle 0x14d44d70 (slice set 152; no name found for it). Written: the squads one run of the live capture shows change, in that order, and the two triggers with volumes it crosses (pt_spawn_two_thrall_on_wall_entry and pt_start_rocksteady_retreat). The squads are split into the groups the phases place by our reading of their names. Not written: the statue objects and ghost links, the gateway prefab's objects (its device is ordered), the blight objects, the first-tier-only and second-tier squads that run does not show (_t2, the explosive thrall, the Taken thrall 1 and 3, the cheese punish squads other than the one under the portal, the boss knights), the wall trigger, the Rocksteady's death trigger, the thrall trackers, the boss performance and the portal anchors' spawn information: one run of the live capture does not show them change and what places them is not in the rows, or they have no volume row. The boss fodder squads are the six whose names start _sq_hive_boss_fodder_ and do not name a Taken thrall (open: whether that run's list means those six).`,
-      extraDecls: [`${W}_gate pf_gateway`],
+      header: `The Wall: the bundle 0x14d44d70 (slice set 152; no name found for it). Written: the squads one run of the live capture shows change, in that order, and the two triggers with volumes it crosses (pt_spawn_two_thrall_on_wall_entry and pt_start_rocksteady_retreat). The squads are split into the groups the phases place by our reading of their names. Not written: the gateway prefab's objects (its device is ordered), the blight objects, the first-tier-only and second-tier squads that run does not show (_t2, the explosive thrall, the Taken thrall 1 and 3, the cheese punish squads other than the one under the portal, the boss knights), the wall trigger, the Rocksteady's death trigger, the thrall trackers, the boss performance and the portal anchors' spawn information: one run of the live capture does not show them change and what places them is not in the rows, or they have no volume row. The boss fodder squads are the six whose names start _sq_hive_boss_fodder_ and do not name a Taken thrall (open: whether that run's list means those six).`,
+      extraDecls: [`${W}_gate pf_gateway`, "object o_hive_statue_static_first", "static_array<object, 9> o_hive_statue", "interactable_incident_listener il_statue"],
       body(e) {
         e.bools.push("contain_done = false");
         e.trig("pt_spawn_two_thrall_on_wall_entry:_tr_spawn_two_thrall_on_wall_entry", "pt_start_rocksteady_retreat:_tr_start_rocksteady_retreat");
@@ -275,6 +305,22 @@ ${place(WALL_RUPTURE)}
 
 def retreat_started():
     return pt_start_rocksteady_retreat.is_triggered()
+
+def show_first_statue():
+    o_hive_statue_static_first.create()
+    il_statue.bind_scan("0x14D44D70", "gl_first_statue")
+    il_statue.start_scan()
+
+def show_statue(n):
+    o_hive_statue[n].create()
+    il_statue.bind_scan("0x14D44D70", "gl_statues", n)
+    il_statue.start_scan()
+
+def statue_scanned():
+    return il_statue.is_scanned()
+
+def hide_statue():
+    il_statue.stop_scan()
 
 def begin_contain():
     sc_contain.wake()

@@ -62,20 +62,18 @@ pf_obj_travel_to_st.finish()`,
       name: "phase_engineering_get_cache",
       region: "engineering",
       short: "find the antenna",
-      comment: `the antenna (inferred from the objective's name, pf_obj_find_antenna; an incoming and a completion line, no trigger of its own). The engineering bundle (${ENG}, slice set 56) raises the antenna and its light, places the antenna's three squads, the upstairs squads (on the spawn trigger pt_eng_upstairs_spawn, inferred from the name) and arms the antenna's interaction (pf_placement_find_antenna, an object with an interactable): the objective is done once a player has used it and the squads that leave (on pt_eng_leaving_spawn, inferred) are dead. The order is ours. The nav point is not written.`,
+      comment: `the antenna (inferred from the objective's name, pf_obj_find_antenna; an incoming and a completion line, no trigger of its own). The engineering bundle (${ENG}, slice set 56) raises the antenna and its light, places the antenna's three squads and, once they are dead, arms the antenna's interaction (pf_placement_find_antenna, an object with an interactable): the objective is done once a player has used it. The upstairs squads (on pt_eng_upstairs_spawn) and the squads that leave (on pt_eng_leaving_spawn; both inferred from the names) come if somebody walks into their trigger, and nothing waits for them: a player who never did could not use the antenna. The order is ours. The nav point is not written.`,
       objectives: ["pf_obj_find_antenna"],
       encs: [ENG],
       body: `pf_obj_find_antenna.announce()
 ${ENG}.raise_antenna()
 ${ENG}.begin_antenna()
-sleep_until(${ENG}.antenna_cleared())
 ${ENG}.begin_upstairs()
-sleep_until(${ENG}.upstairs_cleared())
+sleep_until(${ENG}.antenna_cleared())
 ${ENG}.arm_antenna()
 sleep_until(${ENG}.antenna_used())
 ${ENG}.antenna_disarm()
 ${ENG}.begin_leaving()
-sleep_until(${ENG}.leaving_cleared())
 pf_obj_find_antenna.finish()`,
     },
     {

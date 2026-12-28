@@ -145,6 +145,20 @@ pub fn init(npid: &str, account: u64) {
                         if let Err(e) = crate::player_store::identity_for(&cfg.dir, &cfg.player, first) {
                             warn!("⚠ MP: player store identity for '{}': {e:#}", cfg.player);
                         }
+                        if let Err(e) = crate::player_store::claim_names(&cfg.dir) {
+                            warn!("⚠ MP: the names' owners were not filed: {e:#}");
+                        }
+                        let dir = cfg.dir.clone();
+                        s.identity.set_owned(d1_mp::identity::Resolver(std::sync::Arc::new(move |id: &OnlineId| {
+                            d1_status::names::owner(&dir, id.as_str())?;
+                            match crate::player_store::identity_for(&dir, id.as_str(), first) {
+                                Ok(i) => Some(d1_mp::identity::AccountSoid(i.account)),
+                                Err(e) => {
+                                    warn!("⚠ MP: player store identity for '{id}': {e:#}");
+                                    None
+                                }
+                            }
+                        })));
                         s.identity.set_resolver(d1_mp::identity::Resolver(std::sync::Arc::new(move |id: &OnlineId| {
                             match crate::player_store::identity_for(&cfg.dir, id.as_str(), first) {
                                 Ok(i) => Some(d1_mp::identity::AccountSoid(i.account)),

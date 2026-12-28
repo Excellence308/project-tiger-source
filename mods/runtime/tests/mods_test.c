@@ -39,6 +39,8 @@ static const char* mods_dir;
 static char scratch[512], state[600];
 static double now;
 static char where[16] = "orbit";
+static const char* element = "";
+static int social, shut_activity, travelled = 1;
 
 static void note(const char* fmt, ...) {
     va_list ap;
@@ -80,7 +82,23 @@ static int join(void* u, const char* session, const char* invitation) {
     note("join %s %s\n", session, invitation);
     return 1;
 }
-static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join};
+static void ability_colour(void* u, int rgb) {
+    note("abilities %d\n", rgb);
+}
+static void sprint_cooldown(void* u, int on) {
+    note("sprint cooldown %d\n", on);
+}
+static int travel(void* u, int ask, int activity) {
+    if (ask == D1MOD_TRAVEL_HERE) return social;
+    if (ask == D1MOD_TRAVEL_GO) note("travel to %d\n", activity);
+    if (ask == D1MOD_TRAVEL_GO) return travelled;
+    return activity == 7 ? -1 : activity != shut_activity;
+}
+static int button_icons(void* u, const char* controller) {
+    note("icons %s\n", controller ? controller : "the game's own");
+    return !controller || strcmp(controller, "Abacus");
+}
+static const D1ModHost host = {NULL, rect, text, text_width, clip, logged, send_json, capture, join, ability_colour, sprint_cooldown, travel, button_icons};
 
 static void clear(void) {
     out_n = 0;
@@ -172,7 +190,7 @@ static int start(const char* release, const char* user, const char* server, cons
 }
 
 static void frame(double later) {
-    D1ModGame game = {where, "", "You", 0};
+    D1ModGame game = {where, "", "You", 0, element};
     now += later;
     d1mod_frame(1920, 1080, 1, now, &game);
 }
@@ -204,7 +222,8 @@ enum { ENTER = 40, ESC = 41, BACKSPACE = 42, TAB = 43, HOME = 74, PAGE_UP = 75, 
 static void limits(void) {
     const char* r = folder("limits");
     mod(r, "loop", "mod.on('draw', () => { for (;;) {} });");
-    mod(r, "promises", "mod.on('draw', () => { const f = () => Promise.resolve().then(f); f(); });");
+    /* f gives nothing back: a chain of answers would fill the memory first on a fast PC, and end without a word */
+    mod(r, "promises", "mod.on('draw', () => { const f = () => { Promise.resolve().then(f); }; f(); });");
     mod(r, "forever", "for (;;) {}");
     mod(r, "bomb", "mod.on('draw', () => { 'x'.repeat(1 << 26); });");
     mod(r, "deep", "mod.on('draw', () => { const f = () => f() + 1; f(); });");
@@ -452,6 +471,328 @@ static void prompt(const char* settings_c) {
     frame(0.1);
     SAW("58=f1;F1|");
     free(source);
+}
+
+/* the player's own element, and the colour of the ability boxes: the game's own again with the mod gone */
+static void abilities(void) {
+    const char* r = folder("abilities");
+    mod(r, "tint", "const set = () => mod.hud.abilityColour({ solar: 0xff8000, arc: 0 }[mod.game.element]);\n"
+                   "mod.on('game', () => { mod.log('element ' + mod.game.element); set(); });");
+    mod(r, "other", "mod.on('settings', s => mod.hud.abilityColour(s.loud ? 0x00ff00 : null));");
+    mod(r, "wrong", "mod.on('game', () => mod.hud.abilityColour(0xff8000ff));");
+    mod(r, "breaks", "mod.hud.abilityColour(0x123456); mod.on('timers2', () => {});");
+    mod(r, "quiet", "mod.on('draw', () => {});");
+    element = "";
+    CHECK(start(r, NULL, "test", "tint other quiet") == 3);
+    frame(0.1);
+    NOT_SAW("abilities"); /* nothing known, nothing coloured */
+    element = "solar";
+    frame(0.1);
+    SAW("log tint: element solar\nabilities 16744448\n");
+    frame(0.1);
+    CHECK(count("abilities ") == 1); /* only told when something changed */
+    element = "arc";
+    frame(0.1);
+    SAW("abilities 0\n"); /* black is a colour */
+    clear();
+    element = "void"; /* none for this one */
+    frame(0.1);
+    SAW("abilities -1\n");
+    element = "solar";
+    frame(0.1);
+    clear();
+    CHECK(d1mod_set_on("quiet", 0));
+    NOT_SAW("abilities");
+    CHECK(d1mod_set_on("tint", 0));
+    CHECK(count("abilities -1") == 1);
+
+    /* the last to ask wins, and only it takes the colour off */
+    CHECK(d1mod_set_on("tint", 1));
+    element = "arc";
+    frame(0.1);
+    CHECK(d1mod_set_setting("other", "loud", "true"));
+    SAW("abilities 65280\n");
+    clear();
+    CHECK(d1mod_set_on("tint", 0));
+    NOT_SAW("abilities");
+    CHECK(d1mod_set_setting("other", "loud", "false"));
+    SAW("abilities -1\n");
+    CHECK(d1mod_set_setting("other", "loud", "true"));
+    clear();
+    d1mod_stop();
+    CHECK(count("abilities -1") == 1);
+
+    /* a colour that isn't one, and a mod that stops after setting its own */
+    element = "";
+    start(r, NULL, "test", "wrong breaks");
+    SAW("abilities 1193046\n");
+    SAW("abilities -1\n");
+    CHECK(!info("breaks").running);
+    element = "void";
+    frame(0.1);
+    SAW("abilityColour needs 0xRRGGBB");
+    CHECK(!info("wrong").running);
+    element = "";
+}
+
+/* the ability colours mod, as it comes with the release */
+static void ability_colours(void) {
+    element = "";
+    start(mods_dir, NULL, "our", "");
+    CHECK(info("ability-colours").name[0] && !info("ability-colours").on); /* off until switched on */
+    element = "void";
+    frame(0.1);
+    NOT_SAW("abilities");
+    CHECK(d1mod_set_on("ability-colours", 1)); /* in the middle of the game */
+    SAW("abilities 7686282\n");
+    clear();
+    element = "solar";
+    frame(0.1);
+    element = "arc";
+    frame(0.1);
+    frame(0.1);
+    SAW("abilities 13785628\nabilities 5022642\n");
+    CHECK(count("abilities ") == 2);
+    clear();
+    element = "";
+    frame(0.1);
+    SAW("abilities -1\n");
+    element = "solar";
+    frame(0.1);
+    clear();
+    CHECK(d1mod_set_on("ability-colours", 0));
+    CHECK(count("abilities -1") == 1 && count("abilities ") == 1);
+    element = "";
+}
+
+/* the cooldown of the player's own sprint: away while a mod wants it away, and back whichever way that mod ends */
+static void sprint(void) {
+    const char* r = folder("sprint");
+    mod(r, "runner", "mod.on('settings', s => mod.player.sprintCooldown(!s.loud));");
+    mod(r, "other", "mod.player.sprintCooldown(false);");
+    mod(r, "asks", "mod.player.sprintCooldown(); mod.player.sprintCooldown(true);");
+    mod(r, "wrong", "mod.player.sprintCooldown(false); mod.on('draw', () => mod.player.sprintCooldown(0));");
+    CHECK(start(r, NULL, "test", "runner asks") == 2);
+    frame(0.1);
+    NOT_SAW("sprint"); /* nobody wants it away */
+    CHECK(d1mod_set_setting("runner", "loud", "true"));
+    SAW("sprint cooldown 0\n");
+    CHECK(d1mod_set_on("other", 1));
+    CHECK(d1mod_set_on("asks", 0));
+    CHECK(d1mod_set_setting("runner", "loud", "false"));
+    CHECK(count("sprint cooldown") == 1); /* the other still does */
+    CHECK(d1mod_set_on("other", 0));
+    CHECK(count("sprint cooldown") == 2);
+    SAW("sprint cooldown 0\nsprint cooldown 1\n");
+    clear();
+    CHECK(d1mod_set_on("wrong", 1));
+    SAW("sprint cooldown 0\n");
+    frame(0.1);
+    SAW("sprintCooldown needs true or false");
+    SAW("sprint cooldown 1\n"); /* it stopped working */
+    CHECK(!info("wrong").running);
+    CHECK(d1mod_set_on("other", 1));
+    clear();
+    d1mod_stop();
+    CHECK(count("sprint cooldown 1") == 1 && count("sprint cooldown") == 1);
+}
+
+/* the mod that takes it away, as it comes with the release */
+static void no_sprint_cooldown(void) {
+    start(mods_dir, NULL, "this-pc", "");
+    CHECK(info("no-sprint-cooldown").name[0] && !info("no-sprint-cooldown").on); /* off until switched on */
+    frame(0.1);
+    NOT_SAW("sprint cooldown");
+    CHECK(d1mod_set_on("no-sprint-cooldown", 1)); /* in the middle of the game */
+    frame(0.1);
+    CHECK(count("sprint cooldown 0") == 1 && count("sprint cooldown") == 1);
+    CHECK(d1mod_set_on("no-sprint-cooldown", 0));
+    CHECK(count("sprint cooldown 1") == 1);
+    CHECK(start(mods_dir, NULL, "test", "no-sprint-cooldown") == 1);
+    /* never on Our servers, switched on or not */
+    CHECK(start(mods_dir, NULL, "our", "no-sprint-cooldown") == 0);
+    CHECK(start(mods_dir, NULL, NULL, "no-sprint-cooldown") == 0);
+    frame(0.1);
+    NOT_SAW("sprint cooldown");
+    CHECK(!info("no-sprint-cooldown").running && !strcmp(info("no-sprint-cooldown").problem, "It doesn't run on these servers."));
+}
+
+/* a mod asks for a destination: every answer of the game's reaches it, and nothing that isn't an activity gets out */
+static void travels(void) {
+    const char* r = folder("travels");
+    mod(r, "guide", "mod.every(1, () => mod.log([mod.travel.here(), mod.travel.may(5), mod.travel.may(6), mod.travel.may(7), mod.travel.go(5)].join()));");
+    mod(r, "lost", "mod.every(1, () => mod.travel.go('5'));");
+    social = 1, shut_activity = 6, travelled = 1;
+    CHECK(start(r, NULL, "test", "guide lost") == 2);
+    frame(1.1);
+    SAW("travel to 5\nlog guide: asks for activity 5\nlog guide: true,true,false,,true\n");
+    SAW("travel.go needs an activity");
+    CHECK(count("travel to ") == 1 && !info("lost").running && info("guide").running);
+    clear();
+    social = 0, travelled = 0;
+    frame(1.1);
+    SAW("log guide: false,true,false,,false\n");
+    NOT_SAW("asks for activity");
+
+    /* a game that has no answer: nowhere to go */
+    D1ModHost without = host;
+    without.travel = NULL;
+    d1mod_stop();
+    clear();
+    CHECK(d1mod_start(&without, r, NULL, state, "test") >= 1);
+    frame(1.1);
+    SAW("log guide: false,,,,false\n");
+    NOT_SAW("travel to");
+    travelled = 1;
+}
+
+/* the Tower travel mod, as it comes with the release */
+static void tower_travel(void) {
+    enum { M = 16, DOWN = 81, RIGHT = 79 };
+    social = 1, shut_activity = 94, travelled = 1;
+    start(mods_dir, NULL, "this-pc", "");
+    snprintf(where, sizeof where, "world");
+    CHECK(info("tower-travel").name[0] && !info("tower-travel").on); /* off until switched on */
+    /* not on Our servers yet, switched on or not */
+    CHECK(start(mods_dir, NULL, "our", "tower-travel") == 0);
+    CHECK(start(mods_dir, NULL, "test", "tower-travel") == 1);
+    start(mods_dir, NULL, "this-pc", "");
+    frame(0.1);
+    CHECK(!press(M) && !count("capture"));
+    CHECK(start(mods_dir, NULL, "this-pc", "tower-travel") == 1);
+    frame(0.1);
+    CHECK(!press(M)); /* in orbit the Director is there */
+    snprintf(where, sizeof where, "world");
+    social = 0;
+    clear();
+    frame(0.1);
+    CHECK(!press(M) && !count("text ") && !count("capture")); /* on patrol the key is the game's */
+
+    social = 1;
+    frame(0.1);
+    SAW("M: pick a destination|");
+    CHECK(press(M));
+    SAW("capture 1");
+    clear();
+    frame(0.1);
+    SAW("text ffffffff");
+    SAW("Patrol the Cosmodrome|");
+    SAW("Raids|");
+    NOT_SAW("Vault of Glass|");
+    press(DOWN), press(DOWN), press(DOWN), press(DOWN); /* the Dreadnaught, which is shut */
+    press(ENTER);
+    NOT_SAW("travel to");
+    clear();
+    frame(0.1);
+    SAW("You can't go there yet.|");
+    SAW("Where to?|"); /* and the list stays */
+    press(UP);
+    press(ENTER);
+    SAW("travel to 95");
+    SAW("capture 0");
+    clear();
+    frame(0.1);
+    SAW("On the way: Patrol Mars|");
+    NOT_SAW("Where to?|");
+    CHECK(!press(M)); /* not twice */
+    clear();
+    frame(7); /* the game did nothing */
+    SAW("The game stayed here.");
+    CHECK(press(M)); /* it is asked again, and leaves */
+    press(ENTER);
+    SAW("travel to 95");
+    snprintf(where, sizeof where, "loading"); /* all there is to see is black, for up to a minute */
+    clear();
+    frame(7);
+    SAW("On the way: Patrol Mars|");
+    NOT_SAW("The game stayed here.");
+    clear();
+    frame(20);
+    SAW("On the way: Patrol Mars   (still looking for others, or loading)|");
+    snprintf(where, sizeof where, "world");
+    social = 0;
+    frame(0.1);
+    clear();
+    frame(7);
+    CHECK(!count("text ")); /* there: nothing left over */
+
+    /* the whole of a long list can be reached; a menu, or being left behind by the leader, closes it */
+    social = 1;
+    frame(0.1);
+    CHECK(press(M));
+    press(RIGHT);
+    for (int i = 0; i < 80; i++) press(DOWN);
+    clear();
+    frame(0.1);
+    SAW("Bad Blood|");
+    NOT_SAW("A Guardian Rises|");
+    press(ENTER);
+    SAW("travel to 457");
+    frame(7);
+    CHECK(press(M));
+    clear();
+    social = 0;
+    frame(0.1);
+    SAW("capture 0");
+    d1mod_stop();
+    snprintf(where, sizeof where, "orbit");
+    travelled = 1;
+}
+
+/* whose buttons the prompts show: the last mod to choose wins, and the game's own are back whichever way that mod ends */
+static void buttons(void) {
+    const char* r = folder("buttons");
+    mod(r, "one", "mod.log('one ' + mod.hud.buttonIcons('Xbox 360')); mod.on('settings', () => mod.log('back ' + mod.hud.buttonIcons()));");
+    mod(r, "two", "mod.hud.buttonIcons('PS3'); mod.on('draw', () => { if (mod.settings.loud) throw new Error('broken'); });");
+    mod(r, "odd", "mod.log('odd ' + mod.hud.buttonIcons('Abacus'));");
+    CHECK(start(r, NULL, "test", "one") == 1);
+    SAW("icons Xbox 360\nlog one: one true\n");
+    clear();
+    CHECK(d1mod_set_on("two", 1));
+    SAW("icons PS3\n");
+    CHECK(d1mod_set_setting("one", "loud", "true")); /* no longer its to take back */
+    SAW("log one: back false\n");
+    NOT_SAW("the game's own");
+    CHECK(d1mod_set_on("one", 0));
+    NOT_SAW("the game's own");
+    CHECK(d1mod_set_setting("two", "loud", "true"));
+    frame(0.1); /* it stops working */
+    CHECK(count("icons the game's own\n") == 1 && !info("two").running);
+    clear();
+    CHECK(d1mod_set_on("odd", 1));
+    SAW("log odd: odd false\n");
+    CHECK(d1mod_set_on("odd", 0));
+    CHECK(count("icons ") == 1); /* it had chosen nothing */
+    CHECK(d1mod_set_on("one", 1));
+    clear();
+    d1mod_stop();
+    CHECK(count("icons the game's own\n") == 1 && count("icons ") == 1);
+    /* a game that has no such pictures */
+    D1ModHost without = host;
+    without.button_icons = NULL;
+    clear();
+    CHECK(d1mod_start(&without, r, NULL, state, "test") >= 1);
+    SAW("log one: one false\n");
+}
+
+/* the Button icons mod, as it comes with the release */
+static void the_button_icons(void) {
+    static const char* const servers[] = {"our", "test", "this-pc"};
+    for (int i = 0; i < 3; i++) CHECK(start(mods_dir, NULL, servers[i], "button-icons") == 1);
+    start(mods_dir, NULL, "this-pc", "");
+    CHECK(info("button-icons").name[0] && !info("button-icons").on); /* off until switched on */
+    frame(0.1);
+    NOT_SAW("icons ");
+    CHECK(d1mod_set_on("button-icons", 1)); /* in the middle of the game */
+    CHECK(count("icons Xbox One\n") == 1 && count("icons ") == 1);
+    CHECK(d1mod_set_setting("button-icons", "controller", "\"PS3\""));
+    CHECK(count("icons PS3\n") == 1);
+    CHECK(d1mod_set_setting("button-icons", "controller", "\"Xbox 360\""));
+    CHECK(count("icons Xbox 360\n") == 1);
+    CHECK(!d1mod_set_setting("button-icons", "controller", "\"Abacus\""));
+    CHECK(count("icons ") == 3);
+    CHECK(d1mod_set_on("button-icons", 0));
+    CHECK(count("icons the game's own\n") == 1 && count("icons ") == 4);
 }
 
 /* the example in the documents for mod authors runs, and does what it says */
@@ -938,6 +1279,14 @@ int main(int argc, char** argv) {
     manifests();
     switching();
     documented();
+    abilities();
+    ability_colours();
+    sprint();
+    no_sprint_cooldown();
+    travels();
+    tower_travel();
+    buttons();
+    the_button_icons();
     chat();
     reviewed();
     d1mod_stop();

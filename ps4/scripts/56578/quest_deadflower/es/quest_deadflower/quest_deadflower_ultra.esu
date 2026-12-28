@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_ultra.esu
+#
+# The champion's group: three blights, one squad each, none given up on. Not written, as on patrol: the second squad of two of them.
+
+static_array<quest_deadflower_blight_champion, 3> _blight
+
+def begin():
+    for b in _blight:
+        b.begin()
+
+def dead():
+    return _blight[0].dead() and _blight[1].dead() and _blight[2].dead()
+
+def finish():
+    for b in _blight:
+        b.finish()

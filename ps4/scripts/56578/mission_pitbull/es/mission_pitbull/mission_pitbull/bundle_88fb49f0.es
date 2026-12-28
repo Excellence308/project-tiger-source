@@ -29,7 +29,7 @@ squad lower_anchor01_squad
 squad lower_front_inf01_squad
 squad lower_windows_inf01_squad
 squad lower_windows_phalanx01_squad
-mission_pitbull_placement pitbull_penthouse_interactable_placement
+mission_pitbull_interact pitbull_penthouse_interactable_placement
 mission_pitbull_interact pitbull_penthouse_terminal_placement
 
 def arm_squad(sq):
@@ -99,8 +99,14 @@ def lower_squads_cleared():
     return lower_squads_done
 
 def begin_upper():
-    pitbull_penthouse_interactable_placement.place()
+    pitbull_penthouse_interactable_placement.arm()
     begin_upper_squads()
+
+def interactable_used():
+    return pitbull_penthouse_interactable_placement.used()
+
+def disarm_interactable():
+    pitbull_penthouse_interactable_placement.disarm()
 
 def begin_lower():
     begin_lower_squads()

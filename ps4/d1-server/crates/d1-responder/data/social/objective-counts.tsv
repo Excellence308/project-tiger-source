@@ -1,0 +1,54 @@
+# What an objective counts, read by hand from its own text: no field of the definitions says it (#1228, #1403).
+# objective: DestinyObjectiveDefinition hash. event:
+#   kill     each enemy the player defeats          patrol   each finished patrol mission
+#   finish   a finished activity                    win      a won Crucible match
+#   match    a played Crucible match, 1 or 3 won    trials   a match with a Trials card
+# where: `*`, a destination hash (kill, patrol), or activity names or types joined with `|` (the rest).
+# A bounty that asks for more than the server sees (weapon, ability, enemy, medal, fireteam) is not listed: it would count wrongly.
+objective	event	where	text
+2638480528	win	*	Win a Crucible match in any playlist
+3729355702	win	*	Win a Crucible match in any playlist
+2174491944	win	*	Win a Crucible match in any playlist
+3754062310	win	*	Win 7 matches
+2344906230	trials	*	Complete 3 matches in the Trials of Osiris
+3441298306	win	Clash	Win a match in the Clash playlist
+3299601543	win	Clash	Win a match in the Clash playlist
+3263112034	win	Control	Win a match in the Control playlist
+3715951723	win	Control	Win a match in the Control playlist
+3342726370	win	Rift	Win a match in the Rift playlist
+2048508953	win	Rift	Win a match in the Rift playlist
+3549159626	win	Salvage	Win a match in the Salvage playlist
+1346726394	win	Skirmish	Win a match in the Skirmish playlist
+3929520124	win	Skirmish	Win a match in the Skirmish playlist
+3256409824	match	Control	Control: wins are worth 3, match completions 1
+1692496512	match	Rift	Rift: wins are worth 3, match completions 1
+3310611532	match	Clash	Clash: wins are worth 3, match completions 1
+916986374	match	Skirmish	Skirmish: wins are worth 3, match completions 1
+282498491	match	Elimination	Elimination: wins are worth 3, match completions 1
+3651277476	match	Crimson Doubles	Crimson Doubles: wins are worth 3, match completions 1
+3051317521	kill	4072959335	Mars: kill enemies (nodes and chests are not counted yet)
+3817195044	kill	4072959335	Mars: kill enemies
+1796406026	kill	518553403	Venus: kill enemies
+1981326108	kill	518553403	Venus: kill enemies
+2599425842	kill	3393213630	Cosmodrome: kill enemies
+1583240464	kill	3393213630	Cosmodrome: kill enemies
+3434882140	kill	2897855902	Dreadnaught: kill enemies
+3869815938	kill	4233735899	Moon: kill enemies
+3254281137	kill	4233735899	Moon: kill enemies
+3497361438	patrol	2468353467	Complete Patrols in the Plaguelands
+2919219181	patrol	2468353467	Complete Patrols in the Plaguelands
+465233505	patrol	2897855902	Complete 5 Patrol activities on the Dreadnaught
+2648546414	patrol	3393213630	Complete Patrols on each destination
+3874768481	patrol	2897855902	Complete Patrols on each destination
+2170793846	patrol	4072959335	Complete Patrols on each destination
+2489965938	patrol	4233735899	Complete Patrols on each destination
+3106552200	patrol	518553403	Complete Patrols on each destination
+4139515583	patrol	2468353467	Complete Patrols on each destination
+782930124	finish	Vanguard Nightfall|Weekly Nightfall Strike	Complete a Nightfall Strike
+1675423577	finish	Vanguard Nightfall|Weekly Nightfall Strike	Complete the weekly Nightfall Strike
+2507330818	finish	Vanguard Nightfall|Weekly Nightfall Strike	Nightfall Strike
+3260248430	finish	Taken War Heroic|SIVA Crisis Heroic	Complete Strikes in the Vanguard Heroic Strikes Playlist
+3171303999	finish	SIVA Crisis Heroic	Complete Strikes in the SIVA Crisis Heroic Playlist
+2795548913	finish	Vanguard Legacy|Taken War|SIVA Crisis	Complete Strikes in the Vanguard Playlist
+15804108	finish	Earth and Moon|Mars and Venus|Dark Champions|The Taken War|The Iron Lords	Complete a mission from the Weekly Story Playlist
+3487895072	finish	Earth and Moon|Mars and Venus|Dark Champions|The Taken War|The Iron Lords	Complete story missions in the featured Weekly Story Playlist

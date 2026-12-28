@@ -146,6 +146,14 @@ def begin():
 def cleared():
     return silenced
 
+# Crota's fight begins: who of hers still stands goes. In runs that kept many of these,
+# hardly any of Crota's own squads came alive and his entrance never played: he was placed and never seen.
+def leave():
+    sc_left_hall.kill()
+    sc_right_hall.kill()
+    for sq in [sq_intro_acolytes[0], sq_intro_acolytes[1], sq_intro_acolytes[2], sq_kneeling_knight_1, sq_kneeling_knight_2, sq_intro_knight_1, sq_intro_knight_2, sq_intro_boomer_1, sq_intro_boomer_2, sq_top_cleaver_left, sq_top_cleaver_right, sq_left_wizard, sq_right_wizard, sq_turret_left, sq_turret_right, sq_left_acolytes_1, sq_left_acolytes_2, sq_left_cleaver_1, sq_left_cleaver_2, sq_right_acolytes_1, sq_right_acolytes_2, sq_right_cleaver_1, sq_right_cleaver_2, sq_left_hall_acolytes_1, sq_left_hall_acolytes_2, sq_left_hall_knight, sq_left_hall_cleaver_1, sq_right_hall_acolytes_1, sq_right_hall_acolytes_2, sq_right_hall_knight, sq_right_hall_cleaver_1, sq_boss_knight_1, sq_boss_knight_2, sq_thrall_left_1, sq_thrall_left_2, sq_thrall_right_1, sq_thrall_right_2]:
+        sq.kill()
+
 def put(sq, row, task):
     sq.set_objective(row)
     sq.set_task(task)

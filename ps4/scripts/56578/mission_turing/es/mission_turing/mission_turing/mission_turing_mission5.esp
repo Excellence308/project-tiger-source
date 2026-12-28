@@ -4,10 +4,10 @@
 # es\mission_turing\mission_turing\mission_turing_mission5.esp
 #
 # Phase 5, clear_taken_mind_a_phase: clearing the Taken. One objective, clear_taken (no trigger of
-# its own). Ours: it is done once the entry's two snipers one run of the live capture serves
-# (entry_upper_sniper_squad, entry_lower_sniper_squad) are dead; which squads it counts is not
-# observed. The mind's strike door is ordered open again (for a start at this phase). The phase's
-# volume (clear_taken_volume) is not written.
+# its own). Ours: it places the elevator hall's two anchors and its left and right squads, where
+# the objective is given, and is done once they are dead; which squads it counts is not observed.
+# The mind's strike door is ordered open again (for a start at this phase). The phase's volume
+# (clear_taken_volume) is not written.
 
 mission_turing_objective clear_taken
 nav_point mind_a_nav_point
@@ -22,7 +22,8 @@ script main():
     bundle_5e50029c.open_strike_door()
     clear_taken.announce()
     clear_taken._player_objective.nav_point_activate(mind_a_nav_point)  # waypoint: the live capture's
-    sleep_until(bundle_5e50029c.entry_cleared())
+    bundle_5e50029c.place_elevator()
+    sleep_until(bundle_5e50029c.elevator_cleared())
     clear_taken._player_objective.nav_point_clear()  # waypoint: the live capture's
     clear_taken.finish()
 

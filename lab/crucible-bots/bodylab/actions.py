@@ -44,10 +44,15 @@ RAY_LOS_FILTER = 0x20000080  # 56578 collision filter value, unverified
 RAY_NOIGNORE = 0x02FFF000  # 56578 collision ignore value, unverified
 
 
+def page_for(bodies):
+    """Bytes for the data of that many: one page held 15, and the sixteenth's words went past its end."""
+    return (0x40 + bodies * 0x100 + 0xFFF) & ~0xFFF
+
+
 class Actions:
     def __init__(self, game, index):
         self.g, self.p, self.base, self.index = game, game.p, game.base, index
-        self.data = self.p.alloc(0x1000)
+        self.data = self.p.alloc(page_for(len(index) if isinstance(index, (list, tuple)) else 1))
         self.code = self.p.alloc(0x1000, code=True)
         if not self.data or not self.code:
             raise OSError('no memory in the game')

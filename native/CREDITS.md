@@ -12,4 +12,6 @@ d1native is licensed GPL-2.0-or-later (see `LICENSE`).
   of `src/fsr.c`: permission is granted, free of charge, to use, copy, modify, merge, publish,
   distribute, sublicense and sell the software, provided the copyright and permission notice are kept in
   all copies; the software is provided "as is", without warranty of any kind.
+- **RubiconVR** (MIT, Copyright (c) 2026 endynamoo): the way the buttons of other controllers are drawn in `src/d1padart.h`, from its
+  `src/ui/ButtonArt.h`. The copyright and permission notice are in that file.
 - **SDL3** (zlib licence), used at run time through `dlopen`/`LoadLibrary`, not shipped here.

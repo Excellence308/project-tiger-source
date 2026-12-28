@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower\quest_deadflower_mission1.esp
+#
+# Phase 1, plant0sight_breach_phase: the first beacon, then the lookout over the battle.
+
+quest_deadflower_objective plant_beacon0
+object _object
+object _generic_ring
+interactable _use
+quest_deadflower_sighting patrol_sighting0
+encounter_handle bundle_4e8d6ed0
+encounter_handle bundle_6c4aec54
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    _use.import_only_bind(_object)
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    bundle_4e8d6ed0.open_door()
+    bundle_6c4aec54.open_door()
+    plant_beacon0.announce()
+    plant_beacon0._player_objective.nav_point_activate(_object)
+    _generic_ring.create()
+    _object.create()
+    _use.enable_all_players()
+    sleep_until(_use.is_active())
+    _use.disable_all_players()
+    _generic_ring.delete_object()
+    plant_beacon0._player_objective.nav_point_clear()
+    plant_beacon0.finish()
+    patrol_sighting0.run()

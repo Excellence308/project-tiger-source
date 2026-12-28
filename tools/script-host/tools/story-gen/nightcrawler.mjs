@@ -35,6 +35,7 @@ export const spec = {
       encs: [WORM],
       body: `${READY}
 turret_trigger_volume_objective.announce()
+${WORM}.open_door()
 ${WORM}.begin_front()
 sleep_until(turret_trigger_volume_objective.reached())
 turret_trigger_volume_objective.finish()
@@ -80,12 +81,17 @@ set_activity_complete()`,
     {
       bundle: WORM,
       id: 0x94725a35,
-      header: `The wormway: the bundle 0x94725a35 (slice set 112; no name found for it). Written: the ten squads (the left, right and mid squads and the two wizards) and the two dropship prefabs (sp_drop_a and sp_drop_b: each one squad and its dropship). The order is ours (inferred from the names: the left and right squads first, the mid squads and the wizards next, the dropships last). Not written: the door object, the prefabs' objectives, monitors, volumes and paths, the enemy objective, the squad groups, the firing areas and influencer sets: nothing says what places them.`,
+      header: `The wormway: the bundle 0x94725a35 (slice set 112; no name found for it). Written: the ten squads (the left, right and mid squads and the two wizards) and the two dropship prefabs (sp_drop_a and sp_drop_b: each one squad and its dropship). The order is ours (inferred from the names: the left and right squads first, the mid squads and the wizards next, the dropships last). The door object is opened at the start (ours): without an order it stands shut in front of the party. Not written: the prefabs' objectives, monitors, volumes and paths, the enemy objective, the squad groups, the firing areas and influencer sets: nothing says what places them.`,
       extraDecls: [`${W}_prefab1_ship sp_drop_a`, `${W}_prefab1_ship sp_drop_b`],
       body(e) {
         e.bools.push("front_done = false", "rest_done = false");
         const step = (inst) => `    ${inst}.place_all()\n    sleep_until(${inst}.dead())`;
-        return `def begin_front():
+        e.obj("door_object");
+        return `def open_door():
+    door_object.create()
+    door_object.set_device_position(1)
+
+def begin_front():
     sc_front.wake()
 
 script sc_front():

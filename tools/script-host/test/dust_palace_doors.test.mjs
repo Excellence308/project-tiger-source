@@ -104,7 +104,11 @@ for (const world of ["mars_portal_1", "mars_portal_1_com01"]) {
         t.use(door);
         t.advance(60); // well inside the 180 s limit
         assert.equal(t.changes(`${door}._object`, 4).at(-1).state.present, false, "the console's object goes");
-        if (door === "pf_io_door3") assert.ok(t.changes("o_dummy_door3").length > dummy, "and o_dummy_door3");
+        if (door === "pf_io_door3") {
+          const shutter = t.changes("o_dummy_door3");
+          assert.ok(shutter.length > dummy, "the shutter is ordered");
+          assert.notEqual(shutter.at(-1).state.present, false, "it stays in the world: deleted, it stood shut in the game");
+        }
         assert.ok(t.phases().some((n) => n.startsWith(next)), `${next} starts`);
       });
     }
@@ -121,6 +125,10 @@ for (const world of ["mars_portal_1", "mars_portal_1_com01"]) {
       const orders = (door) => [...text.matchAll(new RegExp(`^ +${door}\\.set_device_position\\((\\d)\\)`, "gm"))].map((m) => m[1]).sort().join("");
       assert.equal(orders("o_dummy_door1"), "01");
       assert.equal(orders("o_dummy_door2"), "001");
+      const third = readdirSync(join(SCRIPTS, world, "es", world, world)).find((f) => f.startsWith("enc_penthouse_portal1"));
+      const body = readFileSync(join(SCRIPTS, world, "es", world, world, third), "utf8");
+      assert.match(body, /def arm_door3\(\):\n    o_dummy_door3\.create\(\)\n    o_dummy_door3\.set_device_position\(0\)/);
+      assert.match(body, /def open_door3\(\):\n.*\n    o_dummy_door3\.set_device_position\(1\)/);
     });
 
     it("goes on 180 s after a console nobody uses", async () => {

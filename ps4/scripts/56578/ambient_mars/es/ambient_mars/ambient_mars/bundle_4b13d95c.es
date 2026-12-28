@@ -31,6 +31,37 @@ static_array<object, 2> patrol_beacons
 script sc_patrol_beacons():
     patrol_beacons[0].create()
     patrol_beacons[1].create()
+bool held = false  # a public event is on: nobody comes back before it is over
+bool making_room = false
+
+# A public event is about to start here (its bundle's script). The game has 40 enemies out at a time in an area (seen in the game), and
+# the groups ask for more than that between them: the event's would wait until one of the others falls. So the groups with a
+# player near them stay, and of the rest as many as make 5 squads; the others go, and come back after it.
+def make_room():
+    held = true
+    groups = [pf_encounter_dropship_bunker, pf_encounter_simple_crossroad, pf_encounter_simple_deck_a, pf_encounter_simple_deck_b, pf_encounter_simple_overlook, pf_encounter_simple_path, pf_encounter_simple_perch, pf_encounter_simple_pit, pf_encounter_simple_roof, pf_encounter_simple_skybridge, pf_encounter_simple_tower_anchor, pf_encounter_simple_tower_support]
+    staying = 0
+    for group in groups:
+        if group.reached():
+            staying = staying + group.size()
+    for group in groups:
+        if not group.reached():
+            staying = staying + group.size()
+            if staying > 5:
+                group.leaves()
+    making_room = true
+
+# They fade away; whoever is still there then is taken away.
+script sc_makes_room():
+    while true:
+        sleep_until(making_room)
+        making_room = false
+        sleep(6)
+        for group in [pf_encounter_dropship_bunker, pf_encounter_simple_crossroad, pf_encounter_simple_deck_a, pf_encounter_simple_deck_b, pf_encounter_simple_overlook, pf_encounter_simple_path, pf_encounter_simple_perch, pf_encounter_simple_pit, pf_encounter_simple_roof, pf_encounter_simple_skybridge, pf_encounter_simple_tower_anchor, pf_encounter_simple_tower_support]:
+            group.is_gone()
+
+def event_is_over():
+    held = false
 
 @startup()
 script sc_ambient():
@@ -58,87 +89,112 @@ script sc_ambient():
     sc_pf_encounter_simple_skybridge.wake()
     sc_pf_encounter_simple_tower_anchor.wake()
     sc_pf_encounter_simple_tower_support.wake()
+    sc_makes_room.wake()
 
 script sc_pf_encounter_dropship_bunker():
     sleep_until_timeout(pf_encounter_dropship_bunker.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_dropship_bunker.start()
     while true:
-        sleep_until(pf_encounter_dropship_bunker.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_dropship_bunker.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_dropship_bunker.start()
 
 script sc_pf_encounter_simple_crossroad():
     sleep_until_timeout(pf_encounter_simple_crossroad.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_crossroad.start()
     while true:
-        sleep_until(pf_encounter_simple_crossroad.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_crossroad.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_crossroad.start()
 
 script sc_pf_encounter_simple_deck_a():
     sleep_until_timeout(pf_encounter_simple_deck_a.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_deck_a.start()
     while true:
-        sleep_until(pf_encounter_simple_deck_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_deck_a.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_deck_a.start()
 
 script sc_pf_encounter_simple_deck_b():
     sleep_until_timeout(pf_encounter_simple_deck_b.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_deck_b.start()
     while true:
-        sleep_until(pf_encounter_simple_deck_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_deck_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_deck_b.start()
 
 script sc_pf_encounter_simple_overlook():
     sleep_until_timeout(pf_encounter_simple_overlook.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_overlook.start()
     while true:
-        sleep_until(pf_encounter_simple_overlook.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_overlook.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_overlook.start()
 
 script sc_pf_encounter_simple_path():
     sleep_until_timeout(pf_encounter_simple_path.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_path.start()
     while true:
-        sleep_until(pf_encounter_simple_path.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_path.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_path.start()
 
 script sc_pf_encounter_simple_perch():
     sleep_until_timeout(pf_encounter_simple_perch.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_perch.start()
     while true:
-        sleep_until(pf_encounter_simple_perch.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_perch.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_perch.start()
 
 script sc_pf_encounter_simple_pit():
     sleep_until_timeout(pf_encounter_simple_pit.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_pit.start()
     while true:
-        sleep_until(pf_encounter_simple_pit.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_pit.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_pit.start()
 
 script sc_pf_encounter_simple_roof():
     sleep_until_timeout(pf_encounter_simple_roof.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_roof.start()
     while true:
-        sleep_until(pf_encounter_simple_roof.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_roof.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_roof.start()
 
 script sc_pf_encounter_simple_skybridge():
     sleep_until_timeout(pf_encounter_simple_skybridge.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_skybridge.start()
     while true:
-        sleep_until(pf_encounter_simple_skybridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_skybridge.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_skybridge.start()
 
 script sc_pf_encounter_simple_tower_anchor():
     sleep_until_timeout(pf_encounter_simple_tower_anchor.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_tower_anchor.start()
     while true:
-        sleep_until(pf_encounter_simple_tower_anchor.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_tower_anchor.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_tower_anchor.start()
 
 script sc_pf_encounter_simple_tower_support():
     sleep_until_timeout(pf_encounter_simple_tower_support.reached(), 20)  # open value, ours
+    if held:
+        sleep_until(not held)
     pf_encounter_simple_tower_support.start()
     while true:
-        sleep_until(pf_encounter_simple_tower_support.back())  # dead 120 s (open value, ours); monitored: no player in its volume
+        sleep_until(not held and pf_encounter_simple_tower_support.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         pf_encounter_simple_tower_support.start()

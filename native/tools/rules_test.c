@@ -110,6 +110,13 @@ static void follow(void) {
 int main(void) {
     assert(d1_teleport_allowed("1"));
     assert(!d1_teleport_allowed(NULL) && !d1_teleport_allowed("") && !d1_teleport_allowed("0"));
+
+    // the servers a mod is told: This PC and the Test server only when the launcher says so
+    assert(!strcmp(d1_mods_server(NULL, "this-pc"), "this-pc") && !strcmp(d1_mods_server("", "test-this-pc"), "this-pc"));
+    assert(!strcmp(d1_mods_server(NULL, "test"), "test"));
+    static const char* const ours[] = {NULL, "", "ours", "This PC", "test2"};
+    for (unsigned i = 0; i < sizeof ours / sizeof *ours; i++) assert(!strcmp(d1_mods_server(NULL, ours[i]), "our"));
+    assert(!strcmp(d1_mods_server("our", "this-pc"), "our") && !strcmp(d1_mods_server("test", NULL), "test"));
     assert(d1_language("0") == 0 && d1_language("2") == 2 && d1_language("5") == 5 && d1_language("17") == 17);
     assert(d1_language(NULL) == 1 && d1_language("") == 1 && d1_language("6") == 1 && d1_language("17x") == 1);
     // cloth: the tick above 30, the game's own step at 30 and below (or with no clock yet)

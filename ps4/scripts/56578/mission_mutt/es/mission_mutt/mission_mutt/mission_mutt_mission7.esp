@@ -4,17 +4,18 @@
 # es\mission_mutt\mission_mutt\mission_mutt_mission7.esp
 #
 # Phase 7, mission_mutt_tomb_boss_phase: the boss. Three objectives in the order of their names
-# (ours): mutt_tomb_press_button_objective (what completes it is not known: an open value of
-# ours), mutt_tomb_pick_up_axe_objective (the four axe artifact objects are created with it; what
+# (ours): mutt_tomb_press_button_objective (a Ghost scans the replicator, replicator_ghost_link),
+# mutt_tomb_pick_up_axe_objective (the four axe artifact objects are created with it; what
 # completes it is an open value of ours) and mutt_tomb_boss_generic_objective (done once the three
 # Iron Lord squads and the three waves of adds, one wave after the other, each once the one before
-# is dead, are dead; inferred from the names). The phase's replicator ghost link is not written.
+# is dead, are dead; inferred from the names).
 
 mission_mutt_objective_nav mutt_tomb_press_button_objective
 mission_mutt_objective mutt_tomb_pick_up_axe_objective
 nav_point mutt_tomb_pick_up_axe_nav_point
 mission_mutt_objective mutt_tomb_boss_generic_objective
 nav_point mutt_tomb_boss_nav_point
+interactable_incident_listener il_scan
 encounter_handle bundle_eff29b22
 
 script init(): pass
@@ -23,7 +24,10 @@ script complete(): pass
 
 script main():
     mutt_tomb_press_button_objective.announce()
-    sleep(10)  # open value: ours, nothing observed says what completes the button
+    il_scan.bind_scan("0xDE5CC722", "mission_mutt_tomb_boss_phase.replicator_ghost_link")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     mutt_tomb_press_button_objective.finish()
     mutt_tomb_pick_up_axe_objective.announce()
     mutt_tomb_pick_up_axe_objective._player_objective.nav_point_activate(mutt_tomb_pick_up_axe_nav_point)  # waypoint: by analogy (ours)

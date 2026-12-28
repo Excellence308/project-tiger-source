@@ -671,9 +671,13 @@ pub(crate) fn forced_team() -> Option<i32> {
 
 /// The record of the player at `slot`: `group`'s kind-12 rows in order, the lowest sub being slot 0.
 fn player_row(rows: &RowTable, group: u32, slot: Option<usize>) -> Option<RowKey> {
-    use crate::row_encoders::KIND_PLAYER_BUNDLE;
-    let first = rows.rows().map(|(k, _)| k).filter(|k| k.group == group && k.kind == KIND_PLAYER_BUNDLE).map(|k| k.index).min()?;
-    Some(RowKey { group, kind: KIND_PLAYER_BUNDLE, index: first + slot.unwrap_or(0) as i16 })
+    let first = player_rows(rows, group).min()?;
+    Some(RowKey { group, kind: crate::row_encoders::KIND_PLAYER_BUNDLE, index: first + slot.unwrap_or(0) as i16 })
+}
+
+/// The indices of `group`'s player records: one for each seat of the match.
+fn player_rows(rows: &RowTable, group: u32) -> impl Iterator<Item = i16> + '_ {
+    rows.rows().map(|(k, _)| k).filter(move |k| k.group == group && k.kind == crate::row_encoders::KIND_PLAYER_BUNDLE).map(|k| k.index)
 }
 
 /// The player bundle's A `+0x49` (i8, beside the key): the side the Guardian's body spawns on.
@@ -780,10 +784,14 @@ impl CrucibleConn {
         identity[0..8].copy_from_slice(b"cbbot\0\0\0");
         identity[0x18..0x20].copy_from_slice(&character.to_le_bytes());
         identity[0x20..0x28].copy_from_slice(&fireteam.to_le_bytes());
-        let member = Member::new(crate::rewards::CharacterRef { identity }, None, fireteam);
+        // Without a slot of its own every bot was named on the record of slot 0, the player's: their name and team changed there
+        // with each list (27 Dec, seen in a Skirmish).
+        let seats = self.activity.as_ref().map_or(0, |a| player_rows(&self.rows, a.world.lifetime.group).count());
         let ms = self.config.ms(now);
-        let r = self.config.registry.lock().map_err(|_| "the match registry is poisoned".to_string())
-            .and_then(|mut r| r.join(host, map, playlist, member, ms));
+        let r = self.config.registry.lock().map_err(|_| "the match registry is poisoned".to_string()).and_then(|mut r| {
+            let slot = r.seat_for(host, character, seats);
+            r.join(host, map, playlist, Member::new(crate::rewards::CharacterRef { identity }, slot, fireteam), ms)
+        });
         match r {
             Ok(()) => tracing::info!("crucible: bot {character:#x} joins host {host:#018x} (fireteam {fireteam:#x})"),
             Err(e) => tracing::warn!("crucible: bot {character:#x} could not join: {e}"),

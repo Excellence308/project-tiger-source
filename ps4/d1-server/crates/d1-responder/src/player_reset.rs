@@ -151,6 +151,38 @@ mod tests {
     }
 
     #[test]
+    fn another_name_keeps_the_guardian() {
+        let root = std::env::temp_dir().join(format!("d1-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("together");
+        let own = |name: &str, who: &str| d1_status::names::write(&dir, name, who).unwrap();
+        let get = |name: &str| identity_for(&dir, name, Identity::allocated(61)).unwrap();
+        get("local");
+        // filed before names had owners
+        let (a, b) = (get("Alice"), get("Bob"));
+        own("Alice", "t1");
+        own("Bob", "t2");
+        crate::player_store::claim_names(&dir).unwrap();
+
+        // Alice takes a new name, and Carol takes the freed one before Alice is back.
+        own("Alicia", "t1");
+        own("Alice", "t3");
+        let c = get("Alice");
+        assert!(c != a && c != b);
+        assert_eq!(get("Alicia"), a);
+        assert_eq!(filed_player(&dir, &a).as_deref(), Some("Alicia"));
+        // Alicia and Bob swap.
+        own("Alicia", "t2");
+        own("Bob", "t1");
+        assert_eq!((get("Alicia"), get("Bob"), get("Alice")), (b, a, c));
+        // A second PC, and someone nobody named, are players of their own.
+        own("Bob-2", "t1#2");
+        assert!(![a, b, c].contains(&get("Bob-2")) && ![a, b, c].contains(&get("Dan")));
+        assert_eq!(get("Bob"), a);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_reset_that_cannot_set_the_record_aside_keeps_it() {
         let (root, dir, id) = folder("fails");
         let file = Store::file_for(&dir, id.account);

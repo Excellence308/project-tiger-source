@@ -47,6 +47,7 @@ class Runtime:
         self.tick, self.now, self.tick_hz = 0, 0, 10
         self.threads, self.pending, self.changes = [], [], []
         self.natives = {}                 # (bundle, typeId, typeIndex) -> Row
+        self.event_due = None             # the public event the host wants to begin (public_event), until its script hears of it
         self.by_name = {}                 # (bundle, name) -> Row
         self.players, self.spawned = {}, False
         self.squad_reports, self.lifetime = 0, None
@@ -198,7 +199,7 @@ class Runtime:
             return [self.member(inst, L.Decl(d.line, d.type, f'{d.name}[{i}]')) for i in range(n)]
         if d.type == 'encounter_handle':
             h = self.bh(d.name)
-            if self.patrol and h not in self.bundle_insts:      # a bundle no name was found for goes by its file: bundle_8bd80dbe.es
+            if (self.patrol or self.ambient) and h not in self.bundle_insts:      # a bundle no name was found for goes by its file: bundle_8bd80dbe.es
                 h = next((self.bundle_of(m) for m in self.bundle_mods if Path(m.path).stem == d.name), h)
             b = self.bundle_insts.get(h)
             if b is None:
@@ -221,7 +222,7 @@ class Runtime:
                      29: N.PlayerTrigger, 32: N.PlayerObjective, 35: N.Loot, 37: N.Passenger, 56: N.ControlPath}.get(row[0], N.RefOnly)
             self.notes.append(f'type {d.type!r} taken as {ntype.__name__} from row type {row[0]} ({full})')
         nat = ntype(self, inst.bundle, full, row)
-        if row is None and ntype not in (N.RefOnly, N.Interactable):     # an interactable is its object's: no row of its own
+        if row is None and ntype not in (N.RefOnly, N.Interactable, N.Capturable):     # these are their objects': no rows of their own
             self.unresolved.append({'name': full, 'type': d.type, 'bundle': f'{inst.bundle:#010x}'})
         if row is not None:
             self.natives[(inst.bundle, row[0], row[1])] = nat
@@ -277,22 +278,18 @@ class Runtime:
         # the binder (lifetime row): the bundle whose rows hold `lifetime` (type 16)
         lt = next(((b, r) for b, rows in self.rows.items() for n, r in rows.items() if r[0] == 16 and n == 'lifetime'), None)
         self.lifetime_sensor = N.LifetimeSensor(self, lt[0] if lt else 0, 'lifetime', lt[1] if lt else None)
-        # bundles first (they hold the squads), then the activity root, whose phases point at them
-        for m in self.bundle_mods:
+        # bundles first (they hold the squads), then the activity root, whose phases point at them; one that names another after it
+        for m in sorted(self.bundle_mods, key=lambda m: any(d.type == 'encounter_handle' for d in m.decls)):
             h = self.bundle_of(m)
             self.bundle_insts[h] = self.instantiate(m, '', h, '')
-        # LAB: public events this many seconds after the area starts and after one another (events.mjs has the real waits)
-        wait = os.environ.get('D1_SCRIPTHOST_EVENT_WAIT', '').strip()
-        for inst in self.bundle_insts.values() if self.ambient and wait.isdigit() else []:
-            inst.fields.update({k: int(wait) for k in ('first_event', 'next_event') if k in inst.fields})
         self.root = self.instantiate(self.root_mod, '', rb, '')
         self.root_bundle = rb
         self.phases = []
         for args in deco(self.root_mod, 'phase'):
             name, region = args[0], (args[1] if len(args) > 1 else None)
             self.phases.append((name, region))
-        # patrols only, so far: in a mission it would arm interactables no run has had yet
-        for inst in ([self.root] + list(self.bundle_insts.values())) if self.patrol else []:
+        # patrols and public areas only, so far: in a mission it would arm interactables no run has had yet
+        for inst in ([self.root] + list(self.bundle_insts.values())) if self.patrol or self.ambient else []:
             self.bind_imports(inst)
         for inst in [self.root] + list(self.bundle_insts.values()):
             self.start_threads(inst)
@@ -756,6 +753,16 @@ class Runtime:
             if isinstance(n, N.Squad):
                 n.had_count = True        # a squad with a live count is decided by its counts (squad_state below)
                 n.sense(int(msg.get('count', 0)))
+        elif t == 'squad_lost':
+            n = self.natives.get((msg['bundle'], 1, msg['type_index']))
+            if isinstance(n, N.Squad):
+                n.lost = int(msg['count'])
+        elif t == 'public_event':
+            self.event_due = str(msg['name'])
+        elif t == 'event_incident':
+            n = self.natives.get((msg['bundle'], 32, msg['type_index']))
+            if isinstance(n, N.PlayerObjective):
+                n.said[msg['name_hash']] = int(msg['count'])
         elif t == 'squad_state':
             # Some squads never get a live count from the client, only their record's state
             # (udt 6, B image +0x19), going 2 -> 3 -> 1 with no squad_alive at all; waits then took them as never
@@ -790,6 +797,15 @@ class Runtime:
             if isinstance(n, N.Actor):
                 n.report(int(msg.get('generation', -1)), int(msg.get('cookie', -1)), int(msg.get('pc', -1)),
                          bool(msg.get('failed', False)))
+        elif t == 'capturable':
+            # A zone is full. A report of before the scripts' last reset is not of this capture.
+            n, sense = self.natives.get((msg['bundle'], 4, msg.get('type_index', msg.get('typeIndex')))), msg.get('sense') or {}
+            if isinstance(n, N.Object) and int(sense.get('resetStamp', 0)) >= n.resets:
+                n.captured = int(sense.get('owner', -1)) not in (-1, 255) or int(sense.get('progressTenths', 0)) >= 10
+        elif t == 'actor_health':
+            n = self.natives.get((msg['bundle'], 2, msg.get('type_index', msg.get('typeIndex'))))
+            if isinstance(n, N.Actor):
+                n.health = float(msg.get('fraction', 1))
         elif t == 'actor_drop_ack':
             # What a named member's unit was told to put down (udt 6 kind 2, B +0x30 and +0x34): it took that drop, or is done.
             n = self.natives.get((msg['bundle'], 2, msg.get('type_index', msg.get('typeIndex'))))

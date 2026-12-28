@@ -71,11 +71,16 @@ static int local_player(u64* out) {
     return count == 1;
 }
 
+int d1_object(u32 handle, u64* at) { return handle && handle != 0xFFFFFFFF && object(handle, at); }
+
+int d1_local_unit(u64* player, u64* unit) {
+    u32 handle;
+    return local_player(player) && RD(*player + 0x644, handle) && d1_object(handle, unit);
+}
+
 int d1_local_entity(u32* entity) {
     u64 player, unit;
-    u32 handle;
-    return local_player(&player) && RD(player + 0x644, handle) && handle && handle != 0xFFFFFFFF && object(handle, &unit) &&
-           RD(unit + 0x2C, *entity);
+    return d1_local_unit(&player, &unit) && RD(unit + 0x2C, *entity);
 }
 
 typedef struct { float x, y, z; } V3;

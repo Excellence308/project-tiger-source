@@ -15,7 +15,8 @@
 //   objective  the name rules' answer (src/default_objective.mjs), else the lowest score; two within 3 m are a tie, which
 //              goes to the base objective (no own name token), else the lower score. Listed first for the squad.
 //   task       among scores within 0.5 m of the best, the one whose mean area centre is nearest the spawn centroid. No
-//              line when the best is over 25 m away.
+//              line when the best is over 25 m away, or 60 m on an objective the name rules gave: enemies that come out of a hole
+//              or a side room start that far from their fight (The Archon Slayer's first room; they stood in the rock).
 // Left out: a squad whose cells are all named actors (the scripts drive those themselves), turrets and snipers (by row name:
 // they hold where they spawn), ships (strike-gen's transportTest(), or a row name with dropship or skiff), and the activities
 // in PLAYS_RIGHT. A boss (boss or ultra as a word in its name) gets a task only within 5 m of its spawn. Every class is read
@@ -35,7 +36,7 @@ const OBJECTIVE = 3;
 // Block classes and entry sizes inside a firing-area set host definition.
 const AREAS = 0x8080148c;
 const SETS = 0x80801330;
-const [NEAR_TIE, OBJECTIVE_TIE, TOO_FAR, BOSS_TOO_FAR, Z_TOLERANCE] = [0.5, 3, 25, 5, 2];
+const [NEAR_TIE, OBJECTIVE_TIE, TOO_FAR, NAMED_TOO_FAR, BOSS_TOO_FAR, Z_TOLERANCE] = [0.5, 3, 25, 60, 5, 2];
 // Activities whose squads play right without the table, so their scripts' bundles get no line.
 const PLAYS_RIGHT = {
   act_cosmo_m0_highway: "A Guardian Rises plays as the capture does with its squads as its scripts place them",
@@ -112,7 +113,9 @@ export function squadOrders(row, objectives, spawn, areasOf, tooFar = TOO_FAR) {
     .filter((r) => r.best)
     .sort((a, b) => a.best.score - b.best.score || a.o.typeIndex - b.o.typeIndex);
   if (!ranked.length) return { no: "no task areas" };
-  let first = pickObjective({ objectives, rowName: row.name, fnv1, mode: "1" }).objective;
+  const named = pickObjective({ objectives, rowName: row.name, fnv1, mode: "1" }).objective;
+  const limit = (o) => (o === named && tooFar === TOO_FAR ? NAMED_TOO_FAR : tooFar);
+  let first = named;
   let tie = false;
   if (!first) {
     const near = ranked.filter((r, i) => i === 0 || r.best.score <= Math.min(ranked[0].best.score + OBJECTIVE_TIE, tooFar));
@@ -122,12 +125,13 @@ export function squadOrders(row, objectives, spawn, areasOf, tooFar = TOO_FAR) {
     first = (near.find((r) => base.includes(r.o)) ?? near[0]).o;
   }
   const lines = ranked
-    .filter((r) => r.best.score <= tooFar)
-    .sort((a, b) => Number(b.o === first) - Number(a.o === first) || a.o.typeIndex - b.o.typeIndex)
+    .filter((r) => r.best.score <= limit(r.o))
+    // one beyond the usual limit comes last: a group with a nearer fight keeps that one
+    .sort((a, b) => Number(a.best.score > tooFar) - Number(b.best.score > tooFar) || Number(b.o === first) - Number(a.o === first) || a.o.typeIndex - b.o.typeIndex)
     .map((r) => [r.o.typeIndex, r.best.index]);
-  const ordered = ranked.some((r) => r.o === first && r.best.score <= tooFar);
+  const ordered = ranked.some((r) => r.o === first && r.best.score <= limit(r.o));
   if (ordered) return { lines, tie };
-  return { lines, no: ranked.some((r) => r.o === first) ? `nearest area over ${tooFar} m` : "no task areas" };
+  return { lines, no: ranked.some((r) => r.o === first) ? `nearest area over ${limit(first)} m` : "no task areas" };
 }
 
 // The host definition's block of `cls`: its entry count and first entry.

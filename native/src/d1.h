@@ -94,6 +94,8 @@ void d1_gpu_gone(const char* what, int vk_result) __attribute__((noreturn));   /
 void d1_guards_install(void);       // d1guard.c
 void d1_ammo_install(void);         // d1ammo.c: using an Ammo Synthesis fills that ammunition
 int d1_local_entity(u32* entity);   // d1tele.c: the local Guardian's entity handle
+int d1_local_unit(u64* player, u64* unit);  // d1tele.c: where the local player's record and Guardian lie
+int d1_object(u32 handle, u64* at);  // d1tele.c: where the object with this handle lies
 void d1_tele_install(void);         // d1tele.c: Game:Main tick hook for queued teleports
 void d1_tele_note_tick_hook(void);  // d1tele.c: notes an existing Game:Main tick caller
 int d1_tele_tick(void);             // d1tele.c: applies any queued teleport on Game:Main
@@ -101,6 +103,8 @@ int d1_tele_status(char* out, int n);
 int d1_guard_fault(u64 rip, u64* rax);  // from the crash handlers: 1 when the fault is handled and the game goes on
 void d1_prompts_install(void);      // d1prompts.c: keys and mouse buttons in the game's prompts
 void d1_prompts_input(int pad);     // which was used last: 0 keyboard or mouse, 1 the controller
+int d1_prompts_pad(const char* name);  // the controller whose buttons are shown for the DualShock 4's (d1padart.h), NULL: the game's own; 0: no such
+u16 d1_prompts_icon(u16 ch);           // the game's icon that a character on the screen stands for
 int d1_prompts_available(void);
 int d1_prompts_interact_visible(void); // 1 while a hold-Square world/Ghost prompt texture is on screen
 int d1_prompts_orbit_visible(void);    // 1 while Ghost Nav Mode's hold-Triangle Go to Orbit texture is on screen

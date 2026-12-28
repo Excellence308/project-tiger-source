@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_blight_champion.esu
+#
+# A quest encounter prefab as the bundle keeps it (rows <name>._sq_taken[i]): squads of the wave.
+# The script places them and waits for them; the prefab's spawner squads, dropships, firing areas
+# and objective are not written. Our name for the class.
+
+static_array<squad, 1> _sq_taken
+quest_deadflower_squadwait cw_0
+
+def place_all():
+    cw_0.mark()
+    _sq_taken[0].place()
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == _sq_taken[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == _sq_taken[0]:
+        return cw_0.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 240:
+        return 240
+    return 0
+
+@startup()
+script carry_clock():
+    while true:
+        sleep(1)
+        cw_0.observe(_sq_taken[0], "quest_deadflower_blight_champion._sq_taken[0]", true, "")
+        if cw_0.pending():
+            if idle_after([_sq_taken[0]], []) > 0:
+                cw_0.give_up("quest_deadflower_blight_champion._sq_taken[0]", _sq_taken[0], true)
+
+def dead():
+    ok = true
+    if not cw_0.gone(_sq_taken[0], "quest_deadflower_blight_champion._sq_taken[0]", true, ""):
+        ok = false
+    return ok
+
+object _blight
+
+def begin():
+    _blight.create()
+    place_all()
+
+def finish():
+    _blight.delete_object()

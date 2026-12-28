@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_rook\mission_rook\mission_rook_mission2.esp
+#
+# Phase 2, phase_block_malok: the Founts: the groups one after the other, then Malok. He is not
+# killed: his safeguard row (ho_boss_safeguard) and the source say that he gets away, so he leaves
+# at the end of his health.
+
+mission_rook_objective objective_empty_block
+mission_rook_objective objective_destroy_malok
+encounter_handle bundle_bdff5892
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    objective_empty_block.announce()
+    bundle_bdff5892.begin_block()
+    sleep_until(bundle_bdff5892.block_cleared())
+    objective_empty_block.finish()
+    objective_destroy_malok.announce()
+    bundle_bdff5892.begin_malok()
+    sleep_until(bundle_bdff5892.malok_cleared())
+    objective_destroy_malok.finish()

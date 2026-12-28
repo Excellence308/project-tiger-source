@@ -212,17 +212,36 @@ describe("a fight that had a clock ends only when it falls or goes idle", { skip
     t.only(squads);
   });
 
-  it("holds 600 s for a single body", async () => {
+  it("holds 240 s for a single body", async () => {
     const { t, squads } = await wave();
     t.watch.add("sq_objective_fallen01c"); // the wave's third squad, placed once the first two are thinned
     t.report(squads[0], 1);
     t.report(squads[1], 0);
     t.advance(15);
     t.report("sq_objective_fallen01c", 0);
-    t.advance(575);
+    t.advance(215);
     assert.equal(t.released(), 0);
     t.advance(70);
     t.only(squads);
+  });
+
+  // A player's run, 27 December: two of three squads dead, a sniper on a ledge never found.
+  it("The Undying Mind (Taken): a lone sniper does not hold the last room for good", async () => {
+    const t = await start("venus_portal_2_redux", 5);
+    t.at(176);
+    t.advance(5);
+    for (const n of ["sq_fallen_init", "sq_vex", "sq_ledge_sniper01"]) assert.ok(t.isPlaced(n), n);
+    t.report("sq_fallen_init", 3);
+    t.report("sq_vex", 2);
+    t.report("sq_ledge_sniper01", 1);
+    t.advance(30);
+    t.report("sq_fallen_init", 0);
+    t.report("sq_vex", 0);
+    t.advance(215);
+    assert.ok(!t.isPlaced("sq_shock_daggers01"), "the next wave waits");
+    t.advance(60);
+    assert.ok(t.isPlaced("sq_shock_daggers01"), "the next wave comes");
+    t.only(["sq_ledge_sniper01"]);
   });
 
   it("does not count while a player is down, though another one lives", async () => {

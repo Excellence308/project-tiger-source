@@ -86,6 +86,8 @@ timer boomer_respawn_timer_left
 timer boomer_respawn_timer_right
 sequence au_wave_announce
 encounter_handle moon_raid_1_audio
+encounter_handle raid1_lens_hall
+encounter_handle raid1_lens_council
 int gather_seconds = 4     # everybody at the crystal for this long
 int wait_seconds = 45      # a party that leaves somebody behind begins after this
 int rise_seconds = 15      # from the start until he is placed: the throne first, in that run
@@ -99,6 +101,7 @@ int between_swords = 14    # and from its end to the next Swordbearer
 int boomer_seconds = 60
 int wave_seconds = 26
 int enrage_seconds = 540
+int presence_seconds = 10  # ours: how often his presence is put on anew
 int patience = 6           # swords he bears before he loses it
 int oversoul_seconds = 12  # to shoot the Oversoul down
 bool here = false          # the room is furnished
@@ -159,6 +162,8 @@ script sc_crota():
     lit = true
     sealed = true
     o_start_encounter_glyph.delete_object()
+    raid1_lens_hall.leave()
+    raid1_lens_council.leave()
     moon_raid_1_audio.crota()
     au_wave_announce.start()
     risen = true
@@ -182,7 +187,7 @@ script sc_crota():
     # slow to appear is not dead: the chalice and the swords wait for the client to report him (his squad's count, or his
     # own report). The wait ends by itself (ours), so a party is never left in the shut room.
     sleep_until_timeout(sq_ultra_knight.was_reported_alive(), appear_seconds)
-    ho_no_regen.keep_all_players()
+    sc_presence.wake()
     o_health_chalice.create()
     o_health_chalice.set_device_position(1)
     sealed = false
@@ -200,6 +205,7 @@ script sc_crota():
     over()
 
 def over():
+    sc_presence.kill()
     sc_places.kill()
     sc_swords.kill()
     sc_waves.kill()
@@ -216,6 +222,15 @@ def over():
         sq.kill()
 
 # The middle, the right, the middle, the left.
+# On once, not kept on: the chalice takes it off its bearer every 1.4 s (hosted runs, 27 and 28 December 2026), and kept
+# on it came straight back, so nobody healed. Put on anew every so often for whoever was raised or gave the chalice on (ours).
+script sc_presence():
+    while true:
+        ho_no_regen.set_all_players()
+        sleep(presence_seconds)
+        ho_no_regen.clear_filter()
+        sleep(0.5)
+
 script sc_places():
     places = [4, 3, 4, 2]
     at = 0

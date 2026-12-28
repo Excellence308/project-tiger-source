@@ -272,19 +272,11 @@ def squad_gone(sq):
 def lone(sq):
     if sq == sq_initial_vex_right_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_initial_vex_sniper:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_harpy_right:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_harpy_left:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_right:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_left:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_initial_taken_base:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_initial_taken_sniper:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_initial_taken_center:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -341,7 +333,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_initial_vex_left_2:
         return cw_1.still_for()
@@ -440,8 +432,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -496,13 +488,13 @@ script carry_clock():
                 cw_1.give_up("sq_initial_vex_left_2", sq_initial_vex_left_2, false)
                 cw_2.give_up("sq_initial_vex_right_1", sq_initial_vex_right_1, true)
                 cw_3.give_up("sq_initial_vex_right_2", sq_initial_vex_right_2, false)
-                cw_4.give_up("sq_initial_vex_sniper", sq_initial_vex_sniper, true)
+                cw_4.give_up("sq_initial_vex_sniper", sq_initial_vex_sniper, false)
                 cw_5.give_up("sq_harpy_right", sq_harpy_right, true)
                 cw_6.give_up("sq_harpy_left", sq_harpy_left, true)
-                cw_7.give_up("sq_sniper_right", sq_sniper_right, true)
-                cw_8.give_up("sq_sniper_left", sq_sniper_left, true)
+                cw_7.give_up("sq_sniper_right", sq_sniper_right, false)
+                cw_8.give_up("sq_sniper_left", sq_sniper_left, false)
                 cw_9.give_up("sq_initial_taken_base", sq_initial_taken_base, true)
-                cw_10.give_up("sq_initial_taken_sniper", sq_initial_taken_sniper, true)
+                cw_10.give_up("sq_initial_taken_sniper", sq_initial_taken_sniper, false)
                 cw_11.give_up("sq_initial_taken_center", sq_initial_taken_center, true)
                 cw_12.give_up("sq_taken_turret_center", sq_taken_turret_center, true)
                 cw_13.give_up("sq_initial_taken_left", sq_initial_taken_left, true)

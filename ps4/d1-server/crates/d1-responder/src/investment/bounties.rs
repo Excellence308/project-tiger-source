@@ -58,49 +58,6 @@ pub fn set_objective(content: u16, element: &mut [u8], slot: usize, value: u32) 
     Ok(())
 }
 
-/// One more on objective `slot`, up to its completion value. False when it was there already.
-pub fn count_objective(content: u16, element: &mut [u8], slot: usize) -> Result<bool, String> {
-    if element.len() != el::BYTES || slot >= el::OBJECTIVE_COUNT {
-        return Err(format!("no objective {slot} in an element of {} bytes", element.len()));
-    }
-    let now = el::u32_at(element, el::OBJECTIVES + 4 * slot);
-    let need = crate::tables::tables().bounties.get(&content).and_then(|b| b.objectives.get(slot)).map_or(0, |o| o.1);
-    if now >= need {
-        return Ok(false);
-    }
-    set_objective(content, element, slot, now + 1).map(|()| true)
-}
-
-/// Objectives a Crucible win counts for, by what the game's own text asks: "Win a Crucible match in any
-/// playlist" (three versions of Live Fire Exercise) and "Win 7 matches" (Making an Impact). No field of the
-/// definitions says what an objective counts, so each one is listed by hand (#1228).
-const CRUCIBLE_WIN: [u32; 4] = [2638480528, 3729355702, 2174491944, 3754062310];
-/// "Complete 3 matches in the Trials of Osiris" (Trial Run), won or lost.
-const TRIALS_MATCH: [u32; 1] = [2344906230];
-
-/// The bounties and quest steps one finished Crucible match counts for, as (item, objective slot), from the
-/// host's outcome word (`crucible:won:place=1:trials=3-1`).
-/// shortcut: a Private Match counts too, until the host's outcome says it was one.
-pub fn crucible_counts(source: &str) -> Vec<(u16, usize)> {
-    let mut words = source.split(':');
-    if words.next() != Some("crucible") {
-        return Vec::new();
-    }
-    let won = words.next() == Some("won");
-    let trials = words.any(|w| w.starts_with("trials="));
-    let counts = |o: &u32| (won && CRUCIBLE_WIN.contains(o)) || (trials && TRIALS_MATCH.contains(o));
-    let mut out: Vec<(u16, usize)> = crate::tables::tables().bounties.iter()
-        .flat_map(|(&c, b)| b.objectives.iter().enumerate().filter(|(_, (o, _))| counts(o)).map(move |(slot, _)| (c, slot)))
-        .collect();
-    out.sort_unstable();
-    out
-}
-
-/// `D1_BOUNTY_COUNTS`: on with `1` (unset, empty or anything else: off).
-pub fn counts_on() -> bool {
-    std::env::var("D1_BOUNTY_COUNTS").is_ok_and(|v| v.trim() == "1")
-}
-
 /// The store's record of the item's objectives, when it keeps one: an incomplete one refuses, a
 /// complete one is recorded as turned in.
 pub(super) fn record_completion(s: &mut Snapshot, content: u16, b: &BountyRow, notes: &mut Vec<String>) -> Result<(), Refusal> {
@@ -274,24 +231,6 @@ mod tests {
         let mut want = was;
         want[0x98..0x9C].copy_from_slice(&7i32.to_le_bytes());
         assert_eq!(e, want);
-    }
-
-    #[test]
-    fn a_crucible_result_counts_for_the_bounties_that_ask_for_it() {
-        let items = |s: &str| crucible_counts(s).into_iter().map(|(c, _)| c).collect::<Vec<_>>();
-        assert_eq!(items("crucible:won:place=1"), vec![7473, 7571, 7592, 7799]);
-        assert_eq!(items("crucible:lost:place=2:trials=2-3"), vec![7493]);
-        assert_eq!(items("crucible:won:place=1:trials=5-2"), vec![7473, 7493, 7571, 7592, 7799]);
-        for none in ["crucible:lost:mercy:place=6", "strike:won", ""] {
-            assert!(items(none).is_empty(), "{none}");
-        }
-        // Making an Impact: 7 wins, then no more.
-        let mut e = vec![0; el::BYTES];
-        for _ in 0..7 {
-            assert!(count_objective(7571, &mut e, 0).unwrap());
-        }
-        assert!(!count_objective(7571, &mut e, 0).unwrap());
-        assert_eq!(el::u32_at(&e, el::OBJECTIVES), 7);
     }
 
     #[test]

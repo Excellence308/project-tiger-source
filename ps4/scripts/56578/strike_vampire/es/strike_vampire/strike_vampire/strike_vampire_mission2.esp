@@ -31,7 +31,7 @@ script main():
     sleep_until(ketch_trigger_volume_objective.reached() and bundle_b4046ff3.ships_cleared() or bundle_b4046ff3.ketch_reached() or bundle_b4046ff3.ketch_idle() or bundle_9f24395b.passed())
     ketch_trigger_volume_objective.finish()
     bundle_b4046ff3.begin_boss()
-    sleep_until(bundle_b4046ff3.boss_cleared())
+    sleep_until(bundle_b4046ff3.boss_cleared() or bundle_9f24395b.passed())
 
 # recorded sequences (tools/strike-gen/sequences.tsv)
 @startup()

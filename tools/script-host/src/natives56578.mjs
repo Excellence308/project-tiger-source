@@ -39,7 +39,7 @@ const MEMBER_GONE_SECONDS = 30;
 function memberDied(state, member, squad) {
   const said = state.members?.get(member);
   // 2 s after it, so that an area being left can still take it back.
-  return said?.diedAt !== undefined && state.now() - said.diedAt >= 2 && said.diedAt >= (state.squadPlaced.get(squad) ?? 0) && state.up.has(squad) && state.lastCounts.get(squad) === 0;
+  return said?.diedAt !== undefined && state.now() - said.diedAt >= 2 && said.diedAt >= (state.squadPlaced.get(squad) ?? 0) && state.up.has(squad) && (state.lastCounts.get(squad) === 0 || state.zeros.has(squad));
 }
 
 export function bindSquadReports(runtime, reports, itemKey, assistReports, waitState) {
@@ -53,6 +53,7 @@ export function bindSquadReports(runtime, reports, itemKey, assistReports, waitS
   // survivors sets carried without starting a new wave.
   const bodies = writer.bodies.bind(writer);
   writer.bodies = (row, count, change) => {
+    if (count > 0) count = waitStateByWriter.get(writer)?.asks || count; // place(n) below
     // The script's own remove() or kill(), where it reaches the client (named_members.mjs comeAndGo): gone at once.
     if (waitState?.gone && comeAndGo()) {
       const key = itemKey(row.bundle, row.typeIndex);
@@ -75,6 +76,7 @@ export function bindSquadReports(runtime, reports, itemKey, assistReports, waitS
       reports.delete(itemKey(row.bundle, row.typeIndex));
       assistReports?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.down.delete(itemKey(row.bundle, row.typeIndex));
+      waitState?.zeros?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.up?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.memberDown?.delete(itemKey(row.bundle, row.typeIndex));
       waitState?.squadPlaced?.set(itemKey(row.bundle, row.typeIndex), runtime.now);
@@ -254,6 +256,51 @@ export function installNatives56578(bs, log) {
         return answer;
       });
     }
+    // <squad>.count_lost(): of a public event's squad, how many are gone since it was placed (PROTOCOL.md squad_lost).
+    bs.nativeRegistry.rowVerb((self) => self.row?.typeId === self.types.Squad, (self, method) => {
+      if (method !== "count_lost") return undefined;
+      return waitStateByWriter.get(self.writer)?.lost?.get(bs.api.itemKey(self.row.bundle, self.row.typeIndex))?.count ?? 0;
+    });
+    // <squad>.place(n) of a public area: n bodies, where BullShcript has as many as the content's roster (no number of bodies is in it).
+    bs.nativeRegistry.rowVerb(
+      (self) => self.row?.typeId === self.types.Squad && waitStateByWriter.get(self.writer)?.publicArea,
+      (self, method, args) => {
+        if (method !== "place" || !(Number(args[0]) > 0)) return undefined;
+        const state = waitStateByWriter.get(self.writer);
+        state.asks = Number(args[0]);
+        try {
+          return bs.nativeRegistry.lookup("place")(self, []);
+        } finally {
+          state.asks = 0;
+        }
+      },
+    );
+    // <player_objective>.is_due(), or a squad's of an event that has no objective: the host wants this public event to begin (public_event);
+    // true once for each time it says so.
+    bs.nativeRegistry.rowVerb((self) => [self.types.PlayerObjective, self.types.Squad].includes(self.row?.typeId), (self, method) => {
+      if (method !== "is_due") return undefined;
+      const calls = waitStateByWriter.get(self.writer)?.calls;
+      const due = calls?.due != null && String(self.row.name).startsWith(`${calls.due}.`);
+      if (due) calls.due = null;
+      return due;
+    });
+    // <player_objective>.count_incident(name): how often the game has said that incident while an event of the area was on (event_incident).
+    bs.nativeRegistry.rowVerb((self) => self.row?.typeId === self.types.PlayerObjective, (self, method, args) => {
+      if (method !== "count_incident") return undefined;
+      const said = waitStateByWriter.get(self.writer)?.said;
+      return said?.get(`${bs.api.itemKey(self.row.bundle, self.row.typeIndex)}:${bs.api.fnv1(String(args[0])) >>> 0}`) ?? 0;
+    });
+    // A public event's marker can hang on an enemy of it: BullShcript has a place for a nav point, a squad or an object only, but
+    // the client finds where one stands by its reference (56578 0x109880). Setting the tier it has sends the objective again.
+    bs.nativeRegistry.rowVerb(
+      (self) => self.row?.typeId === self.types.PlayerObjective && waitStateByWriter.get(self.writer)?.publicArea,
+      (self, method, args) => {
+        const on = method === "nav_point_activate" ? bs.boundObjectOf(args[0])?.row : undefined;
+        if (on?.typeId !== self.types.Actor) return undefined;
+        self.objective.navPoint = { ref: { bundle: on.bundle, typeId: on.typeId, typeIndex: on.typeIndex } };
+        return bs.nativeRegistry.lookup("set_public_event_tier")(self, [self.objective.tier ?? 0], "set_public_event_tier");
+      }
+    );
     // #945 (D1_AH_SCRIPTS_DEVICE_ROWS): BullShcript writes a device command only to an Object row. On a device row the position
     // goes out as that row's own change, its stamp one up per command; snap_device_position() is there at once, without moving
     // to it. Off, or on any other row, the shared verb answers.
@@ -287,6 +334,10 @@ export function installNatives56578(bs, log) {
         cues.quietly(() => bs.nativeRegistry.lookup(plain)(self, args, plain));
         return true;
       });
+    }
+    // is_over() of the lifetime: a script called end_game(), so the activity shows its results (state 5) or has ended.
+    if (!bs.nativeRegistry.lookup("is_over")) {
+      bs.nativeRegistry.verb("is_over", (self) => self.row?.typeId === self.types.Lifetime && self.lifetime.state >= 5);
     }
     // #1290 Queen's Ransom can capture the captain while his squad still stands.
     if (!bs.nativeRegistry.lookup("capture_enabled")) {
@@ -363,6 +414,21 @@ export function installNatives56578(bs, log) {
       bs.nativeRegistry.verb("reports_flowing", (self) => {
         if (self.row?.typeId !== self.types.Squad) return false;
         return waitStateByWriter.get(self.writer)?.flow.on === true;
+      });
+    }
+    // set_spawn_squad(other): the squad comes to life at the other squad's spawn places (row_encoders.rs, squad state +0x50). Our name.
+    // Quest and Taken fights keep them apart: squads with members and no place, and memberless "spawner" squads that are only a place.
+    // Said before place(); it stays until another is named.
+    if (!bs.nativeRegistry.lookup("set_spawn_squad")) {
+      bs.nativeRegistry.verb("set_spawn_squad", (self, args) => {
+        const other = bs.boundObjectOf(args[0])?.row;
+        if (self.row?.typeId !== self.types.Squad || other?.typeId !== self.types.Squad) {
+          self.writer.note(`${self.path}:set_spawn_squad() wants a squad`);
+          return false;
+        }
+        waitStateByWriter.get(self.writer)?.spawnFrom?.set(bs.api.itemKey(self.row.bundle, self.row.typeIndex),
+          { bundle: other.bundle, typeId: other.typeId, typeIndex: other.typeIndex });
+        return true;
       });
     }
     // was_entered(): a player monitor the client has reported anyone in since the mission started (a hard wipe forgets it).

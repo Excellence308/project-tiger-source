@@ -711,14 +711,57 @@ confirm_contained() { # $1 = run folder; waits 120 s, up to 540 while the emulat
     die "the emulator did not confirm its contained network in $t s and was stopped; see $run/emulator.log"
 }
 
-# Progress as the game logs it, polled (no tail -F, so no orphan to clean up).
+# One watcher for cleanup to stop. Keep a byte offset instead of recounting the whole log.
 watch_progress() { # $1 = emulator log
-    ( local n=0 m
-      while kill -0 "$EMU_PID" 2>/dev/null; do
-          m="$(wc -l < "$1" 2>/dev/null || echo 0)"
-          if (( m > n )); then tail -n +$((n + 1)) "$1" | grep -oE "(Entering state '[^']*'|for reason 'error\.[a-z_]+')" || true; n="$m"; fi
-          sleep 2
-      done ) &
+    python3 -I - "$1" "$EMU_PID" "$$" <<'PY' &
+import os, re, sys, time
+
+path, emulator, launcher = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+progress = re.compile(rb"Entering state '[^'\n]*'|for reason 'error\.[a-z_]+'")
+block = 64 * 1024
+previous = None
+offset, partial, suffix = 0, b"", b""
+while os.getppid() == launcher:
+    try:
+        os.kill(emulator, 0)
+    except OSError:
+        break
+    try:
+        with open(path, "rb", buffering=0) as log:
+            current = os.fstat(log.fileno())
+            # The same file can be truncated and grow past our offset between polls.
+            # Check a short suffix on changes, without reading anything when idle.
+            same = previous is not None and os.path.samestat(previous, current) and current.st_size >= offset
+            if same and (current.st_size != offset or current.st_mtime_ns != previous.st_mtime_ns):
+                log.seek(offset - len(suffix))
+                same = log.read(len(suffix)) == suffix
+            if not same:
+                offset, partial, suffix = 0, b"", b""
+            previous = current
+            log.seek(offset)
+            while offset < current.st_size:
+                chunk = log.read(min(block, current.st_size - offset))
+                if not chunk:
+                    break
+                offset += len(chunk)
+                suffix = (suffix + chunk[-64:])[-64:]
+                data = partial + chunk
+                end = data.rfind(b"\n") + 1
+                # Wait for complete lines. On an oversized line drain complete
+                # matches and keep one block of overlap for a split token.
+                keep = max(end, len(data) - block)
+                if b"Entering state '" in data or b"for reason 'error." in data:
+                    for match in progress.finditer(data, 0, end if keep == end else len(data)):
+                        sys.stdout.buffer.write(match[0] + b"\n")
+                        keep = max(keep, match.end())
+                partial = data[keep:]
+            sys.stdout.buffer.flush()
+    except FileNotFoundError:
+        previous = None
+    except OSError:
+        pass  # Log temporarily unreadable. Retry from the last successful read.
+    time.sleep(2)
+PY
     pids+=($!)
 }
 
@@ -848,6 +891,7 @@ patrol_enemies() { # $1 = the run folder, $2 = the servers' folder
 cmd_run() {
     need D1_GAME; need D1_SRC; need D1_EMU
     check_drives
+    ! native_wanted || native_prepare
     check_version
     local bin; bin="$(bin_dir)"
     resolve_emu
@@ -934,7 +978,7 @@ EOF
     # that session gets the same store knobs as the Orbit session (ps4/profiles/full-game.env). Its tutorial files seed the store's
     # first sign-on, then the created look and the class's starting kit are applied over them.
     if [[ "$want" == mission1 ]]; then
-        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1
+        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_QUEST_VALUES=1 D1_BOUNTY_COUNTS=1 D1_STORY_FRONTIER=1
         [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
     fi
     # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit or Mission 1 session, as the
@@ -991,7 +1035,6 @@ EOF
     # The game gets the CPU first when the activity host or the responders are busy at the same time.
     for p in "${pids[@]}"; do renice -n 10 -p "$p" >/dev/null 2>&1 || true; done
     say "servers up (shadNet, responders, activity host for ${ACTIVITY:-its default}; network: $NET). Starting the game; press X at the title."
-    if native_wanted && native_files; then say "Run without the emulator is on, but it needs Our servers or the Test server. Playing with the emulator."; fi
     start_emulator "$out" "$out/profile/emulator.env"
     if [[ "$NET" == contained ]]; then confirm_contained "$out"; fi
     watch_progress "$out/emulator.log"
@@ -1070,7 +1113,7 @@ TOGETHER_UNSUPPORTED="Our servers can't do Play together yet. Try again later."
 shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
 
 # Settings "Run without the emulator (experimental)" (D1_LAUNCHER_NATIVE=1), as on Windows: d1native (the native/ folder of the source) stands in for
-# the emulator on a project-servers start (Our servers, the Test server), not on This PC. native/d1native-emu.sh takes the emulator's command line
+# the emulator, on the project's servers and on This PC alike. native/d1native-emu.sh takes the emulator's command line
 # and runs d1native. The Linux release zip brings it ready-built (native/d1native; native/d1native.release names the source commit). A source
 # checkout builds it here when it is not built yet or its sources changed (make decides), so the first start takes a while.
 # A native start always takes the 60 Hz client patch (it carries the unsigned-manifest flag Our servers need, and d1native sets the rate on it).

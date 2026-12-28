@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_sightline\quest_sightline\quest_sightline_mission2.esp
+#
+# Phase 2, command_entrance_phase: the way into the King's Watch. Done when a player reaches the
+# command centre, or the end volume of the phase in it.
+
+location command
+player_trigger command_trigger
+trigger_volume end_volume
+player_trigger end_trigger
+quest_sightline_objective hunt_taken_objective
+nav_point end_nav_point
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    command_trigger.import_only_bind(command)
+
+script main():
+    hunt_taken_objective.announce()
+    hunt_taken_objective._player_objective.nav_point_activate(end_nav_point)  # waypoint: by analogy (ours)
+    command_trigger.reset()
+    end_trigger.reset()
+    sleep_until(command_trigger.is_triggered() or end_trigger.is_triggered())
+    hunt_taken_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
+    hunt_taken_objective.finish()

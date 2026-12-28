@@ -14,6 +14,7 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
 | The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
 | A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
 | Which groups a transport brings (amb_dropship_crashedship_1, amb_dropship_hangar_1, amb_dropship_shack_1, amb_dropship_crossroads, amb_dropship_patrol_tank_yard), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
@@ -45,29 +46,29 @@ the written groups (dropships), and:
 | Slice set | Group | Squads | Why |
 | --- | --- | --- | --- |
 | 0 | amb_strike2_phase04 | 2 | strike |
-| 0 | pf_event_countdown_2factions[0] | 10 | no objective of its own |
-| 0 | pf_event_skirmish[0] | 14 | no objective of its own |
+| 0 | pf_event_countdown_2factions[0] | 10 | a public event: written, in the bundle's own script (events.mjs) |
+| 0 | pf_event_skirmish[0] | 14 | a public event: written, in the bundle's own script (events.mjs) |
 | 0 | mini_taken_invasion_core | 1 | no objective of its own |
 | 0 | taken_invasion_party[0] | 5 | no objective of its own |
 | 0 | taken_invasion_party[1] | 5 | no objective of its own |
 | 0 | taken_invasion_party[2] | 5 | no objective of its own |
-| 48 | pf_event_countdown_dropship_only[0] | 11 | no objective of its own |
-| 48 | pf_event_countdown_dropship_only[1] | 11 | no objective of its own |
+| 48 | pf_event_countdown_dropship_only[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 48 | pf_event_countdown_dropship_only[1] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 48 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 48 | pf_event_dropship_multipoint_fallen[1] | 4 | a public event: written, in the bundle's own script (events.mjs) |
-| 48 | pf_event_patrol[0] | 1 | no objective of its own |
+| 48 | pf_event_patrol[0] | 1 | a public event: written, in the bundle's own script (events.mjs) |
 | 56 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 56 | pf_event_dropship_multipoint_fallen[1] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 56 | pf_event_dropship_multipoint_fallen[2] | 3 | no objective of its own |
-| 88 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
+| 88 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 88 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 88 | pf_event_dropship_multipoint_fallen[1] | 4 | a public event: written, in the bundle's own script (events.mjs) |
-| 88 | pf_event_patrol[0] | 1 | no objective of its own |
-| 88 | pf_event_patrol[1] | 1 | no objective of its own |
-| 88 | pf_event_pike_gang[0] | 1 | no objective of its own |
-| 96 | pf_event_tank_drop[0] | 6 | no objective of its own |
-| 96 | pf_event_tank_drop[1] | 6 | no objective of its own |
-| 96 | pf_event_tank_drop[2] | 6 | no objective of its own |
+| 88 | pf_event_patrol[0] | 1 | a public event: written, in the bundle's own script (events.mjs) |
+| 88 | pf_event_patrol[1] | 1 | a public event: written, in the bundle's own script (events.mjs) |
+| 88 | pf_event_pike_gang[0] | 1 | a public event: written, in the bundle's own script (events.mjs) |
+| 96 | pf_event_tank_drop[0] | 6 | a public event: written, in the bundle's own script (events.mjs) |
+| 96 | pf_event_tank_drop[1] | 6 | a public event: written, in the bundle's own script (events.mjs) |
+| 96 | pf_event_tank_drop[2] | 6 | a public event: written, in the bundle's own script (events.mjs) |
 | 96 | mini_taken_invasion_core | 1 | no objective of its own |
 | 96 | taken_invasion_party[0] | 5 | no objective of its own |
 | 96 | taken_invasion_party[1] | 5 | no objective of its own |
@@ -75,9 +76,9 @@ the written groups (dropships), and:
 | 96 | taken_invasion_party[3] | 5 | no objective of its own |
 | 152 | smpl_fallen_strike_arena01 | 3 | strike |
 | 152 | smpl_hive_strike_arena01 | 2 | strike |
-| 160 | pf_event_patrol[0] | 1 | no objective of its own |
-| 160 | pf_event_patrol[1] | 1 | no objective of its own |
-| 160 | pf_event_skirmish[0] | 14 | no objective of its own |
+| 160 | pf_event_patrol[0] | 1 | a public event: written, in the bundle's own script (events.mjs) |
+| 160 | pf_event_patrol[1] | 1 | a public event: written, in the bundle's own script (events.mjs) |
+| 160 | pf_event_skirmish[0] | 14 | a public event: written, in the bundle's own script (events.mjs) |
 | 160 | mini_taken_invasion_core | 1 | no objective of its own |
 | 160 | taken_invasion_party[0] | 5 | no objective of its own |
 | 160 | taken_invasion_party[1] | 5 | no objective of its own |

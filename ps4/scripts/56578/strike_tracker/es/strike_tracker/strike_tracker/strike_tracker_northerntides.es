@@ -184,7 +184,7 @@ def squad_gone(sq):
     if sq == sq_skiff_steps:
         return cw_13.skip("sq_skiff_steps")
     if sq == sq_skiff_tank:
-        return cw_14.gone(sq_skiff_tank, "sq_skiff_tank", false, "")
+        return cw_14.skip("sq_skiff_tank")
     if sq == sq_taken[0]:
         return cw_15.gone(sq_taken[0], "sq_taken[0]", false, "")
     if sq == sq_taken[1]:
@@ -243,7 +243,6 @@ script carry_clock():
         held = cw_9.observe(sq_cyclops_crush, "sq_cyclops_crush", false, "") or held
         held = cw_10.observe(sq_cyclops[0], "sq_cyclops[0]", false, "") or held
         held = cw_11.observe(sq_cyclops[1], "sq_cyclops[1]", false, "") or held
-        held = cw_14.observe(sq_skiff_tank, "sq_skiff_tank", false, "") or held
         held = cw_15.observe(sq_taken[0], "sq_taken[0]", false, "") or held
         held = cw_16.observe(sq_taken[1], "sq_taken[1]", false, "") or held
         held = cw_17.observe(sq_taken[2], "sq_taken[2]", false, "") or held
@@ -268,10 +267,10 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("strike_tracker: no squad report from the game yet in this world: waits hold")
-        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending() or cw_22.pending() or cw_23.pending() or cw_24.pending() or cw_25.pending() or cw_26.pending() or cw_27.pending() or cw_28.pending() or cw_29.pending() or cw_30.pending() or cw_31.pending() or cw_32.pending() or cw_33.pending():
-            if idle_after([sq_vex_mid, sq_vex_sniper, sq_vex_near[0], sq_vex_near[1], sq_vex_far[0], sq_vex_far[1], sq_vex_far[2], sq_vex_hill[0], sq_vex_hill[1], sq_cyclops_crush, sq_cyclops[0], sq_cyclops[1], sq_skiff_tank, sq_taken[0], sq_taken[1], sq_taken[2], sq_taken[3], sq_taken[4], sq_taken[5], sq_taken[6], sq_taken[7], sq_taken[8], sq_taken[9], sq_steps_drop[0], sq_steps_drop[1], sq_steps_drop[2], sq_steps_drop[3], sq_spider, sq_cave_captain, sq_cave_dreg0, sq_cave_dreg1, sq_cave_dreg2], []) > 0:
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending() or cw_22.pending() or cw_23.pending() or cw_24.pending() or cw_25.pending() or cw_26.pending() or cw_27.pending() or cw_28.pending() or cw_29.pending() or cw_30.pending() or cw_31.pending() or cw_32.pending() or cw_33.pending():
+            if idle_after([sq_vex_mid, sq_vex_sniper, sq_vex_near[0], sq_vex_near[1], sq_vex_far[0], sq_vex_far[1], sq_vex_far[2], sq_vex_hill[0], sq_vex_hill[1], sq_cyclops_crush, sq_cyclops[0], sq_cyclops[1], sq_taken[0], sq_taken[1], sq_taken[2], sq_taken[3], sq_taken[4], sq_taken[5], sq_taken[6], sq_taken[7], sq_taken[8], sq_taken[9], sq_steps_drop[0], sq_steps_drop[1], sq_steps_drop[2], sq_steps_drop[3], sq_spider, sq_cave_captain, sq_cave_dreg0, sq_cave_dreg1, sq_cave_dreg2], []) > 0:
                 cw_0.give_up("sq_vex_mid", sq_vex_mid, true)
-                cw_1.give_up("sq_vex_sniper", sq_vex_sniper, true)
+                cw_1.give_up("sq_vex_sniper", sq_vex_sniper, false)
                 cw_2.give_up("sq_vex_near[0]", sq_vex_near[0], false)
                 cw_3.give_up("sq_vex_near[1]", sq_vex_near[1], false)
                 cw_4.give_up("sq_vex_far[0]", sq_vex_far[0], false)
@@ -282,7 +281,6 @@ script carry_clock():
                 cw_9.give_up("sq_cyclops_crush", sq_cyclops_crush, true)
                 cw_10.give_up("sq_cyclops[0]", sq_cyclops[0], true)
                 cw_11.give_up("sq_cyclops[1]", sq_cyclops[1], true)
-                cw_14.give_up("sq_skiff_tank", sq_skiff_tank, true)
                 cw_15.give_up("sq_taken[0]", sq_taken[0], true)
                 cw_16.give_up("sq_taken[1]", sq_taken[1], false)
                 cw_17.give_up("sq_taken[2]", sq_taken[2], false)
@@ -307,8 +305,6 @@ script carry_clock():
 def lone(sq):
     if sq == sq_vex_mid:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_vex_sniper:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_vex_hill[0]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_vex_hill[1]:
@@ -318,8 +314,6 @@ def lone(sq):
     if sq == sq_cyclops[0]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_cyclops[1]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_skiff_tank:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_taken[0]:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -354,7 +348,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_vex_mid:
         return cw_0.still_for()
@@ -380,8 +374,6 @@ def squad_still(sq):
         return cw_10.still_for()
     if sq == sq_cyclops[1]:
         return cw_11.still_for()
-    if sq == sq_skiff_tank:
-        return cw_14.still_for()
     if sq == sq_taken[0]:
         return cw_15.still_for()
     if sq == sq_taken[1]:
@@ -445,8 +437,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

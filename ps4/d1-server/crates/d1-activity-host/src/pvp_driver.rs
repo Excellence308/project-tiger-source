@@ -994,6 +994,15 @@ impl MatchRegistry {
         }
     }
 
+    /// A seat (membership slot, below `seats`) in `host`'s match for a player no console sent, who comes without one: the one they
+    /// have, else the last that is free. The first ones stay for consoles, whose slots count from 0.
+    pub fn seat_for(&self, host: u64, who: CharacterId, seats: usize) -> Option<usize> {
+        let d = self.matches.get(&host)?;
+        d.member(who).and_then(|m| m.slot).or_else(|| {
+            (0..seats).rev().find(|s| !d.members().any(|m| m.present && m.slot.unwrap_or(0) == *s))
+        })
+    }
+
     /// `victim`'s own game says they died by `killer`'s hand: a kill, or a betrayal on one team.
     pub fn death(&mut self, host: u64, victim: CharacterId, killer: CharacterId, now: Millis) {
         if let Some(d) = self.matches.get_mut(&host) {
@@ -1091,6 +1100,26 @@ pub(crate) mod tests {
 
     fn lifetimes(d: &MatchDriver) -> Vec<i8> {
         d.published().iter().filter_map(|p| if let Publish::Lifetime { state, .. } = p { Some(*state) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_player_without_a_slot_gets_a_seat_of_their_own_from_the_back() {
+        let rewards = Arc::new(Mutex::new(RecordingRewards::default()));
+        let shared = shared(&rewards);
+        let (map, playlist) = (map(&shared.data), playlist_of(&shared.data, "skirmish", None));
+        let mut r = MatchRegistry::new(shared);
+        assert_eq!(r.seat_for(1, id(1), 12), None, "no match yet");
+        r.join(1, map, Some(playlist), Member::new(identity(1, 1), Some(0), 1), 0).unwrap();
+        for n in 2..=6u64 {
+            let seat = r.seat_for(1, id(n), 12);
+            assert_eq!(seat, Some(13 - n as usize), "bot {n}");
+            r.join(1, map, Some(playlist), Member::new(identity(n, 2), seat, 2), 0).unwrap();
+        }
+        assert_eq!(r.seat_for(1, id(4), 12), Some(9), "who joins again keeps the seat");
+        r.leave(1, id(4), 0);
+        assert_eq!(r.seat_for(1, id(9), 12), Some(9), "one who left gives it back");
+        assert_eq!(r.seat_for(1, id(9), 0), None, "a list without player records");
+        assert_eq!(r.seat_for(1, id(9), 1), None, "the only seat is taken");
     }
 
     #[test]

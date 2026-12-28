@@ -32,7 +32,7 @@ export const OV = {
   hold: 3, // s (open value, ours; the Sword of Crota ogre's pattern): a count at 0 must hold this long (a squad spawned in stages dips to 0)
   neverReported: 60, // s (open value, ours): how long after its placement a squad the client has not reported alive is waited on
   idle: 180, // s (open value, ours): a fight that had a clock before goes on once nothing in it changed for this long
-  idleLast: 600, // s (open value, ours): the same with one body left, who may be a tough one under fire (no damage report per squad)
+  idleLast: 240, // s (open value, ours) with one body left: 600 until a player gave up on a sniper on a ledge after 210 (27 December)
   logEvery: 60, // s (open value, ours): how often a wait that is still holding (a standing squad, a boss never seen, no reports yet) writes a line
 };
 
@@ -50,25 +50,30 @@ export const className = (world) => `${world}_squadwait`;
 // Ours: the live captures (51539) show these squads never reach a terminal state in the original (Queen's Ransom's cloud squads and
 // sq_boss_skiff01/02 cycle their members and never end; Enemy of My Enemy's sq_cabal_dropship; Ishtar Collective's vex clouds) and some were
 // never placed there (Ishtar Collective sq_fallen_dropship1/2, The Coming War's dropship_squad, Fear of the Pact's sq_ds_fallen_entrance01).
-export const TRANSPORT_ARCHETYPES = Object.freeze(["dropship", "pilot", "skiff", "cloud"]);
+export const TRANSPORT_ARCHETYPES = Object.freeze(["dropship", "pilot", "skiff", "cloud", "cutter", "harvester"]);
 // The archetype of the Vex clouds of The Buried City and A Rising Tide, whose name is not known: the eight squads of the export that have it
 // are all named *cloud*, one member each. The client never reports them gone after their drop (hosted sessions, 22 December 2026): the
 // station fight of A Rising Tide waited for its cloud forever.
 const VEX_CLOUD = 0xf4ade490;
 const TRANSPORT_HASHES = new Set([...TRANSPORT_ARCHETYPES.map((n) => fnv1(n)), VEX_CLOUD]);
-const TRANSPORT_VEHICLES = new Set([...["dropship", "skiff", "cloud"].map((n) => fnv1(n)), VEX_CLOUD]);
+const TRANSPORT_VEHICLES = new Set([...["dropship", "skiff", "cloud", "cutter", "harvester"].map((n) => fnv1(n)), VEX_CLOUD]);
 
-// A transport squad: it has members, every one is a transport archetype, and the squad is a vehicle: its archetypes include a dropship, a skiff
-// or a cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester. `pilot` alone is not enough (a pike rider is an enemy that is
-// killed). Whatever the archetype, a name with pike, tank, cyclops, boss, minion or anchor is never a transport (no evidence that those are
-// not waited on in the original); the exception is a boss squad that is a skiff (sq_boss_skiff01/02, shown cycling in the capture) or, ours by
-// the same reading, a dropship (King of the Mountain's sq_boss_dropship_1 to _4, whose only member is the pilot).
+// A transport squad: every member is a transport archetype, and one of them is a ship or a cloud, or the squad's name says so (dropship, drop,
+// ship, skiff, cutter, hawk, cloud, harvester). It leaves and is never killed, whatever it brings: a hosted run of 28 December 2026 (Fallen
+// S.A.B.E.R.) waited for two tomb ships (`cutter`) for good, and the last fight of mission_fireworks waits for sq_skiff_tank_dropper_1 and _2.
+// `pilot` alone is not enough (a pike rider is an enemy that is killed), nor is `drop` or `hawk` beside pike, tank, cyclops, minion or anchor.
+// A boss is not one, unless it is a skiff (sq_boss_skiff01/02, shown cycling in the capture) or, ours by the same reading, a dropship (King of
+// the Mountain's sq_boss_dropship_1 to _4, whose only member is the pilot).
+const SHIP_NAME = /(^|_)(drop_?)?ship(?!per|yard|ment|room)|dropship|skiff|cutter|harvester/i;
 export const transportTest = () => (row) => {
   if (!row || (row.memberNames ?? []).length === 0 || !row.memberNames.every((h) => TRANSPORT_HASHES.has(h >>> 0))) return false;
   const name = row.name.split(".").pop();
-  // a Harvester is the Cabal's dropship, and its only member is the pilot: sq_harvester_tank is the one that brings the tank
-  if ((/pike|tank|cyclops|minion|anchor/i.test(name) && !/harvester/i.test(name)) || (/boss/i.test(name) && !/skiff|dropship/i.test(name))) return false; // sq_boss_skiff01/02: the capture shows their members cycling
-  return row.memberNames.some((h) => TRANSPORT_VEHICLES.has(h >>> 0)) || /dropship|drop|skiff|cutter|hawk|cloud|harvester/i.test(name);
+  // a cloud is the Vex's transport whatever it brings (sq_cloud_minions): a hosted run of 27 December 2026 has it reported standing and never
+  // gone, and the last fight of The Black Garden waited for it
+  if (/cloud/i.test(name)) return true;
+  if (/boss/i.test(name) && !/skiff|dropship/i.test(name)) return false;
+  if (row.memberNames.some((h) => TRANSPORT_VEHICLES.has(h >>> 0)) || SHIP_NAME.test(name)) return true;
+  return /drop|hawk/i.test(name) && !/pike|tank|cyclops|minion|anchor/i.test(name);
 };
 
 // A squad the rules track at all: it has at least one member archetype in the export. A squad without any (a spawn owner, an empty set) keeps the
@@ -124,8 +129,9 @@ export function bossName(ref) {
 export const PURE_WAITS = { cosmo_portal_1: [1, 2, 3, 4].map((i) => `sq_bossbattle_fallen0${i}`) };
 
 // A squad the content declares with one member (cells; the script's rows do not carry the count). By name, for the hand-kept scripts:
-// any row of that name with one member counts.
-export const isLone = (row) => row?.cells?.reduce((a, b) => a + Number(b), 0) === 1;
+// any row of that name with one member counts. Such a squad is never let go, since it may be a target; a sniper is none, and
+// one on a ledge nobody looks at held a strike's last room for good (27 December).
+export const isLone = (row) => row?.cells?.reduce((a, b) => a + Number(b), 0) === 1 && !/sniper/i.test(row.name ?? "");
 const loneNames = new Map(); // world -> { lone, all }
 export function loneSquad(world, label) {
   if (!loneNames.has(world)) {
@@ -564,7 +570,7 @@ export const readmeNote = (world) => `${MARK}
 - A squad counts as fallen only after the client reported it alive (\`was_reported_alive()\`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (\`alive_count()\`, or \`count_at_firing_area()\` when a named member keeps the roster up) has then held at 0 for ${OV.hold} s (\`held_down()\`, measured by the host from the client's own reports; a count above 0 in that time starts the ${OV.hold} s again). ${idleWorlds.has(world) ? `A squad reported alive has no cap of its own, but the wait on every ordinary squad (never a boss, a tank or a named mini-boss, nor a one-member squad of a last fight that was reported alive) also goes on once nothing in the fight of its script has changed for ${OV.idle} s (no loss, no new body, no new squad; ${OV.idleLast} s with one body left) while the party is in the area with nobody down, also when the squad was never reported alive; so a stuck or unreachable enemy cannot hold the mission, and a fight left alone for that long goes on too (ours).` : "A squad reported alive has no cap."}
 - A squad the client has not reported alive (never reported, or reported only at 0) more than ${OV.neverReported} s after ITS OWN placement is carried on: the wait ends and the script writes one line, \`${world}: the client never reported <squad> alive within ${OV.neverReported} s of placing it, carrying on\`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the ${OV.neverReported} s again. No squad is carried on until the client has reported at least one squad alive in this world (\`reports_flowing()\`); until then every wait holds and one line per ${OV.logEvery} s says "no squad report from the game yet in this world: waits hold".
 - Never carried on: a boss (a one-member squad whose row name ends in \`boss\`, \`boss_squad\`, \`miniboss\` or \`ultra\`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end${idleWorlds.has(world) ? " unless it is written as squads_spent()" : ""} (computed by the generator from the phase scripts). They log what they wait for every ${OV.logEvery} s. Also never carried on: the squads of the world's last kill wait(s) before its end${idleWorlds.has(world) ? " (a last wait written as squads_spent() is not one of these)" : ""} (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
-- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester; a name with pike, tank, cyclops, minion or anchor never is (bar a harvester), nor is a boss that is not a skiff). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester; a name with pike, tank, cyclops, minion or anchor never is (bar a harvester), nor is a boss that is not a skiff; a name with cloud always is). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
 - Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
 - Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
 - Every wait writes a line when it starts and one naming what released it. The ${OV.hold} s, ${OV.neverReported} s and ${OV.logEvery} s, the boss and transport rules and the carry-on itself are open values of ours. ${idleWorlds.has(world) ? `No clock ends a fight in which something still happens; the ${OV.idle} s idle release above is the one time limit on a squad.` : "No clock completes a mission or an objective."} A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.

@@ -467,7 +467,21 @@ impl PublicRegistry {
     /// matchmaking already put the character there; a connection nobody placed (a single client
     /// with no matchmaker in front of it) registers its own instance, solo, so the registry still
     /// knows every instance that is running. Returns how the character got in.
+    ///
+    /// A new instance ends the character's stay in his last one: for a host whose connections do not all say when they end.
+    /// See [`Self::attach_beside`].
     pub fn attach(&mut self, host_id: u64, key: InstanceKey, character: impl Into<CharacterRef>, now: Instant) -> JoinKind {
+        let character = character.into();
+        if !self.instances.contains_key(&host_id) {
+            self.leave(character.clone(), now);
+        }
+        self.attach_beside(host_id, key, character, now)
+    }
+
+    /// [`Self::attach`], and the character stays where he is as well. A game opens the next area's instance while its player is
+    /// still in this one, and drops this one's connection only some time after he went over: until then
+    /// ([`Self::leave_from`]) he is in both.
+    pub fn attach_beside(&mut self, host_id: u64, key: InstanceKey, character: impl Into<CharacterRef>, now: Instant) -> JoinKind {
         let character = character.into();
         if let Some(i) = self.instances.get_mut(&host_id) {
             // The instance's first member is the one who started it.
@@ -477,9 +491,6 @@ impl PublicRegistry {
                 self.drop_holds(account_of(&character).unwrap_or(0));
             }
             return if starter { JoinKind::Starts } else { JoinKind::Joins };
-        }
-        if self.instance_of(character.clone()).is_some() {
-            self.leave(character.clone(), now);
         }
         self.instances.insert(
             host_id,
@@ -827,6 +838,25 @@ mod tests {
         assert!(r.mark_advertised(host));
         assert!(r.get(host).unwrap().advertised);
         assert!(r.place(MOTHYARDS, Arrival::solo(3), t0).unwrap().host_id > host);
+    }
+
+    /// Mars, the Barrens: the game opened the next area 30 s into the visit, and its player stayed for five minutes more.
+    #[test]
+    fn a_player_whose_game_opened_the_next_area_is_still_found_where_he_is() {
+        let t0 = Instant::now();
+        let mut r = PublicRegistry::new(FIRST);
+        let (here, next) = (0xD1A0_0000_0000_0003, 0xD1A0_0000_0000_0004);
+        r.attach_beside(here, STEPPES, 1, t0);
+        assert_eq!(r.attach_beside(next, MOTHYARDS, 1, t0), JoinKind::Starts);
+        // Whoever comes to either area meets him, however long he stays.
+        assert!(r.retire_idle(t0 + 2 * EMPTY_INSTANCE_LINGER, EMPTY_INSTANCE_LINGER).is_empty());
+        assert_eq!((r.placement_order(STEPPES, 1), r.placement_order(MOTHYARDS, 1)), (vec![here], vec![next]));
+        // Each connection's end is the end of its own.
+        r.leave_from(here, 1, t0);
+        assert_eq!((r.placement_order(STEPPES, 1), r.placement_order(MOTHYARDS, 1)), (vec![], vec![next]));
+        // A host that does not hear of every connection's end has him in the newest alone.
+        r.attach(here + 2, STEPPES, 1, t0);
+        assert_eq!((r.placement_order(STEPPES, 1), r.placement_order(MOTHYARDS, 1)), (vec![here + 2], vec![]));
     }
 
     #[test]

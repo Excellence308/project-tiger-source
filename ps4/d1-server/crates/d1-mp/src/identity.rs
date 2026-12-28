@@ -219,6 +219,7 @@ pub struct SignedOn {
 #[derive(Debug, Default, Clone)]
 pub struct IdentityRegistry {
     resolver: Option<Resolver>,
+    owned: Option<Resolver>,
     by_name: BTreeMap<OnlineId, AccountSoid>,
     by_account: HashMap<AccountSoid, OnlineId>,
     sessions: BTreeMap<ConnectionId, SignedOn>,
@@ -247,6 +248,25 @@ impl IdentityRegistry {
         }
         self.by_account.insert(account, online_id);
         Ok(())
+    }
+
+    /// Ask `r` first, every time: the accounts of names whose owner is known. A player who took another name keeps
+    /// their account, and one who took a freed name does not get its last holder's.
+    pub fn set_owned(&mut self, r: Resolver) {
+        self.owned = Some(r);
+    }
+
+    /// `online_id` is `account`'s name now, and no other account's.
+    fn rename(&mut self, online_id: &OnlineId, account: AccountSoid) {
+        if self.by_account.get(&account) == Some(online_id) && self.by_name.get(online_id) == Some(&account) {
+            return;
+        }
+        if let Some(last) = self.by_name.insert(online_id.clone(), account).filter(|l| *l != account) {
+            self.by_account.remove(&last);
+        }
+        if let Some(old) = self.by_account.insert(account, online_id.clone()).filter(|o| o != online_id) {
+            self.by_name.remove(&old);
+        }
     }
 
     /// `online_id` also names `account`, whoever it is bound to (a server with one player, whose game may
@@ -280,6 +300,10 @@ impl IdentityRegistry {
     /// ⭐ The account SOID for `online_id`: its binding, else the resolver's (the player store),
     /// else the next allocated one. Bound on first use, so the answer never changes within a run.
     pub fn account_for(&mut self, online_id: &OnlineId) -> AccountSoid {
+        if let Some(a) = self.owned.as_ref().and_then(|r| (r.0)(online_id)) {
+            self.rename(online_id, a);
+            return a;
+        }
         if let Some(a) = self.by_name.get(online_id) {
             return *a;
         }
@@ -387,6 +411,21 @@ mod tests {
         assert_eq!(r.sign_on(ConnectionId(1), &other).unwrap(), own);
         assert_eq!(r.online_id_of(own), Some(&name), "the account keeps its name");
         assert!(r.sign_on(ConnectionId(2), &name).is_err(), "still one live connection per account");
+    }
+
+    #[test]
+    fn an_owned_name_moves_its_account_while_the_server_runs() {
+        let owner = std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::from([(id("Old"), AccountSoid(7))])));
+        let (mut r, seen) = (IdentityRegistry::new(), owner.clone());
+        r.set_owned(Resolver(std::sync::Arc::new(move |n: &OnlineId| seen.lock().unwrap().get(n).copied())));
+        assert_eq!(r.sign_on(ConnectionId(1), &id("Old")).unwrap(), AccountSoid(7));
+        *owner.lock().unwrap() = BTreeMap::from([(id("New"), AccountSoid(7)), (id("Old"), AccountSoid(8))]);
+        assert!(r.sign_on(ConnectionId(2), &id("New")).is_err(), "one live connection per account");
+        r.sign_off(ConnectionId(1));
+        assert_eq!(r.sign_on(ConnectionId(2), &id("New")).unwrap(), AccountSoid(7));
+        assert_eq!(r.online_id_of(AccountSoid(7)), Some(&id("New")));
+        assert_eq!(r.account_for(&id("Old")), AccountSoid(8), "a freed name is its new holder's");
+        assert_ne!(r.account_for(&id("Unknown")), AccountSoid(7));
     }
 
     #[test]

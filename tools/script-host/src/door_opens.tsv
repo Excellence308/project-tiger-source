@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Doors no script orders, and when src/door_opens.mjs opens them. The rows are the content's; the step and the condition are ours,
+# read from the names and the places of the rows. A door here has no order in a script.
+# phase: opens as this phase starts. after: not before all these objects are destroyed or used ([] = every index), or, as either
+# may go unreported, `within` seconds after the phase's start.
+# world	bundle	doors (typeIndex:name)	phase	after	within
+strike_oath	f71dac2a	69:d_bunker_door_outer	phase_hubbunker	nanite_colony_a[].o_siva_tendril_cloud	240
+strike_oath	f71dac2a	70:d_bunker_door_inner	phase_hubbunker	nanite_colony_b[].o_siva_tendril_cloud,nanite_colony_c[].o_siva_tendril_cloud	480
+strike_oath	fa12681a	95:d_door_alpha_1,96:d_door_alpha_2,97:d_door_alpha_3,98:d_door_alpha_4,99:d_door_alpha_5,100:d_door_alpha_6	phase_hubsilo	nanite_colony_d[].o_siva_tendril_cloud	240
+strike_oath	fa12681a	101:d_door_bravo_1,102:d_door_bravo_2,103:d_door_bravo_3,104:d_door_bravo_4,105:d_door_bravo_5,106:d_door_bravo_6	phase_hubsilo	nanite_colony_e[].o_siva_tendril_cloud	480
+strike_oath	fa12681a	107:d_door_omega_1,108:d_door_omega_2,109:d_door_omega_3,110:d_door_omega_4,111:d_final_panel	phase_hubsilo	nanite_colony_f[].o_siva_tendril_cloud	720
+strike_starfish	b7d71df3	234:d_refinery_door	phase01	-	-
+strike_starfish	b7d71df3	235:d_refinery_backdoor	phase03	-	-
+strike_starfish	af096108	26:phase05.dm_cosmo_strike01_hangar_door01	phase06	-	-
+strike_lobster	f9e63eee	42:d_vex_door_digsite	ruins_phase	-	-
+mission_mutt	de5cc722	0:thunderdome_door_device	mission_mutt_fortress_goto_phase	-	-
+mission_mutt	d13d9c8f	5:d_tdome_door	mission_mutt_fortress_goto_phase	-	-
+mission_mutt	eff29b22	89:elevator_control_doors_device	mission_mutt_tomb_enter_elevator_phase	-	-
+mission_hound	7aae6008	37:bunker_int_shield_barrier_device	phase_bunker_takedown	bunker_int_destruct_1.o_siva_tendril_cloud,bunker_int_destruct_2.o_siva_tendril_cloud	240
+mission_pitbull	e45dbdc3	23:atrium_engineering_door_device	pitbull_atrium_open_door_phase	pitbull_atrium_open_door_placement._object	180
+mars_portal_2_com01	e27c54a3	61:dm_cave_exit_door	phase01_gatehouse_outer_goto_com01	-	-
+raid_promise	9248431d	72:d_door	nest_phase	-	-
+raid_promise	9d51e118	46:d_door_nest_boss	nest_boss_phase	-	-
+raid_promise	2abaeb83	45:nest_exit_phase.d_exit_door	nest_exit_phase	-	-
+raid_promise	2abaeb83	169:guard_caves_phase.d_air_lock_1,170:guard_caves_phase.d_air_lock_2	guard_caves_phase	-	-

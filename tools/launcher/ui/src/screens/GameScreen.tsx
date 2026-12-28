@@ -38,7 +38,7 @@ export function GameScreen({ state, onAction, nav }: GameScreenProps) {
           {can("native") ? (
             <Toggle
               title="Run without the emulator (experimental)"
-              hint="Plays on Our servers or the Test server with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock; the frame rate is set in the game's settings panel (F10 unless you changed it). This PC always uses the emulator."
+              hint="Plays with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock; the frame rate is set in the game's settings panel (F10 unless you changed it)."
               checked={draft.native}
               onChange={(native) => change({ native })}
             />

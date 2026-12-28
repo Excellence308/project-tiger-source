@@ -3383,6 +3383,7 @@ async fn reset_relay(keys: &std::path::Path, root: &std::path::Path, ready_port:
         Sets::Managed(mgr),
         ServerLimits::default(),
     ));
+    state.own_names();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -3408,6 +3409,19 @@ async fn reset_names_only_the_keys_own_guardians_and_is_limited() {
     let root = keys.parent().unwrap().join("store");
     let url = reset_relay(&keys, &root, ready_port).await;
     let at = |folder: &str, name: &str| std::fs::read_to_string(root.join(".reset").join(folder).join(name)).ok();
+    let owner = |name: &str| d1_status::names::owner(&root.join("together"), name);
+    assert_eq!((owner("Alice_A").as_deref(), owner("bob").as_deref(), owner("Alicia")), (Some("alice"), Some("bob"), None));
+    // Alice takes another name: known from the next sign-in on a shared server
+    list["keys"][0]["name"] = "Alicia".into();
+    std::fs::write(&keys, list.to_string()).unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await; // the keys are read again after a second
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    assert_eq!(raw_hello_as(&mut sink, &mut stream, "key-a", "together").await["ok"], true);
+    assert_eq!(owner("Alicia").as_deref(), Some("alice"));
+    drop((sink, stream));
+    list["keys"][0]["name"] = "Alice_A".into();
+    std::fs::write(&keys, list.to_string()).unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     let test = r#"{"server":"test"}"#;
 
     // no key, a wrong key, a request that says nothing, a public key asking for the Test server

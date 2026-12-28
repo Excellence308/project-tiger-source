@@ -30,12 +30,18 @@ describe("the generator's rule", () => {
     assert.equal(nearestTask([{ at: [] }], [[1, 1, 0]], areasOf), undefined);
   });
 
-  it("lists the squad's own objective first, ties to the base one, and refuses over 25 m", () => {
+  it("lists the squad's own objective first, ties to the base one, and refuses what is too far", () => {
     const obj = (typeIndex, name, x) => ({ typeIndex, name, tasks: [{ name: 0, at: [x] }] });
     const row = { name: "sq_grunts" };
     const two = [obj(1, "obj_east", 4), obj(2, "obj", 5)];
     assert.deepEqual(squadOrders(row, two, [[1, 1, 0]], areasOf), { lines: [[2, 0], [1, 0]], tie: true });
-    assert.deepEqual(squadOrders(row, [obj(1, "obj", 100)], [[1, 1, 0]], areasOf), { lines: [], no: "nearest area over 25 m" });
+    // its only objective (a name rule): 60 m; one no name rule gave: 25 m
+    assert.deepEqual(squadOrders(row, [obj(1, "obj", 40)], [[1, 1, 0]], areasOf), { lines: [[1, 0]], tie: false });
+    assert.equal(squadOrders(row, [obj(1, "obj", 100)], [[1, 1, 0]], areasOf).no, "nearest area over 60 m");
+    assert.equal(squadOrders(row, [obj(1, "obj_east", 40), obj(2, "obj_west", 50)], [[1, 1, 0]], areasOf).no, "nearest area over 25 m");
+    // the name's objective is far and another is near: the near one stays first
+    const far = [obj(1, "obj_grunts", 40), obj(2, "obj_west", 5)];
+    assert.deepEqual(squadOrders(row, far, [[1, 1, 0]], areasOf).lines, [[2, 0], [1, 0]]);
     assert.equal(squadOrders(row, two, [], areasOf).no, "no spawn position");
   });
 

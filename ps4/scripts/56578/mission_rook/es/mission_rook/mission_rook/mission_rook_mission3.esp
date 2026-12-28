@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_rook\mission_rook\mission_rook_mission3.esp
+#
+# Phase 3, phase_block_post_boss: the end. The row says nothing of what the phase does.
+
+
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    sleep(3)  # ours, as in other quests
+    set_activity_complete()

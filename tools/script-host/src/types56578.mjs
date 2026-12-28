@@ -16,6 +16,8 @@ export function types56578(v52553Types) {
     // Seen in our 56578 lists' binder group; BullShcript's TU0 binder table
     // names that row `new_user_experience`. No native reads it.
     NewUserExperience: 39,
+    // What a Ghost scans (`gl_*`, `*_ghost_link`).
+    GhostLink: 63,
   });
 }
 

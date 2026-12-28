@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_deadflower\quest_deadflower_hunt.esu
+#
+# The two groups of the Taken hunt.
+
+static_array<quest_deadflower_group, 2> _blight_group
+object _taken_area_fx

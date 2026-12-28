@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_venus\ambient_venus_event_vex_cloud.esu
+#
+# One of the three Vex clouds of an event (rows <event>.pf_point[n].*). Its own place is below the
+# conflux (content), so it goes to one of the event's points first, stands there, lets a squad out
+# and is taken away. The seconds are ours. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+squad_member sq_vex_cloud__pilot
+bool open = false
+bool busy = false
+
+def starts():
+    open = true
+
+# The event is over: it lets nobody out any more.
+def stops():
+    open = false
+
+def is_free():
+    return not busy
+
+command_script cs_appears(where):
+    snap_to(where, 0)
+
+# The squad is out once this is over. The longest wait (12 s for the drop) is ours.
+def bring(sq, bodies, where):
+    busy = true
+    sq_vex_cloud__pilot.place()
+    sq_vex_cloud__pilot.execute(cs_appears(where))
+    sleep(2)
+    if open:
+        sq_vex_cloud__pilot.drop_squad(sq, bodies)
+        sleep(1)
+        sleep_until_timeout(not sq_vex_cloud__pilot.is_dropping(), 12)
+        sleep(1)
+    sq_vex_cloud__pilot.remove()
+    busy = false

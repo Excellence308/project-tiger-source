@@ -11,6 +11,7 @@
 // Opt out with D1_NO_LOAD_PRECOMP=1.
 #pragma once
 #include <stddef.h>
+#include <stdlib.h>
 #include "d1.h"
 #include "gcn_translate.h"
 
@@ -89,6 +90,12 @@ typedef struct {
     u64 xlat_us;
     u32 tech_class_id;
 } D1PrecompStats;
+
+// D1_LOAD_PRECOMP=1: off unless asked for.
+static inline int d1_precomp_wanted(void) {
+    const char* on = getenv("D1_LOAD_PRECOMP");
+    return on && *on && strcmp(on, "0") != 0;
+}
 
 // Bit-exact replica of build 56578 0xf82f30 (Gnm::generatePsShaderUsageTable).
 // Fills out_cntl[0..min(n_ps,32)-1] and zeroes out_cntl[min(n_ps,32)..31].

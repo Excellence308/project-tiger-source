@@ -4,16 +4,17 @@
 # es\mission_beagle\mission_beagle\mission_beagle_mission7.esp
 #
 # Phase 7, phase_siva_reveal: the end of the rocketyard (inferred last: its name says reveal). Two
-# objectives in the order of the names (ours): obj_sensor_grid (no trigger of its own; what
-# completes it is not known: an open value of ours) and obj_clear_out_hostiles (done once the
-# rocketyard bundle's Fallen squads, the Vandals, the three Fallen groups, the reinforcements and
-# the ambush Vandals, are dead, each group once the one before is dead; ours). The activity is
-# completed once they are dead: the phase waits a short time and completes the activity, and the
-# lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).
+# objectives in the order of the names (ours): obj_sensor_grid (done once a Ghost has scanned
+# gl_sensor_grid) and obj_clear_out_hostiles (done once the rocketyard bundle's Fallen squads, the
+# Vandals, the three Fallen groups, the reinforcements and the ambush Vandals, are dead, each
+# group once the one before is dead; ours). The activity is completed once they are dead: the
+# phase waits a short time and completes the activity, and the lifetime then ends the game after
+# the results (30 follows the #506 scripts' usage, unverified).
 
 mission_beagle_objective obj_sensor_grid
 nav_point nav_grid
 mission_beagle_objective obj_clear_out_hostiles
+interactable_incident_listener il_scan
 encounter_handle bundle_9cf102d4
 
 script init(): pass
@@ -24,7 +25,10 @@ script complete():
 script main():
     obj_sensor_grid.announce()
     obj_sensor_grid._player_objective.nav_point_activate(nav_grid)  # waypoint: by analogy (ours)
-    sleep(10)  # open value: ours, nothing observed says what completes the sensor grid
+    il_scan.bind_scan("0x9CF102D4", "gl_sensor_grid")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     obj_sensor_grid._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_sensor_grid.finish()
     obj_clear_out_hostiles.announce()

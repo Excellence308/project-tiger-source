@@ -43,8 +43,16 @@ act_cosmo_m6_rasputin_mission1 phase_rasputin_vendor_main
 act_cosmo_m6_rasputin_mission2 phase_rasputin_intro
 act_cosmo_m6_rasputin_mission3 phase_rasputin_boss
 act_cosmo_m6_rasputin_mission4 phase_rasputin_final
+encounter_handle bundle_ef78ad7a  # recorded sequences
 
 @startup()
 script ss_act_cosmo_m6_rasputin():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_ef78ad7a.seq_music_outro.cue_start()
+# end of recorded sequences

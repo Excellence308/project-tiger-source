@@ -34,13 +34,29 @@ typedef struct {
     void (*capture)(void*, int on);
     /* as if the player had accepted that invitation */
     int (*join)(void*, const char* session, const char* invitation);
+    /* the player's own ability boxes on the game's HUD: 0xRRGGBB, or -1 for the game's own colour,
+     * which the runtime also asks for once the mod that set one is off */
+    void (*ability_colour)(void*, int rgb);
+    /* the cooldown of the player's own sprint: 0 = none, 1 = the game's own rule, which the runtime also
+     * asks for once no running mod wants it away */
+    void (*sprint_cooldown)(void*, int on);
+    /* from a social space straight to a destination (an activity's index): what is asked is one of D1MOD_TRAVEL_* */
+    int (*travel)(void*, int ask, int activity);
+    /* the controller whose buttons the game's prompts show in place of the DualShock 4's, by its name ("Xbox 360"),
+     * or NULL for the game's own, which the runtime also asks for once the mod that chose one is off. 0: no such */
+    int (*button_icons)(void*, const char* controller);
 } D1ModHost;
+
+/* HERE: 1 while a destination can be taken. MAY: 1 when the game would let the player in, 0 when not, -1 when that
+ * isn't known yet. GO: 1 when it was passed on */
+enum { D1MOD_TRAVEL_HERE, D1MOD_TRAVEL_MAY, D1MOD_TRAVEL_GO };
 
 typedef struct {
     const char* where; /* "title|select|orbit|loading|world" ("loading" includes films) */
     const char* activity;
     const char* player;
     int in_menu;
+    const char* element; /* the player's own subclass: "arc|solar|void"; empty when not known */
 } D1ModGame;
 
 /* bits of mods_held */

@@ -275,15 +275,18 @@ class NativePrepare(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_only_a_project_servers_start_may_use_it(self):
+    def test_this_pc_and_the_projects_servers_use_it_alike(self):
         hosted = SH[SH.index("\ncmd_hosted() {"):]
         hosted = hosted[:hosted.index("\n}\n")]
         self.assertIn("! native_wanted || native_prepare\n    resolve_emu", hosted)
         run = SH[SH.index("\ncmd_run() {"):]
         run = run[:run.index("\n}\n")]
-        self.assertNotIn("native_prepare", run)         # This PC always uses the emulator, and says so
-        self.assertIn('if native_wanted && native_files; then say "Run without the emulator is on, but it needs Our servers or the Test server. Playing with the emulator."', run)
-        self.assertIn(r'(r"Playing with the emulator\.$", "Run without the emulator needs Our servers', LAUNCHER)
+        # before the version check, the emulator's program and the network are looked at, and before any server starts
+        order = [run.index(step) for step in ("! native_wanted || native_prepare\n", "    check_version\n", "    resolve_emu\n", "choose_net", "shadnet-server\" --bind")]
+        self.assertEqual(order, sorted(order))
+        runner = (ROOT / "tools" / "launcher" / "src" / "destiny_main.cpp").read_text(encoding="utf-8")
+        runner = runner[runner.index("\nvoid chooseGameRunner("):]
+        self.assertNotIn("app.hosted", runner[:runner.index("\n}\n")])         # nor does the Windows launcher ask which servers
 
     def test_the_launcher_offers_it_only_with_a_native_folder_and_treats_it_as_not_contained(self):
         ns = {}

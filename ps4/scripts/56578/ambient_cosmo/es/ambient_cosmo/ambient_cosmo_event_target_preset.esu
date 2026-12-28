@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_cosmo\ambient_cosmo_event_target_preset.esu
+#
+# What is said and shown of the target (rows <event>.pf_preset.*): the objective, the Ghost's
+# lines and the music. Recorded (three events, two won with gold and one that nobody took part
+# in): which lines there are at the announcement, as somebody hits him, as the objective's count
+# goes up and at the end. Generated (tools/script-host/tools/story-gen/events.mjs). Row: the
+# names. The order of things is ours. Not Bungie's script.
+
+player_objective po_event_patrol
+sequence seq_intro_behavior
+sequence seq_patrol_announce
+sequence seq_patrol_engage
+sequence seq_patrol_update_progress
+sequence seq_patrol_ending_progress
+sequence seq_patrol_complete_gold_generic
+sequence seq_patrol_complete_silver_generic
+sequence seq_patrol_complete_bronze_generic
+sequence seq_patrol_complete_failure
+sequence seq_patrol_music1
+
+def announce():
+    po_event_patrol.set_incoming()
+    seq_intro_behavior.start()
+    seq_patrol_announce.start()
+
+# The count is of the places on his way that he came to: the HUD calls them "Checkpoints Reached".
+def begins(places):
+    seq_intro_behavior.stop()
+    po_event_patrol.set_active()
+    po_event_patrol.progress_activate(0, places)
+    po_event_patrol.timer_activate(300)
+    po_event_patrol.timer_start()
+
+def engage():
+    seq_patrol_engage.start()
+    seq_patrol_music1.start()
+
+# The original's tiers: killed in time gold, nearly silver, else bronze (0 none, 1 bronze, 2 silver, 3 gold; the split is ours). Recorded:
+# the line of a lost one when nobody took part.
+def result(tier):
+    seq_patrol_music1.stop()
+    if tier == 0:
+        po_event_patrol.set_failed()
+        seq_patrol_complete_failure.start()
+    else:
+        po_event_patrol.set_public_event_tier(tier)
+        po_event_patrol.set_complete()
+        if tier == 3:
+            seq_patrol_complete_gold_generic.start()
+        elif tier == 2:
+            seq_patrol_complete_silver_generic.start()
+        else:
+            seq_patrol_complete_bronze_generic.start()
+
+def over():
+    seq_intro_behavior.stop()
+    seq_patrol_music1.stop()
+    po_event_patrol.clear()

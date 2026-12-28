@@ -13,7 +13,7 @@ import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
-import { CREWS, DRILLS, FIRST, MEET } from "../tools/story-gen/events.mjs";
+import { CREWS, DEFEND, DEPLOY, DRILLS, FIGHTERS, FADING, HOLD, HEADED, HOLDERS, HUNT, LOSES, MEET, PARTS, PIKE_SAYS, PIKE_WAYS, PIKES, ROAMS, SACRIFICES, SKIRMISHES, SAYS, STAGES, STOP, TARGETS, TIME, WALKERS, WARSATS } from "../tools/story-gen/events.mjs";
 import { AMBIENT_WORLDS, APART, RETURN, WAIT, beaconsOf, groupsOf } from "../tools/story-gen/ambient.mjs";
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578");
@@ -146,20 +146,33 @@ it("a Skiff flies in, lets its squad out, flies off and is taken away, and comes
   }
 });
 
-for (const [world, bundlesOf] of Object.entries(DRILLS)) {
-  it(`${world}: its extraction crews come after the first wait, and beaten in time they are worth gold`, { skip: skipFor(world) }, async (t) => {
+// An area's first event: the Warsat where it has one, else the extraction crews, else the Walker, else the target, else the Vex.
+for (const world of new Set([DRILLS, WARSATS, WALKERS, TARGETS, SACRIFICES].flatMap(Object.keys))) {
+  it(`${world}: its public events come when the host says so, and done in time they are worth gold`, { skip: skipFor(world) }, async (t) => {
     const before = SHIPS_ON.map((k) => [k, process.env[k]]);
     t.after(() => before.forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v))));
     for (const k of SHIPS_ON) process.env[k] = "1";
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(bundlesPathFor(world));
     const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(SCRIPTS, world)), bundles);
-    for (const hex of Object.keys(bundlesOf)) {
+    const hexes = [...new Set([DRILLS, WARSATS, WALKERS, TARGETS, SACRIFICES].flatMap((of) => Object.keys(of[world] ?? {})))];
+    // the Vex' twice: nobody gives himself up, and two do at the same moment
+    const first = (hex) => [DRILLS, WARSATS, WALKERS, TARGETS].every((of) => of[world]?.[hex] === undefined);
+    for (const [hex, through] of hexes.flatMap((h) => (first(h) ? [[h, 0], [h, 2]] : [[h, 0]]))) {
       const bundle = parseInt(hex, 16);
+      const warsat = WARSATS[world]?.[hex] !== undefined;
+      const crews = !warsat && DRILLS[world]?.[hex] !== undefined;
+      const walker = !warsat && !crews && WALKERS[world]?.[hex] !== undefined;
+      const vex = first(hex);
+      const rows = bundles.bundles.find((b) => b.bundle >>> 0 === bundle).rows;
+      const nameOf = (item) => rows.find((r) => r.typeId === item.typeId && r.typeIndex === item.typeIndex);
       const { messages, session } = await run(world, bs, bundles, scripts, bundle);
       assert.deepEqual(messages.find((m) => m.type === "ready").unresolved, [], hex);
       const objective = [];
       const answers = [];
+      const seat = [];
+      const ways = [];
+      let gone = 0;
       let now = 0;
       const later = (seconds, m) => answers.push([now + seconds * session.tickHz, { bundle, ...m }]);
       const look = (out) => {
@@ -167,25 +180,149 @@ for (const [world, bundlesOf] of Object.entries(DRILLS)) {
         for (const { item, kind, state } of out.filter((m) => m.type === "rows").flatMap((m) => m.changes)) {
           const at = { type_index: item.typeIndex };
           if (kind === "playerObjective") objective.push({ now: now / session.tickHz, ...state });
+          if (kind === "object" && state.present && state.interactable?.enabled && nameOf(item)?.name.endsWith("_countdown_ghost") && answers.every(([, m]) => m.type !== "interaction")) {
+            const monitor = nameOf(item).name.replace("o_event_countdown_ghost", "pm_event_countdown_sudden_death");
+            later(80, { type: "capturable", type_index: rows.find((r) => r.name === nameOf(item).name.replace("_ghost", "_object_spawner")).typeIndex, sense: { locked: false, lockStamp: 0, owner: -1, progressTenths: 10, resetStamp: 9 } });
+            later(20, { type: "interaction", names: [nameOf(item).nameHash] });
+            later(20, { type: "player_monitor", type_index: rows.find((r) => r.name === monitor).typeIndex, count: 1 });
+          }
           if (kind === "playerTrigger" && state.enabled) later(20, { type: "trigger", ...at });
           if (kind === "actor" && state.commandScript && state.placed) {
             const { cookie, atoms } = state.commandScript;
             later(3, { type: "actor_state", ...at, generation: state.incarnation ?? 1, cookie, pc: atoms.length, failed: false, heartbeat: 1 });
           }
           if (kind === "actor" && state.drop) later(2, { type: "actor_drop_ack", ...at, drop_id: state.drop.id, in_progress: false });
-          if (kind === "squad" && state.spawnMode === 3) for (const [s, count] of [[3, 3], [40, 0]]) later(s, { type: "squad_alive", ...at, count });
+          if (kind === "actor" && state.placed && !state.drop && nameOf(item)?.name.endsWith(".sq_tank__tank")) {
+            const squad = { type: "squad_alive", type_index: rows.find((r) => r.name === nameOf(item).name.replace("__tank", "")).typeIndex };
+            const says = (seconds, failed) => later(seconds, { type: "actor_state", ...at, generation: 1, cookie: 0, pc: 0, failed, heartbeat: 1 });
+            says(2, false);
+            later(2, { ...squad, count: 1 });
+            for (const [s, fraction] of [[40, 0.6], [60, 0.3], [80, 0.1]]) later(s, { type: "actor_health", ...at, fraction });
+            // its squad's count blinks while it stands, as it did in the game; its own health says when it falls
+            for (const [s, count] of [[50, 0], [50.5, 1]]) later(s, { ...squad, count });
+            later(90, { type: "actor_health", ...at, fraction: 0 });
+            later(90, { ...squad, count: 0 });
+            says(90, true);
+          }
+          if (kind === "actor" && state.placed && nameOf(item)?.name.endsWith(".sq_boss__cell_boss")) {
+            for (const [s, fraction] of [[40, 0.6], [80, 0.3], [90, 0]]) later(s, { type: "actor_health", ...at, fraction });
+          }
+          if (kind === "squad" && state.placedAt != null && nameOf(item)?.name.endsWith(".sq_boss") && state.task !== ways.at(-1)) ways.push(state.task);
+          if (kind === "passenger") seat.push(state.passenger && nameOf(state.passenger).name.split(".")[1]);
+          if (vex && kind === "squad" && state.spawnMode === 3) {
+            later(21, { type: "squad_lost", ...at, count: state.bodies });
+            if (nameOf(item).name.endsWith("goblin_triple") && !gone++ && through) {
+              const po = rows.find((r) => r.name === nameOf(item).name.replace(/sq_\w+$/, "pf_preset.po_event_vex_block")).typeIndex;
+              for (let count = 1; count <= through; count++) later(20, { type: "event_incident", type_index: po, name_hash: 0x60b1148e, count });
+            }
+          }
+          else if (kind === "squad" && state.spawnMode === 3) for (const [s, count] of [[3, 3], [40, 0]]) later(s, { type: "squad_alive", ...at, count });
         }
       };
-      while (now < (FIRST + MEET + 400) * session.tickHz && !(objective.length && objective.at(-1).state === 0)) {
+      const due = 30; // the host's word: the first of its kind
+      const kind = warsat ? WARSATS[world][hex][0].prefab : crews ? "pf_event_dropship_multipoint_fallen" : walker ? "pf_event_tank_drop" : vex ? "pf_event_vex_block" : "pf_event_patrol";
+      answers.push([due * session.tickHz, { type: "public_event", name: `${kind}[0]` }]);
+      while (now < (due + MEET + 400) * session.tickHz && !(objective.length && objective.at(-1).state === 0)) {
         now++;
         for (const [, m] of answers.filter(([at]) => at === now)) look(session.handle(m));
         look(session.handle({ now, type: "tick" }));
       }
-      assert.ok(objective[0].state === 1 && Math.abs(objective[0].now - FIRST) < 1, `${hex}: announced at ${objective[0].now} s`);
+      assert.ok(objective[0].state === 1 && objective[0].now >= due && objective[0].now <= due + 1, `${hex}: announced at ${objective[0].now} s`);
       const clocks = objective.filter((o) => o.countdown?.running).map((o) => o.countdown.duration);
-      assert.deepEqual([...new Set(clocks)], [MEET, CREWS[0]], hex);
+      assert.deepEqual([...new Set(clocks)], warsat ? [DEPLOY, DEFEND] : walker ? [TIME] : crews ? [MEET, CREWS[0]] : vex ? [MEET, HOLD] : [HUNT], hex);
+      if (walker) assert.deepEqual(seat, ["sq_tank__tank", null], `${hex}: its Skiff brings it and lets go of it`);
+      const marks = new Set(objective.filter((o) => o.countdown?.running && o.state === 2).flatMap((o) => o.navPoints.map((p) => nameOf(p.ref)?.name.split(".").at(-1))));
+      assert.deepEqual([...marks], [warsat ? "o_event_countdown_object_spawner" : crews ? "o_event_dropship_beacon_pt" : walker ? "o_event_fiction_device_temp" : vex ? "o_vex_block" : "sq_boss__cell_boss"], `${hex}: what its marker hangs on`);
+      if (!warsat && !crews && !walker && !vex) assert.deepEqual(ways.slice(0, 2), [0, TARGETS[world][hex][0].back ? TARGETS[world][hex][0].places - 1 : 1], `${hex}: from one place to the next`);
       const done = objective.filter((o) => o.state === 3);
-      assert.deepEqual(done.map((o) => o.tier), [3], hex);
+      assert.deepEqual(done.map((o) => o.tier), [through ? 2 : 3], hex);
+      if (vex) assert.equal(done[0].progress.min, LOSES - through, `${hex}: each who gave himself up counts once`);
+      assert.deepEqual(objective.at(-1).navPoints, [], `${hex}: the marker goes`);
+    }
+  });
+}
+
+for (const world of Object.keys(PIKE_WAYS)) {
+  it(`${world}: a band of Pikes comes, goes from place to place and travels away, or is shot`, { skip: skipFor(world) }, async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesPathFor(world));
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(SCRIPTS, world)), bundles);
+    for (const [hex, [places, last]] of Object.entries(PIKE_WAYS[world])) for (const shot of [false, true]) {
+      const bundle = parseInt(hex, 16);
+      const rows = bundles.bundles.find((b) => b.bundle >>> 0 === bundle).rows;
+      const index = (name) => rows.find((r) => r.name === `pf_event_pike_gang[0].${name}`).typeIndex;
+      const [squad, way] = [index("sq_event_pike[0]"), Array.from({ length: places }, (_, i) => index(`pf_point[${i}].obj_pike_path`))];
+      const { messages, session } = await run(world, bs, bundles, scripts, bundle);
+      assert.deepEqual(messages.find((m) => m.type === "ready").unresolved, [], hex);
+      const [due, lines, went] = [30, [], []];
+      let [came, bodies] = [0, 0];
+      for (let now = 1; now < (due + HEADED[0] + HEADED[1] + ROAMS + PARTS + FADING + 20) * session.tickHz; now++) {
+        const say = now === due * session.tickHz ? [{ type: "public_event", name: "pf_event_pike_gang[0]" }] : [];
+        if (came && now === came + 5) say.push({ type: "squad_alive", type_index: squad, count: PIKES }, { type: "squad_alive", type_index: squad, count: 0 });
+        if (came && shot && now === came + 50 * session.tickHz) say.push({ type: "squad_lost", type_index: squad, count: PIKES });
+        const said = [...say.flatMap((m) => session.handle({ bundle, ...m })), ...session.handle({ now, type: "tick" })];
+        lines.push(...said.filter((m) => m.type === "announce").map((m) => [m.name_hash, Math.round(now / session.tickHz - due)]));
+        for (const { item, kind, state } of said.filter((m) => m.type === "rows").flatMap((m) => m.changes)) {
+          if (item.bundle >>> 0 !== bundle) continue;
+          assert.notEqual(kind, "playerObjective", `${hex}: an objective would be a banner`);
+          if (kind !== "squad" || item.typeIndex !== squad) continue;
+          if (state.bodies > 0 && state.placedAt === now) came = now;
+          bodies = state.bodies ?? 0;
+          if (came && bodies && went.at(-1) !== state.objective.typeIndex) went.push(state.objective.typeIndex);
+        }
+      }
+      const { coming, near, here, away } = PIKE_SAYS;
+      assert.deepEqual(lines.map(([name]) => name), [coming, near, here, ...(shot ? [] : [away])].map(Number), hex);
+      const at = [0, HEADED[0], HEADED[0] + HEADED[1], HEADED[0] + HEADED[1] + ROAMS];
+      lines.forEach(([, s], i) => assert.ok(s - at[i] >= 0 && s - at[i] <= 3, `${hex}: line ${i} at ${s} s`));
+      const stops = shot ? Math.ceil(50 / STOP) : ROAMS / STOP;
+      const round = Array.from({ length: stops }, (_, i) => way[i % places]);
+      assert.deepEqual(went, shot || round.at(-1) === way[last] ? round : [...round, way[last]], `${hex}: its way`);
+      assert.equal(bodies, shot ? PIKES : 0, `${hex}: whoever is left is taken away; the Pikes of those who were shot stay`);
+    }
+  });
+}
+
+for (const world of Object.keys(SKIRMISHES)) {
+  it(`${world}: two factions fight in three stages, with a line as it begins and as it is over, and are gone`, { skip: skipFor(world) }, async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesPathFor(world));
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(SCRIPTS, world)), bundles);
+    for (const hex of Object.keys(SKIRMISHES[world])) {
+      const bundle = parseInt(hex, 16);
+      const rows = bundles.bundles.find((b) => b.bundle >>> 0 === bundle).rows;
+      const nameOf = (item) => rows.find((r) => r.typeId === item.typeId && r.typeIndex === item.typeIndex).name.replace("pf_event_skirmish[0].", "");
+      const { messages, session } = await run(world, bs, bundles, scripts, bundle);
+      assert.deepEqual(messages.find((m) => m.type === "ready").unresolved, [], hex);
+      const [due, shown, lines, came, out, answers] = [30, [], [], new Map(), new Map(), [[300, { type: "public_event", name: "pf_event_skirmish[0]" }]]];
+      let most = 0;
+      const long = STAGES.reduce((a, b) => a + b);
+      for (let now = 1; now < (due + long + FADING + 30) * session.tickHz; now++) {
+        const say = answers.filter(([at]) => at === now).flatMap(([, m]) => session.handle({ bundle, ...m }));
+        const said = [...say, ...session.handle({ now, type: "tick" })];
+        lines.push(...said.filter((m) => m.type === "announce").map((m) => [m.name_hash, now / session.tickHz - due]));
+        for (const { item, kind, state } of said.filter((m) => m.type === "rows").flatMap((m) => m.changes)) {
+          if (item.bundle >>> 0 !== bundle) continue;
+          if (kind === "playerObjective") shown.push(nameOf(item));
+          if (kind !== "squad") continue;
+          const name = nameOf(item);
+          if (state.bodies > 0 && state.placedAt === now) {
+            came.set(name, [...(came.get(name) ?? []), now / session.tickHz - due]);
+            for (const [s, count] of [[2, state.bodies], [20, 0]]) answers.push([now + s * session.tickHz, { type: "squad_alive", type_index: item.typeIndex, count }]);
+          }
+          out.set(name, state.bodies ?? 0);
+          most = Math.max(most, [...out.values()].reduce((a, b) => a + b));
+        }
+      }
+      assert.deepEqual(shown, [], `${hex}: an objective would be a banner`);
+      assert.deepEqual(lines.map(([name]) => name), [SAYS.begins, SAYS.ends].map(Number), hex);
+      assert.ok(lines[0][1] < 5 && lines[1][1] >= long && lines[1][1] < long + 8, `${hex}: ${lines}`);
+      assert.equal(came.size, 14, `${hex}: every squad of it`);
+      const from = { intro: 0, mid: STAGES[0], end: STAGES[0] + STAGES[1] };
+      for (const [name, times] of came) assert.ok(times[0] >= from[name.split("_")[2]] && times.at(-1) < long + 6, `${hex} ${name}: ${times}`);
+      assert.ok(came.get("sq_a_intro_wave[0]").length > 2, `${hex}: who falls is replaced`);
+      assert.ok(most >= 2 * FIGHTERS[0] + 2 * HOLDERS && most <= 2 * (FIGHTERS[0] + FIGHTERS[1] + 2 * HOLDERS), `${hex}: ${most} at once`);
+      assert.deepEqual([...out.values()].filter(Boolean), [], `${hex}: and nobody is left`);
     }
   });
 }

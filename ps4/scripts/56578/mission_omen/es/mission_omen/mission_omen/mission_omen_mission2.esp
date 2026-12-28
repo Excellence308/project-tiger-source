@@ -7,9 +7,8 @@
 # (no trigger of its own), active in the start slice and then in slice 96. The hold's bundle
 # (bundle_1c988963) is served on the entry to slice 96: its squads, in the order that run shows
 # them change (the front room, the mid room and the final room's lure psions and terminal squads),
-# are placed as the objective starts (ours) and it is done once they are dead (ours: what counts
-# as using the computer is not observed). The terminal object and its ghost link and the room
-# triggers are not written.
+# are placed as the objective starts (ours). Once they are dead a Ghost scans the terminal
+# (gl_cabal_terminal), which is what completes the objective. The room triggers are not written.
 
 mission_omen_objective _pf_obj_use_computer
 nav_point _ap_computer
@@ -33,6 +32,9 @@ script main():
     # One run of the live capture shuts the breech door as this objective starts (and opens it about 9 seconds later); the shutting is not written, so that nobody is shut out.
     bundle_1c988963.begin_fight()
     sleep_until(bundle_1c988963.fight_cleared())
+    bundle_1c988963.show_terminal()
+    sleep_until_timeout(bundle_1c988963.terminal_scanned(), 300)  # open value: ours
+    bundle_1c988963.hide_terminal()
     _pf_obj_use_computer._player_objective.nav_point_clear()  # waypoint: the live capture's
     _pf_obj_use_computer.finish()
     wall_door_device.set_device_position(1)  # one run of the live capture shows it as this objective ends and the walk to the Wall starts

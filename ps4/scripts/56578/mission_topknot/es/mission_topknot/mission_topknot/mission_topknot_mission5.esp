@@ -6,19 +6,16 @@
 # Phase 5, phase_topknot_henchmen_tower: the henchmen. Two objectives, pursue_oryx_tower and
 # kill_henchmen (no trigger of its own), both in slice 136. One run of the live capture shows the
 # tower objectives overlap in time; here they run one after the other (ours). The first is
-# announced and done once the Oryx spawn line trigger (oryx_spawn_line_trigger, with its volume;
-# the bundle bundle_a8d24bcb) has fired (inferred from the name; trigger firing is never on the
-# wire) after the visage squad is placed (ours). The second is announced in that run but never
-# shown active: it is scripted as reached, labelled so; its squads (the gladiator and ogre, then
-# the arena anchors and minion, in the order that run shows them change) are placed one step at a
-# time, each once the one before is dead (ours). The phase's quarantine monitor and trigger and
-# the look trigger and points are not written.
+# announced and done once the visage squad is dead, 30 s after it is placed at the latest (ours).
+# The second is announced in that run but never shown active: it is scripted as reached, labelled
+# so; its squads (the gladiator and ogre, then the arena anchors and minion, in the order that run
+# shows them change) are placed one step at a time, each once the one before is dead (ours). The
+# phase's quarantine monitor and trigger and the look trigger and points are not written.
 
 mission_topknot_objective pursue_oryx_tower
 nav_point henchmen_point
 mission_topknot_objective kill_henchmen
 encounter_handle bundle_9caeadd0
-encounter_handle bundle_a8d24bcb
 encounter_handle bundle_e57d6be6
 encounter_handle bundle_d07a6888
 
@@ -32,7 +29,7 @@ script main():
     bundle_e57d6be6.open_arena_door()  # again, for a start at this phase (one run of the live capture shows it as this objective starts)
     bundle_e57d6be6.rest_gateway()
     bundle_9caeadd0.place_visage()
-    sleep_until_timeout(bundle_a8d24bcb.oryx_line_crossed(), 180)  # ours: the waypoint is outside this volume
+    sleep_until_timeout(bundle_9caeadd0.visage_gone(), 30)  # ours; oryx_spawn_line_volume lies in another area, so it is no use here
     # One run of the live capture shuts the arena door again after the visage appears; not written, so that nobody is shut out.
     pursue_oryx_tower._player_objective.nav_point_clear()  # waypoint: the live capture's
     pursue_oryx_tower.finish()

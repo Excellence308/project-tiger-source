@@ -184,7 +184,7 @@ pub fn row_states(frame: &d1_oracle::sensor_sense::SenseFrame) -> Vec<RowStateSe
     frame
         .entries
         .iter()
-        .filter(|e| matches!(e.name.kind, 2 | 4 | 0x18 | 0x1B | 0x1C | 0x25) && e.name.index >= 0)
+        .filter(|e| matches!(e.name.kind, 2 | 4 | 0x18 | 0x1B | 0x1C | 0x25 | 0x3F) && e.name.index >= 0)
         .filter(|e| !e.reused_observation || !e.changed_offsets.is_empty())
         .map(|e| RowStateSense { group: e.name.group, kind: e.name.kind, index: e.name.index, image: e.image.clone() })
         .collect()

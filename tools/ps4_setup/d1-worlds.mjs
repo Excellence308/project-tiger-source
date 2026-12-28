@@ -183,28 +183,53 @@ export function readWorlds(g, set, only = []) {
   return { worlds, bundles, problems };
 }
 
+// Every copy of each static world: the Moon and some small worlds are in the packages twice or more
+// under one world hash (gibbon's find_worlds keeps the last), and the copies' spawn points differ.
+function worldCopies(g, set) {
+  const out = new Map();
+  for (const { hash } of set.entries_of_class(g.k_manifest_class)) {
+    const manifest = set.try_read_tag(hash);
+    const m = manifest && g.read_definition(manifest, g.s_manifest);
+    if (!m || m.contained_class !== g.k_world_class) continue;
+    const world = set.try_read_tag(m.root);
+    const w = world && g.read_definition(world, g.s_world);
+    const layout = w && set.try_read_tag(w.layout);
+    if (!layout) continue;
+    const wh = g.read_definition(layout, g.s_world_layout).world_hash >>> 0;
+    out.set(wh, [...(out.get(wh) ?? []), w]);
+  }
+  return out;
+}
+
 // Per static world hash, per bubble index: [[spawn point name hash, count], ...], most points
-// first. Only the worlds the scenarios use (their descriptors' world hashes) are read.
+// first; a name several copies hold counts once, at its largest. Only the worlds the scenarios use
+// (their descriptors' world hashes) are read.
 export function readInsertionPoints(g, set, worldHashes, problems = []) {
-  const roots = g.find_worlds(set);
+  const worlds = worldCopies(g, set);
   const out = {};
   for (const wh of worldHashes) {
-    const root = roots.get(parseInt(wh, 16) >>> 0);
-    if (root === undefined) continue;
-    const w = g.read_definition(set.read_tag(root), g.s_world);
-    out[wh] = w.bubbles.map(({ tag }) => {
-      const counts = new Map();
-      try {
-        for (const sp of g.find_world_bubble_spawn_point_sets(set, tag)) {
-          for (const p of g.read_definition(set.read_tag(sp), g.s_spawn_point_set).points) {
-            counts.set(p.name_hash >>> 0, (counts.get(p.name_hash >>> 0) ?? 0) + 1);
+    const copies = worlds.get(parseInt(wh, 16) >>> 0);
+    if (copies === undefined) continue;
+    const bubbles = Math.max(...copies.map((w) => w.bubbles.length));
+    out[wh] = Array.from({ length: bubbles }, (_, i) => {
+      const most = new Map();
+      for (const w of copies) {
+        const tag = w.bubbles[i]?.tag;
+        if (tag === undefined) continue;
+        const counts = new Map();
+        try {
+          for (const sp of g.find_world_bubble_spawn_point_sets(set, tag)) {
+            for (const p of g.read_definition(set.read_tag(sp), g.s_spawn_point_set).points) {
+              counts.set(p.name_hash >>> 0, (counts.get(p.name_hash >>> 0) ?? 0) + 1);
+            }
           }
+        } catch (e) {
+          problems.push(`world ${wh} bubble ${hex(tag)}: ${e.message}`);
+          return null;
         }
-      } catch (e) {
-        problems.push(`world ${wh} bubble ${hex(tag)}: ${e.message}`);
-        return null;
+        for (const [h, n] of counts) most.set(h, Math.max(n, most.get(h) ?? 0));
       }
-      return [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([h, n]) => [hex(h), n]);
+      return [...most].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([h, n]) => [hex(h), n]);
     });
   }
   return out;

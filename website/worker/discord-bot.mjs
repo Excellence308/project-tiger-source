@@ -18,11 +18,10 @@ const repo='https://github.com/p3n1cillin/project-tiger-source';
 const EPHEMERAL=64;
 
 export const commands=[
- {name:'status',description:'Where Project Tiger is right now: the latest Dev Blog and the first mission’s progress',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
+ {name:'status',description:'Where Project Tiger is right now: what works in the game and what’s being worked on',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
  {name:'tasks',description:'Ways to help the project, no game files needed',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
- // /latest, /video and /links appear once the commands are registered again (scripts/register-discord-commands.mjs).
- {name:'latest',description:'The newest Dev Blog, with its summary',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
- {name:'video',description:'The newest Dev Blog video on YouTube',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
+ // /video and /links appear once the commands are registered again (scripts/register-discord-commands.mjs).
+ {name:'video',description:'The newest Project Tiger video on YouTube',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
  {name:'links',description:'Every Project Tiger link in one place',options:[{type:5,name:'share',description:'Post the answer in the channel instead of only showing it to you'}]},
  {name:'faq',description:'Quick answers to common questions',options:[
   {type:3,name:'topic',description:'What do you want to know?',required:true,choices:[
@@ -43,7 +42,7 @@ export const commands=[
 const faq={
  playable:(blogs,counts)=>'Partly, and only for testers so far. '+stageLine(counts)+' See where it stands today at <'+origin+'/progress?ref=discord>. Testers play on our servers. There is no public release or release date yet.',
  version:'The project targets PS4 patch 1.33 (build 56578), the final update Destiny 1 received, so it’s the version most worth preserving. Earlier work on 1.29 is kept as a reference.',
- files:'Project Tiger never distributes game files, firmware or keys, and they can’t be shared here. When it’s ready, you’ll need your own copy of the game.',
+ files:'Project Tiger never distributes game files, firmware or keys, and they can’t be shared here. You need your own copy of the game.',
  modes:'Launcher → **Settings → Servers**: **Our servers** is hosted; **This PC** (Windows) runs on your computer. Linux: Our servers only. If one fails, try the other.',
  stuck:'Close the game, press **Send report…** in the launcher and post the report id in #bug-reports with where you were and whether you used Our servers or This PC.',
  help:'Anyone who wants to help is welcome: testing, research, documentation and code, including work you started in your own project. The getting-started guide takes about 15 minutes and needs no game files: <'+repo+'/blob/main/docs/GETTING-STARTED.md>. Then pick a good first issue <'+repo+'/labels/good%20first%20issue> and say hello in #contributing. More at <'+origin+'/collaborate?ref=discord>.'
@@ -52,13 +51,12 @@ const faq={
 // Link buttons under a reply (Discord allows five per row).
 const button=(label,url)=>({type:2,style:5,label,url});
 const site=path=>origin+path+(path.includes('?')?'&':'?')+'ref=discord';
-const article=b=>site('/devblogs/'+b.slug);
 
 const releaseUrl=repo+'/releases/latest';// GitHub sends this to the newest release
 const where={
  setup:['tester-chat','Setting up the tester release? Ask the other testers here.'],
- bug:['bug-reports','Report a bug here, one post per bug, with the Save bug report zip attached.'],
- crash:['bug-reports','Crashes go here too, one post per crash, with the Save bug report zip attached.'],
+ bug:['bug-reports','Report a bug here, one post per bug, with the report id from **Send report…**.'],
+ crash:['bug-reports','Crashes go here too, one post per crash, with the report id from **Send report…**.'],
  idea:['ideas','Share feature ideas here so they don’t get lost.'],
  code:['contributing','Talk code, pull requests and good first issues here.'],
  research:['contributing','Reverse engineering, file formats and findings go here too, never game files.'],
@@ -70,22 +68,18 @@ const where={
 export function commandReply(name,options,blogs,{issues=null,live=[],channels={},fleet=[],counts=null}={}){
  const ch=n=>channels[n]?`<#${channels[n]}>`:'#'+n;
  const option=key=>options?.find(o=>o.name===key)?.value;
- const latest=blogs[0],video=blogs.find(b=>b.youtube_id);
+ const video=blogs.find(b=>b.youtube_id);
  let content,buttons=[];
  if(name==='status'){
-  // The newest lab note (a week at most) about a step not yet on video shows what's happening between Dev Blogs.
+  // The newest lab note (a week at most) about a step not yet on video shows what's happening between videos.
   const lab=labNote(blogs,live);
-  content=[latest?`**Latest Dev Blog:** ${latest.title}`:'No Dev Blogs yet.',
-   counts?`**In game:** ${countsLine(counts)}${kindsLine(counts)?`\n${kindsLine(counts)}`:''}`:'',
+  content=[counts?`**In game:** ${countsLine(counts)}${kindsLine(counts)?`\n${kindsLine(counts)}`:''}`:'',
    lab?`**Live from the lab** (${labTime(lab.observed_at)}): ${lab.headline}`:'',
-   video?`**Latest video:** ${video.title}`:'',...fleet].filter(Boolean).join('\n');
-  buttons=[latest&&button('Read the Dev Blog',article(latest)),button('Mission progress',site('/progress')),video&&button('Watch the video','https://youtu.be/'+video.youtube_id)];
- }else if(name==='latest'){
-  content=latest?`**${latest.title}**\n${latest.summary}`:'No Dev Blogs yet.';
-  buttons=latest?[button('Read the Dev Blog',article(latest)),button('Progress',site('/progress'))]:[];
+   video?`**Latest video:** ${video.title}`:'',...fleet].filter(Boolean).join('\n')||'In development: tester builds are out, and many missions run in part.';
+  buttons=[button('Mission progress',site('/progress')),video&&button('Watch the video','https://youtu.be/'+video.youtube_id)];
  }else if(name==='video'){
-  content=video?`**${video.title}**\n${video.summary}`:'No Dev Blog video yet.';
-  buttons=video?[button('Watch on YouTube','https://youtu.be/'+video.youtube_id),button('Read the full report',article(video)),button('Subscribe','https://www.youtube.com/@d1reimagined?sub_confirmation=1')]:[];
+  content=video?`**${video.title}**\n${video.summary}`:'No video yet.';
+  buttons=video?[button('Watch on YouTube','https://youtu.be/'+video.youtube_id),button('Subscribe','https://www.youtube.com/@d1reimagined?sub_confirmation=1')]:[];
  }else if(name==='links'){
   content='Everything Project Tiger, in one place.';
   buttons=[button('Website',site('/')),button('Roadmap',site('/roadmap')),button('YouTube','https://www.youtube.com/@d1reimagined?sub_confirmation=1'),button('GitHub',repo),button('Invite a friend',origin+'/discord')];

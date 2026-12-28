@@ -21,6 +21,7 @@
 //                 watch of its own: get_count() > 0 is how interactable_objective completes);
 //                 a Loot row's get_count(), a pickup, is assisted as an interactable count
 //                 (how a collect_loot_objective completes)
+//                 a ghost link's is_scanned()
 //   destructible  (opt-in, not in the default set) Object.is_alive() on a world object, tried false
 //   cinematic     Cinematic.is_done()
 //   ready         c_player_script_utilities.all_players_are_ready() (the host's own
@@ -133,6 +134,8 @@ export function classifyRead(self, method) {
       return typeId === types.Object || (types.EncounterBinding !== undefined && typeId === types.EncounterBinding)
         ? { kind: "interactable", count: false }
         : undefined;
+    case "is_scanned":
+      return typeId === types.GhostLink ? { kind: "interactable", count: false } : undefined;
     case "is_done":
       return typeId === types.Cinematic ? { kind: "cinematic", count: false } : undefined;
     case "get_count": {

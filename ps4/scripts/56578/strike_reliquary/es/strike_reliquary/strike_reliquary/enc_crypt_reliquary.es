@@ -242,12 +242,12 @@ script carry_clock():
                 cw_11.give_up("sq_stage2_exploders_3", sq_stage2_exploders_3, true)
                 cw_12.give_up("sq_stage2_exploders_4", sq_stage2_exploders_4, true)
                 cw_13.give_up("sq_stage2_exploders_5", sq_stage2_exploders_5, true)
-                cw_16.give_up("sq_stage3_snipers", sq_stage3_snipers, true)
-                cw_17.give_up("sq_stage3_snipers_1", sq_stage3_snipers_1, true)
-                cw_18.give_up("sq_stage3_snipers_2", sq_stage3_snipers_2, true)
-                cw_19.give_up("sq_stage3_snipers_3", sq_stage3_snipers_3, true)
-                cw_20.give_up("sq_stage3_snipers_4", sq_stage3_snipers_4, true)
-                cw_21.give_up("sq_stage3_snipers_5", sq_stage3_snipers_5, true)
+                cw_16.give_up("sq_stage3_snipers", sq_stage3_snipers, false)
+                cw_17.give_up("sq_stage3_snipers_1", sq_stage3_snipers_1, false)
+                cw_18.give_up("sq_stage3_snipers_2", sq_stage3_snipers_2, false)
+                cw_19.give_up("sq_stage3_snipers_3", sq_stage3_snipers_3, false)
+                cw_20.give_up("sq_stage3_snipers_4", sq_stage3_snipers_4, false)
+                cw_21.give_up("sq_stage3_snipers_5", sq_stage3_snipers_5, false)
                 cw_22.give_up("sq_intro_servitor_1", sq_intro_servitor_1, true)
                 cw_23.give_up("sq_intro_servitor_2", sq_intro_servitor_2, true)
                 cw_24.give_up("sq_fallen_variable", sq_fallen_variable, true)
@@ -281,18 +281,6 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_stage2_exploders_5:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_stage3_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_stage3_snipers_1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_stage3_snipers_2:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_stage3_snipers_3:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_stage3_snipers_4:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_stage3_snipers_5:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_intro_servitor_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_intro_servitor_2:
@@ -316,7 +304,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_stage1_minigunners:
         return cw_0.still_for()
@@ -391,8 +379,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

@@ -329,11 +329,7 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_atriumlower_cabal01a:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_atrium_snipers_taken:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_atrium_door_blocker_taken:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_atrium_downstairs_snipers_taken:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_atriumlower_cabal02b:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -344,8 +340,6 @@ def lone(sq):
     if sq == sq_atrium_upstairs_rusher_taken_1:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_atrium_upstairs_rusher_taken_2:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_atrium_upstairs_snipers_taken:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_gate02_miniboss:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -370,7 +364,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_office_intro_faction_fight_taken:
         return cw_0.still_for()
@@ -487,8 +481,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -567,9 +561,9 @@ script carry_clock():
                 cw_19.give_up("sq_atriumlower_cabal01a", sq_atriumlower_cabal01a, true)
                 cw_20.give_up("sq_atriumlower_cabal01b", sq_atriumlower_cabal01b, false)
                 cw_21.give_up("sq_atrium_intro_cabal", sq_atrium_intro_cabal, false)
-                cw_22.give_up("sq_atrium_snipers_taken", sq_atrium_snipers_taken, true)
+                cw_22.give_up("sq_atrium_snipers_taken", sq_atrium_snipers_taken, false)
                 cw_23.give_up("sq_atrium_door_blocker_taken", sq_atrium_door_blocker_taken, true)
-                cw_24.give_up("sq_atrium_downstairs_snipers_taken", sq_atrium_downstairs_snipers_taken, true)
+                cw_24.give_up("sq_atrium_downstairs_snipers_taken", sq_atrium_downstairs_snipers_taken, false)
                 cw_25.give_up("sq_atrium_downstairs_rusher_taken_1", sq_atrium_downstairs_rusher_taken_1, false)
                 cw_26.give_up("sq_atrium_downstairs_rusher_taken_2", sq_atrium_downstairs_rusher_taken_2, false)
                 cw_27.give_up("sq_atriumlower_cabal02a", sq_atriumlower_cabal02a, false)
@@ -581,7 +575,7 @@ script carry_clock():
                 cw_33.give_up("sq_atrium_upstairs_fodder_taken", sq_atrium_upstairs_fodder_taken, true)
                 cw_34.give_up("sq_atrium_upstairs_rusher_taken_1", sq_atrium_upstairs_rusher_taken_1, true)
                 cw_35.give_up("sq_atrium_upstairs_rusher_taken_2", sq_atrium_upstairs_rusher_taken_2, true)
-                cw_36.give_up("sq_atrium_upstairs_snipers_taken", sq_atrium_upstairs_snipers_taken, true)
+                cw_36.give_up("sq_atrium_upstairs_snipers_taken", sq_atrium_upstairs_snipers_taken, false)
                 cw_37.give_up("sq_gate02_cabal01", sq_gate02_cabal01, false)
                 cw_38.give_up("sq_gate02_cabal02a", sq_gate02_cabal02a, false)
                 cw_40.give_up("sq_gate02_cabal03", sq_gate02_cabal03, false)

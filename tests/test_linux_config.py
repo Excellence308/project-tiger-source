@@ -205,9 +205,11 @@ class GameVersionTests(unittest.TestCase):
             t = Path(tmp)
             self.layout(t, {"app0": self.OLD, "my update": ("01.33", "new")})
             env = {"D1_GAME": str(t / "app0"), "D1_UPDATE": str(t / "my update"), "D1_DATA": str(t / "data")}
-            for hosted in (True, False):
-                self.assertIn("not 01.33", module.version_problem(env, hosted))
-                self.assertEqual(module.version_problem({**env, "D1_EMU_BIN": str(t / "native" / "d1native-emu.sh")}, hosted), "")
+            self.assertIn("not 01.33", module.version_problem(env))
+            self.assertEqual(module.version_problem({**env, "D1_EMU_BIN": str(t / "native" / "d1native-emu.sh")}), "")
+            # and with Run without the emulator on, whichever servers are chosen
+            with mock.patch.object(module, "native_folder", lambda _env: t):
+                self.assertEqual(module.version_problem({**env, "D1_LAUNCHER_NATIVE": "1"}), "")
 
     def run_script(self, t: Path, script: Path, cmd: str, update: str = ""):
         env = make_env(t)

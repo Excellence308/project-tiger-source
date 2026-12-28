@@ -246,7 +246,16 @@ pub struct RewardDef {
     pub label: String,
     #[serde(default)]
     pub items: Vec<u32>,
+    /// Which of the activity's difficulties it is for; empty: all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity_hashes: Vec<u32>,
     pub evidence: Evidence,
+}
+
+/// What `rewards` pay in this activity.
+pub(crate) fn paid_in(rewards: &[RewardDef], activity_hash: u32) -> Vec<u32> {
+    let here = |r: &&RewardDef| r.activity_hashes.is_empty() || r.activity_hashes.contains(&activity_hash);
+    rewards.iter().filter(here).flat_map(|r| r.items.iter().copied()).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -972,7 +981,7 @@ impl ActivityRun {
         self.deadline = None;
         let week = checkpoints::reset_week(self.now);
         let weekly = def.checkpoints == CheckpointPolicy::Weekly;
-        let items: Vec<u32> = e.rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
+        let items = paid_in(&e.rewards, self.activity_hash);
         for &c in self.players.keys() {
             let key = CheckpointKey { character: c, activity_hash: self.activity_hash };
             if !e.rewards.is_empty() {
@@ -1001,7 +1010,7 @@ impl ActivityRun {
         let def = Arc::clone(&self.def);
         let Some(chest) = def.chest_of(incident).filter(|c| !c.rewards.is_empty()) else { return };
         let id = chest.id.as_str();
-        let items: Vec<u32> = chest.rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
+        let items = paid_in(&chest.rewards, self.activity_hash);
         let week = checkpoints::reset_week(self.now);
         let weekly = def.checkpoints == CheckpointPolicy::Weekly;
         if !weekly && !self.opened.insert(incident) {
@@ -1023,7 +1032,7 @@ impl ActivityRun {
     fn finish(&mut self, fx: &mut Vec<Effect>) {
         let def = Arc::clone(&self.def);
         if !def.rewards.is_empty() {
-            let items: Vec<u32> = def.rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
+            let items = paid_in(&def.rewards, self.activity_hash);
             // The chest pays once per character per week on a weekly activity, through the same
             // lockout as the encounters, under the activity's own id (an encounter id never
             // equals it): `lockout INDEX <activity id> week=W`.
@@ -1438,9 +1447,27 @@ mod tests {
             darkness,
             boss: None,
             time_limit_s: None,
-            rewards: vec![RewardDef { label: "chest".into(), items: vec![1, 2], evidence: ev(EvidenceKind::StandIn) }],
+            rewards: vec![RewardDef { label: "chest".into(), activity_hashes: vec![], items: vec![1, 2], evidence: ev(EvidenceKind::StandIn) }],
             evidence: ev(EvidenceKind::StandIn),
         }
+    }
+
+    #[test]
+    fn the_vault_of_glass_pays_by_its_level() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/activities/definitions/raids.json");
+        let defs: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let vault: ActivityDef = serde_json::from_value(defs["activities"][0].clone()).unwrap();
+        let (normal, hard, triumph) = (2_659_248_071, 2_659_248_069, 856_898_338);
+        let paid = |id: &str, hash| paid_in(&vault.encounters.iter().find(|e| e.id == id).unwrap().rewards, hash);
+        let (fatebringer, adept, mythoclast) = (3_892_023_023, 1_288_233_773, 346_443_849);
+        assert_eq!([normal, hard, triumph].map(|h| paid("templar", h).contains(&fatebringer)), [false, true, false]);
+        assert_eq!([normal, hard, triumph].map(|h| paid("templar", h).contains(&adept)), [false, false, true]);
+        assert_eq!([normal, hard].map(|h| paid("atheon", h).contains(&mythoclast)), [false, true]);
+        for hash in &vault.activity_hashes {
+            assert!(!paid("oracles", *hash).is_empty(), "the Oracles pay at every level");
+            assert!(vault.chests.iter().all(|c| !paid_in(&c.rewards, *hash).is_empty()));
+        }
+        assert_eq!(paid("atheon", normal).iter().filter(|h| **h == 1_893_498_008).count(), 3, "three Ascendant Energy");
     }
 
     fn raid() -> Arc<ActivityDef> {
@@ -1813,7 +1840,7 @@ mod tests {
         let chest = |id: &str, incident: u32, items: Vec<u32>| ChestDef {
             id: id.into(),
             incident,
-            rewards: vec![RewardDef { label: id.into(), items, evidence: ev(EvidenceKind::StandIn) }],
+            rewards: vec![RewardDef { label: id.into(), activity_hashes: vec![], items, evidence: ev(EvidenceKind::StandIn) }],
             evidence: ev(EvidenceKind::StandIn),
         };
         def.chests = vec![chest("chest-a", 501, vec![7, 8]), chest("chest-b", 502, vec![9])];

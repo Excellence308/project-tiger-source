@@ -168,7 +168,7 @@ pub struct Tables {
     pub dismantle_sets: HashMap<i32, (u32, u8, u8)>,
 }
 
-fn rows(text: &str) -> impl Iterator<Item = Vec<&str>> {
+pub(crate) fn rows(text: &str) -> impl Iterator<Item = Vec<&str>> {
     text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).skip(1).map(|l| l.split('\t').collect())
 }
 

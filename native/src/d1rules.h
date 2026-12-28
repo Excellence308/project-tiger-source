@@ -17,6 +17,14 @@ static inline int d1_language(const char* env) {
     return 1;
 }
 
+// Which servers these are, for mods that don't run on all of them: "our", "test" or "this-pc". D1_MODS_SERVER goes first, then what the
+// launchers say (D1_LAUNCHER_SERVERS). Our servers unless something says otherwise, so a mod that isn't for them never runs there by mistake.
+static inline const char* d1_mods_server(const char* own, const char* launcher) {
+    if (own && *own) return own;
+    if (launcher && (!strcmp(launcher, "this-pc") || !strcmp(launcher, "test-this-pc"))) return "this-pc";
+    return launcher && !strcmp(launcher, "test") ? "test" : "our";
+}
+
 // Frame-rate rules that hold with and without interpolation.
 // Cloth: the game's fixed 1/30 s step, shortened to the tick when the simulation runs faster (fork #98).
 static inline float d1_cloth_step(float stock, float tick) { return tick > 0.001f && tick < stock ? tick : stock; }

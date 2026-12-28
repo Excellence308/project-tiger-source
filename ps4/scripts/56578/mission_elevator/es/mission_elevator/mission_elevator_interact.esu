@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_elevator\mission_elevator_interact.esu
+#
+# An interaction as the bundle keeps it (rows <name>._object and <name>._object_filter): an object
+# with an interactable bound to it, usable by the players holding an activity flag the class
+# raises when it arms, and used once a player has used it. Used by the stash
+# (pf_placement_button_loot). What using it does in the world (a door, a panel, a console) is not
+# written. Our name for the class.
+
+object _object
+object_filter _object_filter
+activity_flag _activity_flag
+interactable _use
+real scan_part = 0
+real scan_seconds = 0
+bool scan_stays = false
+
+def user_import():
+    _use.import_only_bind(_object)
+    _activity_flag.import_only_bind("mission_elevator_interact")
+    _activity_flag.import_only_bind(_object.import_identifier())
+
+def arm():
+    _object.create()
+    _object_filter.add_players_with_activity_flag(_activity_flag)
+    _use.set_enabled_player_filter(_object_filter)
+    _activity_flag.activate()
+
+def disarm():
+    _activity_flag.clear()
+
+def used():
+    return _use.is_active()
+
+# The Ghost's scan, as recordings of the original show it: the object goes to a part position when it is used and to 1 when
+# the scan is done. It runs on its own thread: no caller waits for it. Our stand-in: a used object is then deleted so that the
+# Ghost comes back. The original keeps it (one recording shows 0.1, 1 about 3 s later and 0 about 29 s after that) and why its
+# Ghost returns is unknown; in a lab run ours stayed at the object until it was deleted.
+def scan(part, seconds):
+    scan_part = part
+    scan_seconds = seconds
+    sc_scan.wake()
+
+# The same for an object that is kept, as it may be a prop the party sees (a terminal, a monitor).
+def scan_standing(part, seconds):
+    scan_stays = true
+    scan(part, seconds)
+
+script sc_scan():
+    _object.set_device_position(scan_part)
+    sleep(scan_seconds)
+    _object.set_device_position(1)
+    sleep(1)  # ours
+    if used() and not scan_stays:
+        _object.delete_object()

@@ -1,0 +1,16 @@
+{
+    "id": "tower-travel",
+    "name": "Tower travel",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "In the Tower, pick a destination and go straight there, without stopping in orbit first.",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["test", "this-pc"],
+    "settings": [
+        { "key": "open", "type": "key", "label": "Open the list", "default": "m" },
+        { "key": "hint", "type": "bool", "label": "Name the key on arrival", "default": true }
+    ]
+}

@@ -66,6 +66,16 @@ def begin():
 def finish():
     over = true
 
+# Crota's fight begins (raid1_lens_council.leave has why).
+def leave():
+    sc_hall.kill()
+    sc_waves.kill()
+    for sq in [sq_dredge, sq_posed_thrall_1, sq_posed_thrall_2, sq_posed_thrall_3]:
+        sq.kill()
+    for row in [sq_turret, sq_thrall, sq_exploder, sq_intro_thrall]:
+        for sq in row:
+            sq.kill()
+
 def put(sq, row):
     sq.set_objective(row)
     sq.set_task(0)

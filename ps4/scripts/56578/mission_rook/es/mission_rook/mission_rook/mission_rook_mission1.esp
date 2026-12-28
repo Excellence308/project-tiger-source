@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_rook\mission_rook\mission_rook_mission1.esp
+#
+# Phase 1, phase_rook_goto_block: the way through the Mausoleum. Done when the objective's own
+# trigger has fired.
+
+mission_rook_goto_area_nav objective_goto_block
+location block
+encounter_handle bundle_3fb99687
+encounter_handle bundle_92fe2532
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    objective_goto_block.bind_area(block)
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    bundle_3fb99687.open_door()
+    bundle_92fe2532.open_door()
+    objective_goto_block.announce()
+    sleep_until(objective_goto_block.reached())
+    objective_goto_block.finish()

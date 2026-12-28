@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_hydrogen\quest_hydrogen_gate_spawner.esu
+#
+# A spawn place of the gatehouse as the bundle keeps it: a squad row without members. Our name for the class.
+
+squad spawn_points

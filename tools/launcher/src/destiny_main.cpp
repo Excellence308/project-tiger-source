@@ -1133,20 +1133,17 @@ std::vector<std::wstring> ownRunning(const std::vector<ProcessEntry>& all, std::
     return found;
 }
 
-// "Run without the emulator (experimental)": on the hosted servers, with the release's native files (bin\native: d1native under the emulator's file
+// "Run without the emulator (experimental)": with the release's native files (bin\native: d1native under the emulator's file
 // name, SDL3.dll beside it), the emulator folder is bin\native. Everything else (the relay, the Guardian name, the patch, the window, the log) is the
 // emulator's own start; Start-D1ContainedBoot.ps1 runs the file the same way. D1_SHADPS4 is set for this process (and so for the scripts it
-// starts) only in the environment of what the start runs (ScopedNativeEnv, sessionEnvironment); this process' own is never left changed. Without the files, or on This PC, Play uses the emulator and says so.
+// starts) only in the environment of what the start runs (ScopedNativeEnv, sessionEnvironment); this process' own is never left changed. Without the files Play uses the emulator.
 void chooseGameRunner(const std::wstring& root) {
     g_nativeDir.clear();
     if (!d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).native) return;
     const std::wstring dir = root + L"\\bin\\native";
-    if (!app.hosted || !exists(dir + L"\\shadPS4.exe") || !exists(dir + L"\\SDL3.dll")) {
-        const bool files = exists(dir + L"\\shadPS4.exe") && exists(dir + L"\\SDL3.dll");
-        const std::wstring why = files ? L"it needs Our servers or the Test server" : L"this install has no native files (bin\\native)";
-        logEvent(L"Run without the emulator: not used, " + why + L"; Play uses the emulator");
-        if (!files) return;  // Settings doesn't show the option without the files, so it can't be turned off there: nothing to warn about
-        app.gameWarning = L"Run without the emulator is on, but " + why + L". Playing with the emulator.";
+    if (!exists(dir + L"\\shadPS4.exe") || !exists(dir + L"\\SDL3.dll")) {
+        // Settings doesn't show the option without the files, so it can't be turned off there: nothing to warn about
+        logEvent(L"Run without the emulator: not used, this install has no native files (bin\\native); Play uses the emulator");
         return;
     }
     g_nativeDir = dir;

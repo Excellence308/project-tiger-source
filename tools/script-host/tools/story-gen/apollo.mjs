@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+import { SCAN, SCANNER } from "./common.mjs";
 import { READY } from "../strike-gen/build.mjs";
 import { CAPTURE_IDENTITY } from "./batch11_common.mjs";
 import { buildBatch11, plainObjective, sections, squadSetClass } from "./batch14_common.mjs";
@@ -115,13 +116,13 @@ kill_taken_objective.finish()`,
       region: "uppergarden",
       short: "scan the gate, the end (inferred last)",
       outro: true,
-      comment: `the gate scan and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, scan_gate_objective (its rows carry no phase prefix, so placing it here is ours; an incoming and a completion line). The warp gate's squad (warp_gate._squad) is placed. What completes the scan (the phase's ghost link and nav point are not written) is not in the rows: the objective is held for 10 s (open value: ours) and completed. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
+      comment: `the gate scan and the end of the mission (inferred last: nothing follows it by name; the export has no end phase row). One objective, scan_gate_objective (its rows carry no phase prefix, so placing it here is ours; an incoming and a completion line). The warp gate's squad (warp_gate._squad) is placed. A Ghost's scan of the gate (warp_gate_ghost_link) completes it. The phase's nav point is not written. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: [],
-      instances: [obj("scan_gate_objective")],
+      instances: [obj("scan_gate_objective"), SCANNER("il_scan")],
       encs: [UPPER],
       body: `scan_gate_objective.announce()
 ${UPPER}.place_gate()
-sleep(10)  # open value: ours, the rows do not say what completes the scan
+${SCAN("il_scan", "0x1364ECDD", "uppergarden_scan_phase.warp_gate_ghost_link")}
 scan_gate_objective.finish()
 sleep(3)  # open value: ours
 set_activity_complete()`,

@@ -10,17 +10,18 @@ test('bot replies only to the asker by default, never pings, and shares only on 
  const C={works:32,total:653,kinds:{story:{works:2,partial:10,total:158}}};
  const status=commandReply('status',[],blogs,{counts:C});
  assert.equal(status.type,4);assert.equal(status.data.flags,64);assert.deepEqual(status.data.allowed_mentions,{parse:[]});
- assert.ok(status.data.content.includes('**Latest Dev Blog:** The Breach lights up'));
+ assert.ok(!/Dev Blog/.test(status.data.content),'the Dev Blogs are retired');
  assert.ok(status.data.content.includes('**In game:** 32 of 653 activities work in game\nStory 2 of 158'));
  assert.ok(!/steps|Tower/.test(status.data.content));
  assert.ok(!commandReply('status',[],blogs).data.content.includes('In game'),'no counts yet, no claim');
+ assert.ok(commandReply('status',[],[]).data.content,'never an empty reply');
  const buttons=status.data.components[0].components;
  assert.ok(buttons.every(b=>b.type===2&&b.style===5&&b.url.startsWith('https://')));
- assert.equal(buttons[0].url,'https://d1reimagined.com/devblogs/preservation-journal-2026-10-26-2011?ref=discord');
+ assert.equal(buttons[0].url,'https://d1reimagined.com/progress?ref=discord');
  assert.equal(commandReply('status',[{name:'share',value:true}],blogs).data.flags,0);
  assert.ok(commandReply('faq',[{name:'topic',value:'files'}],blogs).data.content.includes('never distributes game files'));
  assert.ok(commandReply('faq',[{name:'topic',value:'nope'}],blogs).data.content.startsWith('Sorry'));
- assert.deepEqual(commands.map(c=>c.name),['status','tasks','latest','video','links','faq','where','report','setup','known','rules','poll','tester-key','revoke-tester-key','tester-info','mission-status']);
+ assert.deepEqual(commands.map(c=>c.name),['status','tasks','video','links','faq','where','report','setup','known','rules','poll','tester-key','revoke-tester-key','tester-info','mission-status']);
 });
 
 test('tasks lists open starter issues when GitHub answers, and falls back to links when it does not',()=>{
@@ -31,11 +32,10 @@ test('tasks lists open starter issues when GitHub answers, and falls back to lin
  assert.ok(fallback.data.components[0].components.some(b=>b.url.includes('good%20first%20issue')));
 });
 
-test('latest, video and links answer with buttons; video waits for a video',()=>{
+test('video and links answer with buttons; video waits for a video',()=>{
  const withVideo=[{...blogs[0],summary:'Lights on.',youtube_id:'abcdefghijk'}];
- assert.ok(commandReply('latest',[],withVideo).data.content.includes('Lights on.'));
  assert.equal(commandReply('video',[],withVideo).data.components[0].components[0].url,'https://youtu.be/abcdefghijk');
- assert.equal(commandReply('video',[],blogs).data.content,'No Dev Blog video yet.');
+ assert.equal(commandReply('video',[],blogs).data.content,'No video yet.');
  assert.equal(commandReply('links',[],blogs).data.components[0].components.length,5);
 });
 

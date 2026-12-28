@@ -5,7 +5,7 @@
 #
 # The penthouse: the encounter of phase04 and phase05, in the bundle
 # enc_penthouse_portal1. A door console the party uses (pf_io_door3;
-# o_dummy_door3, which the script creates with it and deletes on use, is read as its door from
+# o_dummy_door3, which the script moves from 0 to 1 on use, is read as its door from
 # the name, ours), the foyer's psions and Cabal and the third gate with its mini-boss (a psion
 # major and a helper squad). Authored from the row names; the order is
 # ours. Not written: the AI objectives, the squad groups (the rows list no
@@ -110,7 +110,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_foyer_psion01:
         return cw_0.still_for()
@@ -159,8 +159,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -217,6 +217,7 @@ def fight(squads):
 
 def arm_door3():
     o_dummy_door3.create()
+    o_dummy_door3.set_device_position(0)
     pf_io_door3.arm()
 
 def door3_used():
@@ -235,7 +236,7 @@ def end_scan_door3():
 
 def open_door3():
     pf_io_door3._object.delete_object()
-    o_dummy_door3.delete_object()
+    o_dummy_door3.set_device_position(1)  # recorded: 0, then 1; deleting it left the shutter shut in the game
 
 def begin_penthouse():
     sc_penthouse.wake()

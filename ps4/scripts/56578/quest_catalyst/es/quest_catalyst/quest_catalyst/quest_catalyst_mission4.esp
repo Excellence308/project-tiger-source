@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_catalyst\quest_catalyst\quest_catalyst_mission4.esp
+#
+# Phase 4, tower_platform_phase: the three platforms, one after the other (ours).
+
+quest_catalyst_objective destroy_taken_objective
+encounter_handle bundle_c6348bb7
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    destroy_taken_objective.announce()
+    bundle_c6348bb7.begin_platforms()
+    sleep_until(bundle_c6348bb7.platforms_cleared())
+    destroy_taken_objective.finish()

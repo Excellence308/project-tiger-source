@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_sightline\quest_sightline\quest_sightline_mission3.esp
+#
+# Phase 3, command_lookout_phase: the command centre: four waves, then the Echo of Oryx
+# (boss_squad). The mission is done with it. Not written: the wall, the lure and the quarantine
+# volume.
+
+quest_sightline_objective kill_shade_objective
+encounter_handle bundle_41a7d88d
+
+script init(): pass
+
+script complete():
+    c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
+
+script main():
+    kill_shade_objective.announce()
+    bundle_41a7d88d.begin_echo()
+    sleep_until(bundle_41a7d88d.echo_cleared())
+    kill_shade_objective.finish()
+    sleep(3)  # ours, as in other quests
+    set_activity_complete()

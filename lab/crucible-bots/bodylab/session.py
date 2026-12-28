@@ -14,7 +14,7 @@ update that changes one of them turns a feature off with a message instead of br
                     from the app's own world table (the game's activity types), then the launcher's list, then the
                     world's name
 Mod only. No local paths: every location comes from mod.json and the app."""
-import glob, json, os, re, sys
+import glob, json, os, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -254,3 +254,18 @@ if __name__ == '__main__':
     print('session folder:', f_, 'control file:', c_)
     print('launched:', launched(f_))
     print('status:', status(f_))
+
+
+def order(control, text, wait=1.0):
+    """Adds lines to the control file of the match's host. The host takes the file away and deletes it whenever it has seen it, and in that moment
+    Windows lets nobody open it (6v6, 28 Dec: one kill reported just then ended all the brains). OSError when it stays shut for `wait` seconds."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            with open(control, 'a', encoding='utf-8') as f:
+                f.write(text)
+            return
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.01)

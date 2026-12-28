@@ -13,7 +13,8 @@
 # come with which round, and the order. Not written: the flame sequences and
 # their nav points (the rows name twenty-seven), the fog horn and laugh cues,
 # the reinforcement timer, the Ghost prefab, the squad groups (the rows list no
-# children), the AI objectives, the firing areas.
+# children), the AI objectives but the rounds' (obj_witch_battle), the firing
+# areas. The witch leaves at half health at her first appearance (ours).
 
 @activity_bundle("enc_dome_hive_portal2")
 cosmo_portal_2_interact pf_strike_ghost02
@@ -92,6 +93,7 @@ squad_member sq_bossbattle_boss05__doppleganger
 squad_member sq_bossbattle_boss06__doppleganger
 sequence seq_wizard_laugh
 squad sq_bossbattle_boss01
+objective obj_witch_battle
 squad_member sq_bossbattle_boss01__wizard01
 squad sq_finalboss
 squad_member sq_finalboss__boss
@@ -467,7 +469,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_ground_hive01:
         return cw_0.still_for()
@@ -596,8 +598,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -838,8 +840,14 @@ script sc_boss():
     place_group([sq_bossbattle_boss01])
     sleep(6.75)
     sq_bossbattle_boss01__wizard01.execute(cs_entrance_wizard01())
-    wait_fall(sq_bossbattle_boss01__wizard01)
+    # she leaves at half health (ours, as in act_cosmo_m6_rasputin, but with no clock; that she flees is a tester's account of the original); killed first, the fight goes on the same
+    sleep_until_timeout(sq_bossbattle_boss01__wizard01.is_alive(), 30)
+    sleep_until(not sq_bossbattle_boss01__wizard01.is_alive() or sq_bossbattle_boss01__wizard01.get_health_fraction() <= 0.5)
+    sq_bossbattle_boss01.remove()
     for n in range(1, 6):
+        # the objective every recorded squad of these rounds has; left to the host, the Knights and Acolytes of rounds 2 to 4 took the one of the room before (nearest)
+        for sq in round_squads(n):
+            sq.set_objective(obj_witch_battle)
         place_group(round_squads(n))
         place_group([round_boss_squad(n)])
         wait_fall(round_boss(n))

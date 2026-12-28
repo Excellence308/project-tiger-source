@@ -28,9 +28,9 @@ describe("lifetime wire phase", () => {
     assert.equal(lifetimeWirePhase(7), null);
     assert.ok(Object.isFrozen(LIFETIME_WIRE_PHASE));
   });
-  it("adds 56578's type 39 to 01.29's table without changing the rest", () => {
+  it("adds 56578's types 39 and 63 to 01.29's table without changing the rest", () => {
     const t = types56578({ Lifetime: 16, Squad: 1 });
-    assert.deepEqual(t, { Lifetime: 16, NewUserExperience: 39, Squad: 1 });
+    assert.deepEqual(t, { Lifetime: 16, GhostLink: 63, NewUserExperience: 39, Squad: 1 });
   });
 });
 

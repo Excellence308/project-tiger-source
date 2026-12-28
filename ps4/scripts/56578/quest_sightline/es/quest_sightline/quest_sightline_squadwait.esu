@@ -1,0 +1,138 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_sightline\quest_sightline_squadwait.esu
+#
+# The wait on one squad, as the generated scripts of this world share it (ours: a stand-in, how
+# long to wait on a squad the client never senses is not in the game's data). A squad counts as
+# fallen only after the client reported it alive (was_reported_alive(): a count above 0 for this
+# placement; the placed roster, which alive_count() answers until a report replaces it, does not
+# count, and a 0 reported before the squad spawned is not a kill). It has then fallen when its
+# reported count (alive_count()) has held at 0 for 3 s (alive_count(), or count_at_firing_area()
+# when a named member keeps the roster up; held_down(): the host measures it from the client's own
+# reports, and a count above 0 in that time starts the 3 s again). A squad reported alive has no
+# cap. In this world an ordinary fight that was ended by a clock before (squads_spent() and
+# fight_idle(); never a boss or a tank) also goes on once nothing in it has changed for 180 s: no
+# loss, no new body, no new squad (ours); with one body left in the whole wait, 240 s. The time
+# starts over after nobody was in the squads' area (was_away(): the script's threads stand still
+# then) and while a player is down. A squad the client has not reported alive 60 s after ITS
+# placement (never reported, or reported only at 0) is carried on: the wait ends and the script
+# writes one line naming it, but only once the client has reported at least one squad alive in
+# this world (reports_flowing()); until then every wait holds and a line says so every 60 s. A
+# squad that is not placed is never carried on, and a new placement (after a hard wipe) starts the
+# 60 s again. A boss, and a squad in the last kill wait before the world's end, is never carried
+# on: the script says what it waits for every 60 s. A transport squad (every member a dropship,
+# pilot, skiff or cloud archetype, and a vehicle by archetype or name; transportTest()) is not
+# waited on. Every wait writes a line when it starts and when it ends. The 3 s, the 60 s and the
+# 60 s are open values of ours. One instance per squad; the bundle's carry_clock thread calls
+# observe() once a sleep(1), and the squad's age counts those steps, so it is carried on at the
+# first step that makes more than 60 of them (a step is at least a second, and the host stretches
+# a sleep by up to a tick: never earlier than 60 s after the placement).
+
+bool placed = false
+bool done = false
+bool waited = false
+bool blocked = false
+bool fell = false
+bool told = false
+int age = 0
+int quiet = 0
+int last = -1
+int still = 0
+
+def mark():
+    placed = true
+    done = false
+    waited = false
+    blocked = false
+    fell = false
+    age = 0
+    quiet = 0
+    last = -1
+    still = 0
+
+# A transport squad: never part of a wait (ours); the line is written once per run (a new placement does not write it again).
+def skip(label):
+    if not told:
+        told = true
+        print("quest_sightline: " + label + " not waited on (transport)")
+    return true
+
+# One step of the squad's clock (once a second). It makes the hold visible to a wait (the wait is only looked at when a script variable it reads
+# changes, and the 3 s pass without one). Returns true while the carry-on is held back because the game has reported no squad yet.
+def observe(sq, label, never, why):
+    blocked = false
+    if not placed:
+        if sq.was_reported_alive() or sq.alive_count() > 0:
+            placed = true
+            age = 0
+            quiet = 0
+        return false
+    # ours: a loss, a new body and a new placement all change one of the two counts. The time starts over after a pause of this script
+    # (nobody was in the area: was_away()) and while a player is down: the host does not say who is where, so only a party that is all up is
+    # sure to have a living player in the area.
+    away = sq.was_away()
+    if not sq.everyone_standing():
+        away = true
+    now = sq.alive_count() * 1000 + sq.count_at_firing_area()
+    if away or now != last or not sq.reports_flowing():
+        last = now
+        still = 0
+    else:
+        still = still + 1
+    if done:
+        return false
+    if sq.was_reported_alive():
+        age = 0
+        if (sq.alive_count() == 0 or sq.count_at_firing_area() == 0) and sq.held_down(3):
+            fell = true
+    else:
+        age = age + 1
+        if age >= 61 and not never:
+            if sq.reports_flowing():
+                done = true
+                print("quest_sightline: the client never reported " + label + " alive within 60 s of placing it, carrying on")
+                return false
+            blocked = true
+    if waited:
+        quiet = quiet + 1
+        if quiet >= 60:
+            quiet = 0
+            if sq.was_reported_alive():
+                print("quest_sightline: " + label + " was reported alive and has not fallen yet (no cap in the shared wait)")
+            elif never:
+                print("quest_sightline: " + label + " has not been reported alive yet (never carried on: " + why + "; the shared wait has no cap)")
+    return blocked
+
+# -1: not placed, so it says nothing about the fight
+def still_for():
+    if not placed:
+        return -1
+    return still
+
+# an ordinary squad of the last fight, once the whole fight is idle: the waits on it end
+def pending():
+    return placed and waited and not done and not fell
+
+# a squad of one member that the game has reported alive may be a boss or a tank under any name: held, in every wait (ours)
+def give_up(label, sq, lone):
+    if pending() and not (lone and sq.was_reported_alive()):
+        done = true
+        print("quest_sightline: nothing changed in this fight, going on without " + label)
+
+def gone(sq, label, never, why):
+    if not waited:
+        waited = true
+        quiet = 0
+        still = 0  # ours: the idle time of a squad counts from the first wait on it at the earliest
+        if never:
+            print("quest_sightline: waiting for " + label + " to be reported alive and then fall (never carried on: " + why + ")")
+        else:
+            print("quest_sightline: waiting for " + label + " to be reported alive and then fall (carried on if the client has not reported it alive 60 s after its placement, once the game has reported a squad)")
+    if done:
+        return true
+    if fell or (sq.was_reported_alive() and (sq.alive_count() == 0 or sq.count_at_firing_area() == 0) and sq.held_down(3)):
+        done = true
+        print("quest_sightline: " + label + " fell (reported alive, its count held at 0 for 3 s)")
+        return true
+    return false

@@ -22,6 +22,8 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_7cfedd66.uncloak()
+    bundle_04c4619a.end_funeral()
     bundle_04c4619a.arm_bomb()
     bundle_7cfedd66.arm_ring()
     survive_taken_objective.announce()

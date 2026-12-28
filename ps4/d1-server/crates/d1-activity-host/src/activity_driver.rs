@@ -482,7 +482,7 @@ mod tests {
                     assert!(!scripted || own.is_empty(), "with scripts it comes from the bridge, to every member");
                     if scripted { d.feed(Event::ChestOpened(c.incident)) } else { own }
                 };
-                let items: Vec<u32> = c.rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
+                let items = crate::encounter_framework::paid_in(&c.rewards, def.activity_hashes[0]);
                 assert_eq!(open(), [Effect::Rewards { character: character_id(&me), encounter: c.id.clone(), items }]);
                 assert!(matches!(open().as_slice(), [Effect::RewardsLocked { encounter, .. }] if *encounter == c.id));
             }

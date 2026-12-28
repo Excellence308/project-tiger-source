@@ -12,6 +12,7 @@ sequence _seq_enter_cabal_ship  # recorded sequences
 sequence _seq_forget_about_thrall  # recorded sequences
 sequence _seq_get_through_reminder  # recorded sequences
 sequence _seq_get_to_rupture_first_time  # recorded sequences
+sequence _seq_mission_complete  # recorded sequences
 sequence _seq_rupture_repels_players  # recorded sequences
 sequence _seq_scan_statue_1  # recorded sequences
 sequence _seq_scan_statue_final_complete  # recorded sequences

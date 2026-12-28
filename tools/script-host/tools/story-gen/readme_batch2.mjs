@@ -260,7 +260,7 @@ const TURING = {
     ["2", "`goto_mind_a_phase`", "`mind_a` (128)", "goto the mind", "`bundle_8c776dc2`, `bundle_5e50029c`", "the crypt's pair, the goto, then the entry snipers (the hall's squads are placed by their bundle when slice 136 is loaded)"],
     ["3", "`chase_echo_mind_a_phase`", "`mind_a` (128)", "goto the checkpoint", "none", "the goto"],
     ["4", "`chase_echo_checkpoint_mind_a_phase`", "`mind_a` (128)", "goto the door charge", "none", "the goto"],
-    ["5", "`clear_taken_mind_a_phase`", "`mind_a` (128)", "clear the Taken", "`bundle_5e50029c`", "done once the entry snipers are dead (ours)"],
+    ["5", "`clear_taken_mind_a_phase`", "`mind_a` (128)", "clear the Taken", "`bundle_5e50029c`", "the elevator hall's four squads come and are done once dead (ours)"],
     ["6", "`open_door_mind_a_phase`", "`mind_a` (128)", "goto the elevator", "none", "the goto, a 3 s wait (ours), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (its goto is done around the entry to 136); the others in `mind_a` (128), the slice the mission ends in.",
@@ -271,7 +271,7 @@ const TURING = {
   notWritten: [
     "The mission's dialogue sequences (`cdm_tur_*`) and the objectives' own incoming and completion lines beyond waiting on them.",
     "The vendor's, the crypt's and the mind bundle's strike doors are ordered as device rows (D1_AH_SCRIPTS_DEVICE_ROWS=1); not written: the last phase's `goto_door` and `malice_objective`, its vault trigger, ghost links and door device; the clear-taken volume and every nav point.",
-    "The rest of the four encounter bundles (the hall's back snipers, anchors and thralls, the mind's hall, elevator, depths and malice squads, the elevator device and every spawn trigger) and the other slice bundles.",
+    "The rest of the four encounter bundles (the hall's back snipers, anchors and thralls, `elevator_vandal_squad`, the malice squads, the elevator device and the summon trigger) and the other slice bundles.",
     "Checkpoints and rewards: not in the rows.",
   ],
 };

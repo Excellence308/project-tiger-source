@@ -108,15 +108,11 @@ def lone(sq):
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bottom02:
         return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_snipers:
-        return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bottom_hydra:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_bottom_anchor02:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ledge_vex:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_ledge_snipers:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ledge_hydra:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -133,7 +129,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_entrance_fallen:
         return cw_0.still_for()
@@ -184,8 +180,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 @startup()
@@ -218,12 +214,12 @@ script carry_clock():
                 cw_2.give_up("sq_bottom_fallen", sq_bottom_fallen, false)
                 cw_3.give_up("sq_bottom01", sq_bottom01, true)
                 cw_4.give_up("sq_bottom02", sq_bottom02, true)
-                cw_5.give_up("sq_snipers", sq_snipers, true)
+                cw_5.give_up("sq_snipers", sq_snipers, false)
                 cw_6.give_up("sq_bottom_hydra", sq_bottom_hydra, true)
                 cw_7.give_up("sq_bottom_anchor02", sq_bottom_anchor02, true)
                 cw_8.give_up("sq_ledge_fallen", sq_ledge_fallen, false)
                 cw_9.give_up("sq_ledge_vex", sq_ledge_vex, true)
-                cw_10.give_up("sq_ledge_snipers", sq_ledge_snipers, true)
+                cw_10.give_up("sq_ledge_snipers", sq_ledge_snipers, false)
                 cw_11.give_up("sq_ledge_hydra", sq_ledge_hydra, true)
 
 def place_group(squads):

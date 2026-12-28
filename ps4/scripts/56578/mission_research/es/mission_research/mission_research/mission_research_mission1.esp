@@ -5,17 +5,17 @@
 #
 # Phase 1, phase_prep: the start (inferred from its name, prep), so once the party is ready the
 # activity goes live here. Five objectives in the order of the export's rows (ours): pobj_console
-# (the library console; no trigger of its own: an open value of ours completes it), pobj_library
-# (done when the phase's trigger pt_library has fired, bound to tv_library; inferred from the
-# names; or after 180 s, ours: its waypoint, itself ours, is 1.3 m outside that volume, so the
-# trigger may never fire), pobj_workshop (an open value of ours), pobj_activate_turrets (the five
-# turret objects are raised, then an open value of ours) and pobj_defend (the ambush: it starts
-# when pt_ambush has fired, bound to tv_ambush, inferred, and is done when the ambush squads are
-# dead). Each objective has an incoming and a completion line and no trigger of its own. The
-# launcher shell object is raised with the first. The ambush's three waves of squads, the hawk and
-# the three skiffs are the encounter bundle's (bundle_c7ffb218), placed in the order of their
-# names (ours). The glyphs, the sequences, and the second and third library and workshop lines are
-# not written.
+# (done once a Ghost has scanned the library console, gl_library_console), pobj_library (done when
+# the phase's trigger pt_library has fired, bound to tv_library; inferred from the names; or after
+# 180 s, ours: its waypoint, itself ours, is 1.3 m outside that volume, so the trigger may never
+# fire), pobj_workshop (a Ghost scans the weapons table, gl_weapons_table), pobj_activate_turrets
+# (the five turret objects are raised; a Ghost scans gl_turret_billboard) and pobj_defend (the
+# ambush: it starts when pt_ambush has fired, bound to tv_ambush, inferred, and is done when the
+# ambush squads are dead). Each objective has an incoming and a completion line and no trigger of
+# its own. The launcher shell object is raised with the first. The ambush's three waves of squads,
+# the hawk and the three skiffs are the encounter bundle's (bundle_c7ffb218), placed in the order
+# of their names (ours). The glyphs, the sequences, and the second and third library and workshop
+# lines are not written.
 
 mission_research_objective pobj_console
 nav_point nav_console
@@ -27,6 +27,7 @@ mission_research_objective pobj_activate_turrets
 nav_point nav_activate_turrets
 mission_research_objective pobj_defend
 object o_launcher_shell
+interactable_incident_listener il_scan
 encounter_handle bundle_c7ffb218
 trigger_volume tv_library
 player_trigger pt_library bind(tv_library)
@@ -43,7 +44,10 @@ script main():
     pobj_console.announce()
     pobj_console._player_objective.nav_point_activate(nav_console)  # waypoint: by analogy (ours)
     o_launcher_shell.create()
-    sleep(10)  # open value: ours, nothing observed says what completes the console
+    il_scan.bind_scan("0x89C2DAB7", "phase_prep.gl_library_console")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     pobj_console._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_console.finish()
     pobj_library.announce()
@@ -54,13 +58,19 @@ script main():
     pobj_library.finish()
     pobj_workshop.announce()
     pobj_workshop._player_objective.nav_point_activate(nav_workshop)  # waypoint: by analogy (ours)
-    sleep(10)  # open value: ours, nothing observed says what completes the workshop
+    il_scan.bind_scan("0x89C2DAB7", "phase_prep.gl_weapons_table")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     pobj_workshop._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_workshop.finish()
     pobj_activate_turrets.announce()
     pobj_activate_turrets._player_objective.nav_point_activate(nav_activate_turrets)  # waypoint: by analogy (ours)
     bundle_c7ffb218.raise_turrets()
-    sleep(10)  # open value: ours, nothing observed says what completes the turret activation
+    il_scan.bind_scan("0x89C2DAB7", "phase_prep.gl_turret_billboard")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     pobj_activate_turrets._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_activate_turrets.finish()
     pobj_defend.announce()

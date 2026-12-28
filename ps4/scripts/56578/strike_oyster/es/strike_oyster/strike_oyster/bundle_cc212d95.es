@@ -182,12 +182,12 @@ script carry_clock():
             if idle_after([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right, sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers, sq_boss], []) > 0:
                 cw_0.give_up("sq_captain", sq_captain, false)
                 cw_1.give_up("sq_vandals_right", sq_vandals_right, true)
-                cw_2.give_up("sq_sniper_rock", sq_sniper_rock, true)
-                cw_3.give_up("sq_sniper_back_left", sq_sniper_back_left, true)
-                cw_4.give_up("sq_sniper_back_right", sq_sniper_back_right, true)
-                cw_5.give_up("sq_sniper_teleporter_left", sq_sniper_teleporter_left, true)
-                cw_6.give_up("sq_sniper_teleporter_right", sq_sniper_teleporter_right, true)
-                cw_7.give_up("sq_sniper_far_right", sq_sniper_far_right, true)
+                cw_2.give_up("sq_sniper_rock", sq_sniper_rock, false)
+                cw_3.give_up("sq_sniper_back_left", sq_sniper_back_left, false)
+                cw_4.give_up("sq_sniper_back_right", sq_sniper_back_right, false)
+                cw_5.give_up("sq_sniper_teleporter_left", sq_sniper_teleporter_left, false)
+                cw_6.give_up("sq_sniper_teleporter_right", sq_sniper_teleporter_right, false)
+                cw_7.give_up("sq_sniper_far_right", sq_sniper_far_right, false)
                 cw_8.give_up("sq_vandal_sword_left", sq_vandal_sword_left, true)
                 cw_9.give_up("sq_vandal_sword_right", sq_vandal_sword_right, true)
                 cw_10.give_up("sq_dreg_major_left", sq_dreg_major_left, false)
@@ -196,23 +196,11 @@ script carry_clock():
                 cw_13.give_up("sq_ship_right_captain", sq_ship_right_captain, true)
                 cw_14.give_up("sq_ship_left_captain", sq_ship_left_captain, true)
                 cw_15.give_up("sq_ship_left_melee", sq_ship_left_melee, true)
-                cw_16.give_up("sq_ship_left_snipers", sq_ship_left_snipers, true)
+                cw_16.give_up("sq_ship_left_snipers", sq_ship_left_snipers, false)
 
 # Ours: a squad of one member, reported alive and still up, is never released by idle time
 def lone(sq):
     if sq == sq_vandals_right:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_rock:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_back_left:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_back_right:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_teleporter_left:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_teleporter_right:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_far_right:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_vandal_sword_left:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -225,8 +213,6 @@ def lone(sq):
     if sq == sq_ship_left_captain:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_ship_left_melee:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_ship_left_snipers:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_boss:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -243,7 +229,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_captain:
         return cw_0.still_for()
@@ -306,8 +292,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

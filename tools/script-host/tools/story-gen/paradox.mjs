@@ -119,14 +119,16 @@ kill_boss_objective.finish()`,
       name: "pit_scan_phase",
       region: "raid_pit",
       short: "scan the remains (inferred)",
-      comment: `the remains. One objective, scan_remains_objective (its row carries no phase prefix, so placing it here is ours; no trigger of its own), active in slice 136. The phase's place is inferred from its name. The scan is the phase's ghost link (remains_ghost_link). No script type reads a ghost link row, so the script listens for an interaction that carries the link's row name (inferred: not seen that the client reports one, or shows the link at all; the host forwards interactions only with D1_AH_SCRIPTS_INTERACTABLE on). After 60 s (an open value of ours) the objective is finished anyway, so the mission cannot stick. Two runs of the live capture open the pit's door (door_a_device) as this objective goes active (capture). The phase's destination point is not written.`,
+      comment: `the remains. One objective, scan_remains_objective (its row carries no phase prefix, so placing it here is ours; no trigger of its own), active in slice 136. The phase's place is inferred from its name. The scan is the phase's ghost link (remains_ghost_link). It is on from start_scan() and done when the bar is full (seen in a lab game, 28 December 2026). After 300 s (an open value of ours) the objective is finished anyway, so the mission cannot stick. Two runs of the live capture open the pit's door (door_a_device) as this objective goes active (capture). The phase's destination point is not written.`,
       objectives: [],
-      instances: [obj("scan_remains_objective"), ["interactable_incident_listener", "il_remains_scan"]],
-      userImport: ['il_remains_scan.import_only_bind("pit_scan_phase.remains_ghost_link")'],
+      instances: [obj("scan_remains_objective"), ["interactable_incident_listener", "il_remains"]],
+      userImport: ['il_remains.bind_scan("0x36F21793", "pit_scan_phase.remains_ghost_link")'],
       handles: [PIT],
       body: `scan_remains_objective.announce()
 ${PIT}.open_door()
-sleep_until_timeout(il_remains_scan.get_count() > 0, 60)  # open value: ours
+il_remains.start_scan()
+sleep_until_timeout(il_remains.is_scanned(), 300)  # open value: ours
+il_remains.stop_scan()
 scan_remains_objective.finish()`,
     },
     {

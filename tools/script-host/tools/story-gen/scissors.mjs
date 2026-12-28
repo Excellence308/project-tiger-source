@@ -10,6 +10,21 @@ export const W = "quest_scissors";
 // volumes and a monitor) is served in every slice set and is not written.
 const TIDES = "bundle_e33925e9";
 
+const WARPGATE = `# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\\quest_scissors\\quest_scissors_warpgate.esu
+#
+# The big Vex gate as the bundle keeps it (row <name>.warpgate_large_animated): the one object the script creates. Our
+# name for the class.
+
+object warpgate_large_animated
+
+# position 1 takes the gate away again (seen in the lab, 28 Dec 2026): it stays at 0
+def place():
+    warpgate_large_animated.create()
+`;
+
 export const spec = {
   world: W,
   phaseBundle: W,
@@ -18,6 +33,7 @@ export const spec = {
   extraClasses: [
     [`${W}_cutscene`, CUTSCENE_CLASS(W)],
     [`${W}_interact`, INTERACT_CLASS(W, "Used by the dead Ghost (pf_placement_gate_ghost).", { disarm: true })],
+    [`${W}_warpgate`, WARPGATE],
   ],
   encountersComment: `The encounter is the mission's own bundle (0xe33925e9, served in slice set 104; no other world serves it); no name was found for it, so it is a file named for its group id. Which phase and objective a squad belongs to is ours (inferred from the row names; see the README). The mission's second bundle (0x0c9a43ed), the dialogue and music, and the bundles the world's other slice sets serve are not written.`,
   rootComment: `A Ranger Lost (world ${W}; activity 265). The root starts nothing of its own: it declares the five phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export. ${NO_CAPTURE("the phase rows are opening_cri, northerntides_goto, northerntides_track, northerntides_kill and northerntides_gate, and their objectives are named goto, tvo, kill and ghost; the order is ours, read from the names (the export's row order is kill, goto, track, gate, opening, and its objective rows are kill, ghost, tvo, goto)")}. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. There is no end phase row: the last phase completes the activity. The mission's dialogue and music sequences and checkpoints are not written.`,
@@ -92,8 +108,8 @@ set_activity_complete()`,
     {
       bundle: TIDES,
       id: 0xe33925e9,
-      header: `The Northern Tides: the bundle 0xe33925e9 (slice set 104; no name found for it). Written: the 4 steps squads, the six ambush squads with their six cloud squads, the dead Ghost and its interaction (pf_placement_gate_ghost, an object with an interactable) and the monitor pm_ambush06_spawn with its volume. The groups, their order and which monitor the last waits for (the one of its own name) are ours (inferred from the names). Not written: the enemy objective (obj_main and its side gate), the Vex warpgate prefab (vex_mega_warpgate: a squad, its gate squad and an animated object), the guards fallback volume, the kill volumes, the clouds' members, the firing areas and influencer sets.`,
-      extraDecls: [`${W}_interact pf_placement_gate_ghost`, "trigger_volume tv_ambush06_spawn", "player_monitor pm_ambush06_spawn bind(tv_ambush06_spawn)"],
+      header: `The Northern Tides: the bundle 0xe33925e9 (slice set 104; no name found for it). Written: the 4 steps squads, the six ambush squads with their six cloud squads, the dead Ghost and its interaction (pf_placement_gate_ghost, an object with an interactable) and the monitor pm_ambush06_spawn with its volume. The groups, their order and which monitor the last waits for (the one of its own name) are ours (inferred from the names). Not written: the enemy objective (obj_main and its side gate), the two squads of the Vex warpgate prefab (vex_mega_warpgate; its animated object is written), the guards fallback volume, the kill volumes, the clouds' members, the firing areas and influencer sets.`,
+      extraDecls: [`${W}_interact pf_placement_gate_ghost`, `${W}_warpgate vex_mega_warpgate`, "trigger_volume tv_ambush06_spawn", "player_monitor pm_ambush06_spawn bind(tv_ambush06_spawn)"],
       body(e) {
         e.obj("o_dead_ghost");
         e.bools.push("ambush_done = false");
@@ -102,7 +118,12 @@ set_activity_complete()`,
         });
         const a = (...n) => n.map((x) => `sq_ambush${x}`);
         const c = (...n) => n.map((x) => `sq_ambush_cloud${x}`);
-        return `def arm_ghost():
+        return `# the gate stands from the start (ours: when it came in the original is not known)
+@startup()
+script ss_gate():
+    vex_mega_warpgate.place()
+
+def arm_ghost():
     o_dead_ghost.create()
     pf_placement_gate_ghost.arm()
 

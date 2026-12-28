@@ -6,6 +6,7 @@
 // order one run of the live capture shows the squads change, and the script runs it on its own thread:
 //   { p: [squads] }   place the squads (a squad is a row name, an element name[i], an array's base name or a RegExp over row names)
 //   { w: [squads] }   wait until the squads are dead
+//   { x: [lines] }    script lines as they are
 //   { pw: [squads] }  place them and wait until they are dead
 //   { g: "trigger" }  wait until the (declared) player trigger has fired
 //   { c: [objects] }  create the objects
@@ -60,6 +61,7 @@ export function sections(e, secs) {
       if (s.g) lines.push(`sleep_until(${s.g}.is_triggered())`);
       if (s.p) lines.push(`place_squads(${lists(e, s.p)})`);
       if (s.w) lines.push(`sleep_until(squads_dead(${lists(e, s.w)}))`);
+      if (s.x) lines.push(...s.x);
       if (s.pw) lines.push(`place_squads(${lists(e, s.pw)})`, `sleep_until(squads_dead(${lists(e, s.pw)}))`);
       if (s.c) {
         e.obj(...s.c);

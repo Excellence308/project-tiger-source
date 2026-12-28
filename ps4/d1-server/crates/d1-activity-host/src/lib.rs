@@ -96,6 +96,7 @@ pub mod messages;
 pub mod native;
 pub mod open_world;
 pub mod protocol;
+pub mod event_times;
 pub mod public_events;
 pub mod public_host;
 pub mod public_registry;

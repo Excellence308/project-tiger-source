@@ -83,12 +83,15 @@ sleep_until(pf_135e_ham.done())`,
       name: "phase_solarforge_kill",
       region: REGION,
       short: "kill the Vex",
-      comment: `kill the Vex (inferred from the objective's name, pf_obj_kill_vex; an incoming and a completion line, no trigger of its own). The encounter's eight ambush squads and their eight cloud squads are placed in two groups, each once the one before is dead (ours); the objective is done when they are dead. The infinite super hop-on is not written.`,
+      comment: `kill the Vex (inferred from the objective's name, pf_obj_kill_vex; an incoming and a completion line, no trigger of its own). The encounter's eight ambush squads and their eight cloud squads are placed in two groups, each once the one before is dead (ours); the objective is done when they are dead. The infinite super hop-on is on for everyone while the Vex live (ours, from its name).`,
       objectives: ["pf_obj_kill_vex"],
       encs: [FORGE],
+      decls: [["hop_on", "inf_super"]],
       body: `pf_obj_kill_vex.announce()
+inf_super.keep_all_players()
 ${FORGE}.begin_ambush()
 sleep_until(${FORGE}.ambush_cleared())
+inf_super.clear_filter()
 pf_obj_kill_vex.finish()`,
     },
     {

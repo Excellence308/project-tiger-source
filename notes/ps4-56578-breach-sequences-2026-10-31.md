@@ -727,3 +727,13 @@ died at junction-west three times, at 15:18, 15:30 and 15:33. sense124 had passe
 - The nests' perching Fallen (`dropper1`, `crawler1`-`8`; squads 77 and 86) are placed at the
   encounter's start and scatter on trigger 120. Their performances animate members of squads that
   already exist, so they need those squads' states too.
+
+## `A + 0x50` in use (28 December 2026)
+
+Some fights keep the enemies and their places apart: squads with members and neither spawn points nor
+spawn volumes, next to memberless squads that are only a place (`*_spawner*.spawn_points`, and some
+`pf_blight_*.sq_taken` rows). In The Prime's Path (`quest_hydrogen`, group `0xE315B80A`) the first four gatehouse squads,
+sent with an empty `A + 0x50`, had no live member in more than a minute. With `A + 0x50` naming
+`quest_encounter_init_spawner_a.spawn_points` (kind 1, index 14) all four were alive within 2 s, near
+that place (native game, one player). The place itself was never placed. So the reference
+must name a squad, and a squad without members will do. Scripts say it with `set_spawn_squad()`.

@@ -6,10 +6,11 @@
 # Phase 4, phase_solarforge_kill: kill the Vex (inferred from the objective's name,
 # pf_obj_kill_vex; an incoming and a completion line, no trigger of its own). The encounter's
 # eight ambush squads and their eight cloud squads are placed in two groups, each once the one
-# before is dead (ours); the objective is done when they are dead. The infinite super hop-on is
-# not written.
+# before is dead (ours); the objective is done when they are dead. The infinite super hop-on is on
+# for everyone while the Vex live (ours, from its name).
 
 mission_marathon_titan_objective pf_obj_kill_vex
+hop_on inf_super
 encounter_handle bundle_9bbee020
 
 script init(): pass
@@ -18,6 +19,8 @@ script complete(): pass
 
 script main():
     pf_obj_kill_vex.announce()
+    inf_super.keep_all_players()
     bundle_9bbee020.begin_ambush()
     sleep_until(bundle_9bbee020.ambush_cleared())
+    inf_super.clear_filter()
     pf_obj_kill_vex.finish()

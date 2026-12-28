@@ -101,7 +101,7 @@ script sc_atheon():
     of_paradox.add_all_players()
     of_present.clear()
     of_present.add_all_players()
-    of_present.remove(tv_present)
+    of_present.keep_in(tv_present)
     of_boss.clear()
     of_boss.add(sq_ultra_minotaur__boss)
     ho_player_in_present.set_filter(of_present)

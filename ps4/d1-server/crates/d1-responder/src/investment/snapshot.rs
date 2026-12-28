@@ -59,6 +59,8 @@ pub struct Snapshot {
     pub attributes: BTreeMap<String, Value>,
     /// Instance SOIDs reserved from the store for this exchange (new items take them in order).
     pub minted: Vec<u64>,
+    /// Instances given in this exchange: the client does not hold them yet.
+    pub given: Vec<u64>,
     /// Reputation `(progress, rank)` by progression name, as the store keeps it (904 reads it).
     pub reputation: BTreeMap<String, (u64, u32)>,
     /// Bounty records the store keeps, by item hash: `(objective progress, completed)`.
@@ -67,6 +69,8 @@ pub struct Snapshot {
     /// bounty records turned in.
     pub reputation_grants: Vec<(String, u32)>,
     pub bounties_done: Vec<u32>,
+    /// The activities the character has completed.
+    pub completions: std::collections::BTreeSet<u16>,
     pub log: Vec<Touch>,
 }
 
@@ -258,13 +262,30 @@ impl Snapshot {
             element[0..8].copy_from_slice(&soid.to_le_bytes());
             element[element::CONTENT..element::CONTENT + 2].copy_from_slice(&content.to_le_bytes());
         }
+        self.gear_level(content, &mut element);
         // Packages and bounty rewards: perks and element as a bought item's (`vendor::with_perks`).
         if crate::vendors::cryptarch::engram_sources_on() && crate::vendor::takes_perks(content) && element.len() == element::BYTES {
             crate::rewards::item_instance::fill_absent_grid(&mut element, &crate::rewards::item_instance::ExportedIndex).map_err(|e| format!("{e:#}"))?;
         }
         self.elements.insert(soid, element);
+        self.given.push(soid);
         self.touch(Touch::Item(soid));
         Ok(soid)
+    }
+
+    /// `D1_DROP_LIGHT`: a rewarded weapon or armour piece is made at the level a bought one gets
+    /// ([`crate::content::band_drop_light`]), not at the item template's level 40.
+    fn gear_level(&self, content: u16, e: &mut [u8]) {
+        let gear = crate::content::bucket_of(content).is_some_and(|b| crate::content::STARTER_GEAR_BUCKETS.contains(&b));
+        if !gear || e.len() < element::CURVE_OFFSET + 2 || !crate::content::drop_light_enabled() {
+            return;
+        }
+        let Some(level) = crate::progression::character_level(&self.profile) else { return };
+        let light = crate::content::band_drop_light(content, 0, level, || crate::player_store::gear_light(&self.profile, |soid| self.elements.get(&soid).cloned()));
+        if let Some(l) = crate::content::level_for_drop_light(light) {
+            element::set_i32(e, element::LEVEL, l);
+            e[element::CURVE_OFFSET..element::CURVE_OFFSET + 2].fill(0);
+        }
     }
 
     /// Destroy an instance: its slot freed, its element gone (pushed as a length-0 item object).
@@ -284,8 +305,12 @@ impl Snapshot {
         }
         self.elements.remove(&instance);
         self.log.retain(|t| *t != Touch::Item(instance));
-        // A deletion goes first, as the live pushes put a consumed engram or a dismantled item.
-        self.log.insert(0, Touch::Deleted(instance));
+        // Given and gone in one exchange (a quest that moves several steps): told to delete an instance it
+        // never had, the client leaves the game ("pony").
+        if !self.given.contains(&instance) {
+            // A deletion goes first, as the live pushes put a consumed engram or a dismantled item.
+            self.log.insert(0, Touch::Deleted(instance));
+        }
         Ok(())
     }
 
@@ -405,10 +430,48 @@ pub mod tests {
         s.minted.insert(0, soid);
         s.give_instance(content, element).unwrap();
         s.log.clear();
+        s.given.clear();
     }
 
     pub fn equip(s: &mut Snapshot, index: usize, soid: u64) {
         s.profile[EQUIPPED + 8 * index..EQUIPPED + 8 * index + 8].copy_from_slice(&soid.to_le_bytes());
+    }
+
+    /// A reward for a new Guardian is no level-40 (200 Light) item: it takes what the item allows, or the Guardian's
+    /// gear Light where the item sets no limit. Knob off, or no gear: as given.
+    #[test]
+    fn a_rewarded_weapon_is_made_at_the_guardians_level() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let items = &crate::rewards::tables::tables().items;
+        let gear = |c: &u16| crate::content::bucket_of(*c) == Some(0x02);
+        let def = |c: &u16| crate::content::item_hash(*c).and_then(|h| items.get(&h));
+        let banded = (0..20_000).filter(gear).find(|c| def(c).is_some_and(|d| d.primary_max > 0 && d.primary_max < 100)).unwrap();
+        let free = (0..20_000).filter(gear).find(|c| def(c).is_some_and(|d| d.primary_max == 0)).unwrap();
+        let given = |content: u16, drop_light: &str| {
+            std::env::set_var("D1_DROP_LIGHT", drop_light);
+            let mut s = snapshot();
+            crate::progression::set_progress(&mut s.profile, crate::progression::CHARACTER_LEVEL_INDEX, 0).unwrap();
+            let mut worn = vec![0; element::BYTES];
+            element::set_i32(&mut worn, element::LEVEL, 10);
+            s.elements.insert(0x401, worn);
+            for i in 0..EQUIPPED_COUNT {
+                equip(&mut s, i, 0x401);
+            }
+            let mut e = vec![0; element::BYTES];
+            element::set_i32(&mut e, element::LEVEL, 40);
+            let soid = s.give_instance(content, e).unwrap();
+            std::env::remove_var("D1_DROP_LIGHT");
+            element::i32_at(&s.elements[&soid], element::LEVEL)
+        };
+        assert_eq!(given(banded, "0"), 40);
+        let min = def(&banded).unwrap().primary_min;
+        assert_eq!(Some(given(banded, "1")), crate::content::level_for_drop_light(min.max(1)));
+        assert_eq!(given(free, "1"), 10);
+        assert_eq!(given(bounty_content(), "1"), 40, "a quest step or bounty is no gear");
+    }
+
+    fn bounty_content() -> u16 {
+        *crate::tables::tables().bounties.keys().find(|c| crate::content::bucket_of(**c).is_some()).unwrap()
     }
 
     /// A packaged or bounty item (`give_instance` with the bare template) has its grid: perks, and a
@@ -472,5 +535,10 @@ pub mod tests {
         assert_eq!(s.locate(0x401), None);
         assert!(s.equipped().is_empty(), "a destroyed item is unequipped");
         assert_eq!(s.log.first(), Some(&Touch::Deleted(0x401)), "a deletion leads the push");
+        // One given and removed in the same exchange (a quest that moves on twice) leaves no trace.
+        s.log.clear();
+        let new = s.give_instance(rifle, vec![0; element::BYTES]).unwrap();
+        s.remove_instance(new).unwrap();
+        assert!(!s.log.iter().any(|t| matches!(t, Touch::Item(_) | Touch::Deleted(_))), "the client never had it: {:?}", s.log);
     }
 }

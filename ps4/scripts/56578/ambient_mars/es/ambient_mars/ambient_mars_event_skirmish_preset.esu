@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_mars\ambient_mars_event_skirmish_preset.esu
+#
+# What is shown of the fight of two factions (rows <event>.pf_preset.*): the game's own line as it
+# begins, "The enemy is moving against each other", and as it is over, "The enemy weakens and
+# retreats". Its three objectives ("Take Them All Out", "Target Elite Forces") are never shown:
+# the game puts up the banner of a public event for one (seen in the game), and a player's video
+# of the original has the line alone. The first is only there to hear from the host that a fight
+# is due. Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of
+# things is ours. Not Bungie's script.
+
+player_objective po_event_skirmish_intro
+
+def begins():
+    po_event_skirmish_intro.announce("0xA2DD920A")
+
+def ends():
+    po_event_skirmish_intro.announce("0x8753E5BA")

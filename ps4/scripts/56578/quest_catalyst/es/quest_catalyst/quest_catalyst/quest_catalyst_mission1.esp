@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_catalyst\quest_catalyst\quest_catalyst_mission1.esp
+#
+# Phase 1, complex_phase: the way through the Citadel to the juncture. find_shade_objective
+# ("Reach the top") is announced here and finished in tower_blocks_phase. Done when a player is in
+# the lower tower.
+
+location lower_tower
+player_trigger lower_tower_trigger
+quest_catalyst_objective find_shade_objective
+nav_point lift_nav_point
+encounter_handle bundle_588daa41
+
+script init(): pass
+
+script complete(): pass
+
+def user_import():
+    lower_tower_trigger.import_only_bind(lower_tower)
+
+script main():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    find_shade_objective.announce()
+    find_shade_objective._player_objective.nav_point_activate(lift_nav_point)  # waypoint: by analogy (ours)
+    lower_tower_trigger.reset()
+    sleep_until(lower_tower_trigger.is_triggered() or bundle_588daa41.entered())

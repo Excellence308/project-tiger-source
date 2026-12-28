@@ -382,8 +382,8 @@ def spawn(game, gen, count, group_filter, frame_group):
         return
     lst = os.path.join(run, 'crucible-bots-lab.txt')
     open(lst, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n')
-    with open(control, 'a', encoding='utf-8') as f:
-        f.write(f'clients {frame_group:#x} {lst}\n')
+    import session
+    session.order(control, f'clients {frame_group:#x} {lst}\n')
     say(f'spawn gen {gen}, {count} each -> {len(picked)} squads: {" ".join(picked)}')
 
 

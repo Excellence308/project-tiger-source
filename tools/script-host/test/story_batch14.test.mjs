@@ -53,11 +53,11 @@ const STRIKES = [
       ],
       [
         "hydrogen_gatehouse_main_phase",
-        "0xae6c430f"
+        "0xe4f268a4"
       ],
       [
         "hydrogen_warbase_main_phase",
-        "0xae6c430f"
+        "0xe4f268a4"
       ],
       [
         "hydrogen_warbase_boss_phase",
@@ -71,12 +71,15 @@ const STRIKES = [
       "hydrogen_warbase_boss_phase.hydrogen_boss_warbase_objective"
     ],
     "encounters": {
-      "bundle_844f6b71": 2219797361,
+      "bundle_e315b80a": 3809851402,
       "bundle_c16fc9ec": 3245328876
     },
     "regions": {
       "0xae6c430f": [
         112
+      ],
+      "0xe4f268a4": [
+        72
       ],
       "0x5300f932": [
         224
@@ -298,6 +301,61 @@ const STRIKES = [
     minMembers: 10,
   },
   {
+    world: "quest_catalyst",
+    binder: 0x4786c0e0,
+    title: "Entropy's Pinnacle",
+    phaseBundle: "quest_catalyst",
+    start: ["0x8e80d8be", "complex_phase"],
+    startSlice: 24,
+    phases: [["complex_phase", "0x8e80d8be"], ["lower_tower_phase", "lower_tower"], ["tower_blocks_phase", "tower"], ["tower_platform_phase", "tower"], ["tower_boss_phase", "tower"]],
+    objectives: ["complex_phase.find_shade_objective", "tower_platform_phase.destroy_taken_objective", "tower_boss_phase.kill_shade_objective"],
+    bare: ["find_shade_objective", "destroy_taken_objective", "kill_shade_objective", "lift_nav_point"],
+    encounters: { bundle_588daa41: 0x588daa41, bundle_c6348bb7: 0xc6348bb7 },
+    regions: { "0x8e80d8be": [24], lower_tower: [96], tower: [192] },
+    whileBoss: /^minion_wave_[2-6]_/,
+    minMembers: 10,
+  },
+  {
+    world: "quest_sightline",
+    binder: 0x4786c0e0,
+    title: "Kings of Decay",
+    phaseBundle: "quest_sightline",
+    start: ["rocketyard", "rocketyard_phase"],
+    startSlice: 160,
+    phases: [["rocketyard_phase", "rocketyard"], ["command_entrance_phase", "rocketyard"], ["command_lookout_phase", "command"]],
+    objectives: ["rocketyard_phase.rocketyard_kill_boss_objective", "command_entrance_phase.hunt_taken_objective", "command_lookout_phase.kill_shade_objective"],
+    bare: ["rocketyard_kill_boss_objective", "hunt_taken_objective", "kill_shade_objective"],
+    encounters: { bundle_3fdf251c: 0x3fdf251c, bundle_41a7d88d: 0x41a7d88d },
+    regions: { rocketyard: [160], command: [32] },
+    minMembers: 10,
+  },
+  {
+    world: "mission_rook",
+    binder: 0x4786c0e0,
+    title: "Pretender to the Throne",
+    phaseBundle: "mission_rook",
+    start: ["0x7db16db9", "phase_rook_goto_block"],
+    startSlice: 152,
+    phases: [["phase_rook_goto_block", "0x7db16db9"], ["phase_block_malok", "block"], ["phase_block_post_boss", "block"]],
+    objectives: ["phase_rook_goto_block.objective_goto_block", "phase_block_malok.objective_empty_block", "phase_block_malok.objective_destroy_malok"],
+    encounters: { bundle_3fb99687: 0x3fb99687, bundle_92fe2532: 0x92fe2532, bundle_bdff5892: 0xbdff5892 },
+    regions: { "0x7db16db9": [152], block: [0] },
+    minMembers: 10,
+  },
+  {
+    world: "quest_deadflower",
+    binder: 0x4786c0e0,
+    title: "Dread Patrol",
+    phaseBundle: "quest_deadflower",
+    start: ["0x2c0a62ee", "plant0sight_breach_phase"],
+    startSlice: 8,
+    phases: [["plant0sight_breach_phase", "0x2c0a62ee"], ["plant1_wall_phase", "0x7db16db9"], ["race_wall_phase", "0x7db16db9"], ["plant2_core_phase", "core"], ["takenhunt_shroud_phase", "shroud"]],
+    objectives: ["plant0sight_breach_phase.plant_beacon0", "plant1_wall_phase.plant_beacon1", "plant2_core_phase.plant_beacon2", "takenhunt_shroud_phase.patrol_taken_hunt_shroud"],
+    encounters: { bundle_4e8d6ed0: 0x4e8d6ed0, bundle_6c4aec54: 0x6c4aec54, bundle_3fb99687: 0x3fb99687, bundle_e617722b: 0xe617722b, bundle_9eb9d975: 0x9eb9d975 },
+    regions: { "0x2c0a62ee": [8], "0x7db16db9": [152], core: [72], shroud: [128] },
+    minMembers: 10,
+  },
+  {
     world: "quest_apollo",
     binder: 0x4786c0e0,
     title: "Tenebrous Tunnels",
@@ -438,6 +496,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle, ba
         if (STAND_IN_ROW_TYPE[type]) continue;
         // an activity flag is on the players, bound by identifier: no row
         if (type === "activity_flag") continue;
+        // a listener is the script's own; a scan gives it its ghost link by bundle and name (src/ghost_scans.mjs)
+        if (type === "interactable_incident_listener") continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);
@@ -654,12 +714,16 @@ for (const strike of STRIKES) {
           for (const l of cls.split(/\r?\n/)) {
             const m1 = /^(?:squad|object) (\w+)$/.exec(l);
             const m2 = /^static_array<(?:squad|object), (\d+)> (\w+)$/.exec(l);
-            if (m1) { members += 1; assert.ok(rows.includes(`${inst}.${m1[1]}`), `${name}: ${inst}.${m1[1]} is placed`); }
+            // a memberless spawner is only a place: another squad is given it, nobody places it
+            if (m1?.[1] === "spawn_points") { members += 1; assert.ok(text.includes(`.spawn_at(${inst}.spawn_points)`), `${name}: ${inst} is used`); }
+            else if (m1) { members += 1; assert.ok(rows.includes(`${inst}.${m1[1]}`), `${name}: ${inst}.${m1[1]} is placed`); }
             else if (m2) for (let i = 0; i < Number(m2[1]); i++) { members += 1; assert.ok(rows.includes(`${inst}.${m2[2]}[${i}]`), `${name}: ${inst}.${m2[2]}[${i}] is placed`); }
           }
-          assert.ok(members > 0, `${name}: the class of ${inst} declares members`);
+          // a class of prefab instances only is checked through its instances' own classes
+          assert.ok(members > 0 || new RegExp(`^static_array<${world}_`, "m").test(cls), `${name}: the class of ${inst} declares members`);
         };
         const left = neverPlacedIn(`${name}.es`, text);  // never placed by the original
+        const whileBoss = (row) => strike.whileBoss?.test(row);  // waves that stop with the boss, whom the stand-in player kills at once
         for (const line of head.split(/\r?\n/)) {
           const one = /^(?:squad|object) (\S+)$/.exec(line);
           const many = /^static_array<(?:squad|object), (\d+)> (\S+)$/.exec(line);
@@ -668,6 +732,7 @@ for (const strike of STRIKES) {
           if (one && !left.includes(one[1])) assert.ok(rows.includes(one[1]), `${name}: ${one[1]} is placed`);
           // an array is placed whole: every element changes (a class instance is checked member by member)
           else if (one) continue;
+          else if (many && whileBoss(many[2])) continue;
           else if (many) for (let i = 0; i < Number(many[1]); i++) assert.ok(rows.includes(`${many[2]}[${i}]`), `${name}: ${many[2]}[${i}] is placed`);
           else if (prefab) instance(prefab[1], prefab[2]);
           else if (prefabs) for (let i = 0; i < Number(prefabs[2]); i++) instance(prefabs[1], `${prefabs[3]}[${i}]`);

@@ -55,6 +55,9 @@ it("sends an ability by name only with D1_AH_SCRIPTS_ABILITIES", () => {
   const atoms = [
     { kind: 9, name: 1, argument: 2, slot: -1, index: 0, end: { kind: 0 } },
     { kind: 9, name: 3, argument: 4, slot: -1, index: 5, point, end: { kind: 1 } },
+    // spell_casting: aimed at the actor's first target, unless the script names one.
+    { kind: 9, name: 0x18c23237, argument: 6, slot: -1, index: 0, end: { kind: 0 } },
+    { kind: 9, name: 0x18c23237, argument: 6, slot: 2, index: 0, end: { kind: 0 } },
   ];
   const before = process.env.D1_AH_SCRIPTS_ABILITIES;
   try {
@@ -62,6 +65,8 @@ it("sends an ability by name only with D1_AH_SCRIPTS_ABILITIES", () => {
     assert.deepEqual(namedCommandAtoms(actor(atoms)).state.commandScript.atoms, [
       { atom: "ability", name: 1, argument: 2, slot: -1, end: { kind: 0 } },
       { atom: "ability", name: 3, argument: 4, point, marker: 5, slot: -1, end: { kind: 1 } },
+      { atom: "ability", name: 0x18c23237, argument: 6, slot: 0, end: { kind: 0 } },
+      { atom: "ability", name: 0x18c23237, argument: 6, slot: 2, end: { kind: 0 } },
     ]);
   } finally {
     if (before === undefined) delete process.env.D1_AH_SCRIPTS_ABILITIES;

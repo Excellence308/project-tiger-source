@@ -42,7 +42,6 @@ const UNMARKED = {
   mission_marathon_hunter: ["phase_longshot_kill/pf_obj_kill_vex"],
   mission_marathon_warlock: ["cleanse_arc_01_phase/pf_obj_cleanse_arc"],
   mission_memory: ["phase_combatbreach/pobj_combatbreach", "phase_combatbreach/pobj_stashbreach", "phase_hintbreach/pobj_goto_breach", "phase_hintbreach/pobj_hintbreach", "phase_hintgraveyard/pobj_chasecaptain", "phase_hintgraveyard/pobj_gotograveyard", "phase_hinthangar/pobj_hinthangar", "phase_hinthighway/pobj_gotorail", "phase_hinthighway/pobj_storm_ketch"],
-  mission_omen: ["activate_rupture_phase/pf_obj_scan_other_statues"],
   mission_paradox: ["bridge_phase/destroy_taken_objective", "goto_baby_ruins_phase/explore_vault_objective"],
   mission_pitbull: ["pitbull_atrium_defend_phase/pitbull_atrium_clear_again_objective", "pitbull_atrium_get_data_phase/pitbull_atrium_clear_objective"],
   mission_pug: ["phase_gondola/obj_ride_the_gondola", "phase_gondola/obj_start_gondola", "phase_mountain_top/obj_kill_worshippers", "phase_mountain_top/obj_mountain_clear"],

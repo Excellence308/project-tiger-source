@@ -1,0 +1,156 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_cosmo\ambient_cosmo_event_skirmish.esu
+#
+# "The enemy is moving against each other" (rows <event>.*): two factions fight over a place for
+# some five minutes, in three stages with ever stronger enemies, and then go. Whoever falls is
+# replaced. Nobody takes part in it and nothing is paid, beyond what the enemies drop. Players'
+# notes of 2014: all of that. Content: the squads of the three stages, where they come from and
+# each side's hill. Generated (tools/script-host/tools/story-gen/events.mjs). Row: the names. The
+# order of things is ours. Not Bungie's script.
+
+ambient_cosmo_event_skirmish_preset pf_preset
+static_array<squad, 1> sq_a_intro_wave
+static_array<squad, 2> sq_a_mid_wave
+static_array<squad, 1> sq_a_end_wave
+squad sq_a_intro_anchor
+squad sq_a_mid_anchor
+squad sq_a_end_anchor
+static_array<squad, 1> sq_b_intro_wave
+static_array<squad, 2> sq_b_mid_wave
+static_array<squad, 1> sq_b_end_wave
+squad sq_b_intro_anchor
+squad sq_b_mid_anchor
+squad sq_b_end_anchor
+objective obj_skirmish
+
+int stage = 0  # 1 to 3 while they fight
+
+def arm():
+    ready()
+    sc_a_first.wake()
+    sc_a_second.wake()
+    sc_a_holders.wake()
+    sc_b_first.wake()
+    sc_b_second.wake()
+    sc_b_holders.wake()
+
+# The waves go for the enemy's hill, the strong ones stay on their own.
+def ready():
+    for sq in [sq_a_intro_wave[0], sq_a_mid_wave[0], sq_a_mid_wave[1], sq_a_end_wave[0], sq_a_intro_anchor, sq_a_mid_anchor, sq_a_end_anchor, sq_b_intro_wave[0], sq_b_mid_wave[0], sq_b_mid_wave[1], sq_b_end_wave[0], sq_b_intro_anchor, sq_b_mid_anchor, sq_b_end_anchor]:
+        sq.set_objective(obj_skirmish)
+    for sq in [sq_a_intro_wave[0], sq_a_mid_wave[0], sq_a_mid_wave[1], sq_a_end_wave[0]]:
+        sq.set_task("a_wave_fight_1")
+    for sq in [sq_a_intro_anchor, sq_a_mid_anchor, sq_a_end_anchor]:
+        sq.set_task("a_wave_retreat")
+    for sq in [sq_b_intro_wave[0], sq_b_mid_wave[0], sq_b_mid_wave[1], sq_b_end_wave[0]]:
+        sq.set_task("b_wave_fight")
+    for sq in [sq_b_intro_anchor, sq_b_mid_anchor, sq_b_end_anchor]:
+        sq.set_task("b_wave_retreat")
+
+# Whoever is left of it fades away: told to, and taken away 6 s later. Left to go by themselves, 7 to 8 s after they were told, they
+# were gone without fading (seen in the game).
+def goes(sq):
+    if not sq.held_down(1):
+        sq.activate_temperament("temper_despawn")
+        sleep(6)
+    sq.remove()
+    sq.deactivate_temperament("temper_despawn")
+
+# A wave comes, and this ends a moment after it is beaten. What is left of it after 60 s fades away.
+def comes(sq, bodies):
+    sq.place(bodies)
+    sleep(3)
+    sleep_until_timeout(stage == 0 or sq.held_down(1), 60)
+    if stage > 0:
+        goes(sq)
+        sleep(5)
+
+# The strong ones of the stage before stay a while beside the new ones, if they still stand, and fade away.
+def take_over(sq, before):
+    sq.place(2)
+    sleep_until_timeout(stage == 0 or before.held_down(1), 40)
+    if stage > 0:
+        goes(before)
+
+script sc_a_first():
+    while true:
+        sleep_until(stage > 0)
+        while stage > 0:
+            if stage == 1:
+                comes(sq_a_intro_wave[0], 5)
+            elif stage == 2:
+                comes(sq_a_mid_wave[0], 5)
+            else:
+                comes(sq_a_end_wave[0], 5)
+
+script sc_a_second():
+    while true:
+        sleep_until(stage > 1)
+        while stage > 1:
+            comes(sq_a_mid_wave[1], 4)
+
+# The strong ones of a stage come once.
+script sc_a_holders():
+    while true:
+        sleep_until(stage == 1)
+        sq_a_intro_anchor.place(2)
+        sleep_until(stage != 1)
+        if stage == 2:
+            take_over(sq_a_mid_anchor, sq_a_intro_anchor)
+            sleep_until(stage != 2)
+        if stage == 3:
+            take_over(sq_a_end_anchor, sq_a_mid_anchor)
+        sleep_until(stage == 0)
+
+script sc_b_first():
+    while true:
+        sleep_until(stage > 0)
+        while stage > 0:
+            if stage == 1:
+                comes(sq_b_intro_wave[0], 5)
+            elif stage == 2:
+                comes(sq_b_mid_wave[0], 5)
+            else:
+                comes(sq_b_end_wave[0], 5)
+
+script sc_b_second():
+    while true:
+        sleep_until(stage > 1)
+        while stage > 1:
+            comes(sq_b_mid_wave[1], 4)
+
+# The strong ones of a stage come once.
+script sc_b_holders():
+    while true:
+        sleep_until(stage == 1)
+        sq_b_intro_anchor.place(2)
+        sleep_until(stage != 1)
+        if stage == 2:
+            take_over(sq_b_mid_anchor, sq_b_intro_anchor)
+            sleep_until(stage != 2)
+        if stage == 3:
+            take_over(sq_b_end_anchor, sq_b_mid_anchor)
+        sleep_until(stage == 0)
+
+def run():
+    ready()
+    pf_preset.begins()
+    sleep(2)
+    stage = 1
+    sleep(75)
+    stage = 2
+    sleep(105)
+    stage = 3
+    sleep(110)
+    stage = 0
+    pf_preset.ends()
+    everyone = [sq_a_intro_wave[0], sq_a_mid_wave[0], sq_a_mid_wave[1], sq_a_end_wave[0], sq_a_intro_anchor, sq_a_mid_anchor, sq_a_end_anchor, sq_b_intro_wave[0], sq_b_mid_wave[0], sq_b_mid_wave[1], sq_b_end_wave[0], sq_b_intro_anchor, sq_b_mid_anchor, sq_b_end_anchor]
+    for sq in everyone:
+        if not sq.held_down(1):
+            sq.activate_temperament("temper_despawn")
+    sleep(6)
+    for sq in everyone:
+        sq.remove()
+        sq.deactivate_temperament("temper_despawn")

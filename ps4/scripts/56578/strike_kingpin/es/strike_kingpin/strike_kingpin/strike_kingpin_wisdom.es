@@ -185,8 +185,8 @@ script carry_clock():
                 cw_5.give_up("sq_entrance_forward[1]", sq_entrance_forward[1], true)
                 cw_6.give_up("sq_accelerator[0]", sq_accelerator[0], false)
                 cw_7.give_up("sq_accelerator[1]", sq_accelerator[1], false)
-                cw_8.give_up("sq_sneaky_sniper[0]", sq_sneaky_sniper[0], true)
-                cw_9.give_up("sq_sneaky_sniper[1]", sq_sneaky_sniper[1], true)
+                cw_8.give_up("sq_sneaky_sniper[0]", sq_sneaky_sniper[0], false)
+                cw_9.give_up("sq_sneaky_sniper[1]", sq_sneaky_sniper[1], false)
                 cw_10.give_up("sq_center", sq_center, true)
                 cw_11.give_up("sq_center_door", sq_center_door, true)
                 cw_12.give_up("sq_ramp[0]", sq_ramp[0], false)
@@ -211,10 +211,6 @@ def lone(sq):
     if sq == sq_entrance_forward[0]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_entrance_forward[1]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sneaky_sniper[0]:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sneaky_sniper[1]:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_center:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -245,7 +241,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_entrance_anchor:
         return cw_0.still_for()
@@ -312,8 +308,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

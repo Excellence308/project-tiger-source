@@ -342,6 +342,11 @@ pub enum StepWhen {
     /// previous step. A walk into another bubble (a z-leg) switches on the client's own; this is
     /// the 01.24 mission's `{"on": {"type": 21, "slice_set": 24}}` (The Breach).
     OnSlice { slice: u32, timeout: Duration },
+    /// `~|N`: when the client sends its first own report (udt 6) after the previous step, or N seconds after that step.
+    /// Of the host's lists it only answers those it took, so for a step whose list the client gets while it still loads,
+    /// this is the first sign that its player stands in the world (A Guardian Rises, 56578: 0.2 s after
+    /// `activity:in_world`, 9.6 s after it reports the slice set).
+    OnReport { timeout: Duration },
     /// `^G/K/I|N`: when the client reports player trigger `G/K/I` (incident 3403 naming it, see
     /// [`trigger_report`]), or N seconds after the previous step. Each report is used once, so a
     /// trigger that fires before its step is due (two armed at once) still counts.
@@ -512,6 +517,10 @@ pub fn interaction_place(image: &[u8]) -> Option<[f32; 3]> {
 
 /// The client's `interaction` incident (56578 index 3569, name hash `0xE882D22F`).
 pub const INCIDENT_INTERACTION: u32 = 3569;
+/// The client's `capture` incident (56578 index 1338, name hash `0x5AA6AA6D`): a zone to capture is full.
+pub const INCIDENT_CAPTURE: u32 = 1338;
+/// `vex_block_sacrifice`: a Vex gave himself up at a conflux.
+const INCIDENT_SACRIFICE: u32 = 1412;
 
 /// The identifier hash of the object an incident-3569 image reports used: the u32 at body bit
 /// 303, MSB first, the same place incident 3403 names its trigger. Measured as message bit 330 on
@@ -535,7 +544,7 @@ pub fn trigger_report(image: &[u8]) -> Option<(u32, u8, u16)> {
 }
 
 impl StepWhen {
-    /// Parse `N`, `+N`, `@T|N` or `%S|N` (seconds may be fractional).
+    /// Parse `N`, `+N`, `@T|N`, `%S|N` or `~|N` (seconds may be fractional).
     pub fn parse(s: &str) -> Option<Self> {
         let secs = |t: &str| t.parse::<f32>().ok().and_then(|v| Duration::try_from_secs_f32(v).ok());
         if let Some(rest) = s.strip_prefix('^') {
@@ -560,6 +569,9 @@ impl StepWhen {
             cohort.sort_unstable();
             if cohort.windows(2).any(|p| p[0] == p[1]) { return None; }
             return Some(Self::OnSquadsCleared { group, cohort, timeout: secs(n)? });
+        }
+        if let Some(n) = s.strip_prefix("~|") {
+            return Some(Self::OnReport { timeout: secs(n)? });
         }
         if let Some(rest) = s.strip_prefix('%') {
             let (slice, n) = rest.split_once('|')?;
@@ -795,6 +807,8 @@ pub struct ActivityInstance {
     /// When the step in force fired, and every incident type the client reported, with its time.
     mission_step_at: Option<Instant>,
     incidents: Vec<(u32, Instant)>,
+    /// When the client last sent a report of its own (udt 6), for [`StepWhen::OnReport`].
+    last_report: Option<Instant>,
     /// The slice set the client last reported as current (udt 21), for [`StepWhen::OnSlice`].
     current_slice: Option<u32>,
     /// The client's transition token when it arrived in `current_slice`.
@@ -994,18 +1008,23 @@ pub struct SensorStamp {
     t0: Option<Instant>,
     last_sent: Option<Instant>,
     retry_after: Option<Instant>,
+    idle: Duration,
 }
 
 impl SensorStamp {
     /// The live idle period: heartbeats at stamps 45, 75, 105, ... (3.0 s). Also the backoff after
     /// a frame could not be stamped.
     pub const HEARTBEAT: Duration = Duration::from_secs(3);
+    /// Ours, while a public event's countdown is on the screen: between stamps the client's clock runs on at 30 ticks a
+    /// second and then waits for ours, so its seconds go by in lumps of the time between two stamps.
+    pub const EVENT_HEARTBEAT: Duration = Duration::from_secs(1);
 
     pub fn new() -> Self {
         Self {
             t0: None,
             last_sent: None,
             retry_after: None,
+            idle: Self::HEARTBEAT,
         }
     }
 
@@ -1061,10 +1080,15 @@ impl SensorStamp {
         }
     }
 
-    /// A heartbeat, if `HEARTBEAT` has passed since the last stamped frame.
+    /// How long without a frame until a heartbeat: [`Self::HEARTBEAT`], or [`Self::EVENT_HEARTBEAT`] while an event is on.
+    pub fn set_event(&mut self, on: bool) {
+        self.idle = if on { Self::EVENT_HEARTBEAT } else { Self::HEARTBEAT };
+    }
+
+    /// A heartbeat, if that long has passed since the last stamped frame.
     pub fn heartbeat_due(&mut self, gen: u8, now: Instant) -> Option<Vec<u8>> {
         let last = self.last_sent?;
-        if now.saturating_duration_since(last) < Self::HEARTBEAT {
+        if now.saturating_duration_since(last) < self.idle {
             return None;
         }
         self.last_sent = Some(now);
@@ -1190,6 +1214,7 @@ impl ActivityInstance {
             mission_step: None,
             mission_step_at: None,
             incidents: Vec::new(),
+            last_report: None,
             current_slice: None,
             current_slice_token: 0,
             slice_records_seen: None,
@@ -1696,11 +1721,6 @@ impl ActivityInstance {
             if busy != self.teleport_state {
                 tracing::info!("the client's teleport state: {} -> {busy}", self.teleport_state);
                 self.teleport_state = busy;
-                if let Some(r) = self.restart_sent.filter(|r| busy == 0 && r.request != 0) {
-                    if let Some(b) = self.script_bridge.as_mut() {
-                        b.restart_arrived(r.epoch);
-                    }
-                }
             }
             let token = struct_image.get(ReplicateMembership::MEMBER_REQUEST_TOKEN).copied().unwrap_or(0);
             if token != self.request_token && self.restart_sent.is_some() {
@@ -1776,10 +1796,17 @@ impl ActivityInstance {
                 if self.gather_rewards {
                     self.pay_gathered(struct_image, &types, now);
                 }
-                if let Some(p) = self.public.as_ref().filter(|p| p.is_public_instance() && p.runs_ambient()) {
+                if let Some(p) = self.public.as_mut().filter(|p| p.is_public_instance() && p.runs_ambient()) {
                     let own = p.player_key().is_some_and(|k| kill_credit(struct_image) == Some(k));
                     let killed = own && self.script_config.as_ref().is_some_and(|c| crate::script_bridge::pve_counts(&c.incidents, struct_image, n).kills > 0);
-                    p.event_report(types.contains(&3403).then(|| trigger_report(struct_image)).flatten(), killed);
+                    let used = types.contains(&INCIDENT_INTERACTION).then(|| interaction_identifier(struct_image)).flatten();
+                    p.event_report(types.contains(&3403).then(|| trigger_report(struct_image)).flatten(), used, killed);
+                    if types.contains(&INCIDENT_CAPTURE) {
+                        p.event_captured();
+                    }
+                    for _ in types.iter().filter(|t| **t == INCIDENT_SACRIFICE) {
+                        p.event_sacrificed();
+                    }
                 }
                 self.step_reports(struct_image, n);
             }
@@ -2316,7 +2343,10 @@ impl ActivityInstance {
             .sensor_payload
             .as_ref()
             .and_then(|p| p.first().copied())?;
-        let payload = self.sensor_stamp.as_mut()?.heartbeat_due(gen, now)?;
+        let event = self.public.as_ref().is_some_and(|p| p.event_is_on());
+        let stamp = self.sensor_stamp.as_mut()?;
+        stamp.set_event(event);
+        let payload = stamp.heartbeat_due(gen, now)?;
         self.last_pushed = now;
         Some(AhPush::new(
             self.ah_id,
@@ -3235,8 +3265,13 @@ impl ActivityInstance {
         }
         let restart = self.script_bridge.as_ref().and_then(|b| b.world_restart()).map(|r| r.next_after(self.restart_sent, self.request_token, self.teleport_state));
         if restart != self.restart_sent {
+            // This one takes the request away: only then does the game leave its black screen.
+            let arrived = restart.filter(|r| r.request == 0 && self.restart_sent.is_some_and(|s| s.epoch == r.epoch && s.request != 0));
             self.restart_sent = restart;
             self.membership_dirty = true;
+            if let (Some(r), Some(b)) = (arrived, self.script_bridge.as_mut()) {
+                b.restart_arrived(r.epoch, now);
+            }
         }
         if !self.membership_dirty || !matches!(self.state, InstanceState::Live) {
             return None;
@@ -3572,6 +3607,7 @@ impl ActivityInstance {
     /// D1_AH_SCRIPTS hook (run fg2f): the client sent a udt 6 (`sensor_sense_update`), decoded or
     /// not; the script bridge takes the first as its answer to the full list.
     pub fn on_sense_payload(&mut self, now: Instant) {
+        self.last_report = Some(now);
         // D1: the first udt 6 after a full list: the client holds the world (social_ambient).
         if self.sensor_sent {
             if let Some(a) = self.social_ambient.as_mut().filter(|a| !a.taken()) {
@@ -3681,6 +3717,7 @@ impl ActivityInstance {
                 p.player_rows_sensed(&update.player_rows, self.player_mirror);
                 p.ambient_sense(&update.counts, &update.squads);
                 p.ambient_row_states(&update.rows);
+                p.ambient_losses(&update.tallies);
             }
             if let Some(c) = self.crucible.as_ref() {
                 c.player_rows_sensed(&update.player_rows);
@@ -3810,6 +3847,13 @@ impl ActivityInstance {
                     self.squad_hold_logged = Some(i);
                 }
                 cleared
+            }
+            StepWhen::OnReport { timeout } => {
+                let reported = self.last_report.is_some_and(|at| at >= prev);
+                if reported {
+                    tracing::info!("⭐ mission step {i}: the client reports from the world");
+                }
+                reported || now.saturating_duration_since(prev) >= timeout
             }
             StepWhen::OnSlice { slice, timeout } => {
                 let here = self.current_slice == Some(slice);
@@ -6324,6 +6368,29 @@ mod tests {
         assert!(i.advance_mission(now + timeout));
     }
 
+    /// The first film of A Guardian Rises waits for the player: on arrival the client empties the films' player records, and
+    /// a film that began before that has no Ghost. A report from before the step before doesn't count.
+    #[test]
+    fn the_first_film_waits_until_the_client_reports_from_the_world() {
+        let file = include_str!("../../../../fixtures/56578/mission/agr-steps-hand-played.txt");
+        let mut lines = file.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+        assert!(lines.next().unwrap().ends_with("agr-step0-idle.txt"), "no film in the first list");
+        let film = lines.next().unwrap();
+        assert!(film.ends_with("sensor-clients-act_cosmo_m0_highway-r113-cine.txt"));
+        let when = StepWhen::parse(film.split_whitespace().nth(1).unwrap()).unwrap();
+        let StepWhen::OnReport { timeout } = when else { panic!("the film must wait for the player") };
+        let sec = Duration::from_secs;
+        let (mut i, now) = hold_fixture(false, &[StepWhen::At(sec(5)), when.clone()]);
+        i.on_sense_payload(now + sec(1));
+        assert!(i.advance_mission(now + sec(5)));
+        assert!(!i.advance_mission(now + sec(6)), "that report was an older one");
+        i.on_sense_payload(now + sec(7));
+        assert!(i.advance_mission(now + sec(7)));
+        let (mut i, now) = hold_fixture(false, &[when]);
+        assert!(!i.advance_mission(now + timeout - Duration::from_millis(1)));
+        assert!(i.advance_mission(now + timeout), "a client that never reports sees the film all the same");
+    }
+
     /// A player who reaches the next area without the trigger before its border being reported does not wait for its time limit;
     /// an area that only a later trigger leads to says nothing about this one.
     #[test]
@@ -6784,6 +6851,10 @@ mod tests {
             200,
             "the clock runs on across world installs"
         );
+        s.set_event(true);
+        assert!(s.heartbeat_due(0, t0 + ms(20_900)).is_none() && s.heartbeat_due(0, t0 + ms(21_000)).is_some(), "each second of an event");
+        s.set_event(false);
+        assert!(s.heartbeat_due(0, t0 + ms(23_900)).is_none() && s.heartbeat_due(0, t0 + ms(24_000)).is_some());
 
         let mut broken = frame.clone();
         let mut fresh = SensorStamp::new();

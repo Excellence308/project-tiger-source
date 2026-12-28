@@ -212,10 +212,10 @@ script carry_clock():
             if idle_after([sq_captain_boss_fake, sq_servitors, sq_sniper_near1, sq_sniper_near2, sq_sniper_far1, sq_sniper_far2, sq_fodder_near1, sq_fodder_near2, sq_fodder_far1, sq_fodder_far2, sq_bouncer_near, sq_bouncer_far, sq_pipe_hoppers, sq_fodder_near3, sq_fodder_far3, sq_fodder_far4, sq_fodder_far5, sq_pipe_shanks, sq_servitor_catwalk, sq_servitor_final, sq_captain_boss], []) > 0:
                 cw_0.give_up("sq_captain_boss_fake", sq_captain_boss_fake, true)
                 cw_1.give_up("sq_servitors", sq_servitors, true)
-                cw_2.give_up("sq_sniper_near1", sq_sniper_near1, true)
-                cw_3.give_up("sq_sniper_near2", sq_sniper_near2, true)
-                cw_4.give_up("sq_sniper_far1", sq_sniper_far1, true)
-                cw_5.give_up("sq_sniper_far2", sq_sniper_far2, true)
+                cw_2.give_up("sq_sniper_near1", sq_sniper_near1, false)
+                cw_3.give_up("sq_sniper_near2", sq_sniper_near2, false)
+                cw_4.give_up("sq_sniper_far1", sq_sniper_far1, false)
+                cw_5.give_up("sq_sniper_far2", sq_sniper_far2, false)
                 cw_6.give_up("sq_fodder_near1", sq_fodder_near1, true)
                 cw_7.give_up("sq_fodder_near2", sq_fodder_near2, true)
                 cw_8.give_up("sq_fodder_far1", sq_fodder_far1, true)
@@ -236,14 +236,6 @@ def lone(sq):
     if sq == sq_captain_boss_fake:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_servitors:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_near1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_near2:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_far1:
-        return sq.was_reported_alive() and sq.alive_count() > 0
-    if sq == sq_sniper_far2:
         return sq.was_reported_alive() and sq.alive_count() > 0
     if sq == sq_fodder_near1:
         return sq.was_reported_alive() and sq.alive_count() > 0
@@ -286,7 +278,7 @@ def lone_up(squads, groups):
     return false
 
 # Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
-# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+# 180 s (no loss, no new body, no new squad; 240 s with one body left) while the party was in the area with nobody down
 def squad_still(sq):
     if sq == sq_captain_boss_fake:
         return cw_0.still_for()
@@ -355,8 +347,8 @@ def idle_after(squads, groups):
                 left = left + sq.alive_count()
     if left != 1 and least >= 180:
         return 180
-    if least >= 600:
-        return 600
+    if least >= 240:
+        return 240
     return 0
 
 def place_group(squads):

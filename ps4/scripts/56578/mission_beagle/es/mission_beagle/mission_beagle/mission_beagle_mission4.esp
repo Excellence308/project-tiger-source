@@ -4,14 +4,15 @@
 # es\mission_beagle\mission_beagle\mission_beagle_mission4.esp
 #
 # Phase 4, phase_scan_graveyard: the graveyard. One objective, obj_scannables (no trigger of its
-# own): the scan-body and hacked-ghost objects are created with it; it is done once the phase's
-# scan trigger (pt_scan_body) has fired (inferred from the names; in game this wait would stall if
-# the trigger never fires). The graveyard bundle (bundle_2abcc44b, slice 56) places its three
-# cutter squads and their dudes as it starts (ours).
+# own): the scan-body and hacked-ghost objects are created with it; once the phase's scan trigger
+# (pt_scan_body) has fired a Ghost scans the stalk (gl_siva_stalk), which completes it (inferred
+# from the names). The graveyard bundle (bundle_2abcc44b, slice 56) places its three cutter squads
+# and their dudes as it starts (ours).
 
 mission_beagle_objective obj_scannables
 object o_scan_body
 object o_invisible_ghost_hack
+interactable_incident_listener il_scan
 encounter_handle bundle_2abcc44b
 encounter_handle bundle_9cf102d4
 trigger_volume tv_scan_body
@@ -29,4 +30,8 @@ script main():
     pt_scan_body.reset()
     # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
     sleep_until(pt_scan_body.is_triggered() or bundle_9cf102d4.entered())
+    il_scan.bind_scan("0xE2277A66", "phase_scan_graveyard.gl_siva_stalk")
+    il_scan.start_scan()
+    sleep_until_timeout(il_scan.is_scanned(), 300)  # open value: ours
+    il_scan.stop_scan()
     obj_scannables.finish()

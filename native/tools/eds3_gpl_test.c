@@ -429,6 +429,8 @@ static void test_gpl_fast_link_and_lto(void) {
     int saved_max = g_bg_workers_max;
     int saved_urgent = g_urgent_active;
     u64 saved_fdraws = atomic_load_explicit(&g_frame_draws, memory_order_relaxed);
+    assert(!g_precomp_on && pipe_bg_limit_locked(1) == 1);  // without D1_LOAD_PRECOMP: one, as before
+    g_precomp_on = 1;
     g_bg_workers_max = 6;
     g_urgent_active = 1;
     atomic_store_explicit(&g_frame_draws, 0, memory_order_relaxed);
@@ -444,6 +446,7 @@ static void test_gpl_fast_link_and_lto(void) {
     assert(pipe_bg_limit_locked(0) == 2);
     assert(pipe_bg_limit_locked(1) == 1);
     g_bg_workers_max = saved_max;
+    g_precomp_on = 0;
     g_urgent_active = saved_urgent;
     atomic_store_explicit(&g_frame_draws, saved_fdraws, memory_order_relaxed);
     pthread_mutex_unlock(&g_pj_m);

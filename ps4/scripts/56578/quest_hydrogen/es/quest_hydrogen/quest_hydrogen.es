@@ -22,8 +22,8 @@
 @activity("quest_hydrogen")
 @start_slice(0xae6c430f, "hydrogen_gatehouse_goto_phase")
 @phase("hydrogen_gatehouse_goto_phase", 0xae6c430f)
-@phase("hydrogen_gatehouse_main_phase", 0xae6c430f)
-@phase("hydrogen_warbase_main_phase", 0xae6c430f)
+@phase("hydrogen_gatehouse_main_phase", 0xe4f268a4)
+@phase("hydrogen_warbase_main_phase", 0xe4f268a4)
 @phase("hydrogen_warbase_boss_phase", 0x5300f932)
 
 quest_hydrogen_mission1 hydrogen_gatehouse_goto_phase
