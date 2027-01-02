@@ -5,9 +5,10 @@
 #
 # Phase 5, phase_reactor_darkness: the chamber. One objective, the boss (no trigger rows): the
 # knight ultra (squad sq_boss, member __knight_ultra) with the three minion groups. The capture
-# shows the knight's intro performance (per_knight_ultra_intro) turn on at the start of the boss
-# and the invincible hop-on (ho_invincible_boss) shortly after: neither is written (their verbs
-# are not known here). The phase's chamber volume (tv_chamber) is not written.
+# shows the knight's intro performance (per_knight_ultra_intro) turn on at the start of the boss:
+# it plays as the boss is placed (the encounter's sc_boss). The invincible hop-on
+# (ho_invincible_boss), which turns on shortly after, is left out: nothing proves when it ends.
+# The phase's chamber volume (tv_chamber) is not written.
 
 act_moon_m6_reactor_objective sp_objective_boss
 nav_point np_chamber

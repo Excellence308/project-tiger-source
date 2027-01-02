@@ -9,12 +9,16 @@
 # minion groups, the chamber's troopers and the boss (squad sq_boss, member __knight_ultra), the
 # button (sp_placement_button) and the reactor prefab (sp_specops_reactor). Authored from the row
 # names; the order is ours. The door (o_door) stands shut until the boss objective, as in one
-# recording; the squads are pointed at the encounter's AI objective (obj_reactor_m6). Not written:
-# the capacitors, the knight's intro performance (per_knight_ultra_intro) and the invincible
-# hop-ons (ho_invincible_boss, sp_specops_reactor.ho_invincible) and their filters, the three
-# minion attack objectives (they are rows of the prefab, not of the encounter's AI objective), the
-# boss and clear filters, the action points, the kill volume, the announce sequences and the squad
-# groups (the rows list no children).
+# recording; the squads are pointed at the encounter's AI objective (obj_reactor_m6). The knight
+# ultra's entrance (per_knight_ultra_intro) plays as the boss is placed: the capture shows it turn
+# on at the start of the boss, the performance key 0x4873A8E5 (combat_rifle_any_ultra_intro, the
+# only entrance in sq_boss's table) is the content's, that this row plays it is inferred from the
+# names, and "complete" is what every boss's entrance has: without it the scene never releases the
+# boss (#2519). Not written: the capacitors, the invincible hop-ons (ho_invincible_boss,
+# sp_specops_reactor.ho_invincible) and their filters (nothing proves when the boss's ends), the
+# three minion attack objectives (they are rows of the prefab, not of the encounter's AI
+# objective), the boss and clear filters, the action points, the kill volume, the announce
+# sequences and the squad groups (the rows list no children).
 
 @activity_bundle("enc_reactor_m6")
 bool at_reactor = false
@@ -31,6 +35,7 @@ player_trigger pt_chamber_approach bind(tv_chamber_approach)
 trigger_volume tv_chamber
 player_trigger pt_chamber bind(tv_chamber)
 squad_member sq_boss__knight_ultra
+performance per_knight_ultra_intro
 squad sq_entry_trooper_a
 squad sq_entry_trooper_b
 squad sq_entry_trooper_c
@@ -280,6 +285,11 @@ def begin_boss():
 
 script sc_boss():
     place_squads([sq_minions_a_trooper_a, sq_minions_a_trooper_b, sq_minions_a_thrall_a, sq_boss], [])
+    # The knight ultra's entrance: the content's (combat_rifle_any_ultra_intro, key 0x4873A8E5, the only entrance in
+    # sq_boss's table; sq_foyer_knight's has the same key and the row is for the ultra). That this row plays it is
+    # inferred from the names; the capture shows it turn on at the start of the boss. "complete" is what every
+    # boss's entrance has: without it the scene never releases the boss (#2519).
+    per_knight_ultra_intro.start_performance("0x4873A8E5", "complete")
     sc_boss_waves.wake()
     wait_fall(sq_boss__knight_ultra)
     boss_done = true
