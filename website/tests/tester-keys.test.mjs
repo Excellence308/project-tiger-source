@@ -21,12 +21,6 @@ const fresh=(ip,now,e=env,method='POST',host='d1reimagined.com')=>testerNew(new 
 const logs=[];const realLog=console.log;console.log=(...a)=>{logs.push(a.join(' '));};
 after(()=>{console.log=realLog;});
 
-test('/tester-key says in one sentence that no key is needed and makes none',async()=>{
- const r=await ask(ALICE);
- assert.equal(r.data.content,'You need no key any more: get the newest launcher, choose Our servers and press Play.');assert.equal(r.data.flags,64);
- assert.equal((await keysFeed(env)).keys.length,0);
-});
-
 test('the launcher gets an identity of its own: full tester, no Discord account, only hashes stored',async()=>{
  const r=await fresh('203.0.113.9',nextDay());assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');
  const {key,tester}=await r.json();assert.match(key,/^d1t_[0-9A-HJKMNP-TV-Z]{32}$/);assert.match(tester,/^t[0-9a-hjkmnp-tv-z]{8}$/);
@@ -107,6 +101,15 @@ test('staff /tester-info: tester id <-> member, server-side permission check, on
  assert.equal((await ask(ALICE,{name:'tester-info',options:[{name:'at',value:'2026-12-07 20:00'}]})).data.content,'Only staff can look up testers.');
  await DB.prepare('DELETE FROM tester_key_uses').run();
  await DB.prepare('DELETE FROM tester_keys WHERE discord_user=?').bind(CAROL).run();
+});
+
+test('/tester-key gives a launcher that still asks for a key one of its own, only to who asked, three a day',async()=>{
+ const at=nextDay(),carol='300000000000000003',get=()=>ask(carol,{},at),before=(await keysFeed(env)).keys.length;
+ const r=await get(),key=r.data.content.match(/d1t_[0-9A-HJKMNP-TV-Z]{32}/)?.[0];
+ assert.ok(key&&r.data.content.includes('you need no key'));assert.equal(r.data.flags,64);
+ const keys=(await keysFeed(env)).keys;assert.equal(keys.length,before+1);
+ const hash=await sha256(key);assert.ok(keys.some(k=>k.key_sha256===hash));
+ await get();await get();assert.ok((await get()).data.content.includes('3 keys in the last 24 hours'));
 });
 
 test('revoked keys are deleted 30 days after revocation',async()=>{

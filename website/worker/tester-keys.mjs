@@ -21,7 +21,7 @@ export const newKey=()=>'d1t_'+base32(crypto.getRandomValues(new Uint8Array(20))
 const newTesterId=()=>'t'+base32(crypto.getRandomValues(new Uint8Array(5))).toLowerCase();
 
 export const testerKeyCommands=[
- {name:'tester-key',description:'You need no key any more: just press Play',dm_permission:false},
+ {name:'tester-key',description:'A key, if your launcher still asks for one',dm_permission:false},
  {name:'revoke-tester-key',description:'Staff: sign a player out of our servers on every PC',dm_permission:false,default_member_permissions:'32',
   options:[{type:6,name:'user',description:'The player, when they signed in with Discord',required:false},
            {type:3,name:'tester',description:'Or their tester id from the dashboard or a report (t…)',required:false,max_length:16}]},
@@ -131,7 +131,12 @@ export async function testerKeyInteraction(interaction,env,{now=Date.now()}={}){
   if(!tester&&!/^\d{17,20}$/.test(target||''))return say('Give a tester id, choose a member, or give a time.');
   return say(await testerInfo(env,tester?{tester}:{user:target}));
  }
- return say('You need no key any more: get the newest launcher, choose Our servers and press Play.');
+ // Launchers up to 0.1.49 can't start without a key, so this has to hand one out.
+ const issued=await issueKey(env,user,now);
+ if(issued.limited)return say('You have had 3 keys in the last 24 hours. Try again tomorrow, or ask staff if something is wrong.');
+ return say(['If your launcher asks for a key, here is yours:','```',issued.key,'```',
+  'Copy it and press **Paste** in the launcher (Setup, or Settings > Servers). It is shown only this once, so keep it to yourself.',
+  'If your launcher does not ask for one, you need no key: choose Our servers and press Play.'].join('\n'));
 }
 
 // The relay's keys.json, active keys only.
