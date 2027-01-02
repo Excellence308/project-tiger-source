@@ -102,7 +102,7 @@ def knobs(node, run, got, activity=0):
     pick = ('d1-activity-env', str(activity), str(HOSTING / 'sessions' / 'mission1.env')) if activity else ('d1-orbit-env', os.devnull)
     for k, v in hosted_overlay(node, run, got, *pick).items():
         script = SCRIPT_KEYS.fullmatch(k)
-        if script or activity:
+        if (script or activity) and k.startswith('D1_'):  # D1R_…: d1-set-run's own
             out['sidecar' if script and not k.startswith('D1_AH_SCRIPTS') else 'server', k] = v
     # Quoted: a player's folder can have a blank in its path.
     out['server', 'D1_AH_SCRIPTS_SIDECAR'] = f'"{node}" "{REPO / "tools" / "script-host" / "src" / "sidecar.mjs"}"'

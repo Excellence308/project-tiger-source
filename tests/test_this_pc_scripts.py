@@ -110,6 +110,8 @@ class ThisPcScripts(unittest.TestCase):
         for key in ('D1_PROFILE_FILE', 'D1_INVENTORY', 'D1_ROSTER_DIR', 'D1_AH_WORLD_TABLE', 'D1_AH_SENSOR_CLIENTS'):
             self.assertTrue(Path(here[key]).exists(), key)
         self.assertEqual([here[k] for k in ('D1_STORE', 'D1_CHARACTER_SELECT', 'D1_GUARDIANS')], [''] * 3)      # the player's own are not touched
+        # d1-full-game.ps1 refuses a profile with any other name in it, and the game does not start
+        self.assertEqual([k for k in re.findall(r'(?m)^\??(\w+)=', out.read_text(encoding='utf-8')) if not k.startswith('D1_')], [])
         self.assertEqual(self.tool(lambda *_: self.got, '--activity', '99999')[0], 3)
 
     def test_the_patrols_content_is_read_beside_the_game_and_no_start_waits_for_it(self):
