@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY } from "../strike-gen/build.mjs";
+import { AWAY_SECONDS, malokGetsAway } from "../strike-gen/safeguard.mjs";
 import { sections } from "./batch14_common.mjs";
 
 const world = "mission_rook";
@@ -85,8 +86,8 @@ set_activity_complete()`,
     {
       bundle: BLOCK,
       id: 0xbdff5892,
-      header: `${note} The Founts (slice set 0). The first group comes as a player crosses its volume, and Malok once it is dead. The next group comes with him; the second and the third as a player crosses their volume, once the group before is dead, or as his health falls to 0.7 and 0.3 (ours: about where the two marks on his bar are). Nothing waits on these groups: he may be beaten before they come or with them standing. Written: the effect object (o_block_taken_effect), created and ordered as the fight begins (ours: no recording of the original shows it change), the cue the Ghost's first nudge hangs on. Not written: the turret, the ten polyps with their blights, the triggers pt_final, pt_herewego and pt_nosign.`,
-      extraDecls: ["squad_member sq_boss__knight"],
+      header: `${note} The Founts (slice set 0). The first group comes as a player crosses its volume, and Malok once it is dead. The next group comes with him; the second and the third as a player crosses their volume, once the group before is dead, or as his health falls to 0.7 and 0.3 (ours: about where the two marks on his bar are). Nothing waits on these groups: he may be beaten before they come or with them standing. Written: the effect object (o_block_taken_effect), created and ordered as the fight begins (ours: no recording of the original shows it change), the cue the Ghost's first nudge hangs on. The boss safeguard (ho_boss_safeguard with its filter of_boss_safeguard) takes every kind of damage times 0, so it goes on him only as he gets away at the end of his health (the threshold is ours), and off as he is gone (safeguard.mjs). That the filter names him is ours (the rows pair them). Not written: the turret, the ten polyps with their blights, the triggers pt_final, pt_herewego and pt_nosign.`,
+      extraDecls: ["squad_member sq_boss__knight", ...malokGetsAway.decls],
       body(e) {
         e.trig("pt_initial:tv_initial", "pt_first:tv_first", "pt_second:tv_second", "pt_third:tv_third");
         e.D("sq_snipers");
@@ -100,7 +101,9 @@ set_activity_complete()`,
           ],
           malok: [
             { p: ["sq_boss"] },
-            { x: ["sleep_until_timeout(sq_boss__knight.is_alive(), 30)", "sleep_until(sq_boss__knight.get_health_fraction() < 0.05 or squads_dead([sq_boss], []))  # he gets away: he cannot be killed", "sq_boss.remove()"] },
+            { x: ["sleep_until_timeout(sq_boss__knight.is_alive(), 30)", "sleep_until(sq_boss__knight.get_health_fraction() < 0.05 or squads_dead([sq_boss], []))  # he gets away: he cannot be killed",
+              "# He gets away: nobody can hurt him meanwhile (the content's safeguard); the clock alone ends it (safeguard.mjs)",
+              ...malokGetsAway.on, `sleep(${AWAY_SECONDS})`, ...malokGetsAway.off] },
           ],
           waves: [
             { x: ["sleep_until_timeout(sq_boss__knight.is_alive(), 30)", ...unlessGone("sq_first")] },

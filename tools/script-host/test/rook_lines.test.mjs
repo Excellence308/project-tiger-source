@@ -66,6 +66,25 @@ describe("Pretender to the Throne's dialogue script text", () => {
   });
 });
 
+describe("Pretender to the Throne's safeguard", () => {
+  const founts = readFileSync(join(DIR, "bundle_bdff5892.es"), "utf8");
+  it("Malok leaves behind the content's safeguard: on only as he gets away, the clock alone ends it", () => {
+    assert.match(founts, /^hop_on ho_boss_safeguard$/m, "the hop-on declared");
+    assert.match(founts, /^object_filter of_boss_safeguard$/m, "its filter declared");
+    const malok = founts.slice(founts.indexOf("script sc_malok():"));
+    const at = (re, what) => {
+      const m = malok.match(re);
+      assert.ok(m, what);
+      return m.index;
+    };
+    const threshold = at(/get_health_fraction\(\) < 0\.05/, "the wait for the end of his health");
+    const on = at(/of_boss_safeguard\.clear\(\)\n {4}of_boss_safeguard\.add\(sq_boss\)\n {4}ho_boss_safeguard\.set_filter\(of_boss_safeguard\)\n {4}sq_boss\.activate_temperament\("temper_combat_flee"\)/, "the safeguard on him, with the flee temperament");
+    const off = at(/sleep\(8\)\n {4}sq_boss\.remove\(\)\n {4}ho_boss_safeguard\.clear_filter\(\)/, "he is gone and the safeguard is off");
+    assert.ok(on > threshold, "the safeguard never goes on while he fights");
+    assert.ok(off > on, "nothing but the clock between on and off");
+  });
+});
+
 const skip = bundlesPathFor(world, process.env) ? false : "no content export (set D1_BUNDLES_DIR)";
 if (skip) console.log(`# skipped: ${skip}`);
 

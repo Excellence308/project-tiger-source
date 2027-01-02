@@ -15,8 +15,11 @@
 # health falls to 0.7 and 0.3 (ours: about where the two marks on his bar are). Nothing waits on
 # these groups: he may be beaten before they come or with them standing. Written: the effect
 # object (o_block_taken_effect), created and ordered as the fight begins (ours: no recording of
-# the original shows it change), the cue the Ghost's first nudge hangs on. Not written: the
-# turret, the ten polyps with their blights, the triggers pt_final, pt_herewego and pt_nosign.
+# the original shows it change), the cue the Ghost's first nudge hangs on. The boss safeguard
+# (ho_boss_safeguard with its filter of_boss_safeguard) takes every kind of damage times 0, so it
+# goes on him only as he gets away at the end of his health (the threshold is ours), and off as he
+# is gone (safeguard.mjs). That the filter names him is ours (the rows pair them). Not written:
+# the turret, the ten polyps with their blights, the triggers pt_final, pt_herewego and pt_nosign.
 
 @activity_bundle(0xbdff5892)
 bool block_done = false
@@ -39,6 +42,8 @@ squad sq_initial1
 squad sq_initial2
 squad sq_boss
 squad_member sq_boss__knight
+hop_on ho_boss_safeguard
+object_filter of_boss_safeguard
 mission_rook_squadwait cw_0
 mission_rook_squadwait cw_1
 mission_rook_squadwait cw_2
@@ -268,7 +273,14 @@ script sc_malok():
     place_squads([sq_boss], [])
     sleep_until_timeout(sq_boss__knight.is_alive(), 30)
     sleep_until(sq_boss__knight.get_health_fraction() < 0.05 or squads_dead([sq_boss], []))  # he gets away: he cannot be killed
+    # He gets away: nobody can hurt him meanwhile (the content's safeguard); the clock alone ends it (safeguard.mjs)
+    of_boss_safeguard.clear()
+    of_boss_safeguard.add(sq_boss)
+    ho_boss_safeguard.set_filter(of_boss_safeguard)
+    sq_boss.activate_temperament("temper_combat_flee")
+    sleep(8)
     sq_boss.remove()
+    ho_boss_safeguard.clear_filter()
     malok_done = true
 
 def malok_cleared():
