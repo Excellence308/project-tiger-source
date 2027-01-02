@@ -6,10 +6,11 @@
 # Mars, slice set 192: ambient bundle 0xe41428a3, 11 groups, 14 squads, 3 patrol beacons.
 # Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
 # counts. Inferred from the row names: a group's squads take its objective and its monitor opens
-# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 10 s,
-# also with a player near. Open: both numbers. Not Bungie's script. The beacons are there from the
-# start, as the original's were in recorded missions of these areas (act_mars_m01_valley). They
-# are the posts alone: what a player uses at one is the patrol's own (patrol_*).
+# it. Ours: placed as the area loads (a transport comes on a player or after 20 s), and back at
+# its later places once the whole group has been dead 10 s, also with a player near. Open: both
+# numbers. Not Bungie's script. The beacons are there from the start, as the original's were in
+# recorded missions of these areas (act_mars_m01_valley). They are the posts alone: what a player
+# uses at one is the patrol's own (patrol_*).
 
 @activity_bundle(0xe41428a3)
 ambient_mars_group_1 bus_simple_encounter
@@ -90,133 +91,133 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_bus_simple_encounter():
-    sleep_until_timeout(bus_simple_encounter.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (bus_simple_encounter.reached() or out <= 24))
     out = out + 2
-    bus_simple_encounter.start()
+    bus_simple_encounter.start(later)
     while true:
         sleep_until(not held and bus_simple_encounter.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (bus_simple_encounter.reached() or out <= 24))
         out = out + 2
-        bus_simple_encounter.start()
+        bus_simple_encounter.start(true)
 
 script sc_corner_simple_encounter():
-    sleep_until_timeout(corner_simple_encounter.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (corner_simple_encounter.reached() or out <= 24))
     out = out + 2
-    corner_simple_encounter.start()
+    corner_simple_encounter.start(later)
     while true:
         sleep_until(not held and corner_simple_encounter.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (corner_simple_encounter.reached() or out <= 24))
         out = out + 2
-        corner_simple_encounter.start()
+        corner_simple_encounter.start(true)
 
 script sc_corner_simple_encounter2():
-    sleep_until_timeout(corner_simple_encounter2.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (corner_simple_encounter2.reached() or out <= 25))
     out = out + 1
-    corner_simple_encounter2.start()
+    corner_simple_encounter2.start(later)
     while true:
         sleep_until(not held and corner_simple_encounter2.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (corner_simple_encounter2.reached() or out <= 25))
         out = out + 1
-        corner_simple_encounter2.start()
+        corner_simple_encounter2.start(true)
 
 script sc_lobby_bouncers_simple_encounter():
-    sleep_until_timeout(lobby_bouncers_simple_encounter.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (lobby_bouncers_simple_encounter.reached() or out <= 23))
     out = out + 3
-    lobby_bouncers_simple_encounter.start()
+    lobby_bouncers_simple_encounter.start(later)
     while true:
         sleep_until(not held and lobby_bouncers_simple_encounter.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (lobby_bouncers_simple_encounter.reached() or out <= 23))
         out = out + 3
-        lobby_bouncers_simple_encounter.start()
+        lobby_bouncers_simple_encounter.start(true)
 
 script sc_lobby_bouncers_simple_encounter2():
-    sleep_until_timeout(lobby_bouncers_simple_encounter2.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (lobby_bouncers_simple_encounter2.reached() or out <= 24))
     out = out + 2
-    lobby_bouncers_simple_encounter2.start()
+    lobby_bouncers_simple_encounter2.start(later)
     while true:
         sleep_until(not held and lobby_bouncers_simple_encounter2.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (lobby_bouncers_simple_encounter2.reached() or out <= 24))
         out = out + 2
-        lobby_bouncers_simple_encounter2.start()
+        lobby_bouncers_simple_encounter2.start(true)
 
 script sc_office_simple_encounter_wave1():
-    sleep_until_timeout(office_simple_encounter_wave1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (office_simple_encounter_wave1.reached() or out <= 24))
     out = out + 2
-    office_simple_encounter_wave1.start()
+    office_simple_encounter_wave1.start(later)
     while true:
         sleep_until(not held and office_simple_encounter_wave1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (office_simple_encounter_wave1.reached() or out <= 24))
         out = out + 2
-        office_simple_encounter_wave1.start()
+        office_simple_encounter_wave1.start(true)
 
 script sc_office_simple_encounter_wave2():
-    sleep_until_timeout(office_simple_encounter_wave2.reached(), 20)  # open value, ours
+    later = out > 22 or held
     sleep_until(not held and (office_simple_encounter_wave2.reached() or out <= 22))
     out = out + 4
-    office_simple_encounter_wave2.start()
+    office_simple_encounter_wave2.start(later)
     while true:
         sleep_until(not held and office_simple_encounter_wave2.back())  # dead 10 s (open value, ours)
         out = out - 4
         sleep_until(not held and (office_simple_encounter_wave2.reached() or out <= 22))
         out = out + 4
-        office_simple_encounter_wave2.start()
+        office_simple_encounter_wave2.start(true)
 
 script sc_pipe_room_simple_encounter_wave1():
-    sleep_until_timeout(pipe_room_simple_encounter_wave1.reached(), 20)  # open value, ours
+    later = out > 22 or held
     sleep_until(not held and (pipe_room_simple_encounter_wave1.reached() or out <= 22))
     out = out + 4
-    pipe_room_simple_encounter_wave1.start()
+    pipe_room_simple_encounter_wave1.start(later)
     while true:
         sleep_until(not held and pipe_room_simple_encounter_wave1.back())  # dead 10 s (open value, ours)
         out = out - 4
         sleep_until(not held and (pipe_room_simple_encounter_wave1.reached() or out <= 22))
         out = out + 4
-        pipe_room_simple_encounter_wave1.start()
+        pipe_room_simple_encounter_wave1.start(true)
 
 script sc_pipe_room_simple_encounter_wave2():
-    sleep_until_timeout(pipe_room_simple_encounter_wave2.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (pipe_room_simple_encounter_wave2.reached() or out <= 23))
     out = out + 3
-    pipe_room_simple_encounter_wave2.start()
+    pipe_room_simple_encounter_wave2.start(later)
     while true:
         sleep_until(not held and pipe_room_simple_encounter_wave2.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (pipe_room_simple_encounter_wave2.reached() or out <= 23))
         out = out + 3
-        pipe_room_simple_encounter_wave2.start()
+        pipe_room_simple_encounter_wave2.start(true)
 
 script sc_plaza_simple_encounter():
-    sleep_until_timeout(plaza_simple_encounter.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (plaza_simple_encounter.reached() or out <= 24))
     out = out + 2
-    plaza_simple_encounter.start()
+    plaza_simple_encounter.start(later)
     while true:
         sleep_until(not held and plaza_simple_encounter.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (plaza_simple_encounter.reached() or out <= 24))
         out = out + 2
-        plaza_simple_encounter.start()
+        plaza_simple_encounter.start(true)
 
 script sc_plaza_simple_encounter2():
-    sleep_until_timeout(plaza_simple_encounter2.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (plaza_simple_encounter2.reached() or out <= 24))
     out = out + 2
-    plaza_simple_encounter2.start()
+    plaza_simple_encounter2.start(later)
     while true:
         sleep_until(not held and plaza_simple_encounter2.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (plaza_simple_encounter2.reached() or out <= 24))
         out = out + 2
-        plaza_simple_encounter2.start()
+        plaza_simple_encounter2.start(true)

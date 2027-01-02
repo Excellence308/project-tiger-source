@@ -8,8 +8,9 @@
 # ways are the content's, the seconds and the longest waits (40 s for a flight, 12 s for the drop)
 # are ours: open values. Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the
 # names, groups and squad counts. Inferred from the row names: a group's squads take its objective
-# and its monitor opens it. Ours: place on a player or after 20 s, and again once the whole group
-# has been dead 10 s, also with a player near. Open: both numbers. Not Bungie's script.
+# and its monitor opens it. Ours: placed as the area loads (a transport comes on a player or after
+# 20 s), and back at its later places once the whole group has been dead 10 s, also with a player
+# near. Open: both numbers. Not Bungie's script.
 
 static_array<squad, 6> _squad
 objective _objective

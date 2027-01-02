@@ -6,10 +6,11 @@
 # Venus, slice set 80: ambient bundle 0xb9d50318, 8 groups, 8 squads, 3 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0xb9d50318)
 ambient_venus_group_1_skiff_7_2 dropship_fallen_center_hill
@@ -105,40 +106,40 @@ script sc_dropship_fallen_cliff_ruins():
         dropship_fallen_cliff_ruins.start()
 
 script sc_simple_fallen_overhang_hill():
-    sleep_until_timeout(simple_fallen_overhang_hill.reached(), 20)  # open value, ours
+    later = out > 19 or held
     sleep_until(not held and (simple_fallen_overhang_hill.reached() or out <= 19))
     out = out + 7
-    simple_fallen_overhang_hill.start()
+    simple_fallen_overhang_hill.start(later)
     while true:
         sleep_until(not held and simple_fallen_overhang_hill.back())  # dead 10 s (open value, ours)
         out = out - 7
         sleep_until(not held and (simple_fallen_overhang_hill.reached() or out <= 19))
         out = out + 7
-        simple_fallen_overhang_hill.start()
+        simple_fallen_overhang_hill.start(true)
 
 script sc_simple_fallen_overhang_island():
-    sleep_until_timeout(simple_fallen_overhang_island.reached(), 20)  # open value, ours
+    later = out > 19 or held
     sleep_until(not held and (simple_fallen_overhang_island.reached() or out <= 19))
     out = out + 7
-    simple_fallen_overhang_island.start()
+    simple_fallen_overhang_island.start(later)
     while true:
         sleep_until(not held and simple_fallen_overhang_island.back())  # dead 10 s (open value, ours)
         out = out - 7
         sleep_until(not held and (simple_fallen_overhang_island.reached() or out <= 19))
         out = out + 7
-        simple_fallen_overhang_island.start()
+        simple_fallen_overhang_island.start(true)
 
 script sc_simple_vex_pillars_cave():
-    sleep_until_timeout(simple_vex_pillars_cave.reached(), 20)  # open value, ours
+    later = out > 21 or held
     sleep_until(not held and (simple_vex_pillars_cave.reached() or out <= 21))
     out = out + 5
-    simple_vex_pillars_cave.start()
+    simple_vex_pillars_cave.start(later)
     while true:
         sleep_until(not held and simple_vex_pillars_cave.back())  # dead 10 s (open value, ours)
         out = out - 5
         sleep_until(not held and (simple_vex_pillars_cave.reached() or out <= 21))
         out = out + 5
-        simple_vex_pillars_cave.start()
+        simple_vex_pillars_cave.start(true)
 
 script sc_vex_dropship_cliff_support():
     sleep_until_timeout(vex_dropship_cliff_support.reached(), 50)  # open value, ours

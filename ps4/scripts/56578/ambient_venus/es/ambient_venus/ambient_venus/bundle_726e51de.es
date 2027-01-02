@@ -6,10 +6,11 @@
 # Venus, slice set 224: ambient bundle 0x726e51de, 6 groups, 6 squads, 2 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0x726e51de)
 ambient_venus_group_1 simple_encounter_1
@@ -42,73 +43,73 @@ script sc_ambient():
     sc_simple_encounter_6.wake()
 
 script sc_simple_encounter_1():
-    sleep_until_timeout(simple_encounter_1.reached(), 20)  # open value, ours
+    later = out > 25
     sleep_until((simple_encounter_1.reached() or out <= 25))
     out = out + 1
-    simple_encounter_1.start()
+    simple_encounter_1.start(later)
     while true:
         sleep_until(simple_encounter_1.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until((simple_encounter_1.reached() or out <= 25))
         out = out + 1
-        simple_encounter_1.start()
+        simple_encounter_1.start(true)
 
 script sc_simple_encounter_2():
-    sleep_until_timeout(simple_encounter_2.reached(), 20)  # open value, ours
+    later = out > 25
     sleep_until((simple_encounter_2.reached() or out <= 25))
     out = out + 1
-    simple_encounter_2.start()
+    simple_encounter_2.start(later)
     while true:
         sleep_until(simple_encounter_2.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until((simple_encounter_2.reached() or out <= 25))
         out = out + 1
-        simple_encounter_2.start()
+        simple_encounter_2.start(true)
 
 script sc_simple_encounter_3():
-    sleep_until_timeout(simple_encounter_3.reached(), 20)  # open value, ours
+    later = out > 25
     sleep_until((simple_encounter_3.reached() or out <= 25))
     out = out + 1
-    simple_encounter_3.start()
+    simple_encounter_3.start(later)
     while true:
         sleep_until(simple_encounter_3.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until((simple_encounter_3.reached() or out <= 25))
         out = out + 1
-        simple_encounter_3.start()
+        simple_encounter_3.start(true)
 
 script sc_simple_encounter_4():
-    sleep_until_timeout(simple_encounter_4.reached(), 20)  # open value, ours
+    later = out > 18
     sleep_until((simple_encounter_4.reached() or out <= 18))
     out = out + 8
-    simple_encounter_4.start()
+    simple_encounter_4.start(later)
     while true:
         sleep_until(simple_encounter_4.back())  # dead 10 s (open value, ours)
         out = out - 8
         sleep_until((simple_encounter_4.reached() or out <= 18))
         out = out + 8
-        simple_encounter_4.start()
+        simple_encounter_4.start(true)
 
 script sc_simple_encounter_5():
-    sleep_until_timeout(simple_encounter_5.reached(), 20)  # open value, ours
+    later = out > 18
     sleep_until((simple_encounter_5.reached() or out <= 18))
     out = out + 8
-    simple_encounter_5.start()
+    simple_encounter_5.start(later)
     while true:
         sleep_until(simple_encounter_5.back())  # dead 10 s (open value, ours)
         out = out - 8
         sleep_until((simple_encounter_5.reached() or out <= 18))
         out = out + 8
-        simple_encounter_5.start()
+        simple_encounter_5.start(true)
 
 script sc_simple_encounter_6():
-    sleep_until_timeout(simple_encounter_6.reached(), 20)  # open value, ours
+    later = out > 18
     sleep_until((simple_encounter_6.reached() or out <= 18))
     out = out + 8
-    simple_encounter_6.start()
+    simple_encounter_6.start(later)
     while true:
         sleep_until(simple_encounter_6.back())  # dead 10 s (open value, ours)
         out = out - 8
         sleep_until((simple_encounter_6.reached() or out <= 18))
         out = out + 8
-        simple_encounter_6.start()
+        simple_encounter_6.start(true)

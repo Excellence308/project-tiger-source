@@ -6,8 +6,9 @@
 # The Cosmodrome, slice set 152: ambient bundle 0xbdf3e29c, 5 groups, 9 squads. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script.
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script.
 
 @activity_bundle(0xbdf3e29c)
 ambient_cosmo_group_2 amb_fallen_snowyhall01
@@ -30,36 +31,36 @@ script sc_ambient():
     sc_smpl_hive_shipping01.wake()
 
 script sc_amb_fallen_snowyhall01():
-    sleep_until_timeout(amb_fallen_snowyhall01.reached(), 20)  # open value, ours
-    amb_fallen_snowyhall01.start()
+    later = false
+    amb_fallen_snowyhall01.start(later)
     while true:
         sleep_until(amb_fallen_snowyhall01.back())  # dead 10 s (open value, ours)
-        amb_fallen_snowyhall01.start()
+        amb_fallen_snowyhall01.start(true)
 
 script sc_smpl_fallen_blast_transition_wave01():
-    sleep_until_timeout(smpl_fallen_blast_transition_wave01.reached(), 20)  # open value, ours
-    smpl_fallen_blast_transition_wave01.start()
+    later = false
+    smpl_fallen_blast_transition_wave01.start(later)
     while true:
         sleep_until(smpl_fallen_blast_transition_wave01.back())  # dead 10 s (open value, ours)
-        smpl_fallen_blast_transition_wave01.start()
+        smpl_fallen_blast_transition_wave01.start(true)
 
 script sc_smpl_fallen_blast_transition_wave02():
-    sleep_until_timeout(smpl_fallen_blast_transition_wave02.reached(), 20)  # open value, ours
-    smpl_fallen_blast_transition_wave02.start()
+    later = false
+    smpl_fallen_blast_transition_wave02.start(later)
     while true:
         sleep_until(smpl_fallen_blast_transition_wave02.back())  # dead 10 s (open value, ours)
-        smpl_fallen_blast_transition_wave02.start()
+        smpl_fallen_blast_transition_wave02.start(true)
 
 script sc_smpl_hive_crashed_pod01():
-    sleep_until_timeout(smpl_hive_crashed_pod01.reached(), 20)  # open value, ours
-    smpl_hive_crashed_pod01.start()
+    later = false
+    smpl_hive_crashed_pod01.start(later)
     while true:
         sleep_until(smpl_hive_crashed_pod01.back())  # dead 10 s (open value, ours)
-        smpl_hive_crashed_pod01.start()
+        smpl_hive_crashed_pod01.start(true)
 
 script sc_smpl_hive_shipping01():
-    sleep_until_timeout(smpl_hive_shipping01.reached(), 20)  # open value, ours
-    smpl_hive_shipping01.start()
+    later = false
+    smpl_hive_shipping01.start(later)
     while true:
         sleep_until(smpl_hive_shipping01.back())  # dead 10 s (open value, ours)
-        smpl_hive_shipping01.start()
+        smpl_hive_shipping01.start(true)

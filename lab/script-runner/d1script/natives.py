@@ -208,6 +208,11 @@ class Squad(EventRow):
         self.rt.note_place(self)
         self._send()
 
+    def m_respawn(self, *_):
+        """place(), and its enemies come in through a door or a cave instead of standing there."""
+        self.spawn_mode = LET_GO
+        self._place()
+
     m_spawn = m_place
     m_create = m_place
 

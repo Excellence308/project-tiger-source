@@ -6,10 +6,11 @@
 # Venus, slice set 120: ambient bundle 0x8cc31436, 6 groups, 7 squads, 2 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0x8cc31436)
 ambient_venus_group_1 fallen_simple_encounter01
@@ -73,55 +74,55 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_fallen_simple_encounter01():
-    sleep_until_timeout(fallen_simple_encounter01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    fallen_simple_encounter01.start()
+    fallen_simple_encounter01.start(later)
     while true:
         sleep_until(not held and fallen_simple_encounter01.back())  # dead 10 s (open value, ours)
-        fallen_simple_encounter01.start()
+        fallen_simple_encounter01.start(true)
 
 script sc_fallen_simple_encounter02():
-    sleep_until_timeout(fallen_simple_encounter02.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    fallen_simple_encounter02.start()
+    fallen_simple_encounter02.start(later)
     while true:
         sleep_until(not held and fallen_simple_encounter02.back())  # dead 10 s (open value, ours)
-        fallen_simple_encounter02.start()
+        fallen_simple_encounter02.start(true)
 
 script sc_fallen_simple_encounter03():
-    sleep_until_timeout(fallen_simple_encounter03.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    fallen_simple_encounter03.start()
+    fallen_simple_encounter03.start(later)
     while true:
         sleep_until(not held and fallen_simple_encounter03.back())  # dead 10 s (open value, ours)
-        fallen_simple_encounter03.start()
+        fallen_simple_encounter03.start(true)
 
 script sc_vex_simple_encounter01():
-    sleep_until_timeout(vex_simple_encounter01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    vex_simple_encounter01.start()
+    vex_simple_encounter01.start(later)
     while true:
         sleep_until(not held and vex_simple_encounter01.back())  # dead 10 s (open value, ours)
-        vex_simple_encounter01.start()
+        vex_simple_encounter01.start(true)
 
 script sc_vex_simple_encounter02():
-    sleep_until_timeout(vex_simple_encounter02.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    vex_simple_encounter02.start()
+    vex_simple_encounter02.start(later)
     while true:
         sleep_until(not held and vex_simple_encounter02.back())  # dead 10 s (open value, ours)
-        vex_simple_encounter02.start()
+        vex_simple_encounter02.start(true)
 
 script sc_vex_simple_encounter03():
-    sleep_until_timeout(vex_simple_encounter03.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    vex_simple_encounter03.start()
+    vex_simple_encounter03.start(later)
     while true:
         sleep_until(not held and vex_simple_encounter03.back())  # dead 10 s (open value, ours)
-        vex_simple_encounter03.start()
+        vex_simple_encounter03.start(true)

@@ -46,7 +46,7 @@ async function run(world, bs, bundles, scripts, bundle) {
 const ids = (changes) => [...new Set(changes.map((c) => c.item.typeIndex))].sort((a, b) => a - b);
 
 for (const world of Object.keys(AMBIENT_WORLDS)) {
-  it(`${world}: every region bundle places its groups' squads once, after the wait, and no more than an area holds until a player is near`, { skip: skipFor(world) }, async () => {
+  it(`${world}: every region bundle places its groups' squads once, as it loads, and no more than an area holds until a player is near`, { skip: skipFor(world) }, async () => {
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(bundlesPathFor(world));
     const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(SCRIPTS, world)), bundles);
@@ -58,11 +58,13 @@ for (const world of Object.keys(AMBIENT_WORLDS)) {
       const want = tag.rows.filter((r) => names.has(r.name)).map((r) => r.typeIndex).sort((a, b) => a - b);
       const { messages, session, step } = await run(world, bs, bundles, scripts, tag.bundle);
       const where = `bundle 0x${(tag.bundle >>> 0).toString(16)}`;
-      assert.deepEqual(step(WAIT - 1), [], `${where}: none before the wait is over`);
+      const atOnce = ids(step(WAIT - 1));
       // A transport whose game never answers goes on after its longest waits, one of an area's after the other.
       const long = RETURN + 60 + APART * groups.filter((g) => g.ship).length;
-      const first = ids(step(long));
+      const first = [...new Set([...atOnce, ...ids(step(long))])].sort((a, b) => a - b);
       const groupOf = (i) => groups.find((g) => tag.rows.find((r) => r.typeId === 1 && r.typeIndex === i).name.startsWith(`${g.name}._`));
+      assert.equal(atOnce.length > 0, groups.some((g) => !g.ship), `${where}: who is there as it loads`);
+      assert.deepEqual(atOnce.filter((i) => groupOf(i).ship), [], `${where}: no transport before its wait is over`);
       const out = new Set(first.map(groupOf));
       if (groups.reduce((n, g) => n + g.bodies, 0) > FIELD) {
         const there = [...out].reduce((n, g) => n + Math.min(g.bodies, FIELD), 0);
@@ -82,7 +84,16 @@ for (const world of Object.keys(AMBIENT_WORLDS)) {
   });
 }
 
-it("places a region 48 group again only after the client reported it dead", { skip: skipFor("ambient_cosmo") }, async () => {
+// The settings our servers have for a public area's run (ps4/hosting/sessions/base.env, ambient_sidecar_env).
+const SHIPS_ON = ["CARRIERS", "ABILITIES", "NAMED_SQUADS", "SQUAD_LEAVES", "MEMBER_STATES"].map((k) => `D1_AH_SCRIPTS_${k}`);
+function asOnOurServers(t) {
+  const before = SHIPS_ON.map((k) => [k, process.env[k]]);
+  t.after(() => before.forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v))));
+  for (const k of SHIPS_ON) process.env[k] = "1";
+}
+
+it("brings a region 48 group back at its later places, only after the client reported it dead", { skip: skipFor("ambient_cosmo") }, async (t) => {
+  asOnOurServers(t);
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor("ambient_cosmo"));
   const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(SCRIPTS, "ambient_cosmo")), bundles);
@@ -91,8 +102,9 @@ it("places a region 48 group again only after the client reported it dead", { sk
   const monitors = (bundles.bundles ?? bundles).find((b) => b.bundle >>> 0 === 0xa2f66e1a).rows.filter((r) => r.name.endsWith("._player_monitor"));
   assert.ok(monitors.length > 0);
   for (const r of monitors) session.handle({ bundle: 0xa2f66e1a, count: 1, type: "player_monitor", type_index: r.typeIndex });
-  const first = step(WAIT + 2);
+  const first = step(2);
   assert.equal(ids(first).length, 12);
+  assert.deepEqual([...new Set(first.map((c) => c.state.spawnMode))], [undefined], "where they stand as the area loads");
   for (const count of [1, 0]) {
     for (const c of first) session.handle({ bundle: c.item.bundle, count, type: "squad_alive", type_index: c.item.typeIndex });
     assert.deepEqual(step(2), []);
@@ -102,16 +114,11 @@ it("places a region 48 group again only after the client reported it dead", { sk
   assert.deepEqual(ids(step(20)), ids(first));
   // The same number again is no news to the game: each squad is taken away first, in the same breath.
   const sent = messages.slice(before).filter((m) => m.type === "rows").flatMap((m) => m.changes).filter((c) => c.kind === "squad");
-  for (const i of ids(first)) assert.deepEqual(sent.filter((c) => c.item.typeIndex === i).map((c) => c.state.bodies > 0), [false, true]);
+  for (const i of ids(first)) assert.deepEqual(sent.filter((c) => c.item.typeIndex === i).map((c) => [c.state.bodies > 0, c.state.spawnMode]), [[false, undefined], [true, 2]]);
 });
 
-// The settings our servers have for a public area's run (ps4/hosting/sessions/base.env, ambient_sidecar_env).
-const SHIPS_ON = ["CARRIERS", "ABILITIES", "NAMED_SQUADS", "SQUAD_LEAVES", "MEMBER_STATES"].map((k) => `D1_AH_SCRIPTS_${k}`);
-
 it("a Skiff flies in, lets its squad out, flies off and is taken away, and comes again", { skip: skipFor("ambient_cosmo") }, async (t) => {
-  const before = SHIPS_ON.map((k) => [k, process.env[k]]);
-  t.after(() => before.forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v))));
-  for (const k of SHIPS_ON) process.env[k] = "1";
+  asOnOurServers(t);
   const world = "ambient_cosmo";
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesPathFor(world));

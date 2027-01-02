@@ -6,10 +6,11 @@
 # The Cosmodrome, slice set 88: ambient bundle 0x96268dc5, 11 groups, 13 squads, 2 patrol beacons.
 # Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
 # counts. Inferred from the row names: a group's squads take its objective and its monitor opens
-# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 10 s,
-# also with a player near. Open: both numbers. Not Bungie's script. The beacons are there from the
-# start, as the original's were in recorded missions of these areas (act_mars_m01_valley). They
-# are the posts alone: what a player uses at one is the patrol's own (patrol_*).
+# it. Ours: placed as the area loads (a transport comes on a player or after 20 s), and back at
+# its later places once the whole group has been dead 10 s, also with a player near. Open: both
+# numbers. Not Bungie's script. The beacons are there from the start, as the original's were in
+# recorded missions of these areas (act_mars_m01_valley). They are the posts alone: what a player
+# uses at one is the patrol's own (patrol_*).
 
 @activity_bundle(0x96268dc5)
 ambient_cosmo_group_1 amb_smpl_bigcave01
@@ -88,100 +89,100 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_amb_smpl_bigcave01():
-    sleep_until_timeout(amb_smpl_bigcave01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_bigcave01.start()
+    amb_smpl_bigcave01.start(later)
     while true:
         sleep_until(not held and amb_smpl_bigcave01.back())  # dead 10 s (open value, ours)
-        amb_smpl_bigcave01.start()
+        amb_smpl_bigcave01.start(true)
 
 script sc_amb_smpl_caveopening01():
-    sleep_until_timeout(amb_smpl_caveopening01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_caveopening01.start()
+    amb_smpl_caveopening01.start(later)
     while true:
         sleep_until(not held and amb_smpl_caveopening01.back())  # dead 10 s (open value, ours)
-        amb_smpl_caveopening01.start()
+        amb_smpl_caveopening01.start(true)
 
 script sc_amb_smpl_domecshed01():
-    sleep_until_timeout(amb_smpl_domecshed01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_domecshed01.start()
+    amb_smpl_domecshed01.start(later)
     while true:
         sleep_until(not held and amb_smpl_domecshed01.back())  # dead 10 s (open value, ours)
-        amb_smpl_domecshed01.start()
+        amb_smpl_domecshed01.start(true)
 
 script sc_amb_smpl_fallen_deltan01():
-    sleep_until_timeout(amb_smpl_fallen_deltan01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_fallen_deltan01.start()
+    amb_smpl_fallen_deltan01.start(later)
     while true:
         sleep_until(not held and amb_smpl_fallen_deltan01.back())  # dead 10 s (open value, ours)
-        amb_smpl_fallen_deltan01.start()
+        amb_smpl_fallen_deltan01.start(true)
 
 script sc_amb_smpl_hiveshore01():
-    sleep_until_timeout(amb_smpl_hiveshore01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_hiveshore01.start()
+    amb_smpl_hiveshore01.start(later)
     while true:
         sleep_until(not held and amb_smpl_hiveshore01.back())  # dead 10 s (open value, ours)
-        amb_smpl_hiveshore01.start()
+        amb_smpl_hiveshore01.start(true)
 
 script sc_amb_smpl_mainship01():
-    sleep_until_timeout(amb_smpl_mainship01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_mainship01.start()
+    amb_smpl_mainship01.start(later)
     while true:
         sleep_until(not held and amb_smpl_mainship01.back())  # dead 10 s (open value, ours)
-        amb_smpl_mainship01.start()
+        amb_smpl_mainship01.start(true)
 
 script sc_amb_smpl_pikes01():
-    sleep_until_timeout(amb_smpl_pikes01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_pikes01.start()
+    amb_smpl_pikes01.start(later)
     while true:
         sleep_until(not held and amb_smpl_pikes01.back())  # dead 10 s (open value, ours)
-        amb_smpl_pikes01.start()
+        amb_smpl_pikes01.start(true)
 
 script sc_amb_smpl_raspisland01():
-    sleep_until_timeout(amb_smpl_raspisland01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_raspisland01.start()
+    amb_smpl_raspisland01.start(later)
     while true:
         sleep_until(not held and amb_smpl_raspisland01.back())  # dead 10 s (open value, ours)
-        amb_smpl_raspisland01.start()
+        amb_smpl_raspisland01.start(true)
 
 script sc_amb_smpl_rockplateau01():
-    sleep_until_timeout(amb_smpl_rockplateau01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_rockplateau01.start()
+    amb_smpl_rockplateau01.start(later)
     while true:
         sleep_until(not held and amb_smpl_rockplateau01.back())  # dead 10 s (open value, ours)
-        amb_smpl_rockplateau01.start()
+        amb_smpl_rockplateau01.start(true)
 
 script sc_amb_smpl_shipnose01():
-    sleep_until_timeout(amb_smpl_shipnose01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_shipnose01.start()
+    amb_smpl_shipnose01.start(later)
     while true:
         sleep_until(not held and amb_smpl_shipnose01.back())  # dead 10 s (open value, ours)
-        amb_smpl_shipnose01.start()
+        amb_smpl_shipnose01.start(true)
 
 script sc_amb_smpl_southshore():
-    sleep_until_timeout(amb_smpl_southshore.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_southshore.start()
+    amb_smpl_southshore.start(later)
     while true:
         sleep_until(not held and amb_smpl_southshore.back())  # dead 10 s (open value, ours)
-        amb_smpl_southshore.start()
+        amb_smpl_southshore.start(true)

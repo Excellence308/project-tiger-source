@@ -6,8 +6,9 @@
 # The Plaguelands, slice set 136: ambient bundle 0x9a3a8426, 13 groups, 17 squads. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script.
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script.
 
 @activity_bundle(0x9a3a8426)
 ambient_cosmo_plaguelands_group_1 amb_dropship_upper_dock_1
@@ -87,157 +88,157 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_amb_dropship_upper_dock_1():
-    sleep_until_timeout(amb_dropship_upper_dock_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_dropship_upper_dock_1.reached() or out <= 24))
     out = out + 2
-    amb_dropship_upper_dock_1.start()
+    amb_dropship_upper_dock_1.start(later)
     while true:
         sleep_until(not held and amb_dropship_upper_dock_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_dropship_upper_dock_1.reached() or out <= 24))
         out = out + 2
-        amb_dropship_upper_dock_1.start()
+        amb_dropship_upper_dock_1.start(true)
 
 script sc_amb_dropship_upper_dock_2():
-    sleep_until_timeout(amb_dropship_upper_dock_2.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (amb_dropship_upper_dock_2.reached() or out <= 23))
     out = out + 3
-    amb_dropship_upper_dock_2.start()
+    amb_dropship_upper_dock_2.start(later)
     while true:
         sleep_until(not held and amb_dropship_upper_dock_2.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (amb_dropship_upper_dock_2.reached() or out <= 23))
         out = out + 3
-        amb_dropship_upper_dock_2.start()
+        amb_dropship_upper_dock_2.start(true)
 
 script sc_amb_simple_ship_front_1():
-    sleep_until_timeout(amb_simple_ship_front_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_ship_front_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_ship_front_1.start()
+    amb_simple_ship_front_1.start(later)
     while true:
         sleep_until(not held and amb_simple_ship_front_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_ship_front_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_ship_front_1.start()
+        amb_simple_ship_front_1.start(true)
 
 script sc_amb_simple_ship_frontyard_1():
-    sleep_until_timeout(amb_simple_ship_frontyard_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_ship_frontyard_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_ship_frontyard_1.start()
+    amb_simple_ship_frontyard_1.start(later)
     while true:
         sleep_until(not held and amb_simple_ship_frontyard_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_ship_frontyard_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_ship_frontyard_1.start()
+        amb_simple_ship_frontyard_1.start(true)
 
 script sc_amb_simple_ship_frontyard_2():
-    sleep_until_timeout(amb_simple_ship_frontyard_2.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (amb_simple_ship_frontyard_2.reached() or out <= 25))
     out = out + 1
-    amb_simple_ship_frontyard_2.start()
+    amb_simple_ship_frontyard_2.start(later)
     while true:
         sleep_until(not held and amb_simple_ship_frontyard_2.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (amb_simple_ship_frontyard_2.reached() or out <= 25))
         out = out + 1
-        amb_simple_ship_frontyard_2.start()
+        amb_simple_ship_frontyard_2.start(true)
 
 script sc_amb_simple_ship_side_1():
-    sleep_until_timeout(amb_simple_ship_side_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_ship_side_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_ship_side_1.start()
+    amb_simple_ship_side_1.start(later)
     while true:
         sleep_until(not held and amb_simple_ship_side_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_ship_side_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_ship_side_1.start()
+        amb_simple_ship_side_1.start(true)
 
 script sc_amb_simple_under_dock_cliff_foot_1():
-    sleep_until_timeout(amb_simple_under_dock_cliff_foot_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_under_dock_cliff_foot_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_under_dock_cliff_foot_1.start()
+    amb_simple_under_dock_cliff_foot_1.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_cliff_foot_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_under_dock_cliff_foot_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_under_dock_cliff_foot_1.start()
+        amb_simple_under_dock_cliff_foot_1.start(true)
 
 script sc_amb_simple_under_dock_cliff_foot_2():
-    sleep_until_timeout(amb_simple_under_dock_cliff_foot_2.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_under_dock_cliff_foot_2.reached() or out <= 24))
     out = out + 2
-    amb_simple_under_dock_cliff_foot_2.start()
+    amb_simple_under_dock_cliff_foot_2.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_cliff_foot_2.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_under_dock_cliff_foot_2.reached() or out <= 24))
         out = out + 2
-        amb_simple_under_dock_cliff_foot_2.start()
+        amb_simple_under_dock_cliff_foot_2.start(true)
 
 script sc_amb_simple_under_dock_cliff_top_1():
-    sleep_until_timeout(amb_simple_under_dock_cliff_top_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_under_dock_cliff_top_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_under_dock_cliff_top_1.start()
+    amb_simple_under_dock_cliff_top_1.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_cliff_top_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_under_dock_cliff_top_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_under_dock_cliff_top_1.start()
+        amb_simple_under_dock_cliff_top_1.start(true)
 
 script sc_amb_simple_under_dock_large_cave_1():
-    sleep_until_timeout(amb_simple_under_dock_large_cave_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_under_dock_large_cave_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_under_dock_large_cave_1.start()
+    amb_simple_under_dock_large_cave_1.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_large_cave_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_under_dock_large_cave_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_under_dock_large_cave_1.start()
+        amb_simple_under_dock_large_cave_1.start(true)
 
 script sc_amb_simple_under_dock_tank_1():
-    sleep_until_timeout(amb_simple_under_dock_tank_1.reached(), 20)  # open value, ours
+    later = out > 22 or held
     sleep_until(not held and (amb_simple_under_dock_tank_1.reached() or out <= 22))
     out = out + 4
-    amb_simple_under_dock_tank_1.start()
+    amb_simple_under_dock_tank_1.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_tank_1.back())  # dead 10 s (open value, ours)
         out = out - 4
         sleep_until(not held and (amb_simple_under_dock_tank_1.reached() or out <= 22))
         out = out + 4
-        amb_simple_under_dock_tank_1.start()
+        amb_simple_under_dock_tank_1.start(true)
 
 script sc_amb_simple_under_dock_tank_2():
-    sleep_until_timeout(amb_simple_under_dock_tank_2.reached(), 20)  # open value, ours
+    later = out > 22 or held
     sleep_until(not held and (amb_simple_under_dock_tank_2.reached() or out <= 22))
     out = out + 4
-    amb_simple_under_dock_tank_2.start()
+    amb_simple_under_dock_tank_2.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_tank_2.back())  # dead 10 s (open value, ours)
         out = out - 4
         sleep_until(not held and (amb_simple_under_dock_tank_2.reached() or out <= 22))
         out = out + 4
-        amb_simple_under_dock_tank_2.start()
+        amb_simple_under_dock_tank_2.start(true)
 
 script sc_amb_simple_under_dock_water_front_1():
-    sleep_until_timeout(amb_simple_under_dock_water_front_1.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_under_dock_water_front_1.reached() or out <= 24))
     out = out + 2
-    amb_simple_under_dock_water_front_1.start()
+    amb_simple_under_dock_water_front_1.start(later)
     while true:
         sleep_until(not held and amb_simple_under_dock_water_front_1.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_under_dock_water_front_1.reached() or out <= 24))
         out = out + 2
-        amb_simple_under_dock_water_front_1.start()
+        amb_simple_under_dock_water_front_1.start(true)

@@ -6,10 +6,11 @@
 # Venus, slice set 32: ambient bundle 0xe7880c24, 9 groups, 9 squads, 3 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0xe7880c24)
 ambient_venus_group_1 simple_bridge_front
@@ -85,76 +86,76 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_simple_bridge_front():
-    sleep_until_timeout(simple_bridge_front.reached(), 20)  # open value, ours
+    later = out > 22 or held
     sleep_until(not held and (simple_bridge_front.reached() or out <= 22))
     out = out + 4
-    simple_bridge_front.start()
+    simple_bridge_front.start(later)
     while true:
         sleep_until(not held and simple_bridge_front.back())  # dead 10 s (open value, ours)
         out = out - 4
         sleep_until(not held and (simple_bridge_front.reached() or out <= 22))
         out = out + 4
-        simple_bridge_front.start()
+        simple_bridge_front.start(true)
 
 script sc_simple_north_back_squad():
-    sleep_until_timeout(simple_north_back_squad.reached(), 20)  # open value, ours
+    later = out > 22 or held
     sleep_until(not held and (simple_north_back_squad.reached() or out <= 22))
     out = out + 4
-    simple_north_back_squad.start()
+    simple_north_back_squad.start(later)
     while true:
         sleep_until(not held and simple_north_back_squad.back())  # dead 10 s (open value, ours)
         out = out - 4
         sleep_until(not held and (simple_north_back_squad.reached() or out <= 22))
         out = out + 4
-        simple_north_back_squad.start()
+        simple_north_back_squad.start(true)
 
 script sc_simple_north_hobs_and_gobs():
-    sleep_until_timeout(simple_north_hobs_and_gobs.reached(), 20)  # open value, ours
+    later = out > 20 or held
     sleep_until(not held and (simple_north_hobs_and_gobs.reached() or out <= 20))
     out = out + 6
-    simple_north_hobs_and_gobs.start()
+    simple_north_hobs_and_gobs.start(later)
     while true:
         sleep_until(not held and simple_north_hobs_and_gobs.back())  # dead 10 s (open value, ours)
         out = out - 6
         sleep_until(not held and (simple_north_hobs_and_gobs.reached() or out <= 20))
         out = out + 6
-        simple_north_hobs_and_gobs.start()
+        simple_north_hobs_and_gobs.start(true)
 
 script sc_simple_north_snipers():
-    sleep_until_timeout(simple_north_snipers.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (simple_north_snipers.reached() or out <= 23))
     out = out + 3
-    simple_north_snipers.start()
+    simple_north_snipers.start(later)
     while true:
         sleep_until(not held and simple_north_snipers.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (simple_north_snipers.reached() or out <= 23))
         out = out + 3
-        simple_north_snipers.start()
+        simple_north_snipers.start(true)
 
 script sc_simple_south_goblins():
-    sleep_until_timeout(simple_south_goblins.reached(), 20)  # open value, ours
+    later = out > 20 or held
     sleep_until(not held and (simple_south_goblins.reached() or out <= 20))
     out = out + 6
-    simple_south_goblins.start()
+    simple_south_goblins.start(later)
     while true:
         sleep_until(not held and simple_south_goblins.back())  # dead 10 s (open value, ours)
         out = out - 6
         sleep_until(not held and (simple_south_goblins.reached() or out <= 20))
         out = out + 6
-        simple_south_goblins.start()
+        simple_south_goblins.start(true)
 
 script sc_simple_south_minotaurs():
-    sleep_until_timeout(simple_south_minotaurs.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (simple_south_minotaurs.reached() or out <= 24))
     out = out + 2
-    simple_south_minotaurs.start()
+    simple_south_minotaurs.start(later)
     while true:
         sleep_until(not held and simple_south_minotaurs.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (simple_south_minotaurs.reached() or out <= 24))
         out = out + 2
-        simple_south_minotaurs.start()
+        simple_south_minotaurs.start(true)
 
 script sc_vexcloud_bridge_ambient():
     sleep_until_timeout(vexcloud_bridge_ambient.reached(), 20)  # open value, ours

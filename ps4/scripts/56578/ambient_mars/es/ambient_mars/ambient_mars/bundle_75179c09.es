@@ -6,10 +6,11 @@
 # Mars, slice set 144: ambient bundle 0x75179c09, 9 groups, 18 squads, 3 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0x75179c09)
 ambient_mars_group_2 sp_encounter_simple_base_rear
@@ -85,85 +86,85 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_sp_encounter_simple_base_rear():
-    sleep_until_timeout(sp_encounter_simple_base_rear.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_base_rear.start()
+    sp_encounter_simple_base_rear.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_base_rear.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_base_rear.start()
+        sp_encounter_simple_base_rear.start(true)
 
 script sc_sp_encounter_simple_base_trench():
-    sleep_until_timeout(sp_encounter_simple_base_trench.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_base_trench.start()
+    sp_encounter_simple_base_trench.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_base_trench.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_base_trench.start()
+        sp_encounter_simple_base_trench.start(true)
 
 script sc_sp_encounter_simple_central():
-    sleep_until_timeout(sp_encounter_simple_central.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_central.start()
+    sp_encounter_simple_central.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_central.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_central.start()
+        sp_encounter_simple_central.start(true)
 
 script sc_sp_encounter_simple_crater_flat():
-    sleep_until_timeout(sp_encounter_simple_crater_flat.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_crater_flat.start()
+    sp_encounter_simple_crater_flat.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_crater_flat.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_crater_flat.start()
+        sp_encounter_simple_crater_flat.start(true)
 
 script sc_sp_encounter_simple_crater_outpost():
-    sleep_until_timeout(sp_encounter_simple_crater_outpost.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_crater_outpost.start()
+    sp_encounter_simple_crater_outpost.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_crater_outpost.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_crater_outpost.start()
+        sp_encounter_simple_crater_outpost.start(true)
 
 script sc_sp_encounter_simple_dune():
-    sleep_until_timeout(sp_encounter_simple_dune.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_dune.start()
+    sp_encounter_simple_dune.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_dune.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_dune.start()
+        sp_encounter_simple_dune.start(true)
 
 script sc_sp_encounter_simple_s_bunker_wave1():
-    sleep_until_timeout(sp_encounter_simple_s_bunker_wave1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_s_bunker_wave1.start()
+    sp_encounter_simple_s_bunker_wave1.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_s_bunker_wave1.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_s_bunker_wave1.start()
+        sp_encounter_simple_s_bunker_wave1.start(true)
 
 script sc_sp_encounter_simple_s_bunker_wave2():
-    sleep_until_timeout(sp_encounter_simple_s_bunker_wave2.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_s_bunker_wave2.start()
+    sp_encounter_simple_s_bunker_wave2.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_s_bunker_wave2.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_s_bunker_wave2.start()
+        sp_encounter_simple_s_bunker_wave2.start(true)
 
 script sc_sp_encounter_simple_vex_lower():
-    sleep_until_timeout(sp_encounter_simple_vex_lower.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_encounter_simple_vex_lower.start()
+    sp_encounter_simple_vex_lower.start(later)
     while true:
         sleep_until(not held and sp_encounter_simple_vex_lower.back())  # dead 10 s (open value, ours)
-        sp_encounter_simple_vex_lower.start()
+        sp_encounter_simple_vex_lower.start(true)
 
 # recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
 def open_recorded():

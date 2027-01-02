@@ -6,8 +6,9 @@
 # The Cosmodrome, slice set 16: ambient bundle 0x51f665ba, 7 groups, 8 squads. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script.
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script.
 
 @activity_bundle(0x51f665ba)
 ambient_cosmo_group_1 amb_smpl_ch4
@@ -36,50 +37,50 @@ script sc_ambient():
     sc_amb_smpl_ship01.wake()
 
 script sc_amb_smpl_ch4():
-    sleep_until_timeout(amb_smpl_ch4.reached(), 20)  # open value, ours
-    amb_smpl_ch4.start()
+    later = false
+    amb_smpl_ch4.start(later)
     while true:
         sleep_until(amb_smpl_ch4.back())  # dead 10 s (open value, ours)
-        amb_smpl_ch4.start()
+        amb_smpl_ch4.start(true)
 
 script sc_amb_smpl_pit01():
-    sleep_until_timeout(amb_smpl_pit01.reached(), 20)  # open value, ours
-    amb_smpl_pit01.start()
+    later = false
+    amb_smpl_pit01.start(later)
     while true:
         sleep_until(amb_smpl_pit01.back())  # dead 10 s (open value, ours)
-        amb_smpl_pit01.start()
+        amb_smpl_pit01.start(true)
 
 script sc_amb_smpl_pit02():
-    sleep_until_timeout(amb_smpl_pit02.reached(), 20)  # open value, ours
-    amb_smpl_pit02.start()
+    later = false
+    amb_smpl_pit02.start(later)
     while true:
         sleep_until(amb_smpl_pit02.back())  # dead 10 s (open value, ours)
-        amb_smpl_pit02.start()
+        amb_smpl_pit02.start(true)
 
 script sc_amb_smpl_refinery01():
-    sleep_until_timeout(amb_smpl_refinery01.reached(), 20)  # open value, ours
-    amb_smpl_refinery01.start()
+    later = false
+    amb_smpl_refinery01.start(later)
     while true:
         sleep_until(amb_smpl_refinery01.back())  # dead 10 s (open value, ours)
-        amb_smpl_refinery01.start()
+        amb_smpl_refinery01.start(true)
 
 script sc_amb_smpl_rocketyard01():
-    sleep_until_timeout(amb_smpl_rocketyard01.reached(), 20)  # open value, ours
-    amb_smpl_rocketyard01.start()
+    later = false
+    amb_smpl_rocketyard01.start(later)
     while true:
         sleep_until(amb_smpl_rocketyard01.back())  # dead 10 s (open value, ours)
-        amb_smpl_rocketyard01.start()
+        amb_smpl_rocketyard01.start(true)
 
 script sc_amb_smpl_rocketyard02():
-    sleep_until_timeout(amb_smpl_rocketyard02.reached(), 20)  # open value, ours
-    amb_smpl_rocketyard02.start()
+    later = false
+    amb_smpl_rocketyard02.start(later)
     while true:
         sleep_until(amb_smpl_rocketyard02.back())  # dead 10 s (open value, ours)
-        amb_smpl_rocketyard02.start()
+        amb_smpl_rocketyard02.start(true)
 
 script sc_amb_smpl_ship01():
-    sleep_until_timeout(amb_smpl_ship01.reached(), 20)  # open value, ours
-    amb_smpl_ship01.start()
+    later = false
+    amb_smpl_ship01.start(later)
     while true:
         sleep_until(amb_smpl_ship01.back())  # dead 10 s (open value, ours)
-        amb_smpl_ship01.start()
+        amb_smpl_ship01.start(true)

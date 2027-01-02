@@ -6,8 +6,9 @@
 # One ambient squad group (rows <group>._squad, ._objective, ._trigger_volume, ._player_monitor).
 # Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
 # counts. Inferred from the row names: a group's squads take its objective and its monitor opens
-# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 10 s,
-# also with a player near. Open: both numbers. Not Bungie's script.
+# it. Ours: placed as the area loads (a transport comes on a player or after 20 s), and back at
+# its later places once the whole group has been dead 10 s, also with a player near. Open: both
+# numbers. Not Bungie's script.
 
 static_array<squad, 4> _squad
 objective _objective
@@ -22,11 +23,15 @@ def arm():
 def reached():
     return _player_monitor.test_any_inside()
 
-def start():
+# later: after the area has loaded, somebody may be looking, so they come in by the door the content has for it.
+def start(later):
     away = false
     for sq in _squad:
         sq.remove()  # a dead squad asked for again as it was sends the game nothing
-        sq.place()
+        if later:
+            sq.respawn()
+        else:
+            sq.place()
 
 def size():
     return 4

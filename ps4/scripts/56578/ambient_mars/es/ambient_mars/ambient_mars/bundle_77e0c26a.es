@@ -6,10 +6,11 @@
 # Mars, slice set 112: ambient bundle 0x77e0c26a, 12 groups, 16 squads, 2 patrol beacons.
 # Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
 # counts. Inferred from the row names: a group's squads take its objective and its monitor opens
-# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 10 s,
-# also with a player near. Open: both numbers. Not Bungie's script. The beacons are there from the
-# start, as the original's were in recorded missions of these areas (act_mars_m01_valley). They
-# are the posts alone: what a player uses at one is the patrol's own (patrol_*).
+# it. Ours: placed as the area loads (a transport comes on a player or after 20 s), and back at
+# its later places once the whole group has been dead 10 s, also with a player near. Open: both
+# numbers. Not Bungie's script. The beacons are there from the start, as the original's were in
+# recorded missions of these areas (act_mars_m01_valley). They are the posts alone: what a player
+# uses at one is the patrol's own (patrol_*).
 
 @activity_bundle(0x77e0c26a)
 ambient_mars_group_1_harvester_place sp_dropship_grotto
@@ -140,97 +141,97 @@ script sc_sp_dropship_lz_west():
         sp_dropship_lz_west.start()
 
 script sc_sp_simple_carrot():
-    sleep_until_timeout(sp_simple_carrot.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_simple_carrot.reached() or out <= 24))
     out = out + 2
-    sp_simple_carrot.start()
+    sp_simple_carrot.start(later)
     while true:
         sleep_until(not held and sp_simple_carrot.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_simple_carrot.reached() or out <= 24))
         out = out + 2
-        sp_simple_carrot.start()
+        sp_simple_carrot.start(true)
 
 script sc_sp_simple_garage_ext():
-    sleep_until_timeout(sp_simple_garage_ext.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_simple_garage_ext.reached() or out <= 24))
     out = out + 2
-    sp_simple_garage_ext.start()
+    sp_simple_garage_ext.start(later)
     while true:
         sleep_until(not held and sp_simple_garage_ext.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_simple_garage_ext.reached() or out <= 24))
         out = out + 2
-        sp_simple_garage_ext.start()
+        sp_simple_garage_ext.start(true)
 
 script sc_sp_simple_garage_int():
-    sleep_until_timeout(sp_simple_garage_int.reached(), 20)  # open value, ours
+    later = out > 21 or held
     sleep_until(not held and (sp_simple_garage_int.reached() or out <= 21))
     out = out + 5
-    sp_simple_garage_int.start()
+    sp_simple_garage_int.start(later)
     while true:
         sleep_until(not held and sp_simple_garage_int.back())  # dead 10 s (open value, ours)
         out = out - 5
         sleep_until(not held and (sp_simple_garage_int.reached() or out <= 21))
         out = out + 5
-        sp_simple_garage_int.start()
+        sp_simple_garage_int.start(true)
 
 script sc_sp_simple_garage_psions():
-    sleep_until_timeout(sp_simple_garage_psions.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_simple_garage_psions.reached() or out <= 24))
     out = out + 2
-    sp_simple_garage_psions.start()
+    sp_simple_garage_psions.start(later)
     while true:
         sleep_until(not held and sp_simple_garage_psions.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_simple_garage_psions.reached() or out <= 24))
         out = out + 2
-        sp_simple_garage_psions.start()
+        sp_simple_garage_psions.start(true)
 
 script sc_sp_simple_tower1():
-    sleep_until_timeout(sp_simple_tower1.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (sp_simple_tower1.reached() or out <= 23))
     out = out + 3
-    sp_simple_tower1.start()
+    sp_simple_tower1.start(later)
     while true:
         sleep_until(not held and sp_simple_tower1.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (sp_simple_tower1.reached() or out <= 23))
         out = out + 3
-        sp_simple_tower1.start()
+        sp_simple_tower1.start(true)
 
 script sc_sp_simple_tower2():
-    sleep_until_timeout(sp_simple_tower2.reached(), 20)  # open value, ours
+    later = out > 20 or held
     sleep_until(not held and (sp_simple_tower2.reached() or out <= 20))
     out = out + 6
-    sp_simple_tower2.start()
+    sp_simple_tower2.start(later)
     while true:
         sleep_until(not held and sp_simple_tower2.back())  # dead 10 s (open value, ours)
         out = out - 6
         sleep_until(not held and (sp_simple_tower2.reached() or out <= 20))
         out = out + 6
-        sp_simple_tower2.start()
+        sp_simple_tower2.start(true)
 
 script sc_sp_simple_tunnel_front():
-    sleep_until_timeout(sp_simple_tunnel_front.reached(), 20)  # open value, ours
+    later = out > 19 or held
     sleep_until(not held and (sp_simple_tunnel_front.reached() or out <= 19))
     out = out + 7
-    sp_simple_tunnel_front.start()
+    sp_simple_tunnel_front.start(later)
     while true:
         sleep_until(not held and sp_simple_tunnel_front.back())  # dead 10 s (open value, ours)
         out = out - 7
         sleep_until(not held and (sp_simple_tunnel_front.reached() or out <= 19))
         out = out + 7
-        sp_simple_tunnel_front.start()
+        sp_simple_tunnel_front.start(true)
 
 script sc_sp_simple_tunnel_rear():
-    sleep_until_timeout(sp_simple_tunnel_rear.reached(), 20)  # open value, ours
+    later = out > 20 or held
     sleep_until(not held and (sp_simple_tunnel_rear.reached() or out <= 20))
     out = out + 6
-    sp_simple_tunnel_rear.start()
+    sp_simple_tunnel_rear.start(later)
     while true:
         sleep_until(not held and sp_simple_tunnel_rear.back())  # dead 10 s (open value, ours)
         out = out - 6
         sleep_until(not held and (sp_simple_tunnel_rear.reached() or out <= 20))
         out = out + 6
-        sp_simple_tunnel_rear.start()
+        sp_simple_tunnel_rear.start(true)

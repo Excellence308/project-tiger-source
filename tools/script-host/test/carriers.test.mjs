@@ -120,8 +120,8 @@ test("an order that goes out before the bodies does not cost a dropped squad its
   assert.deepEqual(out.filter((c) => c.kind === "squad").map((c) => c.state.spawnMode), [undefined, 3]);
 });
 
-test("an order ahead of a respawn() gives a squad nobody carries no mark", () => {
+test("an order, or the remove() of the dead, ahead of a respawn() is not its end", () => {
   carriers.placed(ref(1), "respawn");
   const out = carriers.apply([squad(1, { task: 1 }), squad(1, { bodies: 3, roster: [3] })], 0);
-  assert.deepEqual(out.map((c) => c.state.spawnMode), [undefined, undefined]);
+  assert.deepEqual(out.map((c) => c.state.spawnMode), [undefined, 2]);
 });

@@ -6,8 +6,9 @@
 # The Plaguelands, slice set 112: ambient bundle 0xd60ec9fb, 15 groups, 15 squads. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script.
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script.
 
 @activity_bundle(0xd60ec9fb)
 ambient_cosmo_plaguelands_group_1 amb_simple_banners
@@ -93,181 +94,181 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_amb_simple_banners():
-    sleep_until_timeout(amb_simple_banners.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (amb_simple_banners.reached() or out <= 25))
     out = out + 1
-    amb_simple_banners.start()
+    amb_simple_banners.start(later)
     while true:
         sleep_until(not held and amb_simple_banners.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (amb_simple_banners.reached() or out <= 25))
         out = out + 1
-        amb_simple_banners.start()
+        amb_simple_banners.start(true)
 
 script sc_amb_simple_bridge():
-    sleep_until_timeout(amb_simple_bridge.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (amb_simple_bridge.reached() or out <= 23))
     out = out + 3
-    amb_simple_bridge.start()
+    amb_simple_bridge.start(later)
     while true:
         sleep_until(not held and amb_simple_bridge.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (amb_simple_bridge.reached() or out <= 23))
         out = out + 3
-        amb_simple_bridge.start()
+        amb_simple_bridge.start(true)
 
 script sc_amb_simple_containers():
-    sleep_until_timeout(amb_simple_containers.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_containers.reached() or out <= 24))
     out = out + 2
-    amb_simple_containers.start()
+    amb_simple_containers.start(later)
     while true:
         sleep_until(not held and amb_simple_containers.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_containers.reached() or out <= 24))
         out = out + 2
-        amb_simple_containers.start()
+        amb_simple_containers.start(true)
 
 script sc_amb_simple_foundry_inside():
-    sleep_until_timeout(amb_simple_foundry_inside.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (amb_simple_foundry_inside.reached() or out <= 23))
     out = out + 3
-    amb_simple_foundry_inside.start()
+    amb_simple_foundry_inside.start(later)
     while true:
         sleep_until(not held and amb_simple_foundry_inside.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (amb_simple_foundry_inside.reached() or out <= 23))
         out = out + 3
-        amb_simple_foundry_inside.start()
+        amb_simple_foundry_inside.start(true)
 
 script sc_amb_simple_foundry_outside():
-    sleep_until_timeout(amb_simple_foundry_outside.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (amb_simple_foundry_outside.reached() or out <= 23))
     out = out + 3
-    amb_simple_foundry_outside.start()
+    amb_simple_foundry_outside.start(later)
     while true:
         sleep_until(not held and amb_simple_foundry_outside.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (amb_simple_foundry_outside.reached() or out <= 23))
         out = out + 3
-        amb_simple_foundry_outside.start()
+        amb_simple_foundry_outside.start(true)
 
 script sc_amb_simple_foundry_sniper():
-    sleep_until_timeout(amb_simple_foundry_sniper.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (amb_simple_foundry_sniper.reached() or out <= 23))
     out = out + 3
-    amb_simple_foundry_sniper.start()
+    amb_simple_foundry_sniper.start(later)
     while true:
         sleep_until(not held and amb_simple_foundry_sniper.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (amb_simple_foundry_sniper.reached() or out <= 23))
         out = out + 3
-        amb_simple_foundry_sniper.start()
+        amb_simple_foundry_sniper.start(true)
 
 script sc_amb_simple_kings():
-    sleep_until_timeout(amb_simple_kings.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_kings.reached() or out <= 24))
     out = out + 2
-    amb_simple_kings.start()
+    amb_simple_kings.start(later)
     while true:
         sleep_until(not held and amb_simple_kings.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_kings.reached() or out <= 24))
         out = out + 2
-        amb_simple_kings.start()
+        amb_simple_kings.start(true)
 
 script sc_amb_simple_kings_out():
-    sleep_until_timeout(amb_simple_kings_out.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (amb_simple_kings_out.reached() or out <= 25))
     out = out + 1
-    amb_simple_kings_out.start()
+    amb_simple_kings_out.start(later)
     while true:
         sleep_until(not held and amb_simple_kings_out.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (amb_simple_kings_out.reached() or out <= 25))
         out = out + 1
-        amb_simple_kings_out.start()
+        amb_simple_kings_out.start(true)
 
 script sc_amb_simple_passthrough():
-    sleep_until_timeout(amb_simple_passthrough.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_passthrough.reached() or out <= 24))
     out = out + 2
-    amb_simple_passthrough.start()
+    amb_simple_passthrough.start(later)
     while true:
         sleep_until(not held and amb_simple_passthrough.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_passthrough.reached() or out <= 24))
         out = out + 2
-        amb_simple_passthrough.start()
+        amb_simple_passthrough.start(true)
 
 script sc_amb_simple_roof():
-    sleep_until_timeout(amb_simple_roof.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (amb_simple_roof.reached() or out <= 23))
     out = out + 3
-    amb_simple_roof.start()
+    amb_simple_roof.start(later)
     while true:
         sleep_until(not held and amb_simple_roof.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (amb_simple_roof.reached() or out <= 23))
         out = out + 3
-        amb_simple_roof.start()
+        amb_simple_roof.start(true)
 
 script sc_amb_simple_shack_back():
-    sleep_until_timeout(amb_simple_shack_back.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_shack_back.reached() or out <= 24))
     out = out + 2
-    amb_simple_shack_back.start()
+    amb_simple_shack_back.start(later)
     while true:
         sleep_until(not held and amb_simple_shack_back.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_shack_back.reached() or out <= 24))
         out = out + 2
-        amb_simple_shack_back.start()
+        amb_simple_shack_back.start(true)
 
 script sc_amb_simple_shack_side():
-    sleep_until_timeout(amb_simple_shack_side.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_shack_side.reached() or out <= 24))
     out = out + 2
-    amb_simple_shack_side.start()
+    amb_simple_shack_side.start(later)
     while true:
         sleep_until(not held and amb_simple_shack_side.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_shack_side.reached() or out <= 24))
         out = out + 2
-        amb_simple_shack_side.start()
+        amb_simple_shack_side.start(true)
 
 script sc_amb_simple_shack_sniper():
-    sleep_until_timeout(amb_simple_shack_sniper.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (amb_simple_shack_sniper.reached() or out <= 25))
     out = out + 1
-    amb_simple_shack_sniper.start()
+    amb_simple_shack_sniper.start(later)
     while true:
         sleep_until(not held and amb_simple_shack_sniper.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (amb_simple_shack_sniper.reached() or out <= 25))
         out = out + 1
-        amb_simple_shack_sniper.start()
+        amb_simple_shack_sniper.start(true)
 
 script sc_amb_simple_silo():
-    sleep_until_timeout(amb_simple_silo.reached(), 20)  # open value, ours
+    later = out > 20 or held
     sleep_until(not held and (amb_simple_silo.reached() or out <= 20))
     out = out + 6
-    amb_simple_silo.start()
+    amb_simple_silo.start(later)
     while true:
         sleep_until(not held and amb_simple_silo.back())  # dead 10 s (open value, ours)
         out = out - 6
         sleep_until(not held and (amb_simple_silo.reached() or out <= 20))
         out = out + 6
-        amb_simple_silo.start()
+        amb_simple_silo.start(true)
 
 script sc_amb_simple_silo_low():
-    sleep_until_timeout(amb_simple_silo_low.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (amb_simple_silo_low.reached() or out <= 24))
     out = out + 2
-    amb_simple_silo_low.start()
+    amb_simple_silo_low.start(later)
     while true:
         sleep_until(not held and amb_simple_silo_low.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (amb_simple_silo_low.reached() or out <= 24))
         out = out + 2
-        amb_simple_silo_low.start()
+        amb_simple_silo_low.start(true)

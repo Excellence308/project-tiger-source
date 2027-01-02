@@ -710,10 +710,11 @@ class PatrolEnemies(unittest.TestCase):
         send(type='start')
         ready = until('ready')[-1]
         self.assertEqual((ready['script_tags'], ready['unresolved']), ([f'{AREA:#010x}'], []))
-        self.assertEqual(run(19), [], 'the groups wait for a player or 20 s')
+        first = run(19)
+        self.assertTrue(first, 'who stands there as the area loads')
         last = {c['item']['typeIndex']: c['state'] for c in objects}
         self.assertEqual([(s['present'], 'interactable' in s) for s in last.values()], [(True, False)] * 3, 'the posts of the three patrol beacons stand')
-        first = run(3)
+        first += run(3)  # a transport comes on a player or after 20 s
         self.assertEqual({c['item']['bundle'] for c in first}, {AREA}, "another area's enemies are another instance's")
         self.assertEqual(len({c['item']['typeIndex'] for c in first}), 12)
         for c in first:

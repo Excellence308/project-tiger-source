@@ -6,8 +6,9 @@
 # The Plaguelands, slice set 56: ambient bundle 0x892918fc, 11 groups, 11 squads. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script.
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script.
 
 @activity_bundle(0x892918fc)
 ambient_cosmo_plaguelands_group_1 amb_dropship_hanger_1
@@ -80,100 +81,100 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_amb_dropship_hanger_1():
-    sleep_until_timeout(amb_dropship_hanger_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_dropship_hanger_1.start()
+    amb_dropship_hanger_1.start(later)
     while true:
         sleep_until(not held and amb_dropship_hanger_1.back())  # dead 10 s (open value, ours)
-        amb_dropship_hanger_1.start()
+        amb_dropship_hanger_1.start(true)
 
 script sc_amb_dropship_tankyard_1():
-    sleep_until_timeout(amb_dropship_tankyard_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_dropship_tankyard_1.start()
+    amb_dropship_tankyard_1.start(later)
     while true:
         sleep_until(not held and amb_dropship_tankyard_1.back())  # dead 10 s (open value, ours)
-        amb_dropship_tankyard_1.start()
+        amb_dropship_tankyard_1.start(true)
 
 script sc_amb_dropship_tankyard_2():
-    sleep_until_timeout(amb_dropship_tankyard_2.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_dropship_tankyard_2.start()
+    amb_dropship_tankyard_2.start(later)
     while true:
         sleep_until(not held and amb_dropship_tankyard_2.back())  # dead 10 s (open value, ours)
-        amb_dropship_tankyard_2.start()
+        amb_dropship_tankyard_2.start(true)
 
 script sc_amb_simple_backyard_1():
-    sleep_until_timeout(amb_simple_backyard_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_backyard_1.start()
+    amb_simple_backyard_1.start(later)
     while true:
         sleep_until(not held and amb_simple_backyard_1.back())  # dead 10 s (open value, ours)
-        amb_simple_backyard_1.start()
+        amb_simple_backyard_1.start(true)
 
 script sc_amb_simple_backyard_2():
-    sleep_until_timeout(amb_simple_backyard_2.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_backyard_2.start()
+    amb_simple_backyard_2.start(later)
     while true:
         sleep_until(not held and amb_simple_backyard_2.back())  # dead 10 s (open value, ours)
-        amb_simple_backyard_2.start()
+        amb_simple_backyard_2.start(true)
 
 script sc_amb_simple_backyard_3():
-    sleep_until_timeout(amb_simple_backyard_3.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_backyard_3.start()
+    amb_simple_backyard_3.start(later)
     while true:
         sleep_until(not held and amb_simple_backyard_3.back())  # dead 10 s (open value, ours)
-        amb_simple_backyard_3.start()
+        amb_simple_backyard_3.start(true)
 
 script sc_amb_simple_building_center_1():
-    sleep_until_timeout(amb_simple_building_center_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_building_center_1.start()
+    amb_simple_building_center_1.start(later)
     while true:
         sleep_until(not held and amb_simple_building_center_1.back())  # dead 10 s (open value, ours)
-        amb_simple_building_center_1.start()
+        amb_simple_building_center_1.start(true)
 
 script sc_amb_simple_building_left_1():
-    sleep_until_timeout(amb_simple_building_left_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_building_left_1.start()
+    amb_simple_building_left_1.start(later)
     while true:
         sleep_until(not held and amb_simple_building_left_1.back())  # dead 10 s (open value, ours)
-        amb_simple_building_left_1.start()
+        amb_simple_building_left_1.start(true)
 
 script sc_amb_simple_building_right_1():
-    sleep_until_timeout(amb_simple_building_right_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_building_right_1.start()
+    amb_simple_building_right_1.start(later)
     while true:
         sleep_until(not held and amb_simple_building_right_1.back())  # dead 10 s (open value, ours)
-        amb_simple_building_right_1.start()
+        amb_simple_building_right_1.start(true)
 
 script sc_amb_simple_spideryard_1():
-    sleep_until_timeout(amb_simple_spideryard_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_spideryard_1.start()
+    amb_simple_spideryard_1.start(later)
     while true:
         sleep_until(not held and amb_simple_spideryard_1.back())  # dead 10 s (open value, ours)
-        amb_simple_spideryard_1.start()
+        amb_simple_spideryard_1.start(true)
 
 script sc_amb_simple_tankyard_1():
-    sleep_until_timeout(amb_simple_tankyard_1.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_simple_tankyard_1.start()
+    amb_simple_tankyard_1.start(later)
     while true:
         sleep_until(not held and amb_simple_tankyard_1.back())  # dead 10 s (open value, ours)
-        amb_simple_tankyard_1.start()
+        amb_simple_tankyard_1.start(true)

@@ -6,10 +6,11 @@
 # Mars, slice set 8: ambient bundle 0x61f2c2cd, 14 groups, 17 squads, 3 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0x61f2c2cd)
 ambient_mars_group_1_cloud cloud_d_dropship_encounter
@@ -208,64 +209,64 @@ script sc_pf_dropship_trenchmid():
         pf_dropship_trenchmid.start()
 
 script sc_pf_simple_cmd_b():
-    sleep_until_timeout(pf_simple_cmd_b.reached(), 20)  # open value, ours
+    later = out > 21 or held
     sleep_until(not held and (pf_simple_cmd_b.reached() or out <= 21))
     out = out + 5
-    pf_simple_cmd_b.start()
+    pf_simple_cmd_b.start(later)
     while true:
         sleep_until(not held and pf_simple_cmd_b.back())  # dead 10 s (open value, ours)
         out = out - 5
         sleep_until(not held and (pf_simple_cmd_b.reached() or out <= 21))
         out = out + 5
-        pf_simple_cmd_b.start()
+        pf_simple_cmd_b.start(true)
 
 script sc_pf_simple_gate_bridge():
-    sleep_until_timeout(pf_simple_gate_bridge.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (pf_simple_gate_bridge.reached() or out <= 23))
     out = out + 3
-    pf_simple_gate_bridge.start()
+    pf_simple_gate_bridge.start(later)
     while true:
         sleep_until(not held and pf_simple_gate_bridge.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (pf_simple_gate_bridge.reached() or out <= 23))
         out = out + 3
-        pf_simple_gate_bridge.start()
+        pf_simple_gate_bridge.start(true)
 
 script sc_pf_simple_gate_low():
-    sleep_until_timeout(pf_simple_gate_low.reached(), 20)  # open value, ours
+    later = out > 21 or held
     sleep_until(not held and (pf_simple_gate_low.reached() or out <= 21))
     out = out + 5
-    pf_simple_gate_low.start()
+    pf_simple_gate_low.start(later)
     while true:
         sleep_until(not held and pf_simple_gate_low.back())  # dead 10 s (open value, ours)
         out = out - 5
         sleep_until(not held and (pf_simple_gate_low.reached() or out <= 21))
         out = out + 5
-        pf_simple_gate_low.start()
+        pf_simple_gate_low.start(true)
 
 script sc_pf_simple_trenchleft1():
-    sleep_until_timeout(pf_simple_trenchleft1.reached(), 20)  # open value, ours
+    later = out > 16 or held
     sleep_until(not held and (pf_simple_trenchleft1.reached() or out <= 16))
     out = out + 10
-    pf_simple_trenchleft1.start()
+    pf_simple_trenchleft1.start(later)
     while true:
         sleep_until(not held and pf_simple_trenchleft1.back())  # dead 10 s (open value, ours)
         out = out - 10
         sleep_until(not held and (pf_simple_trenchleft1.reached() or out <= 16))
         out = out + 10
-        pf_simple_trenchleft1.start()
+        pf_simple_trenchleft1.start(true)
 
 script sc_pf_simple_trenchright1():
-    sleep_until_timeout(pf_simple_trenchright1.reached(), 20)  # open value, ours
+    later = out > 16 or held
     sleep_until(not held and (pf_simple_trenchright1.reached() or out <= 16))
     out = out + 10
-    pf_simple_trenchright1.start()
+    pf_simple_trenchright1.start(later)
     while true:
         sleep_until(not held and pf_simple_trenchright1.back())  # dead 10 s (open value, ours)
         out = out - 10
         sleep_until(not held and (pf_simple_trenchright1.reached() or out <= 16))
         out = out + 10
-        pf_simple_trenchright1.start()
+        pf_simple_trenchright1.start(true)
 
 # objects a recording of the original has from the moment the area loads: made when it first does
 def make_area():

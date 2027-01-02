@@ -6,10 +6,11 @@
 # Venus, slice set 160: ambient bundle 0x22859cf8, 7 groups, 8 squads, 3 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script. The beacons are there from the start, as
-# the original's were in recorded missions of these areas (act_mars_m01_valley). They are the
-# posts alone: what a player uses at one is the patrol's own (patrol_*).
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0x22859cf8)
 ambient_venus_group_1_skiff_3_3 dropship_entrance
@@ -59,36 +60,36 @@ script sc_dropship_outpost():
         dropship_outpost.start()
 
 script sc_simple_entrance():
-    sleep_until_timeout(simple_entrance.reached(), 20)  # open value, ours
-    simple_entrance.start()
+    later = false
+    simple_entrance.start(later)
     while true:
         sleep_until(simple_entrance.back())  # dead 10 s (open value, ours)
-        simple_entrance.start()
+        simple_entrance.start(true)
 
 script sc_simple_headlands():
-    sleep_until_timeout(simple_headlands.reached(), 20)  # open value, ours
-    simple_headlands.start()
+    later = false
+    simple_headlands.start(later)
     while true:
         sleep_until(simple_headlands.back())  # dead 10 s (open value, ours)
-        simple_headlands.start()
+        simple_headlands.start(true)
 
 script sc_simple_outpost():
-    sleep_until_timeout(simple_outpost.reached(), 20)  # open value, ours
-    simple_outpost.start()
+    later = false
+    simple_outpost.start(later)
     while true:
         sleep_until(simple_outpost.back())  # dead 10 s (open value, ours)
-        simple_outpost.start()
+        simple_outpost.start(true)
 
 script sc_simple_street01():
-    sleep_until_timeout(simple_street01.reached(), 20)  # open value, ours
-    simple_street01.start()
+    later = false
+    simple_street01.start(later)
     while true:
         sleep_until(simple_street01.back())  # dead 10 s (open value, ours)
-        simple_street01.start()
+        simple_street01.start(true)
 
 script sc_simple_street02():
-    sleep_until_timeout(simple_street02.reached(), 20)  # open value, ours
-    simple_street02.start()
+    later = false
+    simple_street02.start(later)
     while true:
         sleep_until(simple_street02.back())  # dead 10 s (open value, ours)
-        simple_street02.start()
+        simple_street02.start(true)

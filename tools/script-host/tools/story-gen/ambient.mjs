@@ -3,7 +3,9 @@
 //
 // The ambient worlds (the ones a public instance runs, D1_AH_PUBLIC_AMBIENT): every bundle's squad groups, written from
 // the rows of the content export. A group is `<group>._squad[..]` with its own `<group>._objective` and, mostly, a
-// monitor over a volume. No row gives a wait or a count, so WAIT and RETURN are ours. Written with fs, not the strike
+// monitor over a volume. Most groups have two kinds of places: where they stand as the area loads, and a door, cave or ledge for whoever
+// comes later (the squad definition's spawn volumes, client 0x179fb0). place() takes the first, respawn() the second: so a group is placed
+// as its area loads, and from then on it respawns. No row gives a wait or a count, so WAIT and RETURN are ours. Written with fs, not the strike
 // builder's write(): its arming rules are for mission scripts.
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +14,7 @@ import { HDR, OUT, World, comment } from "../strike-gen/lib.mjs";
 import { FADES, FADING, eventBundles, eventFiles, isWritten } from "./events.mjs";
 import { invasionFiles, isInvasion } from "./invasions.mjs";
 
-export const WAIT = 20; // open value (ours): seconds to wait for a player before placing anyway
+export const WAIT = 20; // open value (ours): seconds a transport waits for a player before it comes anyway
 export const STAY = 5; // open value (ours): so many squads, about a dozen enemies, stay where a public event is on
 // Seconds a whole group stays dead before it is placed again. Project Golden Age's notes have 10 s for the game's own waves of this kind;
 // that every group of these areas takes as long is ours. A player near it doesn't stop it: who stays would be left with an empty area.
@@ -129,7 +131,7 @@ const way = ({ transport, enter, exit }) => (transport === CLOUD ? "" : enter ||
 const kind = (world, g) => `${world}_group_${g.single ? "single" : g.squads}${g.watched ? "" : "_unwatched"}${g.ship ? `_${g.ship.transport}${way(g.ship)}` : ""}`;
 
 const HEAD = (file) => `${HDR}#\n# ${file}\n#\n`;
-const LABELS = `Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts. Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours: place on a player or after ${WAIT} s, and again once the whole group has been dead ${RETURN} s, also with a player near. Open: both numbers. Not Bungie's script.`;
+const LABELS = `Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts. Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours: placed as the area loads (a transport comes on a player or after ${WAIT} s), and back at its later places once the whole group has been dead ${RETURN} s, also with a player near. Open: both numbers. Not Bungie's script.`;
 
 // A group's transport: its rows, and start(), which returns when it is gone.
 function shipText(g, room) {
@@ -189,8 +191,9 @@ function classText(world, g, room) {
   const cls = kind(world, g);
   const ship = g.ship && shipText(g, room);
   const start = ship?.text ?? `
-def start():
-${room ? "    away = false\n" : ""}${each((s) => `${s}.remove()  # a dead squad asked for again as it was sends the game nothing\n${g.single ? "    " : "        "}${s}.place()`)}
+# later: after the area has loaded, somebody may be looking, so they come in by the door the content has for it.
+def start(later):
+${room ? "    away = false\n" : ""}${each((s) => [`${s}.remove()  # a dead squad asked for again as it was sends the game nothing`, "if later:", `    ${s}.respawn()`, "else:", `    ${s}.place()`].join(g.single ? "\n    " : "\n        "))}
 `;
   const what = ship ? ` Its transport brings it (._dropship_squad, its pilot${ship.rows.includes("_path") ? ", ._dropship_entry_path, ._dropship_exit_path" : ""}); which one it is and the markers of its ways are the content's, the seconds and the longest waits (${FLIGHT} s for a flight, ${DROP} s for the drop) are ours: open values.` : "";
   return `${HEAD(`es\\${world}\\${cls}.esu`)}${comment(`One ambient squad group (rows <group>._squad, ._objective${g.watched ? ", ._trigger_volume, ._player_monitor" : "; no monitor row"}).${what} ${LABELS}`)}
@@ -233,18 +236,20 @@ const BEACONS = "The beacons are there from the start, as the original's were in
 function bundleText(world, place, id, groups, regions, beacons, room) {
   const hex = id.toString(16).padStart(8, "0");
   const ships = groups.filter((g) => g.ship);
-  const wait = (g) => WAIT + APART * Math.max(0, ships.indexOf(g));
+  const wait = (g) => WAIT + APART * ships.indexOf(g);
   const full = groups.reduce((n, g) => n + g.bodies, 0) > FIELD;
   const comes = (g, pad) => {
     const n = Math.min(g.bodies, FIELD);
     return full ? `${pad}sleep_until(${room ? "not held and " : ""}(${g.name}.reached() or out <= ${FIELD - n}))\n${pad}out = out + ${n}\n` : "";
   };
+  // Who has to wait for room, or for the end of an event, comes later than the area.
+  const waits = (g) => [full && `out > ${FIELD - Math.min(g.bodies, FIELD)}`, room && "held"].filter(Boolean).join(" or ") || "false";
   const scripts = groups.map((g) => `script sc_${g.name}():
-    sleep_until_timeout(${g.name}.reached(), ${wait(g)})  # open value, ours
-${full ? comes(g, "    ") : room ? "    if held:\n        sleep_until(not held)\n" : ""}    ${g.name}.start()
+${g.ship ? `    sleep_until_timeout(${g.name}.reached(), ${wait(g)})  # open value, ours` : `    later = ${waits(g)}`}
+${full ? comes(g, "    ") : room ? "    if held:\n        sleep_until(not held)\n" : ""}    ${g.name}.start(${g.ship ? "" : "later"})
     while true:
         sleep_until(${room ? "not held and " : ""}${g.name}.back())  # dead ${RETURN} s (open value, ours)
-${full ? `        out = out - ${Math.min(g.bodies, FIELD)}\n` : ""}${comes(g, "        ")}        ${g.name}.start()
+${full ? `        out = out - ${Math.min(g.bodies, FIELD)}\n` : ""}${comes(g, "        ")}        ${g.name}.start(${g.ship ? "" : "true"})
 `);
   return `${HEAD(`es\\${world}\\${world}\\bundle_${hex}.es`)}${comment(`${place[0].toUpperCase()}${place.slice(1)}, slice set ${regions.join(", ")}: ambient bundle 0x${hex}, ${groups.length} groups, ${groups.reduce((n, g) => n + g.squads, 0)} squads${beacons ? `, ${beacons} patrol beacons` : ""}. ${LABELS}${beacons ? ` ${BEACONS}` : ""}`)}
 
@@ -326,14 +331,14 @@ A run starts in every region: one without a recorded public list has the list th
 | --- | --- |
 | The groups, their bundles, slice sets and squad counts | row |
 | Each group's squads take the group's objective; a player in its volume (monitor) opens it | inferred from row names |
-| Placing a group on a player or after ${WAIT} seconds; a group with no monitor row only after the wait | ours |
-| Placing a group again once every squad has been reported dead for ${RETURN} seconds, also with a player near | ours, after the 10 seconds Project Golden Age's notes have for the game's own waves |
-| ${WAIT} and ${RETURN} seconds (no row names a count or a time; the \`_respawn_timer\` rows carry no value) | open value (ours) |
+| Placing a group as its area loads, at the places the content has for that | place: content (the squad definition's spawn volumes); when: ours |
+| Bringing a group back once every squad has been reported dead for ${RETURN} seconds, also with a player near, at the door, cave or ledge the content has for later enemies | place: content; when: ours, after the 10 seconds Project Golden Age's notes have for the game's own waves |
+| ${RETURN} seconds${ships.length ? `, and ${WAIT} for a transport` : ""} (no row names a count or a time; the \`_respawn_timer\` rows carry no value) | open value (ours) |
 ${eventBundles(world).length ? `| While a public event is on, the groups with a player near them stay, and of the others as many as make ${STAY} squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |\n` : ""}| The patrol beacons (\`patrol_beacons[..]\`), there from the start | row; the original created them so in recorded missions of these areas |
 | No more than ${FIELD} enemies of an area's groups at a time, as the rows count them; a group with a player near comes all the same, the others wait until some have fallen | the number is Project Golden Age's: the game has 40 enemies out at a time, its dead among them |
 | A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (\`patrol_*\`) |
 ${ships.length ? `| Which groups a transport brings (${ships.join(", ")}), and its way in and out | row and content (\`_dropship_squad\`, \`_dropship_entry_path\`, \`_dropship_exit_path\`) |
-| When it comes (as any group does, each transport of an area ${APART} seconds after the one before when nobody is near), how long it waits | ours |
+| When it comes (on a player or after ${WAIT} seconds, each transport of an area ${APART} seconds after the one before when nobody is near), how long it waits | ours |
 ` : ""}| Firing areas, squad groups, ${unwritten.length ? `the transports of ${unwritten.join(", ")}` : "other dropships"}, respawn timer rows | not written |
 
 The return needs the client's own squad reports (\`held_down\`): the activity host passes each member's udt 6 squad and

@@ -6,10 +6,11 @@
 # The Dreadnaught, slice set 152: ambient bundle 0x40d0d5a7, 14 groups, 20 squads, 3 patrol
 # beacons. Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and
 # squad counts. Inferred from the row names: a group's squads take its objective and its monitor
-# opens it. Ours: place on a player or after 20 s, and again once the whole group has been dead 10
-# s, also with a player near. Open: both numbers. Not Bungie's script. The beacons are there from
-# the start, as the original's were in recorded missions of these areas (act_mars_m01_valley).
-# They are the posts alone: what a player uses at one is the patrol's own (patrol_*).
+# opens it. Ours: placed as the area loads (a transport comes on a player or after 20 s), and back
+# at its later places once the whole group has been dead 10 s, also with a player near. Open: both
+# numbers. Not Bungie's script. The beacons are there from the start, as the original's were in
+# recorded missions of these areas (act_mars_m01_valley). They are the posts alone: what a player
+# uses at one is the patrol's own (patrol_*).
 
 @activity_bundle(0x40d0d5a7)
 ambient_hiveship_group_1_unwatched sp_enc_ca_hilltop_l_a
@@ -99,169 +100,169 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_sp_enc_ca_hilltop_l_a():
-    sleep_until_timeout(sp_enc_ca_hilltop_l_a.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_hilltop_l_a.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_hilltop_l_a.start()
+    sp_enc_ca_hilltop_l_a.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_hilltop_l_a.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_hilltop_l_a.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_hilltop_l_a.start()
+        sp_enc_ca_hilltop_l_a.start(true)
 
 script sc_sp_enc_ca_hilltop_mid_a():
-    sleep_until_timeout(sp_enc_ca_hilltop_mid_a.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_hilltop_mid_a.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_hilltop_mid_a.start()
+    sp_enc_ca_hilltop_mid_a.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_hilltop_mid_a.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_hilltop_mid_a.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_hilltop_mid_a.start()
+        sp_enc_ca_hilltop_mid_a.start(true)
 
 script sc_sp_enc_ca_hilltop_r_a():
-    sleep_until_timeout(sp_enc_ca_hilltop_r_a.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_hilltop_r_a.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_hilltop_r_a.start()
+    sp_enc_ca_hilltop_r_a.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_hilltop_r_a.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_hilltop_r_a.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_hilltop_r_a.start()
+        sp_enc_ca_hilltop_r_a.start(true)
 
 script sc_sp_enc_ca_hilltop_roam_a():
-    sleep_until_timeout(sp_enc_ca_hilltop_roam_a.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_hilltop_roam_a.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_hilltop_roam_a.start()
+    sp_enc_ca_hilltop_roam_a.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_hilltop_roam_a.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_hilltop_roam_a.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_hilltop_roam_a.start()
+        sp_enc_ca_hilltop_roam_a.start(true)
 
 script sc_sp_enc_ca_hilltop_snipe_a():
-    sleep_until_timeout(sp_enc_ca_hilltop_snipe_a.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_hilltop_snipe_a.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_hilltop_snipe_a.start()
+    sp_enc_ca_hilltop_snipe_a.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_hilltop_snipe_a.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_hilltop_snipe_a.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_hilltop_snipe_a.start()
+        sp_enc_ca_hilltop_snipe_a.start(true)
 
 script sc_sp_enc_ca_hilltop_snipe_b():
-    sleep_until_timeout(sp_enc_ca_hilltop_snipe_b.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_hilltop_snipe_b.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_hilltop_snipe_b.start()
+    sp_enc_ca_hilltop_snipe_b.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_hilltop_snipe_b.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_hilltop_snipe_b.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_hilltop_snipe_b.start()
+        sp_enc_ca_hilltop_snipe_b.start(true)
 
 script sc_sp_enc_ca_pat_a():
-    sleep_until_timeout(sp_enc_ca_pat_a.reached(), 20)  # open value, ours
+    later = out > 25 or held
     sleep_until(not held and (sp_enc_ca_pat_a.reached() or out <= 25))
     out = out + 1
-    sp_enc_ca_pat_a.start()
+    sp_enc_ca_pat_a.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_pat_a.back())  # dead 10 s (open value, ours)
         out = out - 1
         sleep_until(not held and (sp_enc_ca_pat_a.reached() or out <= 25))
         out = out + 1
-        sp_enc_ca_pat_a.start()
+        sp_enc_ca_pat_a.start(true)
 
 script sc_sp_enc_ca_pat_b():
-    sleep_until_timeout(sp_enc_ca_pat_b.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_enc_ca_pat_b.reached() or out <= 24))
     out = out + 2
-    sp_enc_ca_pat_b.start()
+    sp_enc_ca_pat_b.start(later)
     while true:
         sleep_until(not held and sp_enc_ca_pat_b.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_enc_ca_pat_b.reached() or out <= 24))
         out = out + 2
-        sp_enc_ca_pat_b.start()
+        sp_enc_ca_pat_b.start(true)
 
 script sc_sp_enc_hi_b_ent_a():
-    sleep_until_timeout(sp_enc_hi_b_ent_a.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_enc_hi_b_ent_a.reached() or out <= 24))
     out = out + 2
-    sp_enc_hi_b_ent_a.start()
+    sp_enc_hi_b_ent_a.start(later)
     while true:
         sleep_until(not held and sp_enc_hi_b_ent_a.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_enc_hi_b_ent_a.reached() or out <= 24))
         out = out + 2
-        sp_enc_hi_b_ent_a.start()
+        sp_enc_hi_b_ent_a.start(true)
 
 script sc_sp_enc_hi_guard_a():
-    sleep_until_timeout(sp_enc_hi_guard_a.reached(), 20)  # open value, ours
+    later = out > 20 or held
     sleep_until(not held and (sp_enc_hi_guard_a.reached() or out <= 20))
     out = out + 6
-    sp_enc_hi_guard_a.start()
+    sp_enc_hi_guard_a.start(later)
     while true:
         sleep_until(not held and sp_enc_hi_guard_a.back())  # dead 10 s (open value, ours)
         out = out - 6
         sleep_until(not held and (sp_enc_hi_guard_a.reached() or out <= 20))
         out = out + 6
-        sp_enc_hi_guard_a.start()
+        sp_enc_hi_guard_a.start(true)
 
 script sc_sp_enc_hi_hill_a():
-    sleep_until_timeout(sp_enc_hi_hill_a.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (sp_enc_hi_hill_a.reached() or out <= 23))
     out = out + 3
-    sp_enc_hi_hill_a.start()
+    sp_enc_hi_hill_a.start(later)
     while true:
         sleep_until(not held and sp_enc_hi_hill_a.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (sp_enc_hi_hill_a.reached() or out <= 23))
         out = out + 3
-        sp_enc_hi_hill_a.start()
+        sp_enc_hi_hill_a.start(true)
 
 script sc_sp_enc_hi_hill_l_a():
-    sleep_until_timeout(sp_enc_hi_hill_l_a.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_enc_hi_hill_l_a.reached() or out <= 24))
     out = out + 2
-    sp_enc_hi_hill_l_a.start()
+    sp_enc_hi_hill_l_a.start(later)
     while true:
         sleep_until(not held and sp_enc_hi_hill_l_a.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_enc_hi_hill_l_a.reached() or out <= 24))
         out = out + 2
-        sp_enc_hi_hill_l_a.start()
+        sp_enc_hi_hill_l_a.start(true)
 
 script sc_sp_enc_hi_rampart_a():
-    sleep_until_timeout(sp_enc_hi_rampart_a.reached(), 20)  # open value, ours
+    later = out > 23 or held
     sleep_until(not held and (sp_enc_hi_rampart_a.reached() or out <= 23))
     out = out + 3
-    sp_enc_hi_rampart_a.start()
+    sp_enc_hi_rampart_a.start(later)
     while true:
         sleep_until(not held and sp_enc_hi_rampart_a.back())  # dead 10 s (open value, ours)
         out = out - 3
         sleep_until(not held and (sp_enc_hi_rampart_a.reached() or out <= 23))
         out = out + 3
-        sp_enc_hi_rampart_a.start()
+        sp_enc_hi_rampart_a.start(true)
 
 script sc_sp_enc_hi_stairs_a():
-    sleep_until_timeout(sp_enc_hi_stairs_a.reached(), 20)  # open value, ours
+    later = out > 24 or held
     sleep_until(not held and (sp_enc_hi_stairs_a.reached() or out <= 24))
     out = out + 2
-    sp_enc_hi_stairs_a.start()
+    sp_enc_hi_stairs_a.start(later)
     while true:
         sleep_until(not held and sp_enc_hi_stairs_a.back())  # dead 10 s (open value, ours)
         out = out - 2
         sleep_until(not held and (sp_enc_hi_stairs_a.reached() or out <= 24))
         out = out + 2
-        sp_enc_hi_stairs_a.start()
+        sp_enc_hi_stairs_a.start(true)

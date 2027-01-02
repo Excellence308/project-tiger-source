@@ -135,9 +135,9 @@ export class Carriers {
     return changes;
   }
 
-  // Only what a carrier holds: a squad that is respawned comes by itself, and an order to it is not ahead of anything.
+  // Nor is the remove() of the dead that a respawn() of the same step follows.
   unfilled(held, state) {
-    return held?.carrier !== undefined && held.placement === undefined && !stands(state);
+    return held !== undefined && held.placement === undefined && !stands(state);
   }
 
   marked(state, kind, squadKey) {

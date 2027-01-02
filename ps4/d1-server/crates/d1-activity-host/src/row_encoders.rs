@@ -1841,7 +1841,7 @@ impl RowEncoders {
 
     /// Whether this row's carried fields go out. With the squad generations and in a public area every row's do, as far as
     /// [`Self::carries`]. Anywhere else a row's do only once a carrier has had it (spawn mode 3, or a drop of its own), and
-    /// from then on: a row nothing drops stays as it is without the carriers, also where the scripts say respawn (mode 2).
+    /// from then on: a row nothing drops stays as it is without the carriers, but for a respawned squad's mode 2.
     pub fn holds(&self, key: &RowKey) -> bool {
         self.carries() && (self.squad_generation || self.public_area || self.carried.contains(key))
     }
@@ -2330,7 +2330,9 @@ impl RowEncoders {
                     if all {
                         put_u32(&mut image, 0x60, wire.binding);
                     }
-                    if self.hold(key, state) {
+                    // A respawn says so in every activity: with 0 the client brings it in where the room's first enemies stand, not at
+                    // the spawn volumes the content keeps for reinforcements (56578 0x102ce7, 0x179fb0: bit 0 of a volume's +0x8C).
+                    if self.hold(key, state) || (self.carries() && spawn_mode(state) == 2) {
                         image[0x75] = spawn_mode(state);
                     }
                     if all {
@@ -4382,7 +4384,7 @@ mod hop_on_tests {
         assert!(e.carries() && !e.squad_generation() && !e.rows());
     }
 
-    /// A mission (no generations of its own, no public area): the carriers change no row of what nothing drops.
+    /// A mission (no generations of its own, no public area): the carriers change no row of what nothing drops, but that a respawned squad says so.
     #[test]
     fn a_missions_rows_that_nothing_drops_are_as_without_the_carriers() {
         let mission = |carriers: bool| {
@@ -4402,7 +4404,11 @@ mod hop_on_tests {
                 marked["spawnMode"] = json!(2);
             }
             let Encoded::Row(a) = with.encode(key, name, &marked, None, CTX, &map) else { panic!("no row") };
-            let Encoded::Row(b) = without.encode(key, name, &state, None, CTX, &map) else { panic!("no row") };
+            let Encoded::Row(mut b) = without.encode(key, name, &state, None, CTX, &map) else { panic!("no row") };
+            if kind == KIND_SQUAD {
+                let (_, image) = b.a.as_mut().expect("a squad value");
+                assert_eq!(std::mem::replace(&mut image[0x75], 2), 0);
+            }
             assert_eq!(a.a, b.a, "{state}");
             assert!(!with.holds(&key));
         };
@@ -4429,7 +4435,7 @@ mod hop_on_tests {
             let Encoded::Row(Row { a: Some((_, i)), .. }) = e.encode(RowKey { group: 7, kind: KIND_SQUAD, index: 6 }, "squad", &state, None, CTX, &map) else { panic!("no squad value") };
             i[0x75]
         };
-        assert_eq!((squad(&mut e, 2), squad(&mut e, 3), squad(&mut e, 2)), (0, 3, 2));
+        assert_eq!((squad(&mut e, 2), squad(&mut e, 3), squad(&mut e, 2)), (2, 3, 2));
         let key = RowKey { group: 7, kind: KIND_ACTOR, index: 5 };
         let ship = |e: &mut RowEncoders, state: Value| {
             let Encoded::Row(Row { a: Some((_, i)), .. }) = e.encode(key, "actor", &state, None, CTX, &map) else { panic!("no member row") };

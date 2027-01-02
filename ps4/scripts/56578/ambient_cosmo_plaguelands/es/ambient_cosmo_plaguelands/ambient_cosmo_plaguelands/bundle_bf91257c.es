@@ -6,8 +6,9 @@
 # The Plaguelands, slice set 8: ambient bundle 0xbf91257c, 5 groups, 9 squads. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 10 s, also with a
-# player near. Open: both numbers. Not Bungie's script.
+# placed as the area loads (a transport comes on a player or after 20 s), and back at its later
+# places once the whole group has been dead 10 s, also with a player near. Open: both numbers. Not
+# Bungie's script.
 
 @activity_bundle(0xbf91257c)
 ambient_cosmo_plaguelands_group_3 sp_fa_dropship
@@ -62,46 +63,46 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_sp_fa_dropship():
-    sleep_until_timeout(sp_fa_dropship.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_fa_dropship.start()
+    sp_fa_dropship.start(later)
     while true:
         sleep_until(not held and sp_fa_dropship.back())  # dead 10 s (open value, ours)
-        sp_fa_dropship.start()
+        sp_fa_dropship.start(true)
 
 script sc_sp_fa_lookout_a():
-    sleep_until_timeout(sp_fa_lookout_a.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_fa_lookout_a.start()
+    sp_fa_lookout_a.start(later)
     while true:
         sleep_until(not held and sp_fa_lookout_a.back())  # dead 10 s (open value, ours)
-        sp_fa_lookout_a.start()
+        sp_fa_lookout_a.start(true)
 
 script sc_sp_fa_lookout_b():
-    sleep_until_timeout(sp_fa_lookout_b.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_fa_lookout_b.start()
+    sp_fa_lookout_b.start(later)
     while true:
         sleep_until(not held and sp_fa_lookout_b.back())  # dead 10 s (open value, ours)
-        sp_fa_lookout_b.start()
+        sp_fa_lookout_b.start(true)
 
 script sc_sp_fa_shack_a():
-    sleep_until_timeout(sp_fa_shack_a.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_fa_shack_a.start()
+    sp_fa_shack_a.start(later)
     while true:
         sleep_until(not held and sp_fa_shack_a.back())  # dead 10 s (open value, ours)
-        sp_fa_shack_a.start()
+        sp_fa_shack_a.start(true)
 
 script sc_sp_fa_tube_a():
-    sleep_until_timeout(sp_fa_tube_a.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    sp_fa_tube_a.start()
+    sp_fa_tube_a.start(later)
     while true:
         sleep_until(not held and sp_fa_tube_a.back())  # dead 10 s (open value, ours)
-        sp_fa_tube_a.start()
+        sp_fa_tube_a.start(true)

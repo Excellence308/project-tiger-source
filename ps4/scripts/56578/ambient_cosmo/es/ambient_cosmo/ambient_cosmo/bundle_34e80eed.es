@@ -6,10 +6,11 @@
 # The Cosmodrome, slice set 0: ambient bundle 0x34e80eed, 8 groups, 10 squads, 2 patrol beacons.
 # Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
 # counts. Inferred from the row names: a group's squads take its objective and its monitor opens
-# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 10 s,
-# also with a player near. Open: both numbers. Not Bungie's script. The beacons are there from the
-# start, as the original's were in recorded missions of these areas (act_mars_m01_valley). They
-# are the posts alone: what a player uses at one is the patrol's own (patrol_*).
+# it. Ours: placed as the area loads (a transport comes on a player or after 20 s), and back at
+# its later places once the whole group has been dead 10 s, also with a player near. Open: both
+# numbers. Not Bungie's script. The beacons are there from the start, as the original's were in
+# recorded missions of these areas (act_mars_m01_valley). They are the posts alone: what a player
+# uses at one is the patrol's own (patrol_*).
 
 @activity_bundle(0x34e80eed)
 ambient_cosmo_group_1 amb_ambush_underpad
@@ -79,73 +80,73 @@ script sc_ambient():
     sc_makes_room.wake()
 
 script sc_amb_ambush_underpad():
-    sleep_until_timeout(amb_ambush_underpad.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_ambush_underpad.start()
+    amb_ambush_underpad.start(later)
     while true:
         sleep_until(not held and amb_ambush_underpad.back())  # dead 10 s (open value, ours)
-        amb_ambush_underpad.start()
+        amb_ambush_underpad.start(true)
 
 script sc_amb_smpl_fallen_domec01():
-    sleep_until_timeout(amb_smpl_fallen_domec01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_fallen_domec01.start()
+    amb_smpl_fallen_domec01.start(later)
     while true:
         sleep_until(not held and amb_smpl_fallen_domec01.back())  # dead 10 s (open value, ours)
-        amb_smpl_fallen_domec01.start()
+        amb_smpl_fallen_domec01.start(true)
 
 script sc_amb_smpl_fallen_helipad01():
-    sleep_until_timeout(amb_smpl_fallen_helipad01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_fallen_helipad01.start()
+    amb_smpl_fallen_helipad01.start(later)
     while true:
         sleep_until(not held and amb_smpl_fallen_helipad01.back())  # dead 10 s (open value, ours)
-        amb_smpl_fallen_helipad01.start()
+        amb_smpl_fallen_helipad01.start(true)
 
 script sc_amb_smpl_fallen_valley01():
-    sleep_until_timeout(amb_smpl_fallen_valley01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_fallen_valley01.start()
+    amb_smpl_fallen_valley01.start(later)
     while true:
         sleep_until(not held and amb_smpl_fallen_valley01.back())  # dead 10 s (open value, ours)
-        amb_smpl_fallen_valley01.start()
+        amb_smpl_fallen_valley01.start(true)
 
 script sc_amb_smpl_hive_basement02():
-    sleep_until_timeout(amb_smpl_hive_basement02.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_hive_basement02.start()
+    amb_smpl_hive_basement02.start(later)
     while true:
         sleep_until(not held and amb_smpl_hive_basement02.back())  # dead 10 s (open value, ours)
-        amb_smpl_hive_basement02.start()
+        amb_smpl_hive_basement02.start(true)
 
 script sc_amb_smpl_hive_domec01():
-    sleep_until_timeout(amb_smpl_hive_domec01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_hive_domec01.start()
+    amb_smpl_hive_domec01.start(later)
     while true:
         sleep_until(not held and amb_smpl_hive_domec01.back())  # dead 10 s (open value, ours)
-        amb_smpl_hive_domec01.start()
+        amb_smpl_hive_domec01.start(true)
 
 script sc_amb_smpl_hive_frontdoor01():
-    sleep_until_timeout(amb_smpl_hive_frontdoor01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_hive_frontdoor01.start()
+    amb_smpl_hive_frontdoor01.start(later)
     while true:
         sleep_until(not held and amb_smpl_hive_frontdoor01.back())  # dead 10 s (open value, ours)
-        amb_smpl_hive_frontdoor01.start()
+        amb_smpl_hive_frontdoor01.start(true)
 
 script sc_amb_smpl_hive_helipad01():
-    sleep_until_timeout(amb_smpl_hive_helipad01.reached(), 20)  # open value, ours
+    later = held
     if held:
         sleep_until(not held)
-    amb_smpl_hive_helipad01.start()
+    amb_smpl_hive_helipad01.start(later)
     while true:
         sleep_until(not held and amb_smpl_hive_helipad01.back())  # dead 10 s (open value, ours)
-        amb_smpl_hive_helipad01.start()
+        amb_smpl_hive_helipad01.start(true)
