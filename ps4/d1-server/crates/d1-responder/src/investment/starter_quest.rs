@@ -1465,9 +1465,13 @@ pub fn on_arrived(hash: u32) -> Option<String> {
 
 /// The current player talked to a vendor: a step taken there that asks for coming to this place has been there already.
 pub fn on_talked() -> Option<String> {
+    on_counted(super::counts::Event::Medal("arrived"), last_space()?)
+}
+
+/// The activity hash of the social space the current player last arrived in.
+pub fn last_space() -> Option<u32> {
     let account = crate::players::current().unwrap_or_else(crate::players::primary).account;
-    let hash = SPACES.lock().ok()?.get(&account).copied()?;
-    on_counted(super::counts::Event::Medal("arrived"), hash)
+    SPACES.lock().ok()?.get(&account).copied()
 }
 
 /// The store's completion of `activity` (a `Complete`, `CompleteAside` or `Recomplete`), for the

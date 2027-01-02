@@ -99,6 +99,14 @@ character holds the item (ours, `investment/hand_ins.rs`): 4703 to 4707 (the fir
 Variks' choice of weapon), 4817 (the Cult Ghost), 6044 to 6046 (Siege Engine Tech, Vosik Core, Aksis Core). So are 5106 to 5109 (the four relics of
 the Sleeper Simulant) and 4768 (its core): in the list of 50 they stayed on until the next loading, and the Gunsmith kept asking.
 
+## "Collect Reward" over a vendor
+
+The mark is a row of message list `0x80A5FFF2` (`vendor_story_*`), shown in the Tower (1634) for as long as the character holds a
+mission item of the first year: the item turns on its flag, 2249 to 2267 (`0x80A5E36A`), and the vendor's sale for it asks for
+the same flag. Three of these items are taken by the Reef's Cryptarch only (418, above), but marked the Tower's: the Graven Codex
+(2259, which marks the Vanguard too), the Archival Files (2265) and the Warmind Cell (2252). So in the Tower the account's own
+list has these three with state 1, off, while the item is held (`listed::off_in_the_tower`). Not seen in the game yet.
+
 ## The week's modifiers
 
 With `D1_MODIFIER_FLAGS=1` the responder adds the flags of the week as the live game has it (`activities/live-weeks.tsv`): the modifiers

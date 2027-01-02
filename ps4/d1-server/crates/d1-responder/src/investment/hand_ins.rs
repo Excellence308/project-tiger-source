@@ -41,6 +41,12 @@ const HAND_INS: [HandIn; 10] = [
     hand_in(122, 3, 6046, 6186..=6186, 17..=17),  // Lord Saladin: Aksis Core
 ];
 
+/// What the character with this profile holds.
+pub(crate) fn held(profile: &[u8]) -> Vec<u16> {
+    let s = Snapshot { profile: profile.to_vec(), ..Default::default() };
+    (0..PROFILE_SLOTS).map(|n| s.profile_slot(n).0).filter(|c| *c != EMPTY).collect()
+}
+
 /// The interaction at each Iron Lord's statue in the Iron Temple (`temple.rs` of the activity host): the flag its definition asks
 /// for, and the quest Still Among Us it is for.
 const STATUES: [(u16, u16); 8] = [
@@ -56,8 +62,7 @@ const STATUES: [(u16, u16); 8] = [
 
 /// The flags of what the character with this profile holds.
 pub(crate) fn flags(profile: &[u8]) -> Vec<u16> {
-    let s = Snapshot { profile: profile.to_vec(), ..Default::default() };
-    let held: Vec<u16> = (0..PROFILE_SLOTS).map(|n| s.profile_slot(n).0).filter(|c| *c != EMPTY).collect();
+    let held = held(profile);
     let statues = STATUES.iter().filter(|s| held.contains(&s.1)).map(|s| s.0);
     HAND_INS.iter().filter(|h| held.iter().any(|c| h.items.contains(c))).map(|h| h.flag).chain(statues).collect()
 }

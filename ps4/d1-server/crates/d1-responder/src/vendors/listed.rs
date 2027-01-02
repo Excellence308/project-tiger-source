@@ -104,14 +104,29 @@ pub fn licences() -> anyhow::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The field's struct with `flags` in its list.
+/// The first year's mission items that only the Reef's Cryptarch still takes, each with the flag the client turns on while it is
+/// held (`0x80A5E36A`). In the Tower the game answers that flag with "Collect Reward" over its Cryptarch, and the
+/// Graven Codex's over the Vanguard too, for as long as the item is held; neither sells for it there.
+const REEF_ONLY: [(u16, u16); 3] = [(1997, 2259), (2003, 2265), (2006, 2252)]; // Graven Codex, Archival Files, Warmind Cell
+const TOWERS: std::ops::RangeInclusive<u16> = 0..=7;
+
+/// The flags of [`REEF_ONLY`] to turn off: of what this profile holds, when the `space` the Guardian last arrived in is the Tower.
+pub fn off_in_the_tower(space: Option<u16>, profile: &[u8]) -> Vec<u16> {
+    if !space.is_some_and(|a| TOWERS.contains(&a)) {
+        return Vec::new();
+    }
+    let held = crate::investment::hand_ins::held(profile);
+    REEF_ONLY.iter().filter(|r| held.contains(&r.0)).map(|r| r.1).collect()
+}
+
+/// The field's struct with `flags` in its list: on, but for [`REEF_ONLY`]'s, which are only ever listed to be off.
 pub fn image(flags: &[u16]) -> anyhow::Result<Vec<u8>> {
     let mut out = crate::acquired::empty_field(FIELD)?;
     anyhow::ensure!(flags.len() <= PLACES && out.len() >= COUNT + 4 + 4 * PLACES, "{} flags do not fit the account's list", flags.len());
     out[COUNT] = flags.len() as u8;
     for (at, f) in out[COUNT + 4..].chunks_exact_mut(4).zip(flags) {
         at[..2].copy_from_slice(&f.to_le_bytes());
-        at[2] = 2;
+        at[2] = if REEF_ONLY.iter().any(|r| r.1 == *f) { 1 } else { 2 };
     }
     Ok(out)
 }

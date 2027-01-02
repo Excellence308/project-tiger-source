@@ -1494,6 +1494,7 @@ impl Store {
         out.extend(crate::investment::starter_quest::late_offers(self, now).into_iter().flatten());
         let profile = self.chr().profile_object.as_deref().unwrap_or_default();
         out.extend(crate::investment::hand_ins::flags(profile));
+        out.extend(crate::vendors::listed::off_in_the_tower(crate::investment::starter_quest::last_space().and_then(activity_index_of), profile));
         // Only here: in the 50 a relic's stayed on until the next loading, and the Gunsmith went on asking for what he had.
         out.extend(crate::investment::sleeper::flags(profile));
         // These are in the 50 of the 503 too, but that one only goes out with the next loading.
@@ -13020,6 +13021,33 @@ mod tests {
         assert!(!served.contains(&5107));
         s.chr_mut().profile_object = Some(profile_object());
         assert!(s.listed_due().is_some_and(|l| !l.contains(&5107)), "told at once");
+    }
+
+    /// 2 January: "Collect Reward" stood over the Tower's Cryptarch and Vanguard, who had nothing for a Guardian with the Graven
+    /// Codex: only the Reef's Cryptarch takes it, and its sales ask for the same flag.
+    #[test]
+    fn the_tower_promises_nothing_for_what_only_the_reef_takes() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| Path::new(&p).exists()) {
+            return; // the list is written with the game's own codec
+        }
+        let d = tempdir("reef-only");
+        let mut s = open(&d.0, &Sources::default());
+        let off = |s: &Store, space| {
+            crate::investment::starter_quest::on_arrived(space);
+            let list = crate::vendors::listed::image(&s.listed_now()).unwrap();
+            let mut off: Vec<u16> = list[12..].chunks_exact(4).filter(|f| f[2] == 1).map(|f| u16::from_le_bytes([f[0], f[1]])).collect();
+            off.sort_unstable();
+            off
+        };
+        // Warping Claws: the Vanguard takes them, so that mark stays.
+        for (items, flags) in [(vec![1993], vec![]), (vec![1997], vec![2259]), (vec![1993, 1997, 2003, 2006], vec![2252, 2259, 2265])] {
+            let mut profile = profile_object();
+            items.iter().zip(3..).for_each(|(item, slot)| crate::vendor::write_slot(&mut profile, slot, *item, 0, 1));
+            s.chr_mut().profile_object = Some(profile);
+            assert_eq!(off(&s, 0x352e_e663), flags, "the Tower, {items:?}");
+            assert!(off(&s, 0x52dc_2b59).is_empty(), "the Reef's Cryptarch sells for it");
+        }
     }
 
     #[test]
