@@ -33,6 +33,33 @@ The sidecar writes `<folder>/<activity>.<process id>.json` (step, waits, placed 
 objectives; no names, ids or keys of players) at most twice a second and only when it changed, for the
 [mission sandbox](../../docs/SANDBOX.md)'s **Live** view.
 
+## Recordings (`D1_SCRIPTS_RECORD=<folder>`; off when unset, on on our servers)
+
+The sidecar writes all a mission was told to `<folder>/<activity>.<start>.<process id>.jsonl`, once a second, so a run that
+is killed keeps all but its last second. The same input gives the same run ([PROTOCOL.md](PROTOCOL.md)), so that is enough to
+play it again here, as fast as the computer can:
+
+```sh
+node tools/script-host/tools/recordings.mjs <recording>          # where it stood still, and whether these scripts get past it
+node tools/script-host/tools/recordings.mjs all <folder>         # every recording: what goes on now, what stands still now
+node tools/script-host/tools/recordings.mjs keep <recording>     # from now on a test (D1_RECORDINGS_DIR, test/recordings.test.mjs)
+node tools/script-host/tools/recordings.mjs from-log <activity-host.log> <folder>   # recordings rebuilt from an older server log
+```
+
+`D1_REPLAY_SCRIPTS=<an older ps4/scripts/56578>` plays them against other scripts. `all` compares with its last round too
+(`last-results.json` in the folder) and ends with 1 when something that went on stands still.
+
+- **What is in it**: the reports of the game that the scripts read (enemies alive, doors, triggers, areas, deaths), the time, the
+  random seed, the script knobs and a hash of the scripts. **Not in it**: who played (players are `p1`, `p2`, …), names, chat,
+  addresses, keys, folders. A player's file still says when somebody played what: recordings are private, like the server's
+  logs, and never go into the repository, an issue or a pull request.
+- **Cost**, measured with real runs: 3 to 5 ms of processor time and 5 to 16 KB for each minute of a mission. Public areas' own
+  runs (`ambient_*`) are not recorded.
+- **Limits**: it plays the scripts and the script host, not `d1-activity-host` or the game. When changed scripts ask for something
+  else than the recorded player did, the recording no longer fits; a simulated player then goes on, and the tool says which of
+  the two got past the step. A file rebuilt from a log has a tick for each 0.1 s by assumption and lacks picked-up loot and a
+  patrol's kills.
+
 ## Default task for placed squads (`D1_SCRIPTS_DEFAULT_TASK=1`; off when unset, and off in both profiles until a lab run shows squads moving)
 
 The 56578 client moves a squad to firing areas only when its squad row carries the objective reference and a top-level task index with that

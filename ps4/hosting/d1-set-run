@@ -428,9 +428,11 @@ start(){ local name=$1; shift; "$@" > "$LOGS/$name.log" 2> "$LOGS/$name.err.log"
 # Dev binaries (dev keys only): D1H_ACTIVITY_HOST_BIN and D1H_RESPONDER_BIN name a build to run instead of the release's
 # (the responder for both its instances); D1H_ACTIVITY_HOST_ENV_FILE adds D1_* lines to the activity host's own
 # environment (${RUN} and ${LOGS} in a line become this set's folders, e.g. D1_AH_DUMP_FRAMES=${LOGS}/ah-frames.jsonl).
+# recordings.off: no recordings of the missions (tools/script-host/README.md "Recordings").
 # The frames such a dump holds carry the player's machine id: private logs only, never public.
 AH_BIN=$CUR/bin/d1-activity-host; AH_ENV=(MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=1048576)
 RESP_BIN=$CUR/bin/d1-responder
+d1h_flag recordings.off || AH_ENV+=("D1_SCRIPTS_RECORD=$LOGS/recordings")
 if [[ $dev == 1 ]]; then
   [[ -n $D1H_ACTIVITY_HOST_BIN && -x $D1H_ACTIVITY_HOST_BIN ]] && AH_BIN=$D1H_ACTIVITY_HOST_BIN
   [[ -n $D1H_RESPONDER_BIN && -x $D1H_RESPONDER_BIN ]] && RESP_BIN=$D1H_RESPONDER_BIN

@@ -11,6 +11,7 @@
 // Environment: D1_SCRIPTS_DIR (the script folder, unless `hello` names one),
 // D1_BULLSHCRIPT_DIR or D1_TIGER_DIR (the BullShcript checkout),
 // D1_SCRIPT_HOST_LOG=quiet|lua (stderr detail; default: no Lua notes),
+// D1_SCRIPTS_RECORD=<dir> (all the mission was told, for tools/recordings.mjs; off when unset),
 // D1_SCRIPTS_TRACE_CALLS=1 (a short trace of object, interact and squad calls on stderr; off when unset).
 
 import { readFarm } from "./server_farm.mjs";
@@ -50,6 +51,7 @@ export class Sidecar {
   }
 
   send(msg) {
+    this.record?.output(msg);
     // Older hosts reject unknown messages. They can still run the encounter.
     if (msg.type === "wrath_cache" && !this.wrathCache) return;
     // After a reload the scripts begin anew, but the client's activity doesn't: its lifetime never goes back to the start.
@@ -72,6 +74,7 @@ export class Sidecar {
   }
 
   error(text, fatal = false) {
+    this.record?.output({ text, type: "error" });
     this.write({ fatal, text, type: "error" });
   }
 
@@ -275,6 +278,14 @@ export class Sidecar {
     return say(`scripts reloaded, phase ${index} (${fresh.activity.phases[index].name}) started`);
   }
 
+  // OPT-IN (D1_SCRIPTS_RECORD=<dir>): the run's recording, for tools/recordings.mjs. Off: not even loaded.
+  // A public area's own run has no steps to stand still in.
+  async startRecord(activity) {
+    if (!this.env.D1_SCRIPTS_RECORD || this.record || String(activity).startsWith("ambient_")) return;
+    const { Recorder } = await import("./recorder.mjs");
+    this.record = new Recorder(this.env.D1_SCRIPTS_RECORD, { env: this.env, say: (text) => this.write({ text, type: "log" }) });
+  }
+
   // One input line. Returns false once the stream should end.
   async line(text) {
     if (text.trim() === "") {
@@ -289,8 +300,11 @@ export class Sidecar {
     }
     try {
       if (["hello", "players", "active_bundles"].includes(msg.type)) this.last.set(msg.type, msg);
+      if (msg.type === "hello") await this.startRecord(msg.activity);
+      this.record?.input(msg);
       if (msg.type === "hello") {
         await this.hello(msg);
+        this.record?.scripts(this.session?.scripts);
         return true;
       }
       if (msg.type === "end") {
@@ -317,6 +331,8 @@ export class Sidecar {
       // halts with the reason instead of waiting for a `loaded` that never comes (integration
       // review, finding 17). Later failures leave the session running.
       this.error(`${msg.type}: ${error.stack ?? error.message}`, msg.type === "hello");
+    } finally {
+      this.record?.flush(msg.type === "end");
     }
     return true;
   }
@@ -337,6 +353,7 @@ async function main() {
       }
     },
   });
+  process.on("exit", () => sidecar.record?.flush(true));
   const rl = createInterface({ crlfDelay: Number.POSITIVE_INFINITY, input: process.stdin });
   for await (const text of rl) {
     if (!(await sidecar.line(text))) {

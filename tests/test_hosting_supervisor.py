@@ -719,6 +719,10 @@ class SetRunDryRun(unittest.TestCase):
         self.assertNotIn('D1_CHAT', env)
         self.assertNotIn('--seat-bind', out)
 
+    def test_missions_are_recorded_until_the_flag_file_says_off(self):
+        self.assertIn('D1_SCRIPTS_RECORD=' + (self.t / 'logs' / 'talice' / 's1' / 'recordings').as_posix(), self.run_set('together')[2])
+        self.assertNotIn('D1_SCRIPTS_RECORD', self.run_set('together', flags=['recordings.off'])[2])
+
     def test_public_events_are_on_in_every_set_until_their_flag_file_says_off(self):
         content = self.t / 'private' / 'patrol-56578'
         for made in (False, True):

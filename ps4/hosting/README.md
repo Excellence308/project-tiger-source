@@ -247,6 +247,7 @@ Files in `D1H_FLAGS_DIR` (the scripts' own folder on the hosted server; `<home>/
 | `pick-arm.off` | revert a store-off pick to the plain tutorial profile |
 | `mission-gear.off` | a store-off pick's shared Guardian wears the tutorial gear only, not a full set (#966) |
 | `items.on` | the shared set has TIM (below); the relay is given `--items-port` (`up` passes it when the flag exists, `install-systemd` renders it into the relay unit when the flag exists at render time). Absent: nothing changes anywhere |
+| `recordings.off` | no recordings of missions. Without it each set keeps what its missions' scripts were told in `<set log folder>/recordings` (16 MB a set at most, 14 days, 500 MB in all), to play a fault again offline: [what is in them](../../tools/script-host/README.md#recordings-d1_scripts_recordfolder-off-when-unset-on-on-our-servers). It applies from the next set |
 | `chat.on` | the chat mod's server side in `together` (below). Absent: nothing changes |
 
 ### TIM in the shared set (`items.on`)

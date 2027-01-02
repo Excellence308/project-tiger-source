@@ -33,6 +33,10 @@ it names unlicensed paths). Where this document differs, the difference is marke
 - **One run replays exactly.** The same input lines give the same output lines (the scripts' random
   numbers come from `seed`). A host log of the input stream is therefore enough to replay a run
   offline.
+- **Recordings** (`D1_SCRIPTS_RECORD`, `src/recorder.mjs`) are that log: JSON lines. First `{"rec":1,"at","env"}`, then the
+  host's messages as they came, except that player keys are `p1`, `p2`, …, folders in `hello` are left out, `farm_positions` and
+  `wrath_companions` are not kept, and ticks are folded into `{"ticks":N,"now","step"}`. Lines with `out` are what the sidecar
+  said (`phase`, `activity_complete`, `all_dead`, `hard_wipe_armed`, `ended`, `error`, and the `scripts`' hash), for comparing.
 - Within one message's output, `rows` comes first. Then `phase`, `activity_complete`,
   `hard_wipe_armed`, `all_dead` and `ended` follow in that order. After a `tick`, `tick_done`
   comes last.

@@ -6,6 +6,10 @@ set -euo pipefail
 LOG_ROOT=$D1H_LOG_ROOT; STORE_ROOT=$D1H_STORE_ROOT
 find "$LOG_ROOT" -mindepth 2 -maxdepth 2 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
 find "$LOG_ROOT" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+# Recordings of missions (D1_SCRIPTS_RECORD): 14 days, and the newest 500 MB of them.
+find "$LOG_ROOT" -mindepth 4 -maxdepth 4 -path '*/recordings/*.jsonl' -mtime +14 -delete 2>/dev/null || true
+find "$LOG_ROOT" -mindepth 4 -maxdepth 4 -path '*/recordings/*.jsonl' -printf '%T@ %s %p\n' 2>/dev/null | sort -rn \
+  | awk '(sum += $2) > 500e6 { sub(/^[^ ]+ [^ ]+ /, ""); print }' | xargs -r -d '\n' rm -f || true
 # The relay's session map (--session-map): one small file per session, kept as long as the logs.
 find "$D1H_SESSION_MAP" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
 # Save backups taken before staff change a saved game (gives, set-xp, restores): 30 days.
