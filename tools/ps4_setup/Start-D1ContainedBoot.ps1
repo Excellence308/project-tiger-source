@@ -716,7 +716,7 @@ function Assert-D1ServerPortsFree([int]$LowPortOffset = 0, [int[]]$Ports = @(), 
     $held = @($busy | ForEach-Object { Get-D1PortHolderText $_ })
     throw "Refusing: server ports already in use: $($held -join ' '). Close the program named, or restart the PC, then press Play again. If you can't close it, use Our servers instead (Settings): they need none of these ports."
 }
-function Get-D1ListenerScope([int[]]$ProcessIds, [string]$LabAddress, $Listen = $null) {
+function Get-D1ListenerScope([int[]]$ProcessIds, [string]$LabAddress, $Listen = $null, [switch]$AnyUdp) {
     # Whose socket is whose needs the NetTCPIP cmdlets; without them (Wine) the scope cannot be judged, so it is reported as not
     # checked and nothing is refused.
     if ($null -eq $Listen -and -not (Test-D1Cmdlet 'Get-NetTCPConnection')) {
@@ -728,7 +728,8 @@ function Get-D1ListenerScope([int[]]$ProcessIds, [string]$LabAddress, $Listen = 
     [pscustomobject]@{
         Lines = @($Listen | ForEach-Object { "tcp $($_.LocalAddress):$($_.LocalPort)" }) + @($udp | ForEach-Object { "udp $($_.LocalAddress):$($_.LocalPort)" })
         # 127.78.0.x: Play together, one address on this PC per fellow player (loopback as well).
-        Outside = @($Listen + $udp | Where-Object { $_.LocalAddress -notin @('127.0.0.1', $LabAddress) -and $_.LocalAddress -notlike '127.78.0.*' })
+        # -AnyUdp: the relay client's straight way to other players (D1_DIRECT) is a UDP socket of its own; TCP stays refused.
+        Outside = @($Listen + @($udp | Where-Object { -not $AnyUdp }) | Where-Object { $_.LocalAddress -notin @('127.0.0.1', $LabAddress) -and $_.LocalAddress -notlike '127.78.0.*' })
     }
 }
 # Linux refuses ports below 1024 to an ordinary program, so under Wine or Proton the relay (--low-port-offset) and the emulator
@@ -1169,7 +1170,7 @@ if (-not $NoServers -and ($Hosted -or $friends -eq 'host')) {
     if ($still.Count) { Stop-WinServers; throw (Get-D1TakenRefusal $still) }
     # Only loopback and the lab address (the contained network's host address) may be listened on, as for the local servers; a relay
     # outside that is stopped by its pid.
-    $scope = Get-D1ListenerScope @($relayRun.Process.Id) $(if ($Contained) { $ContainedHost } else { $LabIp })
+    $scope = Get-D1ListenerScope @($relayRun.Process.Id) $(if ($Contained) { $ContainedHost } else { $LabIp }) -AnyUdp:($env:D1_DIRECT -eq '1')
     $scope.Lines | Set-Content -LiteralPath (Join-Path $out 'listeners.txt')
     if ($scope.Outside.Count) { Stop-WinServers; throw "Refusing: a server listener is outside loopback/lab: $(@($scope.Outside | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ' ')" }
     Set-Content -LiteralPath (Join-Path $out 'servers.ready') -Value 'ready'

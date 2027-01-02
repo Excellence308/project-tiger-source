@@ -785,17 +785,20 @@ class ListenerScope(unittest.TestCase):
             drv = Path(tmp) / 'driver.ps1'
             drv.write_text(EXTRACT + r'''
 function L($a, $p) { [pscustomobject]@{ LocalAddress = $a; LocalPort = $p; OwningProcess = 4242 } }
-function Get-NetUDPEndpoint { param($ErrorAction) @((L '10.77.0.2' 3075), (L '127.78.0.12' 3074)) }
+function Get-NetUDPEndpoint { param($ErrorAction) @((L '10.77.0.2' 3075), (L '127.78.0.12' 3074)) + $script:more }
 $tcp = @((L '127.0.0.1' 31313), (L '10.77.0.2' 443))
 $ok = Get-D1ListenerScope @(4242) '10.77.0.2' $tcp
 "OK outside=$($ok.Outside.Count) lines=$($ok.Lines -join ';')"
 $bad = Get-D1ListenerScope @(4242) '10.77.0.2' @($tcp + (L '0.0.0.0' 80))
 "BAD outside=$(($bad.Outside | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ' ')"
+$script:more = @((L '::' 58348), (L '0.0.0.0' 58346))   # what 0.1.50's straight way to other players opened while they started
+"UDP refused=$((Get-D1ListenerScope @(4242) '10.77.0.2' $tcp).Outside.Count) direct=$((Get-D1ListenerScope @(4242) '10.77.0.2' $tcp -AnyUdp).Outside.Count) tcp=$((Get-D1ListenerScope @(4242) '10.77.0.2' @($tcp + (L '0.0.0.0' 80)) -AnyUdp).Outside.Count)"
 ''', encoding='utf-8')
             r = run_pwsh(['-File', str(drv)], {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Get-D1ListenerScope,Get-D1UdpEndpoint,Test-D1Cmdlet'})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('OK outside=0 lines=tcp 127.0.0.1:31313;tcp 10.77.0.2:443;udp 10.77.0.2:3075;udp 127.78.0.12:3074', r.stdout)
         self.assertIn('BAD outside=0.0.0.0:80', r.stdout)
+        self.assertIn('UDP refused=2 direct=0 tcp=1', r.stdout)
 
 
 @unittest.skipUnless(PWSH and WINDOWS, 'the lab scripts are Windows scripts')

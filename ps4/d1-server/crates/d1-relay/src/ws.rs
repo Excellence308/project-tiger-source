@@ -147,7 +147,8 @@ pub struct Hello {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub status: bool,
     /// This client's public key for direct connections between players (`crate::direct`): it takes WAYS frames. None when that is off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Was `direct` up to 0.1.50, whose start on Windows refuses the socket of its own: those are told of nobody.
+    #[serde(default, rename = "direct2", skip_serializing_if = "Option::is_none")]
     pub direct: Option<String>,
     /// This client can go on with another player's PC when this server is gone (`crate::takeover`): it takes COMPANY and GUARDIAN frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,6 +260,16 @@ mod tests {
     use crate::mux::{out_queue, Side};
     use crate::ports::Allowlist;
     use futures_util::{sink, stream, FutureExt};
+
+    #[test]
+    fn a_client_up_to_0_1_50_is_told_of_nobody() {
+        let hello = |key: &str| {
+            let text = format!(r#"{{"v":1,"session":"together","tester_key":"","install_id":"","launcher_version":"","release":"","{key}":"k"}}"#);
+            serde_json::from_str::<Hello>(&text).unwrap().direct
+        };
+        assert_eq!(hello("direct"), None);
+        assert_eq!(hello("direct2").as_deref(), Some("k"));
+    }
 
     #[tokio::test]
     async fn failed_write_ends_a_silent_session_but_preserves_a_ready_peer_close() {
