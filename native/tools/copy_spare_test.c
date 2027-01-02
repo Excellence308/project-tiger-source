@@ -36,6 +36,9 @@ static uintptr_t handles = 100;
 static int made, copies;
 static int fail_allocs, fail_views;  // how many of the next ones fail
 static int nfreed;
+static VkBool32 want_dedicated;
+static int req2_calls, dedicated_allocs;
+static VkImage last_dedicated_img;
 static VkImageView gone[64];  // views destroyed at once
 static int ngone;
 static VkResult VKAPI_CALL create_image(VkDevice d, const VkImageCreateInfo* i, const VkAllocationCallbacks* a, VkImage* o) {
@@ -44,8 +47,29 @@ static VkResult VKAPI_CALL create_image(VkDevice d, const VkImageCreateInfo* i, 
 static void VKAPI_CALL requirements(VkDevice d, VkImage i, VkMemoryRequirements* r) {
     (void)d; (void)i; *r = (VkMemoryRequirements){.size = 100, .alignment = 1, .memoryTypeBits = 1};
 }
+static void VKAPI_CALL requirements2(VkDevice d, const VkImageMemoryRequirementsInfo2* info, VkMemoryRequirements2* out) {
+    (void)d;
+    req2_calls++;
+    out->memoryRequirements = (VkMemoryRequirements){.size = 100, .alignment = 1, .memoryTypeBits = 1};
+    VkBaseOutStructure* p = (VkBaseOutStructure*)out->pNext;
+    while (p) {
+        if (p->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS) {
+            VkMemoryDedicatedRequirements* dr = (VkMemoryDedicatedRequirements*)p;
+            dr->prefersDedicatedAllocation = want_dedicated;
+            dr->requiresDedicatedAllocation = VK_FALSE;
+        }
+        p = p->pNext;
+    }
+    assert(info && info->sType == VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2 && info->image != VK_NULL_HANDLE);
+}
 static VkResult VKAPI_CALL allocate(VkDevice d, const VkMemoryAllocateInfo* i, const VkAllocationCallbacks* a, VkDeviceMemory* o) {
-    (void)d; (void)i; (void)a;
+    (void)d; (void)a;
+    if (i && i->pNext) {
+        const VkMemoryDedicatedAllocateInfo* dai = (const VkMemoryDedicatedAllocateInfo*)i->pNext;
+        assert(dai->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO && dai->buffer == VK_NULL_HANDLE);
+        dedicated_allocs++;
+        last_dedicated_img = dai->image;
+    }
     if (fail_allocs) { fail_allocs--; *o = (VkDeviceMemory)(uintptr_t)0xdead; return VK_ERROR_OUT_OF_DEVICE_MEMORY; }  // output undefined
     *o = (VkDeviceMemory)++handles; return VK_SUCCESS;
 }
@@ -159,6 +183,42 @@ static void rollback(int promote) {
     spare_forget(&t);
 }
 
+// Render targets chain VkMemoryDedicatedAllocateInfo when vkGetImageMemoryRequirements2 reports a preference;
+// transient copies and the opt-out flag keep plain allocations.
+static void dedicated_target_memory(void) {
+    vkGetImageMemoryRequirements2 = requirements2;
+    want_dedicated = VK_TRUE;
+    req2_calls = 0; dedicated_allocs = 0; last_dedicated_img = VK_NULL_HANDLE;
+    Target t = {.w = 256, .h = 256, .fmt = VK_FORMAT_R8G8B8A8_UNORM};
+    assert(make_image(&t) == 0);
+    assert(req2_calls == 1 && dedicated_allocs == 1 && last_dedicated_img == t.img);
+
+    // Non-target image_memory() does not request dedicated allocation.
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    assert(image_memory((VkImage)(uintptr_t)999, &m, NULL) == VK_SUCCESS);
+    assert(req2_calls == 1 && dedicated_allocs == 1);
+
+    // Driver reports no preference -> no dedicated pNext chained.
+    want_dedicated = VK_FALSE;
+    Target t2 = {.w = 256, .h = 256, .fmt = VK_FORMAT_R8G8B8A8_UNORM};
+    assert(make_image(&t2) == 0);
+    assert(req2_calls == 2 && dedicated_allocs == 1);
+
+    // Opt-out disables the requirements2 path completely.
+    want_dedicated = VK_TRUE;
+    D.no_dedicated = 1;
+    Target t3 = {.w = 256, .h = 256, .fmt = VK_FORMAT_R8G8B8A8_UNORM};
+    assert(make_image(&t3) == 0);
+    assert(req2_calls == 2 && dedicated_allocs == 1);
+    D.no_dedicated = 0;
+
+    // Missing function pointer falls back cleanly to vkGetImageMemoryRequirements.
+    vkGetImageMemoryRequirements2 = NULL;
+    Target t4 = {.w = 256, .h = 256, .fmt = VK_FORMAT_R8G8B8A8_UNORM};
+    assert(make_image(&t4) == 0);
+    assert(req2_calls == 2 && dedicated_allocs == 1);
+}
+
 int main(void) {
     vkCreateImage = create_image; vkGetImageMemoryRequirements = requirements; vkAllocateMemory = allocate;
     vkBindImageMemory = bind_memory; vkCreateImageView = create_view; vkCmdPipelineBarrier = barrier; vkCmdCopyImage = copy;
@@ -195,6 +255,7 @@ int main(void) {
     failures(1);
     rollback(0);
     rollback(1);
+    dedicated_target_memory();
     puts("copy_spare_test: ok");
     return 0;
 }

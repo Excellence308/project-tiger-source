@@ -21,7 +21,7 @@
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier)                         \
     X(vkCmdCopyBufferToImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkQueueSubmit)          \
     X(vkCreateFence) X(vkWaitForFences) X(vkResetFences) X(vkCreateSemaphore)                     \
-    X(vkDestroySemaphore) X(vkCreateImage) X(vkGetImageMemoryRequirements) X(vkAllocateMemory)    \
+    X(vkDestroySemaphore) X(vkCreateImage) X(vkGetImageMemoryRequirements) X(vkGetImageMemoryRequirements2) X(vkAllocateMemory) \
     X(vkFreeMemory) X(vkBindImageMemory) X(vkCreateBuffer) X(vkDestroyBuffer)                     \
     X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkGetMemoryHostPointerPropertiesEXT) X(vkGetMemoryFdKHR) \
     X(vkGetBufferDeviceAddress) X(vkDeviceWaitIdle) X(vkResetCommandBuffer) X(vkMapMemory) X(vkUnmapMemory)        \

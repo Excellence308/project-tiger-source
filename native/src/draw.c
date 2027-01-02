@@ -267,6 +267,7 @@ static struct {
     u64 labels_waited;
     u64 pass_sync;                      // g_sync when the open pass began
     int merge_passes;                   // D1_NO_PASS_MERGE=1: passes as before (no delayed start, pre-batch upload, clear folding or depth detach)
+    int no_dedicated;                   // D1_NO_DEDICATED_TARGETS=1: skip VkMemoryDedicatedAllocateInfo for render targets
     const Target* dep_clamp;            // this draw's detached depth surface: still limits the render area
     int pass_same_targets;              // current draw targets match the open pass
     Target* pass_restart_out;           // output target whose pass just broke for a late texture split
@@ -2448,7 +2449,7 @@ static void retire_image(VkImage img, VkDeviceMemory mem, VkImageView view) {
 
 // Where images are created, for the count in the stats: one made every frame costs time on every GPU.
 enum { IMG_TARGET, IMG_SUB, IMG_ROW, IMG_VOL, IMG_S8, IMG_TEX, IMG_SELF };
-static VkResult image_memory(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size);
+static VkResult image_memory_ex(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size, int allow_dedicated);
 static int make_image(Target* t) {
     VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                             (t->depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -2461,7 +2462,7 @@ static int make_image(Target* t) {
                             VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, use, VK_SHARING_MODE_EXCLUSIVE};
     CK(vkCreateImage(D.dev, &ii, NULL, &t->img));
     D.img_made[IMG_TARGET]++;
-    VkResult alloc = image_memory(t->img, &t->mem, NULL);
+    VkResult alloc = image_memory_ex(t->img, &t->mem, NULL, 1);
     if (alloc) { vkDestroyImage(D.dev, t->img, NULL); t->img = VK_NULL_HANDLE; }  // tried again at every draw
     CK(alloc);
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->img, VK_IMAGE_VIEW_TYPE_2D, t->fmt, {0},
@@ -2586,16 +2587,32 @@ static int spare_reclaim(void) {
     return n;
 }
 // Device-local memory for an image, bound to it; *mem is null when that fails.
-static VkResult image_memory(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size) {
+// Render targets request a dedicated allocation when the driver prefers or requires one so the GPU can enable
+// framebuffer compression (DCC / fast clears).
+static VkResult image_memory_ex(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size, int allow_dedicated) {
     VkMemoryRequirements mr;
-    vkGetImageMemoryRequirements(D.dev, img, &mr);
-    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    VkMemoryDedicatedAllocateInfo dai = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, NULL, img, VK_NULL_HANDLE};
+    const void* pnext = NULL;
+    if (allow_dedicated && !D.no_dedicated && vkGetImageMemoryRequirements2) {
+        VkImageMemoryRequirementsInfo2 ri = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, NULL, img};
+        VkMemoryDedicatedRequirements dr = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+        VkMemoryRequirements2 mr2 = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dr};
+        vkGetImageMemoryRequirements2(D.dev, &ri, &mr2);
+        mr = mr2.memoryRequirements;
+        if (dr.prefersDedicatedAllocation || dr.requiresDedicatedAllocation) pnext = &dai;
+    } else {
+        vkGetImageMemoryRequirements(D.dev, img, &mr);
+    }
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, pnext, mr.size, d1vk_find_mem(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
     VkResult r = vkAllocateMemory(D.dev, &ai, NULL, mem);
     if (r && spare_reclaim()) r = vkAllocateMemory(D.dev, &ai, NULL, mem);
     if (!r && (r = vkBindImageMemory(D.dev, img, *mem, 0))) vkFreeMemory(D.dev, *mem, NULL);
     if (r) *mem = VK_NULL_HANDLE;
     else if (size) *size = mr.size;
     return r;
+}
+static VkResult image_memory(VkImage img, VkDeviceMemory* mem, VkDeviceSize* size) {
+    return image_memory_ex(img, mem, size, 0);
 }
 // An image with its memory and one view: all three, or none.
 static int image_make(int site, const VkImageCreateInfo* ii, VkImageViewCreateInfo vi, VkImage* img, VkDeviceMemory* mem, VkImageView* view) {
@@ -7457,6 +7474,7 @@ int d1_draw_init(void) {
 #endif
     D.gpl_ok = d1vk_gpl();
     D.merge_passes = !env_on("D1_NO_PASS_MERGE");
+    D.no_dedicated = env_on("D1_NO_DEDICATED_TARGETS");
     for (int i = 0; i < NSLOT; i++) {
         Slot* sl = &D.slot[i];
         VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, d1vk_queue_family()};
