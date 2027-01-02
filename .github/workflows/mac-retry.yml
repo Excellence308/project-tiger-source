@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2027 Project Tiger contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# GitHub cancels a job that got no Mac within 15 minutes. This starts only what was cancelled again, five times at most.
+name: mac-retry
+
+on:
+  workflow_run:
+    workflows: [emulator, macos-release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    steps:
+    - env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        RUN: ${{ github.event.workflow_run.id }}
+      run: |
+        gh run view "$RUN" --json jobs --jq '.jobs[] | select(.conclusion == "cancelled") | .name' | tee cancelled.txt
+        if grep -q '^macos' cancelled.txt; then gh run rerun "$RUN" --failed; fi

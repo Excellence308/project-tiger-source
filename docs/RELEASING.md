@@ -30,9 +30,10 @@
 - **macOS.** `macos-release.yml` takes `shadps4-d1-macos.zip` from the emulator release `emulator-<commit>`, else `emulator-latest`,
   and fails if that release is not of the base zip's emulator commit or has no such asset. It has no other fallback.
   The `-latest` release carries the win64, linux-appimage and macOS zips, so all three platforms get the same
-  emulator commit. If a macOS asset is missing the macOS run fails; the Windows and Linux zips are not affected.
-  If GitHub drops the arm64 job because no `macos-26` machine is free, start the workflow by hand with
-  `-f release_tag=vX.Y.Z -f upload=true -f arm_runner=macos-15`.
+  emulator commit. Windows and Linux don't wait for a Mac: the emulator's macOS zip is added to the same releases when it is
+  built, and a player release that went out without one then gets its macOS zip by itself. When GitHub has no Mac free and
+  cancels a job, `mac-retry.yml` starts it again, up to five times. If `macos-26` stays out of reach, start the workflow by hand
+  with `-f release_tag=vX.Y.Z -f upload=true -f arm_runner=macos-15`.
 - **Reaching testers.** CI uploads only to GitHub. Ops on the VPS side picks up a new `rolling` GitHub release, scans it
   and publishes it for the launcher; a tester's launcher then sees it at its next start (usually within about
   10 minutes of the release appearing).

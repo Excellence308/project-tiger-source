@@ -427,7 +427,12 @@ class EmulatorSource(unittest.TestCase):
         for asset in ("win64", "linux-appimage", "macos"):
             self.assertIn(f"shadps4-d1-{asset}.zip", publish)
         self.assertIn("github.ref == 'refs/heads/main'", publish)
-        self.assertEqual(self.EMU.count("contents: write"), 1)
+        publish, mac = self.EMU.split("\n  publish:\n")[1].split("\n  publish-macos:\n")
+        self.assertEqual([self.EMU.count("contents: write"), publish.count("contents: write"), mac.count("contents: write")], [2, 1, 1])
+        # Windows and Linux never wait for a Mac; its job only adds to the emulator's releases
+        self.assertNotIn("macos-sdl", publish)
+        self.assertIn("needs: [get-info, publish, macos-sdl]", mac)
+        self.assertNotIn("gh release create", mac)
 
     @unittest.skipUnless(find_bash(), "needs bash")
     def test_pruning_keeps_the_newest_five_and_what_a_player_release_names(self):

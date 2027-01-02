@@ -402,7 +402,7 @@ jobs:
           assets="$(gh release view "$mactag" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name] | join(" ")' 2>/dev/null || true)"
           case " $assets " in
             *" shadps4-d1-macos.zip "*) ;;
-            *) mac=skip; echo "macOS: not built (the emulator release $mactag has no shadps4-d1-macos.zip), so there is no macOS zip for this release." > mac-note.txt
+            *) mac=skip; echo "macOS: not built (the emulator release $mactag has no shadps4-d1-macos.zip), so the macOS zip of this release follows once it is built." > mac-note.txt
                echo "::notice::macOS leg skipped: $mactag has no shadps4-d1-macos.zip" ;;
           esac
           start() {
