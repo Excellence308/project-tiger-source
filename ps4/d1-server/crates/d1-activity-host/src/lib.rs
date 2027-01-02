@@ -88,6 +88,7 @@ pub mod fireteam;
 pub mod gather; // an opened chest or material node (#1321)
 pub mod world_loot; // the chests and material nodes of the public areas
 pub mod generated;
+pub mod goes_on; // D1_AH_GOES_ON: another host goes on with a running mission
 pub mod group; // MP(H): several clients in one instance
 pub mod incident_catalog;
 pub mod listener;

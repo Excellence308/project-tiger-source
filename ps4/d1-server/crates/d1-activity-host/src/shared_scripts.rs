@@ -682,6 +682,11 @@ impl ScriptHandle {
         self.with(|s| s.bridge.set_start_phase(table));
     }
 
+    /// See [`ScriptBridge::take_up`].
+    pub fn take_up(&self, activity: u16, identity: &[u8]) -> Option<(u32, u32)> {
+        self.with(|s| s.bridge.take_up(activity, identity))
+    }
+
     pub fn phase_name_hash(&self) -> Option<u32> {
         self.with(|s| s.bridge.phase_name_hash())
     }
@@ -782,6 +787,13 @@ impl SharedScripts {
         let h = ScriptHandle::solo(make());
         m.insert(host, Arc::downgrade(&h.shared));
         h
+    }
+
+    /// The activity `host`'s scripts run.
+    pub fn activity(&self, host: u64) -> Option<u16> {
+        let shared = self.instances.lock().unwrap_or_else(|e| e.into_inner()).get(&host)?.upgrade()?;
+        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.bridge.activity()
     }
 
     /// How many instances have a bridge now.

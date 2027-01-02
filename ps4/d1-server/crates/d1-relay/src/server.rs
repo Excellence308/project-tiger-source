@@ -531,6 +531,49 @@ fn own_copy(dir: &std::path::Path, player: &str) -> Option<Vec<u8>> {
     serde_json::to_vec(&record).ok()
 }
 
+/// Gives a client the record of the mission its player is in as it grows (docs/the-mission-goes-on.md), for as long as the activity host keeps them.
+async fn keep_run(s: Arc<ServerState>, out: OutQueue, player: String) {
+    let Some(dir) = s.shared_store.clone() else { return };
+    let mut given: Option<(std::path::PathBuf, usize)> = None;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut told = false;
+    while !out.gone() {
+        tick.tick().await;
+        if s.takeover_file.as_ref().is_some_and(|f| !f.exists()) {
+            continue;
+        }
+        let (d, p) = (dir.clone(), player.clone());
+        let Ok(run) = tokio::task::spawn_blocking(move || own_run(&d, &p)).await else { return };
+        let Some((path, text)) = run else {
+            if given.take().is_some() || !told {
+                out.send(&Frame::Run { first: true, data: Vec::new() });
+            }
+            told = true;
+            continue;
+        };
+        let from = given.as_ref().filter(|g| g.0 == path && g.1 <= text.len()).map(|g| g.1);
+        for (i, part) in text[from.unwrap_or(0)..].chunks(crate::frame::MAX_DATA).enumerate() {
+            out.wait_room().await; // the game's own traffic goes first
+            out.send(&Frame::Run { first: from.is_none() && i == 0, data: part.to_vec() });
+        }
+        (given, told) = (Some((path, text.len())), true);
+    }
+}
+
+/// The newest record of a mission this player is in.
+// shortcut: every client reads the few files again each second; an index of them when a set holds more than some dozen players.
+fn own_run(dir: &std::path::Path, player: &str) -> Option<(std::path::PathBuf, Vec<u8>)> {
+    let mut runs: Vec<_> = std::fs::read_dir(dir.join(crate::takeover::RUNS)).ok()?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect();
+    runs.sort();
+    let ids: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("identities.json")).ok()?).ok()?;
+    let account = u64::from_str_radix(ids["players"][player]["account"].as_str()?.trim_start_matches("0x"), 16).ok()?;
+    runs.into_iter().rev().find_map(|path| {
+        let text = std::fs::read(&path).ok().filter(|t| t.len() <= crate::takeover::RUN_MOST && crate::takeover::plays_in(t, account))?;
+        Some((path, text))
+    })
+}
+
 /// Keeps a client that can go on without us (`crate::takeover`) told of who plays here, and gives it its own player's Guardian whenever that
 /// changed, at most once in `COPY_EVERY`. Whether we offer it at all is the operator's `D1R_TAKEOVER_FILE`.
 async fn keep_ready(s: Arc<ServerState>, hub: Arc<PeerHub>, out: OutQueue, player: String) {
@@ -1170,9 +1213,11 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
                 let score = o.score.min(crate::takeover::SCORE_MOST as u32);
                 s.peers.offer(p, crate::takeover::Member { n: p.n, key, name: name.clone(), release: clean(&hello.release), score, ids: Default::default() });
             }
-            Some(tokio::spawn(keep_ready(s.clone(), s.peers.clone(), out_ready, name)).abort_handle())
+            let run = o.run.then(|| tokio::spawn(keep_run(s.clone(), out_ready.clone(), name.clone())).abort_handle());
+            let ready = tokio::spawn(keep_ready(s.clone(), s.peers.clone(), out_ready, name)).abort_handle();
+            [Some(ready), run]
         }
-        _ => None,
+        _ => [None, None],
     };
     // The player's Discord status, to a client that can take it.
     let status = hello.status.then(|| {
@@ -1180,7 +1225,7 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         tokio::spawn(crate::status::push(mux.dialed.clone(), mux.measure.clone(), status_out, ah, d1_status::Badge::Solo, crate::status::STALE)).abort_handle()
     });
     let end = pump(mux, stream, sink, out_rx, Some(kill_rx)).await;
-    for t in [status, ready].into_iter().flatten() {
+    for t in ready.into_iter().chain([status]).flatten() {
         t.abort();
     }
     tracing::info!(%tester, session = %session_id, ?end, "session end");

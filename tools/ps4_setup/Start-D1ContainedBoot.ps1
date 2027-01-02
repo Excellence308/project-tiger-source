@@ -1010,6 +1010,7 @@ if ($NoServers) {
             $k, $v = $kv -split '=', 2
             $serverEnv[$k] = $v
         }
+        if ($friends -eq 'serve') { $serverEnv['D1_AH_GOES_ON'] = Join-Path $friendsDir 'store/.goes-on' }   # the mission goes on (docs/the-mission-goes-on.md)
         New-Item -ItemType Directory -Force (Join-Path $friendsDir 'store') | Out-Null
     }
     # An empty value UNSETS the knob. PowerShell 7.6 keeps a variable that Set-Item gives an empty

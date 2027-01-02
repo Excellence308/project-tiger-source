@@ -316,6 +316,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Serve { bind, ah_id, raw_struct_codec, activity } => {
             tracing_subscriber::fmt().with_env_filter("info").init();
+            d1_activity_host::goes_on::start();
             // ── HOOK (stream J, activity framework) ── `D1_AH_ACTIVITY_FRAMEWORK=1` (or a folder)
             // loads the strike/raid/arena/Crucible data and logs its coverage. Off by default;
             // nothing on the wire changes. The script bridge and the host's event paths drive

@@ -40,7 +40,8 @@ clients are told of nobody, and nobody takes over. A player's own switch is the 
 ## What is kept, and what is not
 
 An outage ends the activity that runs: where enemies stand and what a match scored is in the memory of the servers that are gone. A raid
-begins again at the encounter it had reached (the activity host's own checkpoints go along). A mission begins from its start, see Open. What is
+begins again at the encounter it had reached (the activity host's own checkpoints go along). A mission begins from its start, or with `goes-on.on`
+where it was ([the mission goes on](the-mission-goes-on.md)). What is
 earned on a player's PC is not brought back to Our servers now.
 
 Bringing it back, designed and not built: a client sends its own player's record with the revision of the copy it came from. Only for
@@ -76,8 +77,7 @@ and signed in to Our servers once they were back.
 
 ## Open
 
-**Back into a mission at its step.** The activity host can start one at a later phase (`D1_AH_SCRIPTS_START_PHASE`, a lab switch), but the region to
-join in is known only for activities with `regions=` in `ps4/fixtures/56578/scripts/activities.txt`, and no row there has it. Nor can the server send a
+**Back into a mission by itself.** Where it goes on is known ([the mission goes on](the-mission-goes-on.md)), but the server can't send a
 Guardian from orbit into a mission: `handoff` only writes down the next one, and the game goes there by itself only when the one before is complete.
 
 Not seen with the real game: a second player who joins, the emulator, a raid checkpoint that went along, the line in the game, hosting on Windows

@@ -2040,6 +2040,44 @@ impl RowEncoders {
         Some(Row { a: Some((*tag, image)), ..row.clone() })
     }
 
+    /// The squads that lost somebody: the scripts' wave, and who fell of what they asked for in it, per cell.
+    pub fn losses(&self) -> impl Iterator<Item = (&RowKey, u64, Vec<i64>)> {
+        self.squads.iter().filter_map(|(k, w)| {
+            let cells = w.cells.len().max(w.fallen.len());
+            let of = |i: usize| {
+                let asked = w.cells.get(i).copied().unwrap_or(0);
+                let lost = if w.gone && w.empty { 0 } else { i64::from(w.lost.get(i).copied().unwrap_or(0)).clamp(0, asked) };
+                lost + w.fallen.get(i).copied().unwrap_or(0)
+            };
+            let lost: Vec<i64> = (0..cells).map(of).collect();
+            lost.iter().any(|n| *n > 0).then_some((k, w.wave, lost))
+        })
+    }
+
+    /// The row of a squad that stood without `lost` of its wave `wave` when its host ended, for games that come anew
+    /// ([`crate::goes_on`]). The squad and its row are as the scripts placed it.
+    pub fn stands_less(&mut self, key: &RowKey, row: &Row, wave: u64, lost: &[i64]) -> Option<Row> {
+        let w = self.squads.get_mut(key).filter(|w| w.wave == wave && !w.empty && w.fallen.iter().all(|n| *n == 0))?;
+        w.lost = lost.iter().map(|n| *n as i32).collect();
+        if w.all_down() {
+            return self.fallen(key, row);
+        }
+        w.lost.clear();
+        w.fallen = w.cells.iter().enumerate().map(|(i, n)| lost.get(i).copied().unwrap_or(0).clamp(0, *n)).collect();
+        w.cells.iter_mut().zip(&w.fallen).for_each(|(n, down)| *n -= down);
+        let (tag, image) = row.a.as_ref()?;
+        let mut image = image.clone();
+        for (i, n) in w.cells.iter().take(SQUAD_CELLS).enumerate() {
+            image[0x30 + 2 * i..0x32 + 2 * i].copy_from_slice(&(*n as i16).to_le_bytes());
+        }
+        Some(Row { a: Some((*tag, image)), ..row.clone() })
+    }
+
+    /// The scripts' incarnation of a named member that is up.
+    pub fn actor_up(&self, key: &RowKey) -> Option<u32> {
+        self.actors.get(key).filter(|w| w.up).map(|w| w.incarnation)
+    }
+
     /// A row the scripts put back to where it started (a hard wipe): what is made of it next counts from the start.
     pub fn forget(&mut self, key: &RowKey) {
         self.squads.remove(key);

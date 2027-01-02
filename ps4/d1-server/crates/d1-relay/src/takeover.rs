@@ -19,6 +19,7 @@ use anyhow::{bail, ensure, Context, Result};
 use iroh::endpoint::{presets, Connection, QuicTransportConfig};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,12 @@ const WORD_MOST: usize = 1024;
 /// The largest Guardian taken.
 pub const GUARDIAN_MOST: usize = 16 << 20;
 pub const SCORE_MOST: u64 = 1000;
+/// The largest record of a mission taken or given (an hour of a strike is some 150 KB).
+pub const RUN_MOST: usize = 4 << 20;
+/// The activity host's folder of them, in the store.
+pub const RUNS: &str = ".goes-on";
+/// A record nobody wrote on for this long is not gone on with.
+const RUN_KEPT: Duration = Duration::from_secs(30 * 60);
 /// Failed tries in a row, and paces since the first, before Our servers count as gone.
 pub const TRIES: u32 = 4;
 /// Good tries in a row before they count as back.
@@ -285,7 +292,7 @@ impl TakeOver {
     }
 
     pub fn offer(&self) -> Offer {
-        Offer { key: self.me.clone(), score: self.score }
+        Offer { key: self.me.clone(), score: self.score, run: true }
     }
 
     /// The server's word on who plays here.
@@ -354,6 +361,31 @@ impl TakeOver {
                 tracing::warn!("the Guardian was not kept: {e}");
             }
         }
+    }
+
+    /// The record of the mission this player is in (`Frame::Run`).
+    pub fn run(&self, part: &[u8], first: bool) {
+        let path = self.cfg.dir.join("run.jsonl");
+        let done = if first && part.is_empty() {
+            std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        } else if first {
+            write_private(&path, part)
+        } else if std::fs::metadata(&path).is_ok_and(|m| m.len() + part.len() as u64 <= RUN_MOST as u64) {
+            std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, part))
+        } else {
+            Ok(())
+        };
+        if let Err(e) = done {
+            tracing::warn!("the mission's record was not kept: {e}");
+            let _ = std::fs::remove_file(&path); // one with a hole in it is none
+        }
+    }
+
+    /// ... if it is of now.
+    fn own_run(&self) -> Vec<u8> {
+        let path = self.cfg.dir.join("run.jsonl");
+        let fresh = std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a < RUN_KEPT));
+        if fresh { std::fs::read(path).unwrap_or_default() } else { Vec::new() }
     }
 
     /// A new session, on Our servers or not: nothing of the last one's holds.
@@ -447,6 +479,13 @@ impl TakeOver {
                                 let mut copy = vec![0; n];
                                 recv.read_exact(&mut copy).await.ok()?;
                                 t.file(&m, &copy);
+                                let n = recv.read_u32().await.ok()? as usize;
+                                if n > RUN_MOST {
+                                    return None;
+                                }
+                                let mut run = vec![0; n];
+                                recv.read_exact(&mut run).await.ok()?;
+                                t.file_run(&m, &run);
                                 let state = hosting.state.clone();
                                 drop(hosting);
                                 let (sink, stream) = framed(recv, send);
@@ -605,6 +644,7 @@ impl TakeOver {
         }
         if let (Some(me), Ok(copy)) = (self.member(&self.me), std::fs::read(self.cfg.dir.join("guardian.json"))) {
             self.file(&me, &copy);
+            self.file_run(&me, &self.own_run());
         }
         let (program, args) = self.cfg.serve.split_first().context("this PC can't host")?;
         let mut log = std::fs::File::create(self.cfg.dir.join("servers.log"))?; // why they did not start
@@ -656,6 +696,22 @@ impl TakeOver {
         }
     }
 
+    /// Keeps the record of a mission `m` was in for this PC's activity host. The first of a mission's players to come gives it.
+    fn file_run(&self, m: &Member, run: &[u8]) {
+        if !soid(&m.ids["account"]).is_some_and(|a| plays_in(run, a)) {
+            return;
+        }
+        let first = run.split(|b| *b == b'\n').next().unwrap_or_default();
+        let name: String = Sha256::digest(first).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let dir = self.cfg.dir.join("store").join(RUNS);
+        let path = dir.join(format!("{name}.jsonl"));
+        if !path.exists() {
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| write_private(&path, run)) {
+                tracing::warn!("a mission's record was not kept: {e}");
+            }
+        }
+    }
+
     /// A way into `host`'s servers, this PC's own or another's.
     async fn enter(self: &Arc<Self>, ep: &Endpoint, plan: &Plan) -> Result<(BoxSink, BoxStream)> {
         match plan {
@@ -684,10 +740,23 @@ impl TakeOver {
                 send.write_u8(b'p').await?;
                 send.write_u32(copy.len() as u32).await?;
                 send.write_all(&copy).await?;
+                // only PCs of one release come together (`decide`), so the other knows of it
+                let run = self.own_run();
+                send.write_u32(run.len() as u32).await?;
+                send.write_all(&run).await?;
                 Ok(framed(recv, send))
             }
         }
     }
+}
+
+/// Whether the player with this account is in the mission of this record (the activity host's `goes_on.rs`), by the last it says of its players.
+/// A player's characters differ from the account only in the low 12 bits.
+pub fn plays_in(run: &[u8], account: u64) -> bool {
+    let last = run.split(|b| *b == b'\n').rev().find(|l| l.starts_with(b"{\"world\"") && l.windows(9).any(|w| w == b"\"seats\":["));
+    let Some(seats) = last.and_then(|l| serde_json::from_slice::<serde_json::Value>(l).ok()) else { return false };
+    let who = |s: &serde_json::Value| u64::from_str_radix(s["identity"].as_str()?.get(0x30..0x40)?, 16).ok().map(u64::swap_bytes);
+    seats["world"]["seats"].as_array().is_some_and(|all| all.iter().any(|s| s["gone"].is_null() && who(s).is_some_and(|c| c >> 12 == account >> 12)))
 }
 
 /// Of the activity host's raid file, the rows of these players: `{"checkpoints": [[CHARACTER, ...]], "looted": [[CHARACTER, ...]]}`.

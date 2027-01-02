@@ -2371,6 +2371,20 @@ impl ActivityInstance {
         table.get(&hash).map(|&i| (hash, i))
     }
 
+    /// A playlist gives the strike its player was cut off from, not another one ([`crate::goes_on`]).
+    fn same_again(&self, launched: Option<(u32, u16)>, struct_image: &[u8]) -> Option<(u32, u16)> {
+        use d1_oracle::activity_host::replicate_membership::{IDENTITY_SIZE, JOIN_REQUEST_IDENTITY};
+        let (hash, index) = launched?;
+        let same = || {
+            let dir = crate::goes_on::folder()?;
+            let members = self.strike_playlists.get(&hash)?;
+            let here = crate::group::requested_host(struct_image).and_then(|h| self.shared_scripts.as_ref()?.activity(h));
+            let cut_off = || Some(crate::goes_on::claim(&dir, None, struct_image.get(JOIN_REQUEST_IDENTITY..JOIN_REQUEST_IDENTITY + IDENTITY_SIZE)?)?.head.activity);
+            here.or_else(cut_off).filter(|i| members.contains(i))
+        };
+        Some((hash, same().unwrap_or(index)))
+    }
+
     /// The index of the strike or story playlist this instance was launched from.
     fn launched_playlist(&self) -> Option<u16> {
         let (hash, _) = self.followed.filter(|(h, _)| self.strike_playlists.contains_key(h))?;
@@ -3096,6 +3110,7 @@ impl ActivityInstance {
                     _ => None,
                 };
                 let launched = self.followed_activity_index(crate::group::requested_host(struct_image), mission);
+                let launched = if mission.is_none() { self.same_again(launched, struct_image) } else { launched };
                 self.lab_start = lab_start().filter(|l| launched.is_some_and(|(_, i)| i == l.from));
                 // By when the Tower was launched, so that everybody in it is in the same one.
                 let unix = crate::group::requested_host(struct_image).zip(self.group.as_ref()).and_then(|(h, g)| g.launched_at(h));
@@ -3595,6 +3610,14 @@ impl ActivityInstance {
     /// comes later is put where the party is.
     fn begin_at_checkpoint(&mut self, struct_image: &[u8]) {
         use d1_oracle::activity_host::replicate_membership::{IDENTITY_SIZE, JOIN_REQUEST_IDENTITY};
+        // D1_AH_GOES_ON: the run this player was in when its host ended goes on.
+        let taken_up = struct_image.get(JOIN_REQUEST_IDENTITY..JOIN_REQUEST_IDENTITY + IDENTITY_SIZE)
+            .and_then(|id| self.script_bridge.as_ref()?.take_up(self.activity_index, id));
+        if let Some((region, spawn)) = taken_up {
+            self.set_start_region(region);
+            self.start_region = Some((region, spawn));
+            return;
+        }
         if let (Some(lab), Some(bridge)) = (self.lab_start.as_ref(), self.script_bridge.as_ref()) {
             tracing::info!("⭐ D1_AH_LAB_START: {lab:?}");
             let (index, at) = (lab.index, lab.at);

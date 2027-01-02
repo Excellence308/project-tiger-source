@@ -980,6 +980,11 @@ impl Mux {
                     t.guardian(&data, last);
                 }
             }
+            (Side::Client, Frame::Run { first, data }) => {
+                if let Some(t) = self.take_over.get() {
+                    t.run(&data, first);
+                }
+            }
             (Side::Server(_), Frame::Company(json)) => {
                 if let (Some(PeerLink::Server { hub, n, token }), Ok(v)) = (&self.peer, serde_json::from_slice::<serde_json::Value>(&json)) {
                     if let Some(score) = v["score"].as_u64() {
@@ -988,7 +993,7 @@ impl Mux {
                     self.measure.links(&v["links"]);
                 }
             }
-            (Side::Server(_), Frame::Status(_) | Frame::Ways(_) | Frame::Guardian { .. }) => return Err(End::Protocol("STATUS, WAYS or GUARDIAN sent to a server".into())),
+            (Side::Server(_), Frame::Status(_) | Frame::Ways(_) | Frame::Guardian { .. } | Frame::Run { .. }) => return Err(End::Protocol("STATUS, WAYS, GUARDIAN or RUN sent to a server".into())),
             (Side::Client, Frame::OpenTcp { .. }) => {
                 return Err(End::Protocol("OPEN_TCP sent to a client".into()))
             }

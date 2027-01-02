@@ -453,7 +453,7 @@ impl Columns {
 }
 
 /// Per-player PvE totals. The wire order comes from Columns, as in Crucible.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MissionScore {
     pub kills: u32,
     pub deaths: u32,

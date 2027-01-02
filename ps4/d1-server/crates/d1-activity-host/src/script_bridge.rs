@@ -96,6 +96,8 @@ use crate::row_encoders::{
 };
 use crate::rows::{FramePlan, Row, RowKey, RowTable};
 
+mod going_on;
+
 pub const PROTO: u32 = 1;
 /// Script ticks per second: one per udt 5 stamp step (PROTOCOL.md "Clock and ordering").
 pub const TICK_HZ: u32 = 10;
@@ -156,7 +158,7 @@ pub struct ItemChange {
     pub wire: Option<Value>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerInfo {
     pub key: String,
     pub slot: u32,
@@ -170,7 +172,7 @@ pub struct PlayerInfo {
 }
 
 /// Host → sidecar (tools/script-host/PROTOCOL.md). A row is named by `bundle` and `type_index`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMsg {
     Hello {
@@ -239,7 +241,7 @@ pub enum HostMsg {
     Kill { key: String, count: u32 },
     /// On a scripted patrol: a member of the fireteam did something else its missions count, `count` times: `emote`, `gather` (a
     /// chest or a material node opened) or `orb` (an orb made).
-    Deed { what: &'static str, count: u32 },
+    Deed { what: std::borrow::Cow<'static, str>, count: u32 },
     /// On a scripted patrol: a member of the fireteam dropped the mission.
     MissionDropped {},
     /// The client's pickup incident carried an enabled loot row's material.
@@ -2820,6 +2822,9 @@ struct Run {
     /// [`ARRIVAL_ANSWERED`]).
     arrival_in: std::collections::BTreeSet<Option<[u8; 8]>>,
     arrival_answers: std::collections::BTreeSet<Option<[u8; 8]>>,
+    /// The record of a run another host began, until this one is where that was ([`crate::goes_on`]); then `resumed`.
+    replay: Option<going_on::Replay>,
+    resumed: bool,
 }
 
 /// The script clock's hold after a phase's move (see [`ScriptConfig::arrival_cushion`]).
@@ -3048,6 +3053,8 @@ pub struct ScriptBridge {
     dead_players: std::collections::BTreeSet<[u8; 8]>,
     /// The players who left (they keep their slot in `players`; a player who joins again is back).
     left_players: std::collections::BTreeSet<[u8; 8]>,
+    /// The scripts' tick at which each of them left.
+    left_at: HashMap<[u8; 8], u64>,
     /// The stamp the reset list must carry (see [`WIPE_STEPS`]), until a full list takes it.
     wipe_pin: Option<u32>,
     /// The per-host incident counter's next value (see [`incident_head`]).
@@ -3082,6 +3089,14 @@ pub struct ScriptBridge {
     beside_ambient: Option<u32>,
     /// The zone to capture a mission's scripts opened last, and the number of its last reset.
     mission_zone: Option<((u32, i16), u32)>,
+    /// The rewards service, and what it is put back to after a replay, which pays nobody.
+    rewards: Arc<Mutex<dyn ActivityRewards + Send>>,
+    paid_after: Option<Arc<Mutex<dyn ActivityRewards + Send>>>,
+    /// `D1_AH_GOES_ON` ([`crate::goes_on`]): where the records are, this run's, the one to go on with, and where its players were.
+    goes_on: Option<std::path::PathBuf>,
+    journal: Option<crate::goes_on::Journal>,
+    going_on: Option<crate::goes_on::Record>,
+    places: HashMap<[u8; 8], (u32, u32)>,
 }
 
 /// In which order the party first entered each slice set and each bundle: one order for everybody, so that a player who
@@ -3129,7 +3144,7 @@ impl Whereabouts {
 }
 
 /// What the scripts hear of a zone (PROTOCOL.md `capturable`). `owner` -1: the report does not say whose it is.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureSense {
     pub locked: bool,
@@ -3474,6 +3489,12 @@ impl ScriptBridge {
         }
         let on = |knob: bool| knob && !ambient;
         Self {
+            rewards: config.rewards.clone(),
+            paid_after: None,
+            goes_on: if ambient { None } else { crate::goes_on::folder() },
+            journal: None,
+            going_on: None,
+            places: HashMap::new(),
             config,
             start_phase: start_phase_table(),
             launch,
@@ -3548,6 +3569,7 @@ impl ScriptBridge {
             in_public: Default::default(),
             dead_players: Default::default(),
             left_players: Default::default(),
+            left_at: HashMap::new(),
             wipe_pin: None,
             wipe_light: None,
             incident_counter: None,
@@ -3835,7 +3857,7 @@ impl ScriptBridge {
             return;
         };
         tracing::info!("⭐ script bridge: {label} presented item {item}: it is spent");
-        if let Ok(mut rewards) = self.config.rewards.lock() {
+        if let Ok(mut rewards) = self.rewards.lock() {
             if let Err(e) = rewards.item_presented(&who, item) {
                 tracing::warn!("item {item} of {who:?} not spent: {e}");
             }
@@ -3854,7 +3876,7 @@ impl ScriptBridge {
 
     /// `member` took part in the fight that was won: his pay.
     pub fn arena_won(&mut self, member: &CharacterRef, prize: &str, caller: bool) {
-        if let Ok(mut rewards) = self.config.rewards.lock() {
+        if let Ok(mut rewards) = self.rewards.lock() {
             if let Err(e) = rewards.arena(member, prize, caller) {
                 tracing::warn!("{prize} for {member:?}: {e}");
             }
@@ -3909,7 +3931,7 @@ impl ScriptBridge {
         if let Some(player) = player_key_bytes(member) {
             self.say_event(player, crate::public_events::completion_incidents(EventResult::Completed(tier)));
         }
-        if let Ok(mut rewards) = self.config.rewards.lock() {
+        if let Ok(mut rewards) = self.rewards.lock() {
             if let Err(e) = rewards.public_event(member, tier, material) {
                 tracing::warn!("public event for {member:?}: {e}");
             }
@@ -4082,7 +4104,7 @@ impl ScriptBridge {
             .filter(|(_, c)| !player_key_bytes(c).is_some_and(|k| self.left_players.contains(&k)))
             .map(|(slot, c)| {
                 let key = player_key(c);
-                let ready = if run.ready_by_sense { run.ready_keys.contains(&key) } else { run.sensed_at.is_some() };
+                let ready = run.resumed || if run.ready_by_sense { run.ready_keys.contains(&key) } else { run.sensed_at.is_some() };
                 PlayerInfo { key, slot: slot as u32, ready }
             })
             .collect();
@@ -4623,7 +4645,7 @@ impl ScriptBridge {
                 if let (Some(run), Some(id)) = (self.run.as_ref(), struct_image.get(JOIN_REQUEST_IDENTITY..JOIN_REQUEST_IDENTITY + IDENTITY_SIZE)) {
                     if run.activity.index == activity_index && run.activity.hash != 0 {
                         let (c, hash) = (CharacterRef { identity: id.to_vec() }, run.activity.hash);
-                        if let Ok(mut rewards) = self.config.rewards.lock() {
+                        if let Ok(mut rewards) = self.rewards.lock() {
                             if let Err(e) = rewards.activity_started(&c, hash) {
                                 tracing::warn!("start of {hash:#010x} for {c:?}: {e}");
                             }
@@ -5552,10 +5574,14 @@ impl ScriptBridge {
             arrival: None,
             arrival_in: Default::default(),
             arrival_answers: Default::default(),
+            replay: None,
+            resumed: false,
         });
+        self.going_on_begins(now);
     }
 
     fn stop_run(&mut self, mut run: Run, _now: Instant) {
+        self.record_ends();
         if let Some(link) = run.link.as_mut() {
             let _ = link.send(&HostMsg::End);
         }
@@ -5943,14 +5969,14 @@ impl ScriptBridge {
             self.patrol_kills.push_front(report);
             self.send(HostMsg::Kill { key, count: kills });
             if crate::reward_forward::kill_words(&crate::state::kill_facts(image)).contains(&"precision") {
-                self.send(HostMsg::Deed { what: "precision", count: kills });
+                self.send(HostMsg::Deed { what: "precision".into(), count: kills });
             }
             return;
         }
-        pay_kills(&self.config.rewards, killer, kills, &crate::state::kill_facts(image));
+        pay_kills(&self.rewards, killer, kills, &crate::state::kill_facts(image));
         // shortcut: only the reporting player's own kills drop, a teammate's client numbers its reports by itself; when a two-player capture shows the rule
         if self.reporter.or_else(|| crate::state::incident_sender(image)) == crate::state::kill_credit(image) {
-            drop_for_kill(&self.config.rewards, killer, image);
+            drop_for_kill(&self.rewards, killer, image);
         }
     }
 
@@ -5971,7 +5997,7 @@ impl ScriptBridge {
     fn member_died(&self, victim: Option<[u8; 8]>) {
         let Some(key) = victim.or(self.reporter) else { return };
         let Some(who) = self.players.iter().find(|c| crate::scoreboard_rows::native_identity(&c.identity) == Some(key)) else { return };
-        tell_death(&self.config.rewards, who);
+        tell_death(&self.rewards, who);
     }
 
     /// The medals and Orbs in one report, for the player who sent it: each client reports its own player's.
@@ -5981,7 +6007,7 @@ impl ScriptBridge {
         for name in medal_names(&self.config.incidents, image, n) {
             let orbs = format!("orb:{}", crate::state::incident_orbs(image));
             let name = if name == "orb" { &orbs } else { name };
-            if let Ok(mut rewards) = self.config.rewards.lock() {
+            if let Ok(mut rewards) = self.rewards.lock() {
                 if let Err(e) = rewards.medal(who, name, 0) {
                     tracing::warn!("medal {name} for {who:?}: {e}");
                 }
@@ -6007,7 +6033,7 @@ impl ScriptBridge {
         self.patrol_deeds.truncate(31);
         self.patrol_deeds.push_front(body);
         for (what, count) in deeds.into_iter().filter(|(_, count)| *count > 0) {
-            self.send(HostMsg::Deed { what, count });
+            self.send(HostMsg::Deed { what: what.into(), count });
         }
     }
 
@@ -6030,7 +6056,7 @@ impl ScriptBridge {
             tracing::info!("script bridge: tutorial_weapon_special again: already granted this run");
             return;
         }
-        grant_special_weapon(&self.config.rewards, &self.players);
+        grant_special_weapon(&self.rewards, &self.players);
     }
 
     /// F52: a reported player trigger arms the props its rules name, `order` x 0.2 s apart.
@@ -6257,6 +6283,8 @@ impl ScriptBridge {
         let Some(link) = run.link.as_mut() else { return };
         if let Err(e) = link.send(&msg) {
             Self::halt(run, format!("send failed: {e}"));
+        } else if let Some(j) = self.journal.as_mut() {
+            j.sent(&msg);
         }
     }
 
@@ -6280,11 +6308,19 @@ impl ScriptBridge {
         // Launch (and retry a sidecar that did not start).
         if run.link.is_none() && run.retry_at.is_some_and(|t| now >= t) {
             run.attempts += 1;
+            let replayed = run.replay.as_ref().map(going_on::Replay::head);
             match (self.launch)(&run.activity) {
                 Ok(mut link) => {
-                    let seed = run_seed();
+                    let seed = replayed.as_ref().map_or_else(run_seed, |h| h.seed);
                     tracing::info!("script bridge: {}: random seed {seed}", run.activity.activity);
-                    let week = crate::playlist_entries::week(run.activity.index, d1_bap::modifier_weeks::now());
+                    let week = match &replayed {
+                        Some(h) => h.week,
+                        None => crate::playlist_entries::week(run.activity.index, d1_bap::modifier_weeks::now()),
+                    };
+                    let phase_index = match &replayed {
+                        Some(h) => h.phase_index,
+                        None => self.start_phase.get(&run.activity.index).copied(),
+                    };
                     if let Some(week) = week {
                         tracing::info!("script bridge: {}: week {week} of the content's calendar", run.activity.activity);
                     }
@@ -6297,7 +6333,7 @@ impl ScriptBridge {
                         bundles_path: run.activity.bundles_path.clone(),
                         incidents_path: self.config.incidents_path.clone(),
                         tick_hz: TICK_HZ,
-                        phase_index: self.start_phase.get(&run.activity.index).copied(),
+                        phase_index,
                         seed: Some(seed),
                         week,
                     };
@@ -6305,6 +6341,8 @@ impl ScriptBridge {
                         Ok(()) => {
                             run.link = Some(link);
                             run.retry_at = None;
+                            let head = crate::goes_on::Head::new(run.activity.index, seed, week, phase_index);
+                            self.record_begins(head);
                         }
                         Err(e) => run.retry_at = Self::retry(run, now, format!("hello: {e}")),
                     }
@@ -6312,6 +6350,10 @@ impl ScriptBridge {
                 Err(e) => run.retry_at = Self::retry(run, now, e),
             }
         }
+        if self.replays() {
+            return self.replay_due(now);
+        }
+        let Some(run) = self.run.as_mut() else { return };
         // D1_AH_SCRIPTS_START_PHASE (lab): the catch-up goes one value per frame, each once the last went out.
         // Armed at the phase message, which the real sidecar sends before the scripts' first
         // lifetime value (run gh61: 3 -> 1 undid the ramp): wait for that value, or 2 s.
@@ -6690,6 +6732,7 @@ impl ScriptBridge {
             return;
         }
         self.left_players.insert(player);
+        self.left_at.insert(player, self.rows.tick(now).into());
         self.in_public.remove(&Some(player));
         if self.dead_players.remove(&player) {
             self.wipe_dead = self.wipe_dead.saturating_sub(1);
@@ -6783,12 +6826,15 @@ impl ScriptBridge {
     /// Where the party starts again: the scripts' respawn point, else the phase's area.
     fn restart_area(&self) -> Option<(u32, u32)> {
         let run = self.run.as_ref()?;
-        let named = |region| {
-            let world = &run.activity.world;
-            let phase = self.phase_name_hash().and_then(|p| crate::spawn_transitions::phase(world, p));
-            phase.or_else(|| crate::spawn_transitions::area(world, region)).or_else(|| self.entrances.get(&region).copied().filter(|&e| !crate::spawn_transitions::is_no_point(world, region, e))).or_else(|| crate::spawn_transitions::start_area(world, region)).filter(|_| self.spawn_transitions)
-        };
-        run.respawn_point.flatten().or(run.phase_region.map(|r| (r, named(r).unwrap_or(crate::spawn_transitions::UNNAMED))))
+        run.respawn_point.flatten().or(run.phase_region.map(|r| (r, self.spawn_in(run, r).unwrap_or(crate::spawn_transitions::UNNAMED))))
+    }
+
+    /// The spawn point to come back to in slice set `region`, where one is known.
+    fn spawn_in(&self, run: &Run, region: u32) -> Option<u32> {
+        let world = &run.activity.world;
+        let phase = self.phase_name_hash().and_then(|p| crate::spawn_transitions::phase(world, p));
+        let entrance = || self.entrances.get(&region).copied().filter(|&e| !crate::spawn_transitions::is_no_point(world, region, e));
+        phase.or_else(|| crate::spawn_transitions::area(world, region)).or_else(entrance).or_else(|| crate::spawn_transitions::start_area(world, region)).filter(|_| self.spawn_transitions)
     }
 
     /// Move the restart to the step that is due (see [`RESTART_STEPS`]).
@@ -6906,17 +6952,7 @@ impl ScriptBridge {
                 }
                 1 => {
                     // The reset list, generation + 1, lifetime 0.
-                    let mut changed = self.rows.wipe_reset();
-                    // The game builds its new world from this list: in it they were never placed, as at the start.
-                    // So is who fell in an earlier phase, squads and named members: their rows still ask for the bodies.
-                    let mut unplaced = std::mem::take(&mut self.phase_placed);
-                    unplaced.extend(self.lost_enemies());
-                    unplaced.extend(self.encoders.squads_down());
-                    self.encoders.forget_losses();
-                    for k in unplaced {
-                        self.encoders.forget(&k);
-                        changed += usize::from(self.rows.reset(k));
-                    }
+                    let changed = self.wipe_rows();
                     // The board starts again with the world, the orbs apart: it is part of the reset list.
                     let live = self.run.as_ref().is_some_and(|r| self.board_live(r.activity.index));
                     if let Some(run) = self.run.as_mut().filter(|_| live) {
@@ -6987,6 +7023,22 @@ impl ScriptBridge {
             return;
         }
         self.wipe_row(w.start, tick);
+    }
+
+    /// The rows of the world a wipe builds anew. Returns how many changed.
+    fn wipe_rows(&mut self) -> usize {
+        let mut changed = self.rows.wipe_reset();
+        // The game builds its new world from this list: in it they were never placed, as at the start.
+        // So is who fell in an earlier phase, squads and named members: their rows still ask for the bodies.
+        let mut unplaced = std::mem::take(&mut self.phase_placed);
+        unplaced.extend(self.lost_enemies());
+        unplaced.extend(self.encoders.squads_down());
+        self.encoders.forget_losses();
+        for k in unplaced {
+            self.encoders.forget(&k);
+            changed += usize::from(self.rows.reset(k));
+        }
+        changed
     }
 
     /// An encounter (a script phase after the opening) started: the insertion_point pair, indices 2n
@@ -7124,7 +7176,7 @@ impl ScriptBridge {
                     status.set_phase(index, name.as_deref());
                 }
                 if SUBCLASS_PHASES.iter().any(|(a, p)| *a == run.activity.index && Some(*p) == name.as_deref()) {
-                    give_midway(&self.config.rewards, &self.players, run.activity.hash);
+                    give_midway(&self.rewards, &self.players, run.activity.hash);
                 }
                 let begins_here = index > 0
                     && run.mission_phase.is_none()
@@ -7146,7 +7198,7 @@ impl ScriptBridge {
                             // The same round again after a wipe is not done yet.
                             Some(score) => if score.round < round {
                                 let word = score.round_done(round, now);
-                                tell_points(&self.config.rewards, present_of(&self.players, &self.left_players), &word, run.activity.hash);
+                                tell_points(&self.rewards, present_of(&self.players, &self.left_players), &word, run.activity.hash);
                             }
                             None => run.elders = Some(crate::elders_score::Score::new(round, now)),
                         }
@@ -7381,7 +7433,7 @@ impl ScriptBridge {
             }
             SidecarMsg::PatrolMission { reputation, glimmer, xp, incident, coins } => {
                 let kind = incident.and_then(|name| self.config.incidents.index_of(name)).and_then(crate::completion::patrol_kind);
-                if let Ok(mut rewards) = self.config.rewards.lock() {
+                if let Ok(mut rewards) = self.rewards.lock() {
                     for c in present_of(&self.players, &self.left_players) {
                         if let Err(e) = rewards.patrol_mission(c, reputation, glimmer, xp, coins) {
                             tracing::warn!("patrol mission for {c:?}: {e}");
@@ -7397,7 +7449,7 @@ impl ScriptBridge {
                 }
             }
             SidecarMsg::PrisonRound { round } => {
-                if let Ok(mut rewards) = self.config.rewards.lock() {
+                if let Ok(mut rewards) = self.rewards.lock() {
                     for c in present_of(&self.players, &self.left_players) {
                         if let Err(e) = rewards.prison_round(c, round) {
                             tracing::warn!("the Prison's round {round} for {c:?}: {e}");
@@ -7413,7 +7465,7 @@ impl ScriptBridge {
                 if run.wrath_final_room && !run.complete && !run.wrath_claims.contains(&player) && !player.is_empty() {
                     let mut roster = present_of(&self.players, &self.left_players).filter(|c| player_key(c) == player);
                     if let (Some(c), None) = (roster.next(), roster.next()) {
-                        if let Ok(mut rewards) = self.config.rewards.lock() {
+                        if let Ok(mut rewards) = self.rewards.lock() {
                             match rewards.wrath_cache(c, run.activity.hash) {
                                 Ok(()) => { run.wrath_claims.insert(player); }
                                 Err(e) => tracing::warn!("Wrath cache for {c:?}: {e}"),
@@ -7424,6 +7476,9 @@ impl ScriptBridge {
             }
             SidecarMsg::ActivityComplete {} => {
                 run.complete = true;
+                if let Some(j) = self.journal.take() {
+                    j.over();
+                }
                 if self.scoreboard {
                     // `board_live`, spelled out: `run` is borrowed from `self` here.
                     let listed = self.encoders.rows_here(u32::from(run.activity.index)) && !self.encoders.rows_here(u32::MAX);
@@ -7443,7 +7498,7 @@ impl ScriptBridge {
                         run.activity.activity
                     );
                 }
-                if let Ok(mut rewards) = self.config.rewards.lock() {
+                if let Ok(mut rewards) = self.rewards.lock() {
                     for c in &self.players {
                         if run.activity.hash != 0 {
                             if let Err(e) = rewards.activity_completed(c, run.activity.hash) {
@@ -7460,10 +7515,10 @@ impl ScriptBridge {
                 }
                 if let Some(mut score) = run.elders.take() {
                     let word = score.round_done(0, now);
-                    tell_points(&self.config.rewards, present_of(&self.players, &self.left_players), &word, run.activity.hash);
+                    tell_points(&self.rewards, present_of(&self.players, &self.left_players), &word, run.activity.hash);
                 }
                 // What a strike bounty asks of the whole run; told under the playlist, as the completion is.
-                if let Ok(mut rewards) = self.config.rewards.lock() {
+                if let Ok(mut rewards) = self.rewards.lock() {
                     for c in present_of(&self.players, &self.left_players) {
                         let score = crate::scoreboard_rows::native_identity(&c.identity).and_then(|i| run.score.get(&i)).cloned().unwrap_or_default();
                         for word in run_words(&score, run.wiped) {
@@ -7518,7 +7573,7 @@ impl ScriptBridge {
                 // Run fg2j: a cinematic-only activity's 8 ends it for the client; the live host
                 // then reset the profile's current activity (`ffff`).
                 if run.activity.end == EndKind::Cinematic && run.activity.hash != 0 {
-                    if let Ok(mut rewards) = self.config.rewards.lock() {
+                    if let Ok(mut rewards) = self.rewards.lock() {
                         for c in &self.players {
                             if let Err(e) = rewards.activity_ended(c, run.activity.hash) {
                                 tracing::warn!("end of {} for {c:?}: {e}", run.activity.activity);
@@ -7663,7 +7718,7 @@ impl ScriptBridge {
                 return;
             }
             if row == KETCH_CLEARED && heroic && c.state.get("state").and_then(Value::as_u64) == Some(3) {
-                give_midway(&self.config.rewards, &self.players, run.activity.hash);
+                give_midway(&self.rewards, &self.players, run.activity.hash);
             }
         }
         if let Some(status) = self.status.as_mut() {
@@ -7956,7 +8011,7 @@ impl ScriptBridge {
             };
         }
         let grant_hash = grant_hash(self.launched_playlist, run.activity.hash);
-        let Ok(mut rewards) = self.config.rewards.lock() else {
+        let Ok(mut rewards) = self.rewards.lock() else {
             tracing::warn!("rewards for {}: the rewards service lock is poisoned", run.activity.activity);
             return;
         };
@@ -8092,6 +8147,10 @@ impl ScriptBridge {
         self.drive(now);
         self.board_due(now);
         self.wipe_due(now);
+        self.record_due();
+        if self.replays() {
+            return None;
+        }
         let mut frame = None;
         // Results come back in submission order: frames and completion bodies.
         while let Some(done) = self.codec.as_mut().and_then(CodecWorker::poll) {
@@ -9927,7 +9986,7 @@ pub(crate) mod tests {
         let ClientMessage::Other { struct_image: mut head_shot, user_defined_type } = chain_by(&[734, 1825, 3868], 0x0707_0707_0707_0707) else { unreachable!() };
         head_shot[0xD8] = 9; // another kill's serial
         b.on_client_message(&ClientMessage::Other { struct_image: head_shot, user_defined_type }, 165, HOST, t);
-        assert_eq!(deeds(&shared), [HostMsg::Deed { what: "precision", count: 1 }]);
+        assert_eq!(deeds(&shared), [HostMsg::Deed { what: "precision".into(), count: 1 }]);
         shared.lock().unwrap().sent.retain(|m| !matches!(m, HostMsg::Deed { .. }));
         // An emote counts once as well; the serial its body starts with tells one from the next.
         let emote = |serial: u8| {
@@ -9937,7 +9996,7 @@ pub(crate) mod tests {
         };
         for (serial, told) in [(1, 1), (1, 1), (2, 2)] {
             b.on_client_message(&emote(serial), 165, HOST, t);
-            assert_eq!(deeds(&shared), vec![HostMsg::Deed { what: "emote", count: 1 }; told]);
+            assert_eq!(deeds(&shared), vec![HostMsg::Deed { what: "emote".into(), count: 1 }; told]);
         }
         assert_eq!(serde_json::to_string(&deeds(&shared)[0]).unwrap(), r#"{"type":"deed","what":"emote","count":1}"#);
         let dropped = |shared: &Arc<Mutex<Shared>>| shared.lock().unwrap().sent.iter().filter(|m| matches!(m, HostMsg::MissionDropped {})).count();
@@ -10024,7 +10083,7 @@ pub(crate) mod tests {
         }
         let offered = Arc::new(Mutex::new(Vec::new()));
         let mut b = scoreboard_bridge(&Arc::new(Mutex::new(Shared::default())), false);
-        Arc::get_mut(&mut b.config).expect("one owner").rewards = Arc::new(Mutex::new(Drops(offered.clone())));
+        b.rewards = Arc::new(Mutex::new(Drops(offered.clone())));
         let t = Instant::now();
         b.on_client_message(&join(7), 165, HOST, t);
         b.players.push(CharacterRef { identity: vec![9; 40] });
@@ -11693,9 +11752,9 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&control);
         {
             let c = Arc::get_mut(&mut b.config).expect("one owner");
-            c.rewards = Arc::new(Mutex::new(Forwarding(crate::reward_forward::GrantForwarder::new(&control), shared.clone())));
             c.arrival_cushion = Duration::from_secs(20);
         }
+        b.rewards = Arc::new(Mutex::new(Forwarding(crate::reward_forward::GrantForwarder::new(&control), shared.clone())));
         b.set_served_start(Some(25));
         let mut t = Instant::now();
         let mut wire = Vec::new();

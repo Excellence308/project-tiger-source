@@ -28,6 +28,9 @@ pub const T_WAYS: u8 = 0x31;
 pub const T_COMPANY: u8 = 0x32;
 /// Server to the same clients: the player's own Guardian in pieces; id 1 marks the last one.
 pub const T_GUARDIAN: u8 = 0x33;
+/// Server to those whose offer takes it (`Offer::run`): what the record of the player's mission grew by; id 1: a record begins with it, or there
+/// is none when it is empty (docs/the-mission-goes-on.md).
+pub const T_RUN: u8 = 0x34;
 /// Largest COMPANY payload: twelve players.
 pub const MAX_COMPANY: usize = 32768;
 /// Largest STATUS or WAYS payload.
@@ -62,6 +65,7 @@ pub enum Frame {
     Ways(Vec<u8>),
     Company(Vec<u8>),
     Guardian { last: bool, data: Vec<u8> },
+    Run { first: bool, data: Vec<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +143,11 @@ impl Frame {
             Frame::Company(json) => {
                 let mut v = head(T_COMPANY, 0, json.len());
                 v.extend_from_slice(json);
+                v
+            }
+            Frame::Run { first, data } => {
+                let mut v = head(T_RUN, u32::from(*first), data.len());
+                v.extend_from_slice(data);
                 v
             }
             Frame::Guardian { last, data } => {
@@ -231,7 +240,8 @@ impl Frame {
             }
             T_COMPANY if p.len() <= MAX_COMPANY => Ok(Frame::Company(p.to_vec())),
             T_GUARDIAN if p.len() <= MAX_DATA => Ok(Frame::Guardian { last: id == 1, data: p.to_vec() }),
-            T_COMPANY | T_GUARDIAN => Err(FrameError::BadLength("COMPANY or GUARDIAN")),
+            T_RUN if p.len() <= MAX_DATA => Ok(Frame::Run { first: id == 1, data: p.to_vec() }),
+            T_COMPANY | T_GUARDIAN | T_RUN => Err(FrameError::BadLength("COMPANY, GUARDIAN or RUN")),
             other => Err(FrameError::UnknownType(other)),
         }
     }
@@ -247,6 +257,7 @@ mod tests {
 
     #[test]
     fn round_trips() {
+        rt(Frame::Run { first: true, data: Vec::new() });
         rt(Frame::OpenTcp { id: 1, role: 1, port: 31313 });
         rt(Frame::OpenResult { id: 0xdead_beef, status: ST_NOT_ALLOWED });
         rt(Frame::Data { id: 7, data: vec![1, 2, 3] });

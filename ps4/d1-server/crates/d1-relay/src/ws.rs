@@ -167,6 +167,9 @@ pub struct Offer {
     pub key: String,
     /// How well it would host; 0: it can't.
     pub score: u32,
+    /// It takes the record of the mission its player is in (`Frame::Run`).
+    #[serde(default)]
+    pub run: bool,
 }
 
 /// The same messages over any pair of byte streams (a connection between two PCs): `u32 length (BE) | t, b or c | data`.

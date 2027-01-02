@@ -118,6 +118,10 @@ class Ours:
         (self.store / "identities.json").write_text(json.dumps({"schema": 1, "allocated": 9, "players": players}))
         (DIR / "keys.json").write_text(json.dumps({"keys": keys}))
         (self.store / "raid-checkpoints.json").write_text(json.dumps({"checkpoints": [[0xD101000000006101, 7, 2, "x", 9], [0xD101000000009101, 7, 1, "x", 9]], "looted": []}))
+        (self.store / ".goes-on").mkdir()
+        self.run = self.store / ".goes-on/1-1-0.jsonl"     # the mission Ana and Cyd are in, as the activity host keeps it
+        seats = [{"identity": "00" * 24 + (0xD101000000000101 | i << 12).to_bytes(8, "little").hex() + "00" * 8, "at": [24, 1]} for i in (5, 7)]
+        self.run.write_text('{"v":1,"activity":90,"seed":7}\n' + json.dumps({"world": {"seats": seats}}, separators=(",", ":")) + "\n")
         (DIR / "on").write_text("")
         (DIR / "doing").write_text("Dust Palace")
         self.players = players
@@ -228,6 +232,12 @@ try:
     until("each knows the others, and has their own Guardian", lambda: all(
         len(company(p)) == 3 and json.loads((p.dir / "take/guardian.json").read_text())["player"] == p.name if (p.dir / "take/guardian.json").exists() else False for p in players))
     before = {p.name: p.numbers() for p in players}
+    kept = lambda p: (p.dir / "take/run.jsonl").read_text() if (p.dir / "take/run.jsonl").exists() else None
+    until("who is in the mission has its record", lambda: kept(ana) == kept(cyd) == ours.run.read_text())
+    with open(ours.run, "a") as f:
+        f.write('{"ticks":[1,10]}\n')
+    until("and what it grows by", lambda: kept(ana) == kept(cyd) == ours.run.read_text())
+    assert kept(bob) is None, "the mission of others"
 
     ours.kill()
     Site.url, ours.port, free = f"ws://127.0.0.1:{second}/relay/v1", second, second
@@ -244,9 +254,12 @@ try:
     assert len(list(store.glob("account-*.json"))) == 3, "a Guardian is missing"
     assert json.loads((store / "raid-checkpoints.json").read_text())["checkpoints"] == [[0xD101000000006101, 7, 2, "x", 9]], "the raid"
 
+    assert [f.read_text() for f in (store / ".goes-on").glob("*.jsonl")] == [ours.run.read_text()], "the mission does not go on at Bob's"
+
     bob.kill()
     say("Bob's PC is gone")
     until("Cyd's PC takes over, and Ana is there", lambda: cyd.on == ana.on == "Cyd")
+    assert [f.read_text() for f in (cyd.dir / "take/store/.goes-on").glob("*.jsonl")] == [ours.run.read_text()], "nor at Cyd's"
 
     ours.start()
     say("Our servers are back")

@@ -377,6 +377,8 @@ if [[ $together == 1 ]]; then
       "D1_CHAT_SEAT_BIND=$D1R_LOOP_ADDR:31319" "D1_CHAT_SECRET_FILE=$D1H_ENV_DIR/$slot.seat" >> "$RUN/together.env"
     CHAT_ARGS=(--seat-bind "$D1R_LOOP_ADDR:31317" --mod-forward "$D1R_LOOP_ADDR:31318" --seat-secret-file "$D1H_ENV_DIR/$slot.seat")
   fi
+  # goes-on.on: the activity host keeps a record of each running mission, and after a restart the players go on where they were.
+  if d1h_flag goes-on.on; then echo "D1_AH_GOES_ON=$D1R_STORE_DIR/.goes-on" >> "$RUN/together.env"; fi
   merge_env "$RUN/together.env"
   log "together: the shared set, store=$D1R_STORE_DIR"
   # #1255 together-new.on: Our servers are only the shared set, so a player with no Guardian yet makes one here and plays

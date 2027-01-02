@@ -261,7 +261,8 @@ friends_env() { # as the set of Our servers (ps4/hosting/d1-set-run, together); 
         D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 D1_SOCIAL=1 D1_SOCIAL_STOCK=0 D1_CREATE_IF_NEW=1 D1_CHARACTER_SELECT=1 D1_SHADNET_PUSH=127.0.0.1:31316
     unset D1_STORE_IMPORT D1_MM_MIN_PLAYERS D1_MM_START_WAIT_S
     # Somebody was playing: straight on with the Guardian they had. The relay asks the activity host what they do, and goes back only from orbit.
-    [[ -z "$SERVE" ]] || export D1_CHARACTER_SELECT=0 D1_DISCORD_STATUS_QUERY=1
+    # A mission that ran goes on here (docs/the-mission-goes-on.md).
+    [[ -z "$SERVE" ]] || export D1_CHARACTER_SELECT=0 D1_DISCORD_STATUS_QUERY=1 D1_AH_GOES_ON="$store/.goes-on"
 }
 
 # -- this PC's servers for the players of Our servers while those are gone (docs/players-pcs-take-over.md): d1-relay starts them and ends them
