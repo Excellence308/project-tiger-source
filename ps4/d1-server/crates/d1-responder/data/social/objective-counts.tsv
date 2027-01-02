@@ -26,7 +26,7 @@
 #   chest    the large chest of the Prison of Elders     event:gold   a public event that ended in gold
 #   medal:NAME   a strike medal, or `orb`: an Orb of Light (names: `MEDALS` in the activity host's script_bridge.rs, `/` or)
 #            `=N` behind it: each counts N; `orb:7`: seven of them at once, the most there are
-#   also medal: chest, chest_fallen, node (opened in the open world), salvage_KIND (weapon-kinds.tsv), mote, calcified_fragment, strike_hoard, engram (one taken up), arrived (in an activity or a social space),
+#   also medal: chest, chest_fallen, node (opened in the open world), salvage_KIND (weapon-kinds.tsv), mote, calcified_fragment, strike_hoard, engram (one taken up), arrived (in an activity or a social space), statue_LORD (used in the Iron Temple),
 #            infused_N (the item with content index N), brutal_efficiency (150 kills in a finished strike), indestructible (finished without a
 #            death); telemetry_KIND in a kill: that telemetry is on
 #   reputation:NAME   reputation earned, by its progression's name      rank:NAME=N   reputation earned at rank N or above
@@ -780,14 +780,14 @@ objective	event	where	text
 1786596287	kill:major/ultra	2468353467	We Found a Rifle: Manual Pages (ours: each strong enemy of the Plaguelands has one)
 2371694409	patrol	2468353467	We Found a Rifle: Khvostov Parts (ours: one for each patrol mission)
 2371694409	event	2468353467	We Found a Rifle: Khvostov Parts (ours: one for each public event)
-2143260487	medal:arrived	Iron Temple	Attune Memory of Radegast (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-1765837772	medal:arrived	Iron Temple	Attune Memory of Gheleon (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-3373702897	medal:arrived	Iron Temple	Attune Memory of Jolder (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-1100104910	medal:arrived	Iron Temple	Attune Memory of Silimar (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-4169795315	medal:arrived	Iron Temple	Attune Memory of Felwinter (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-827114496	medal:arrived	Iron Temple	Attune Memory of Timur (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-3391288965	medal:arrived	Iron Temple	Attune Memory of Skorri (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
-3679607138	medal:arrived	Iron Temple	Attune Memory of Perun (ours: no report of a statue is known, bringing the Artifact to the Iron Temple does it)
+2143260487	medal:statue_radegast	*	Attune Memory of Radegast: that Iron Lord's statue in the Iron Temple used
+1765837772	medal:statue_gheleon	*	Attune Memory of Gheleon: that Iron Lord's statue in the Iron Temple used
+3373702897	medal:statue_jolder	*	Attune Memory of Jolder: that Iron Lord's statue in the Iron Temple used
+1100104910	medal:statue_silimar	*	Attune Memory of Silimar: that Iron Lord's statue in the Iron Temple used
+4169795315	medal:statue_felwinter	*	Attune Memory of Felwinter: that Iron Lord's statue in the Iron Temple used
+827114496	medal:statue_timur	*	Attune Memory of Timur: that Iron Lord's statue in the Iron Temple used
+3391288965	medal:statue_skorri	*	Attune Memory of Skorri: that Iron Lord's statue in the Iron Temple used
+3679607138	medal:statue_perun	*	Attune Memory of Perun: that Iron Lord's statue in the Iron Temple used
 1569705395	ability:void	*	Songs from the Void: kills with Void abilities, out of 100 (ours: the definition hides the number)
 1569705395	ability:void+guardian	*	Songs from the Void: the same in the Crucible
 3770325999	ability:solar	*	Hymns of Fire: kills with Solar abilities, out of 100 (ours, the same)

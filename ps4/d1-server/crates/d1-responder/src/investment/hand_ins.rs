@@ -41,11 +41,25 @@ const HAND_INS: [HandIn; 10] = [
     hand_in(122, 3, 6046, 6186..=6186, 17..=17),  // Lord Saladin: Aksis Core
 ];
 
+/// The interaction at each Iron Lord's statue in the Iron Temple (`temple.rs` of the activity host): the flag its definition asks
+/// for, and the quest Still Among Us it is for.
+const STATUES: [(u16, u16); 8] = [
+    (6247, 8508), // Timur
+    (6248, 8512), // Perun
+    (6249, 8500), // Gheleon
+    (6250, 8498), // Radegast
+    (6251, 8510), // Skorri
+    (6252, 8502), // Jolder
+    (6253, 8506), // Felwinter
+    (6254, 8504), // Silimar
+];
+
 /// The flags of what the character with this profile holds.
 pub(crate) fn flags(profile: &[u8]) -> Vec<u16> {
     let s = Snapshot { profile: profile.to_vec(), ..Default::default() };
     let held: Vec<u16> = (0..PROFILE_SLOTS).map(|n| s.profile_slot(n).0).filter(|c| *c != EMPTY).collect();
-    HAND_INS.iter().filter(|h| held.iter().any(|c| h.items.contains(c))).map(|h| h.flag).collect()
+    let statues = STATUES.iter().filter(|s| held.contains(&s.1)).map(|s| s.0);
+    HAND_INS.iter().filter(|h| held.iter().any(|c| h.items.contains(c))).map(|h| h.flag).chain(statues).collect()
 }
 
 /// The sale an answer hands something in for: the one it names, or the first when it names none. `None`: no hand-in.
@@ -75,6 +89,23 @@ mod tests {
     use crate::investment::packages::{interact, sales};
     use crate::investment::snapshot::tests::snapshot;
     const T: [u8; crate::investment::snapshot::element::BYTES] = [0; crate::investment::snapshot::element::BYTES];
+
+    /// Every statue's flag is on with its own quest alone, whose objective that statue counts.
+    #[test]
+    fn a_statue_answers_while_its_quest_is_held() {
+        use super::super::counts;
+        let words = ["timur", "perun", "gheleon", "radegast", "skorri", "jolder", "felwinter", "silimar"].map(|l| format!("statue_{l}"));
+        for ((flag, quest), word) in STATUES.into_iter().zip(&words) {
+            let mut s = snapshot();
+            s.minted = vec![0xD100_0000_0000_0901];
+            s.give_instance(quest, T.to_vec()).unwrap();
+            assert_eq!(flags(&s.profile), [flag], "{quest}");
+            for w in &words {
+                let adds = counts::counts(quest, counts::Event::Medal(w), &[]);
+                assert_eq!(adds == [(0, 1)], w == word, "{quest} {w}: {adds:?}");
+            }
+        }
+    }
 
     /// Every row against the vendors' own sales, then handed in: taken once, paid once.
     #[test]
