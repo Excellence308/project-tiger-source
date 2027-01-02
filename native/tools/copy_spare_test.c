@@ -36,10 +36,11 @@ static uintptr_t handles = 100;
 static int made, copies;
 static int fail_allocs, fail_views;  // how many of the next ones fail
 static int nfreed;
+static VkImageUsageFlags last_usage;
 static VkImageView gone[64];  // views destroyed at once
 static int ngone;
 static VkResult VKAPI_CALL create_image(VkDevice d, const VkImageCreateInfo* i, const VkAllocationCallbacks* a, VkImage* o) {
-    (void)d; (void)i; (void)a; made++; *o = (VkImage)++handles; return VK_SUCCESS;
+    (void)d; (void)a; last_usage = i ? i->usage : 0; made++; *o = (VkImage)++handles; return VK_SUCCESS;
 }
 static void VKAPI_CALL requirements(VkDevice d, VkImage i, VkMemoryRequirements* r) {
     (void)d; (void)i; *r = (VkMemoryRequirements){.size = 100, .alignment = 1, .memoryTypeBits = 1};
@@ -159,6 +160,44 @@ static void rollback(int promote) {
     spare_forget(&t);
 }
 
+#ifdef VK_EXT_attachment_feedback_loop_layout
+// Render targets omit VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT until a draw actually enters a feedback loop
+// on them, upgrade once with contents preserved, and roll back cleanly if reallocation fails.
+static void lazy_feedback_usage(void) {
+    static u32 ctx[0x400];
+    D.fb = 1;
+    Target t = {.addr = 0x100000, .w = 256, .h = 256, .fmt = VK_FORMAT_R8G8B8A8_UNORM};
+    assert(make_image(&t) == 0);
+    assert(!t.fb && !(last_usage & VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT));
+    t.fresh = 0;
+
+    Target* col[8] = {&t};
+    u32 sample_t[8] = {0x1000};
+    ctx[0x08E] = 0xf;
+    VkImage old = t.img;
+    int m0 = made, c0 = copies, g0 = D.ngarbage;
+    u32 fb = feedback_bits(ctx, col, NULL, sample_t);
+    assert(fb == PIPE_FB_COLOR);
+    assert(feedback_enable_targets(ctx, col, NULL, sample_t, fb) == 0);
+    assert(t.fb && t.img != old && made == m0 + 1 && copies == c0 + 1 && D.ngarbage > g0);
+    assert(last_usage & VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT);
+
+    // Second feedback draw on the same target does not recreate it.
+    assert(feedback_enable_targets(ctx, col, NULL, sample_t, fb) == 0);
+    assert(made == m0 + 1 && copies == c0 + 1);
+
+    // Allocation failure rolls back t2.fb and preserves the original image.
+    Target t2 = {.addr = 0x200000, .w = 256, .h = 256, .fmt = VK_FORMAT_D32_SFLOAT_S8_UINT, .depth = 1};
+    assert(make_image(&t2) == 0);
+    VkImage old2 = t2.img;
+    fail_allocs = 2;
+    assert(target_feedback_usage(&t2) == -1);
+    assert(!t2.fb && t2.img == old2);
+    fail_allocs = 0;
+    D.fb = 0;
+}
+#endif
+
 int main(void) {
     vkCreateImage = create_image; vkGetImageMemoryRequirements = requirements; vkAllocateMemory = allocate;
     vkBindImageMemory = bind_memory; vkCreateImageView = create_view; vkCmdPipelineBarrier = barrier; vkCmdCopyImage = copy;
@@ -195,6 +234,9 @@ int main(void) {
     failures(1);
     rollback(0);
     rollback(1);
+#ifdef VK_EXT_attachment_feedback_loop_layout
+    lazy_feedback_usage();
+#endif
     puts("copy_spare_test: ok");
     return 0;
 }

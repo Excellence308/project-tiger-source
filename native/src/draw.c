@@ -58,6 +58,7 @@ typedef struct {
     VkFormat fmt;
     int depth;
     int storage;       // D1_COMPUTE: a dispatch writes it: the image was made again with storage usage
+    int fb;            // D1_FEEDBACK_LOOP: a draw sampled it while writing it: made again with feedback-loop usage
     VkImage img;
     VkDeviceMemory mem;
     VkImageView view;  // attachment / sampled view (depth targets: the depth aspect)
@@ -2455,7 +2456,7 @@ static int make_image(Target* t) {
     if (!t->layers) t->layers = 1;
     if (t->storage) use |= VK_IMAGE_USAGE_STORAGE_BIT;  // not on every target: it can cost a card its compression
 #ifdef VK_EXT_attachment_feedback_loop_layout
-    if (D.fb) use |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+    if (D.fb && t->fb) use |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;  // not on every target: it can cost a card its compression
 #endif
     VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, t->fmt, {t->w, t->h, 1}, 1, t->layers,
                             VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, use, VK_SHARING_MODE_EXCLUSIVE};
@@ -6561,6 +6562,30 @@ static u32 feedback_bits(const u32* ctx, Target* const* col, const Target* dep, 
     return bits;
 }
 
+// Makes the image again with attachment feedback-loop usage, contents kept, the first time a draw
+// samples it while writing it. Returns 0 on success (or if already enabled), -1 if allocation failed.
+static int target_feedback_usage(Target* tg) {
+    if (!D.fb || !tg || tg->fb) return 0;
+    VkImage old = tg->img;
+    tg->fb = 1;
+    grow_extent(tg, tg->w, tg->h);
+    if (tg->img != old) return 0;
+    tg->fb = 0;
+    return -1;
+}
+
+static int feedback_enable_targets(const u32* ctx, Target* const* col, Target* dep, const u32 t[8], u32 bits) {
+    u64 base = (((u64)t[0] | (u64)(t[1] & 0xff) << 32) << 8) & ((1ull << 40) - 1);
+    if (bits & PIPE_FB_COLOR) {
+        for (int i = 0; i < 8; i++)
+            if (col[i] && col[i]->addr == base && ((ctx[0x08E] >> (i * 4)) & 0xf) && !col[i]->fb)
+                if (target_feedback_usage(col[i])) return -1;
+    }
+    if ((bits & PIPE_FB_DEPTH) && dep && !dep->fb && (dep->addr == base || (dep->saddr && dep->saddr == base)))
+        if (target_feedback_usage(dep)) return -1;
+    return 0;
+}
+
 // Records a draw. m: it came through the queue; else the registers sh and uc and the images img are read here.
 static int up_reads(const ShaderEnt* vs, const ShaderEnt* ps, const DrawMsg* m, const DrawImages* img, u64 at) {  // does the pixel shader sample it?
     const u32* in = m ? m->data + (vs ? stage_images(vs) * 8 + stage_samplers(vs) * 4 : 0) : NULL;
@@ -6809,7 +6834,12 @@ static void draw_execute_inner(const u32* ctx, const u32* sh, const u32* uc, Sha
         ShaderEnt* stages[2] = {vs, ps};
         for (int s = 0; s < 2; s++) {
             int ni = stage_images(stages[s]);
-            for (int i = 0; i < ni; i++) k.color_control |= feedback_bits(ctx, col, dep, in ? in + i * 8 : img->t[s][i]);
+            for (int i = 0; i < ni; i++) {
+                const u32* td = in ? in + i * 8 : img->t[s][i];
+                u32 fb = feedback_bits(ctx, col, dep, td);
+                if (fb && feedback_enable_targets(ctx, col, dep, td, fb)) { skip("feedback target"); goto out; }
+                k.color_control |= fb;
+            }
             if (in) in += ni * 8 + stage_samplers(stages[s]) * 4;
         }
     }
