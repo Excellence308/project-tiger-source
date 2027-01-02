@@ -20,6 +20,11 @@
 #include <time.h>
 #include <math.h>
 #include <sys/stat.h>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <cpuid.h>
+#include <wmmintrin.h>
+#define D1_HAS_X86_AESNI 1
+#endif
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -4871,10 +4876,7 @@ static u64 tex_sum(const u8* p, u64 n, int words) {
     return h;
 }
 
-// All of a texture's bytes, for sharing its image: a mistake would stay on the screen, so nothing is sampled and every
-// step mixes the high bits down (tex_sum leaves a word's top bit where it is). 0: too odd a size.
-static u64 tex_content(const u8* p, u64 n) {
-    if (!n || n % 32) return 0;
+static u64 tex_content_scalar(const u8* p, u64 n) {
     const u64 m = 0xff51afd7ed558ccdull;
     u64 a[4] = {n, n + 1, n + 2, n + 3}, h = n, q[4];
     for (u64 o = 0; o < n; o += 32) {
@@ -4883,6 +4885,57 @@ static u64 tex_content(const u8* p, u64 n) {
     }
     for (int k = 0; k < 4; k++) { h = (h ^ a[k]) * m; h ^= h >> 32; }
     return h ? h : 1;
+}
+
+#ifdef D1_HAS_X86_AESNI
+static int tex_aesni_available(void) {
+    static int avail = -1;
+    int v = __atomic_load_n(&avail, __ATOMIC_RELAXED);
+    if (v >= 0) return v;
+    unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+    v = __get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & bit_AES) ? 1 : 0;
+    __atomic_store_n(&avail, v, __ATOMIC_RELAXED);
+    return v;
+}
+
+__attribute__((target("aes")))
+static u64 tex_content_aesni(const u8* p, u64 n) {
+    __m128i s0 = _mm_set_epi64x((long long)(n ^ 0x9e3779b97f4a7c15ull), (long long)n);
+    __m128i s1 = _mm_set_epi64x((long long)(n ^ 0xbf58476d1ce4e5b9ull), (long long)(n + 1));
+    __m128i s2 = _mm_set_epi64x((long long)(n ^ 0x94d049bb133111ebull), (long long)(n + 2));
+    __m128i s3 = _mm_set_epi64x((long long)(n ^ 0xff51afd7ed558ccdull), (long long)(n + 3));
+    u64 o = 0;
+    for (; o + 64 <= n; o += 64) {
+        s0 = _mm_aesenc_si128(s0, _mm_loadu_si128((const __m128i*)(p + o)));
+        s1 = _mm_aesenc_si128(s1, _mm_loadu_si128((const __m128i*)(p + o + 16)));
+        s2 = _mm_aesenc_si128(s2, _mm_loadu_si128((const __m128i*)(p + o + 32)));
+        s3 = _mm_aesenc_si128(s3, _mm_loadu_si128((const __m128i*)(p + o + 48)));
+    }
+    if (o < n) {  // n is a multiple of 32, so at most 32 bytes remain
+        s0 = _mm_aesenc_si128(s0, _mm_loadu_si128((const __m128i*)(p + o)));
+        s1 = _mm_aesenc_si128(s1, _mm_loadu_si128((const __m128i*)(p + o + 16)));
+    }
+    s0 = _mm_aesenc_si128(s0, s2);
+    s1 = _mm_aesenc_si128(s1, s3);
+    s1 = _mm_aesenc_si128(s1, _mm_setzero_si128());
+    s0 = _mm_aesenc_si128(s0, s1);
+    s0 = _mm_aesenc_si128(s0, _mm_shuffle_epi32(s0, 0x4e));
+    s0 = _mm_aesenc_si128(s0, _mm_setzero_si128());
+    u64 lo = (u64)_mm_cvtsi128_si64(s0);
+    u64 hi = (u64)_mm_cvtsi128_si64(_mm_srli_si128(s0, 8));
+    u64 h = lo ^ hi;
+    return h ? h : 1;
+}
+#endif
+
+// All of a texture's bytes, for sharing its image: a mistake would stay on the screen, so nothing is sampled and every
+// step mixes the high bits down (tex_sum leaves a word's top bit where it is). 0: too odd a size.
+static u64 tex_content(const u8* p, u64 n) {
+    if (!n || n % 32) return 0;
+#ifdef D1_HAS_X86_AESNI
+    if (tex_aesni_available()) return tex_content_aesni(p, n);
+#endif
+    return tex_content_scalar(p, n);
 }
 // The game keeps moving what it has streamed in to other addresses, even while nobody moves. The same bytes read the same
 // way are the same picture: x shows the image that is there already. 0: there is none.

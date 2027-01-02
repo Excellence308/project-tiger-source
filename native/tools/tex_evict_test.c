@@ -88,9 +88,27 @@ static void shared(void) {
     static u8 px[4096];
     for (u32 i = 0; i < sizeof px; i++) px[i] = (u8)(i * 7 ^ i >> 5);
     u64 c = tex_content(px, sizeof px);
-    assert(c && c == tex_content(px, sizeof px) && !tex_content(px, 40) && c != tex_content(px, sizeof px - 32));
+    assert(c && c == tex_content(px, sizeof px) && !tex_content(px, 0) && !tex_content(px, 40) && c != tex_content(px, sizeof px - 32));
+    // Verify 32-byte tail handling (32, 64, 96, 4064 bytes) and sensitivity to a single bit flip in every lane.
+    const u64 sizes[] = {32, 64, 96, 128, 160, sizeof px - 32, sizeof px};
+    for (size_t s = 0; s < sizeof sizes / sizeof sizes[0]; s++) {
+        u64 sz = sizes[s], base = tex_content(px, sz);
+        assert(base && base == tex_content(px, sz));
+        for (u64 pos = 0; pos < sz && pos < 96; pos += 8) {
+            px[pos] ^= 0x80;
+            assert(tex_content(px, sz) != base);
+            px[pos] ^= 0x80;
+        }
+        px[sz - 1] ^= 0x01;
+        assert(tex_content(px, sz) != base);
+        px[sz - 1] ^= 0x01;
+        assert(tex_content(px, sz) == base);
+    }
+    // Keep the scalar fallback covered even when running on an AES-NI CPU.
+    u64 sc = tex_content_scalar(px, sizeof px);
+    assert(sc && sc == tex_content_scalar(px, sizeof px));
     px[7] ^= 0x80; px[39] ^= 0x80;  // the top bit of two words of one lane
-    assert(tex_content(px, sizeof px) != c);
+    assert(tex_content(px, sizeof px) != c && tex_content_scalar(px, sizeof px) != sc);
 
     fill(6);
     u64 all = D.tex_bytes;
