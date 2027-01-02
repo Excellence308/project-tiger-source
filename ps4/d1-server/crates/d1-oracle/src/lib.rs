@@ -114,6 +114,7 @@ pub mod vendor_sales;
 pub mod registry;
 pub mod roster;
 pub mod schema;
+pub mod unicorn_jump;
 pub mod weapon_stats;
 
 pub use activity_host::{AhCodec, AhSchema};

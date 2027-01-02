@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use unicorn_engine::{Arch, Mode, Prot, RegisterX86, Unicorn};
+use unicorn_engine::{Prot, RegisterX86, Unicorn};
 
 use d1_eboot::image::Image;
 use d1_eboot::reloc;
@@ -326,7 +326,7 @@ impl Harness {
                 image.sha256()
             ))
         })?;
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64).map_err(uce)?;
+        let mut uc = crate::unicorn_jump::unicorn().map_err(uce)?;
         #[cfg(target_os = "linux")]
         let _window = window::Window::of(image)?;
         #[cfg(target_os = "linux")]
