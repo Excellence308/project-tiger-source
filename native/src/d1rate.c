@@ -50,6 +50,8 @@
 //                  counter) drive the shader at 30 Hz units; now driven by CLOCK_MONOTONIC * 30
 //   menu model     0xACCD95: the character or item in the menus is drawn if the interface asked for it since the
 //                  last tick; it asks once a frame, so a frame of two ticks hid it (on_menu_model)
+//   animation step 0x33B252, 0x33B3D6: the objects' animations advance by ticks x a tick length copied when the world
+//                  was set up; in slow motion once the clock ran slower than it did then (anim_step)
 //   menu cursor    0xA7E166: gamepad cursor smoothing applies a per-30Hz-frame alpha each frame;
 //                  now converted to continuous time: 1 - (1 - k)^(min(dt, 0.034) * 30)
 //
@@ -291,6 +293,14 @@ static void on_cursor_drag(u64* r, float* x) {
     *kp = d1_cursor_alpha(*kp, dt);
 }
 
+// The animation manager's tick length [+0xC] is copied from the clock once (0x33A6EB, 0x33A865); refreshed before each use.
+static void anim_step(u64 manager) {
+    u64 c = gptr(CLOCK_PTR, 0x10);
+    if (c) *(volatile float*)(manager + 0xC) = *(volatile float*)(c + 8);
+}
+static void anim_step_rbx(u64* r, float* x) { (void)x; anim_step(r[12]); }
+static void anim_step_rdi(u64* r, float* x) { (void)x; anim_step(r[9]); }
+
 // The 3D model of the menus (your Guardian, a Ghost, a weapon). The interface asks for one after a frame's last tick, and
 // each tick's update (0xACCD40) takes the request and clears it. With two ticks in a frame the second found none, and the
 // model was gone for a frame or two: a flicker wherever the frame rate is a little under the engine's. On a tick that isn't
@@ -404,6 +414,10 @@ static void install_rules(void) {
                                    0x48, 0x8D, 0x83, 0x80, 0x05, 0, 0};                    // lea rax, [rbx+0x580]
     if (!code_is(0xACCD8B, s_model, 17) || !d1_detour(0xACCD95, s_model + 10, 7, on_menu_model))
         d1_log("[rate] the menus' 3D model may flicker: unexpected code at eboot+0xaccd8b");
+    static const u8 s_anim[2][5] = {{0xC5, 0xFA, 0x59, 0x43, 0x0C}, {0xC5, 0xFA, 0x59, 0x47, 0x0C}};  // vmulss xmm0, xmm0, [rbx/rdi+0xC]
+    d1_log(code_is(0x33B252, s_anim[0], 5) && code_is(0x33B3D6, s_anim[1], 5) && d1_detour(0x33B252, s_anim[0], 5, anim_step_rbx) &&
+                   d1_detour(0x33B3D6, s_anim[1], 5, anim_step_rdi)
+               ? "[rate] animations follow the clock when its rate changes" : "[rate] animation step not installed: unexpected code");
     // At native console 30 Hz simulation in decoupled mode, leave stock PS4 recoil, jump,
     // ground-window, and weapon rules completely untouched.
     if (g_decoupled && g_sim_rate == 30) {
@@ -511,6 +525,8 @@ static void commit_rate_locked(u32 n, int clock_only) {
         *(volatile u64*)(t + 0x08) = (u64)(1001000.0 / n + 0.5);
         *(volatile u64*)(t + 0x38) = n;
         *(volatile u64*)(t + 0x40) = (u64)(1000000.0 / n + 0.5);
+        u64 w = gptr(WORLD_PTR, 0x10);
+        if (w) *(volatile u32*)(w + 8) = n;  // what the clock goes back to after slow motion or a reset (0x591862, 0x591618)
         if (atomic_exchange(&g_follow_on, 0)) override_byte(0);  // a new rate: back to the accumulator
     }
     *(volatile float*)(c + 0x08) = 1.0f / (float)n;
@@ -619,9 +635,12 @@ static void follow_frame(float dt) {
     on = atomic_exchange(&g_follow_on, follow) || on;
     if (follow || on) override_byte(follow && runs);  // at the limit the byte is left alone
     pthread_mutex_unlock(&g_clk_m);
-    if (now != before)
-        d1_log("[rate] frame limit %u: the clock steps %u a second (was %u), %s", limit, now, before,
+    static u32 said;  // small steps come a few times a second: only those of a twentieth and more, and every change of kind
+    if (now != before && (follow != on || g_low != low || abs((int)now - (int)said) * 20 >= (int)said)) {
+        d1_log("[rate] frame limit %u: the clock steps %u a second (was %u), %s", limit, now, said ? said : before,
                follow ? "one tick a frame" : g_low ? "paced at 30, two ticks a frame" : "the limit is paced again");
+        said = now;
+    }
 }
 
 // One tick a frame: what the frame record and the clock take from the accumulator (count, step) is that tick too.
@@ -1229,7 +1248,7 @@ static void* rate_thread(void* a) {
     u64 last_flips = d1_flip_count();
     int mode = guard_mode();
     int have = 0, slow = 0, good = 0, mem_reports = 0;
-    double sum_ticks = 0, sum_game = 0, sum_t = 0, slow_t = 0;
+    double sum_ticks = 0, sum_game = 0, sum_t = 0, slow_t = 0, last_sec = 0;
     u64 sum_flips = 0;
     for (;;) {
         usleep(500000);
@@ -1254,10 +1273,14 @@ static void* rate_thread(void* a) {
         write_immediates(clock_rate(), 1);  // the clock is set up again after loads
         pthread_mutex_unlock(&g_clk_m);
         if (!rate || (n && n != rate && n == (u32)g_target)) rate = n;
-        if (have && ticks >= last_ticks && n && (!g_clock_hooks_ok || !prev_n || n == prev_n)) {
-            double tps = (ticks - last_ticks) / dt, game = tps * tick;
+        double sec = g_clock_hooks_ok ? d1clock_now(&g_clock, (const volatile void*)c) : 0;
+        if (have && ticks >= last_ticks && n) {
+            double passed = (ticks - last_ticks) * tick;
+            // the rate may have changed in between: what the ticks really lasted, unless the clock was set in between
+            if (g_clock_hooks_ok && sec >= last_sec && sec - last_sec < 2 * dt) passed = sec - last_sec;
+            double tps = (ticks - last_ticks) / dt, game = passed / dt;
             g_stat_tps = (float)tps; g_stat_speed = (float)game;
-            sum_ticks += ticks - last_ticks; sum_game += (ticks - last_ticks) * tick; sum_t += dt;
+            sum_ticks += ticks - last_ticks; sum_game += passed; sum_t += dt;
             sum_flips += flips - last_flips;
             if (game < 0.97) slow_t += dt;
             if (guard_mode() != mode) {  // switched in F10
@@ -1266,7 +1289,7 @@ static void* rate_thread(void* a) {
                 slow = good = 0;
                 if (mode != 2 && n != (u32)g_target && !atomic_load(&g_follow_on)) request_rate((u32)g_target);
             }
-            if (mode == 1 && tps >= 2 && !atomic_load(&g_follow_on)) {  // the clock stands still in loading and menus
+            if (mode == 1 && n == prev_n && tps >= 2 && !atomic_load(&g_follow_on)) {  // the clock stands still in loading and menus
                 if (game < 0.97) {
                     good = 0;
                     if (++slow >= 3 && n > 30) {
@@ -1292,7 +1315,7 @@ static void* rate_thread(void* a) {
                 }
             }
         }
-        last = t; last_ticks = ticks; last_flips = flips; prev_n = n; have = 1;
+        last = t; last_sec = sec; last_ticks = ticks; last_flips = flips; prev_n = n; have = 1;
         if (t >= log_at) {
             if (sum_t > 0 && sum_ticks > 0)
                 d1_log("[rate] last %.0f s: %.1f frames/s, the engine at %u ticks/s took %.1f a second, game time %.2fx real (%.0f s slower than real)",

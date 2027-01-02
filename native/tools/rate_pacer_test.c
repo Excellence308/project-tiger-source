@@ -114,9 +114,23 @@ static void follow_rule(void) {
     draw(45, 3);
     assert(paced() == 60 && ticking() == 45 && byte_set());
 
+    u8 anim[0x10];  // the animation manager, set up at 144: its tick length is the clock's, here the one being followed
+    const float old = 1.0f / 144;
+    u64 r[16] = {0};
+    r[12] = r[9] = (u64)(uintptr_t)anim;
+    void (*const step[])(u64*, float*) = {anim_step_rbx, anim_step_rdi};
+    for (int i = 0; i < 2; i++) {
+        memcpy(anim + 0xC, &old, 4);
+        step[i](r, 0);
+        assert(!memcmp(anim + 0xC, clk + 8, 4) && memcmp(anim + 0xC, &old, 4));
+    }
+
     g_set.fps_guard = 0;  // switched off while following
     draw(45, 0.1);
     assert(!byte_set() && ticking() == 60 && paced() == 60);
+
+    apply_rate_locked(72);  // a new limit: the rate the world goes back to after slow motion as well
+    assert(ticking() == 72 && paced() == 72 && rate_at(world + 8) == 72);
 }
 
 int main(void) {

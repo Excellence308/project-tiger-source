@@ -101,6 +101,23 @@ static void follow(void) {
     report("20 at 60", &h, 10.1);  // this far only: d1rate.c hands over to 30 (rate_pacer_test)
     assert(h.clock == 30 && fabs(h.game / h.real - 20.0 / 30) < 0.01);
 
+    // the frame rate never stands still: over any 3 s the game keeps real time
+    static const double levels[] = {110, 75, 130, 90, 62, 105, 80, 138, 70, 97};
+    Sim m = {.clock = 144};
+    run(&m, 144, 5, 110, 110, 0);
+    settle(&m);
+    double worst = 0, fps = 110;
+    for (int i = 0; i < 60; i++) {
+        double real = m.real, game = m.game, to = levels[i % 10];
+        run(&m, 144, 1, fps, to, 0.1);
+        run(&m, 144, 2, to, to, 0.1);
+        worst = fmax(worst, fabs((m.game - game) / (m.real - real) - 1));
+        fps = to;
+    }
+    report("62 to 138 at 144", &m, 0.1);
+    printf("  %-18s at most %.1f %% off over 3 s\n", "", worst * 100);
+    assert(worst < 0.06);
+
     // a new limit starts the window over: nothing drawn under the old one counts
     D1Follow f = {0};
     for (int i = 0; i < 60; i++) d1_follow_frame(&f, 60, 60, 1.0 / 60);

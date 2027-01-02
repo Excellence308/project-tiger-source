@@ -39,10 +39,10 @@ static inline float d1_cursor_alpha(float k, float dt) {
 // fixed-clock mode) and the tick length follows the frames drawn. The pacing keeps the limit, which is how the rate comes back.
 // Under 30 d1rate.c hands over to rule 1's 30 (pacing too, two ticks a frame: real time down to 15).
 #define D1_FOLLOW_BUCKETS 4
-typedef struct { unsigned limit, n, next, count; double fps, secs, frames[D1_FOLLOW_BUCKETS], span[D1_FOLLOW_BUCKETS]; } D1Follow;
-// One drawn frame of dt seconds -> the ticks a second the clock should run at (now: clock). Zero *f while it stands still.
-static inline unsigned d1_follow_frame(D1Follow* f, unsigned limit, unsigned clock, double dt) {
-    if (f->limit != limit) *f = (D1Follow){.limit = limit};
+#define D1_FOLLOW_REPAY 0.15  // the most the game runs faster or slower than the picture to make up for lost or gained time
+typedef struct { unsigned limit, n, next, count, level; double owed, fps, secs, frames[D1_FOLLOW_BUCKETS], span[D1_FOLLOW_BUCKETS]; } D1Follow;
+// One drawn frame of dt seconds -> the level the PC draws at (now: clock), the limit or under it.
+static inline unsigned d1_follow_level(D1Follow* f, unsigned limit, unsigned clock, double dt) {
     if (!(dt > 0) || dt > 0.25) return clock;  // one very long frame says nothing about the rate
     f->secs += dt;
     if (++f->count, f->secs < 0.25) return clock;
@@ -58,6 +58,8 @@ static inline unsigned d1_follow_frame(D1Follow* f, unsigned limit, unsigned clo
         // clearly faster: follow at once, the game runs fast until then
         for (int i = 0; i < D1_FOLLOW_BUCKETS; i++) f->frames[i] = f->frames[last], f->span[i] = f->span[last];
         f->n = D1_FOLLOW_BUCKETS;
+    } else if (clock < limit && f->n > 1 && fmax(latest, f->frames[prev] / f->span[prev]) < 0.95 * clock) {
+        fps = (f->frames[last] + f->frames[prev]) / (f->span[last] + f->span[prev]);  // slower twice running: no hitch
     } else {
         if (f->n < D1_FOLLOW_BUCKETS) return clock;
         double sorted[D1_FOLLOW_BUCKETS];
@@ -81,6 +83,22 @@ static inline unsigned d1_follow_frame(D1Follow* f, unsigned limit, unsigned clo
     unsigned low = limit < 30 ? limit : 30, want = (unsigned)(fps + 0.5);
     want = want < low ? low : want > limit ? limit : want;
     return clock >= limit || want == low || fabs(fps - clock) >= 0.75 ? want : clock;
+}
+
+// The same -> the ticks a second the clock should run at (now: clock). Zero *f while it stands still. The level is known late,
+// so while the frame rate moves one tick a frame loses or gains time: what is owed is made up over about a second.
+static inline unsigned d1_follow_frame(D1Follow* f, unsigned limit, unsigned clock, double dt) {
+    if (f->limit != limit) *f = (D1Follow){.limit = limit, .level = clock};
+    f->level = d1_follow_level(f, limit, f->level, dt);
+    unsigned want = clock;
+    if (!f->count) {  // four times a second
+        double owed = fmax(-D1_FOLLOW_REPAY, fmin(D1_FOLLOW_REPAY, f->owed));
+        unsigned low = limit < 30 ? limit : 30, top = f->level < limit ? limit - 1 : limit;
+        want = (unsigned)fmax(low, fmin(top, f->level / (1 + owed) + 0.5));
+    }
+    if (want >= limit) f->owed = 0;  // the accumulator keeps the time there
+    else if (dt > 0 && dt <= 0.25) f->owed += dt - 1.0 / want;
+    return want;
 }
 
 // scePadSetVibration's motor strength (0..255) on SDL's scale (0..65535).
