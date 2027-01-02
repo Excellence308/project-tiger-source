@@ -7,6 +7,7 @@ import {updateJobs,watchLoad,noteRun} from './discord-updates.mjs';
 import {bugTriage} from './bug-triage.mjs';
 import {chatTriage} from './chat-triage.mjs';
 import {missionNotes} from './mission-notes.mjs';
+import {answerPosts,playedReport} from './played.mjs';
 const API='https://discord.com/api/v10';
 const HOUR=3600000,DAY=86400000;
 const CHANNEL_NAMES=['general','off-topic','tester-chat'];
@@ -170,7 +171,7 @@ export function needsInfo(thread,messages,forum,now){
  if(fixed&&applied.includes(fixed)||needs&&applied.includes(needs))return false;
  return !hasAttachmentOrZip(messages);
 }
-// Fixed with no activity for 3 days (penicillin, 8 Dec): archive and lock. Activity = the newest message, or the post itself.
+// Fixed with no activity for 3 days (penicillin, 8 Dec): archive, never lock, so a new message opens it again. Activity = the newest message, or the post itself.
 export function staleFixed(thread,forum,now){
  const fixed=tagId(forum,'fixed');
  if(!fixed||!(thread.applied_tags||[]).includes(fixed)||thread.thread_metadata?.locked)return false;
@@ -199,11 +200,13 @@ export async function bugHygiene(env,{load=fetch,state=makeState(env.DB),now=Dat
  const left=()=>budget?budget.left:Infinity,live=!dryRun(env);
  const {forum,threads}=await activeBugPosts(env,load);
  const decisions=[],needs=tagId(forum,'needs info');
+ const answered=await answerPosts(env,{forum,threads,load,state,now,left});
  for(const thread of threads){
   const age=now-snowflakeTime(thread.id);
+  if(answered.has(thread.id)){decisions.push({thread:thread.id,action:answered.get(thread.id),ok:true});continue;}
   if(staleFixed(thread,forum,now)){
    if(left()<1)break;
-   const r=await discordApi(env,'PATCH',`/channels/${thread.id}`,{body:{archived:true,locked:true},reason:'Bug post fixed and quiet for 3 days'},load);
+   const r=await discordApi(env,'PATCH',`/channels/${thread.id}`,{body:{archived:true},reason:'Bug post fixed and quiet for 3 days'},load);
    decisions.push({thread:thread.id,action:'archive',ok:r.ok});continue;
   }
   if(thread.team)continue;
@@ -308,7 +311,7 @@ export const automationCron='*/5 * * * *',summaryCron='0 8 * * *';
 export async function runAutomation(env,event,deps={}){
  if(!env.DISCORD_BOT_TOKEN)return {skipped:'no DISCORD_BOT_TOKEN'};
  if(!guildId(env)){console.log(JSON.stringify({event:'discord_automation_failed',job:'all',detail:'DISCORD_GUILD_ID is missing or invalid; nothing ran'}));return {skipped:'no DISCORD_GUILD_ID'};}
- const jobs=event.cron===summaryCron?{dailySummary}:{channelHelper,bugHygiene,quietNudge,...updateJobs,bugTriage,chatTriage,missionNotes}// triage last: it reads attachments, and a run cut off there must not cost the other jobs;
+ const jobs=event.cron===summaryCron?{dailySummary}:{channelHelper,bugHygiene,playedReport,quietNudge,...updateJobs,bugTriage,chatTriage,missionNotes}// triage last: it reads attachments, and a run cut off there must not cost the other jobs;
  const out={},budget=deps.budget||newBudget(),tracker={current:null},load=watchLoad(meter(deps.load||fetch,budget),tracker);
  for(const [name,job] of Object.entries(jobs)){
   const t=updateJobs[name]?{calls:0}:null;// update jobs only: they are live, the older ones are still in dry run

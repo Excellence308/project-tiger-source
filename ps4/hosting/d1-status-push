@@ -2,13 +2,21 @@
 # SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 """d1-status-push [--dry] - every minute (d1-status-push.timer), as root, on the machine that is Our servers: what runs, for the website and the
-bot's /status (website/worker/fleet-status.mjs). Counts, release ids and public titles only: no player, no path. --dry prints it instead."""
-import glob, json, os, re, subprocess, sys, time, urllib.request
+bot's /status (website/worker/fleet-status.mjs). Counts, release ids and public titles only: no player, no path. Every ten minutes also how each
+mission goes for the players of the last 7 days (website/worker/played.mjs). --dry prints it instead."""
+import collections, datetime, glob, json, math, os, re, subprocess, sys, time, urllib.request
 import d1_sessions
 
 CURRENT, RELEASES = '/srv/d1/current', '/srv/d1/releases'
 LOGS, DEPLOYS = '/srv/d1-relay/logs', '/var/lib/d1-autodeploy/deploys.jsonl'
 STARTED = re.compile(r'^\S+ start slot=(\d+) tester=(\S+) .*release=(\S+)', re.M)
+
+RUNS = '/var/lib/d1-dashboard/missions.json'   # the dashboard's list of runs, 7 days: private, only the totals below leave this machine
+WORLDS = CURRENT + '/repo/ps4/fixtures/56578/worlds/activities.tsv'
+ENDLESS = re.compile('PVP|Iron Banner|Inferno|Freelance|Classic|Crimson|SOCIAL|EXPLORE|CINEMATIC|CREDITS|PLAYLIST|^-$')   # kinds nobody finishes as a mission
+GROUP = 3          # fewer players than this are never counted out loud
+GAVE_UP = 120      # s in the step a run ended in: shorter, and somebody changed their mind (as in the dashboard's digest)
+UPDATE_DAYS = 3    # an update older than this is not blamed for a drop
 
 
 def utc(t):
@@ -56,10 +64,119 @@ def published():
     return sorted(out.values(), key=lambda c: c['at'], reverse=True)
 
 
+def players(runs):
+    return len({r['account'] or r['group'] for r in runs})
+
+
+def count(runs):
+    """How many runs; None when there are some, but by too few players to say so."""
+    return len(runs) if not runs or players(runs) >= GROUP else None
+
+
+def totals(runs):
+    return {'started': count(runs), 'finished': count([r for r in runs if r['outcome'] == 'finished']), 'stopped': count(stopped(runs))}
+
+
+def stopped(runs):
+    return [r for r in runs if r['outcome'] != 'finished' and r['in_step'] >= GAVE_UP]
+
+
+def stop_step(runs):
+    """The step most runs end in, or None when fewer than GROUP players ended there."""
+    steps = collections.defaultdict(list)
+    for r in stopped(runs):
+        steps[r['phase'], r['phase_name']].append(r)
+    (n, name), there = max(steps.items(), key=lambda x: len(x[1]), default=((None, ''), []))
+    return {'n': n, 'name': name, 'stopped': len(there)} if n is not None and players(there) >= GROUP else None
+
+
+def drop(runs, order, recent):
+    """The update after which clearly fewer runs of a mission are finished, or None. <order>: releases, oldest first; <recent>: those that may be blamed."""
+    worst = None
+    for sha in recent:
+        at = order.index(sha)
+        split = [[r for r in runs if r['release'] in some] for some in (order[:at], order[at:])]
+        done = [sum(r['outcome'] == 'finished' for r in part) for part in split]
+        tried = [n + len(stopped(part)) for n, part in zip(done, split)]
+        if tried[0] < 8 or tried[1] < 4 or players(split[0]) < GROUP or players(stopped(split[1])) < GROUP:
+            continue
+        before, after = done[0] / tried[0], done[1] / tried[1]
+        luck = (done[0] + 1) / (tried[0] + 2)   # never quite 1, or one failure would prove a drop
+        chance = sum(math.comb(tried[1], k) * luck ** k * (1 - luck) ** (tried[1] - k) for k in range(done[1] + 1))   # of so few by luck
+        last = sorted((r for r in split[1] if r['outcome'] == 'finished' or r['in_step'] >= GAVE_UP), key=lambda r: r['start'])[-5:]
+        now = sum(r['outcome'] == 'finished' for r in last) / len(last)   # a later update may have put it right
+        if before >= .5 and before - max(after, now) >= .4 and chance < .01 and (not worst or chance < worst[0]):
+            worst = chance, {'sha': sha, 'before': round(before * 100), 'after': round(after * 100), 'step': stop_step(split[1])}
+    return worst and worst[1]
+
+
+def missions(runs, names, releases, built, now, current):
+    """One row per mission, totals only. <names>: activity -> mission; <releases>: (group, session) -> (release, start); <built>: release -> day."""
+    first, by = {}, collections.defaultdict(list)
+    for r in runs:
+        if r['lab'] or r['outcome'] == 'running' or r['activity'] not in names:
+            continue
+        sha, start = releases.get((r['group'], r['session']), (None, 0))
+        if sha:
+            first[sha] = min(start, first.get(sha, start))
+        by[names[r['activity']]].append({**r, 'release': sha})
+    order, out = sorted(first, key=first.get), []
+    # shortcut: a release no longer kept here counts as built the day before its first start; a build that waits longer to go live would need its own record
+    day = {sha: built.get(sha) or str(datetime.date.fromisoformat(utc(first[sha])[:10]) - datetime.timedelta(1)) for sha in order}
+    for name, rows in sorted(by.items()):
+        if players(rows) < GROUP:
+            continue
+        row = {'name': name, 'worlds': sorted({r['world'] for r in rows}), **totals(rows), 'step': stop_step(rows)}
+        live = [r for r in rows if r['release'] == current]
+        if players(live) >= GROUP and count([r for r in rows if r['release'] != current]) is not None:   # else the difference tells the small group
+            row['live'] = {**totals(live), 'step': stop_step(live)}
+        newest = {}   # player -> day the newest build they finished it on was made
+        for r in rows:
+            if r['outcome'] == 'finished' and r['release']:
+                who = r['account'] or r['group']
+                newest[who] = max(newest.get(who, ''), day[r['release']])
+        row['proven'] = sorted(newest.values(), reverse=True)[GROUP - 1] if len(newest) >= GROUP else None   # GROUP players finished it on builds from this day on
+        row['drop'] = drop(rows, order, [sha for sha in order if first[sha] > now - UPDATE_DAYS * 86400])
+        out.append(row)
+    return out
+
+
+def played():
+    """missions() of this machine, or None where the dashboard does not run."""
+    try:
+        with open(RUNS) as f:
+            doc = json.load(f)
+        with open(WORLDS, encoding='utf-8') as f:
+            rows = [line.rstrip('\n').split('\t') for line in f]
+    except (OSError, ValueError):
+        return None
+    if doc['at'] < time.time() - 3600:
+        return None
+    names = {int(r[0]): r[2] for r in rows if r[0].isdigit() and not ENDLESS.search(r[3]) and not r[2].startswith(('Weekly ', '('))}   # "Weekly ...": another strike each week
+    releases, built = {}, {}
+    for key in {(r['group'], r['session']) for r in doc['runs']}:
+        try:
+            with open('/'.join((LOGS, *key, 'set.log')), errors='replace') as f:
+                text = f.read(4000)
+        except OSError:
+            continue
+        if m := STARTED.search(text):
+            releases[key] = m[3][:7], datetime.datetime.fromisoformat(m[0].split(' ', 1)[0]).timestamp()
+    for path in glob.glob(RELEASES + '/*/REVISION'):
+        with open(path) as f:
+            sha, day, *_ = f.readline().split(' ') + ['']
+        if re.fullmatch(r'\d{4}-\d\d-\d\d', day):
+            built[sha[:7]] = day
+    return missions(doc['runs'], names, releases, built, time.time(), os.path.basename(os.path.realpath(CURRENT))[:7])
+
+
 def main():
     changes, now = published(), os.path.basename(os.path.realpath(CURRENT))
     live = next(({'sha': c['sha'], 'subject': c['subject'], 'since': c['at']} for c in changes if c['sha'].startswith(now[:7])), None)
-    body = json.dumps({'live': live, 'sets': running_sets(), 'changes': changes[:5]})
+    body = {'live': live, 'sets': running_sets(), 'changes': changes[:5]}
+    if '--dry' in sys.argv or time.gmtime().tm_min % 10 == 0:
+        body['missions'] = played()
+    body = json.dumps(body)
     if '--dry' in sys.argv:
         return print(body)
     with open('/etc/d1-relay/keys-feed.token') as f:

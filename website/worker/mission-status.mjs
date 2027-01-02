@@ -83,12 +83,20 @@ export function registerCounts(coverage){
 export async function readRegisterCounts(env){
  try{const r=await env.DB.prepare("SELECT value FROM automation_state WHERE key='ms:counts'").first();const c=r?JSON.parse(r.value):null;return c&&c.total>0?c:null;}catch{return null;}
 }
+// #mission-status: the register's groups with what players did over them (played.mjs), written again only when that text changes.
+async function playedBoard(env,{load,state,now}){
+ const {withPlayed,readPlayed}=await import('./played.mjs'),{missionBoard}=await import('./mission-notes.mjs');
+ const groups=withPlayed(JSON.parse(await state.get('ms:groups')),await readPlayed(state,now)),text=JSON.stringify(groups);
+ if(await state.get('ms:board')===text)return;
+ const board=await missionBoard(env,{load,state,groups});
+ if(board.messages)await state.set('ms:board',text);
+}
 export async function refreshMissionStatus(env,{load=fetch,state,now=Date.now()}={}){
  const {githubFetch}=await import('./github.mjs'),{SOURCE_REPO}=await import('./live-data.mjs');
  let head;try{head=await githubFetch(env,`/repos/${SOURCE_REPO}/commits?per_page=1`,{load,throws:true,cache:null});}catch{return {skipped:'forge unavailable'};}
  const sha=Array.isArray(head)?head[0]?.sha:null;
  if(!/^[0-9a-f]{40}$/.test(sha||''))return {skipped:'no sha'};
- if(await state.get('ms:sha')===sha)return {unchanged:sha.slice(0,7)};
+ if(await state.get('ms:sha')===sha&&await state.get('ms:groups')){await playedBoard(env,{load,state,now});return {unchanged:sha.slice(0,7)};}
  let coverage,launcher;
  try{
   const raw=p=>githubFetch(env,`https://raw.githubusercontent.com/${SOURCE_REPO}/${sha}/${p}`,{load,text:true,throws:true,cache:null,timeout:10000});
@@ -97,11 +105,8 @@ export async function refreshMissionStatus(env,{load=fetch,state,now=Date.now()}
  const {rows,errors}=parseStatus(coverageToTsv(coverage,launcher));
  if(errors.length||!rows.length){console.log(JSON.stringify({event:'mission_status_parse_failed',errors:errors.slice(0,5),rows:rows.length}));return {skipped:'invalid',errors:errors.length};}
  await env.DB.batch([env.DB.prepare('DELETE FROM mission_status'),...rows.map(r=>env.DB.prepare('INSERT INTO mission_status(idx,status,note,updated_at) VALUES(?,?,?,?)').bind(r.idx,r.status,r.note,now))]);
- const {activityStates}=await import('./live-data.mjs'),groups=activityStates(coverage),text=JSON.stringify(groups);
- if(groups&&await state.get('ms:board')!==text){
-  const {missionBoard}=await import('./mission-notes.mjs'),board=await missionBoard(env,{load,state,groups});
-  if(board.messages)await state.set('ms:board',text);
- }
+ const {activityStates}=await import('./live-data.mjs'),groups=activityStates(coverage);
+ if(groups){await state.set('ms:groups',JSON.stringify(groups));await playedBoard(env,{load,state,now});}
  await state.set('ms:counts',JSON.stringify(registerCounts(coverage)));
  await state.set('ms:sha',sha);
  const cache=globalThis.caches?.default;if(cache)try{await cache.delete(new Request('https://d1reimagined.com/api/mission-status'));}catch{}

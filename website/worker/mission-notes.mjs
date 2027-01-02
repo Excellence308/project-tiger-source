@@ -227,10 +227,10 @@ export async function syncBoard(env,{load=fetch,state,channel,stateKey,want,reas
 // Testers' notes still count: they move the register (.github/workflows/progress-update.yml) and stay readable with /mission-status.
 const MARK={'works in game':'✅','partial':'🟡','offline only':'🧪','stub':'⬜','missing':'⬜'};
 export function registerMessages(groups){
- const out=[];let cur='# Mission status\n✅ works in game · 🟡 partly · 🧪 only tried without the game · ⬜ not built yet\nA mission that works can still have bugs: see #known-issues.';
+ const out=[];let cur='# Mission status\n✅ works · 🟡 partly · 🧪 only tried without the game · ⬜ not built yet\nA mission that works can still have bugs: see #known-issues.';
  const add=t=>{if(cur.length+1+t.length>1950){out.push(cur);cur=t;}else cur+='\n'+t;};
- for(const g of groups){add('## '+g.label);for(const s of g.states)add(`${MARK[s.state]} ${s.names.join(', ')}`.slice(0,1900));}
- add('-# From the status register on GitHub, updated every day from what testers finish. Details: `/mission-status mission:<name>`.');
+ for(const g of groups){add('## '+g.label);for(const p of g.played||[])add(`${p.good?'✅':'🟡'} **${p.text}** ${p.names.join(', ')}`.slice(0,1900));for(const s of g.states)add(`${MARK[s.state]} ${s.names.join(', ')}`.slice(0,1900));}
+ add('-# The sentences come from what players did on our servers in the last 7 days; where too few have played, the state is from the status register on GitHub. Details: `/mission-status mission:<name>`.');
  return [...out,cur];
 }
 export async function missionBoard(env,{load=fetch,state=makeState(env.DB),groups}={}){

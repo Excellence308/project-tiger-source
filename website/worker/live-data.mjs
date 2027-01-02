@@ -150,9 +150,11 @@ export async function refreshLiveData(env,{now=Date.now(),load}={}){
 // One read per page; anything missing or unreadable is simply absent.
 export async function readLiveData(env){
  try{
-  const {results=[]}=await env.DB.prepare("SELECT key,value FROM automation_state WHERE key IN ('live:roadmap','live:progress','live:activities','live:release','live:pulls')").all();
+  const {results=[]}=await env.DB.prepare("SELECT key,value FROM automation_state WHERE key IN ('live:roadmap','live:progress','live:activities','live:release','live:pulls','missions:played')").all();
   const data={};
   for(const r of results){if(typeof r?.key==='string'&&r.key.startsWith('live:'))try{data[r.key.slice(5)]=JSON.parse(r.value);}catch{}}
+  const played=results.find(r=>r?.key==='missions:played');
+  if(data.activities&&played){const {readPlayed,withPlayed}=await import('./played.mjs');data.activities=withPlayed(data.activities,await readPlayed({get:async()=>played.value}));}
   return data;
  }catch{return {};}
 }
@@ -225,7 +227,7 @@ export function registerTable(data){
 }
 
 export function activityList(data){
- return (data.activities||[]).map(g=>`<h3>${esc(g.label)}</h3><ul>${g.states.map(s=>`<li><strong>${esc(s.state[0].toUpperCase()+s.state.slice(1))} (${s.names.length}):</strong> ${esc(s.names.join(', '))}</li>`).join('')}</ul>`).join('');
+ return (data.activities||[]).map(g=>`<h3>${esc(g.label)}</h3><ul>${(g.played||[]).map(p=>`<li><strong>${esc(p.text)}</strong> ${esc(p.names.join(', '))}</li>`).join('')}${g.states.map(s=>`<li><strong>${esc(s.state[0].toUpperCase()+s.state.slice(1))} (${s.names.length}):</strong> ${esc(s.names.join(', '))}</li>`).join('')}</ul>`).join('');
 }
 
 // Recent work: the newest merged pull requests (a Dev Blog only if one is passed), titles as written, at most five, each dated.

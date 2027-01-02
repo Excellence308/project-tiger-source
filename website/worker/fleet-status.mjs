@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Live server status for the bot's /status answer, pushed by the VPS (never read from it).
 //   PUT /api/internal/fleet (Bearer TESTER_KEYS_TOKEN) {"at","live":{"sha","subject","since"},"sets":[{"kind":"shared"|"solo","players":N,"release":"abc1234","old":bool}],"changes":[{"sha","subject","at"}]}
+//   and every ten minutes "missions": totals per mission (played.mjs), kept apart and shown by /api/mission-board
 //   GET /api/fleet-status -> the same stored copy (public, 30 s). Counts, release ids and public PR titles only: no tester ids, no hosts, no paths.
 import {makeState} from './discord-automation.mjs';
+import {cleanPlayed,PLAYED_KEY} from './played.mjs';
 
 export const FLEET_KEY='fleet:status',STALE_MS=600000;
 const answer=(status,body,headers={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers}});
@@ -25,9 +27,10 @@ export function cleanFleet(body){
 }
 
 export async function writeFleet(request,env,now=Date.now()){
- let body;try{body=JSON.parse(new TextDecoder().decode(await request.arrayBuffer()).slice(0,20000));}catch{body=null;}
- const c=cleanFleet(body);
- if(!c)return {error:'bad_status'};
+ let body;try{body=JSON.parse(new TextDecoder().decode(await request.arrayBuffer()).slice(0,100000));}catch{body=null;}
+ const c=cleanFleet(body),missions=body?.missions==null?null:cleanPlayed(body.missions);
+ if(!c||body.missions!=null&&!missions)return {error:'bad_status'};
+ if(missions)await makeState(env.DB).set(PLAYED_KEY,JSON.stringify({at:now,missions}));
  await makeState(env.DB).set(FLEET_KEY,JSON.stringify({...c,at:new Date(now).toISOString()}));
  return {ok:true,sets:c.sets.length};
 }

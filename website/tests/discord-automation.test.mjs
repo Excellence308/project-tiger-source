@@ -197,7 +197,7 @@ test('bug hygiene tags and asks, reminds once 24 h later, then stays silent; sta
  const writes=f.calls.filter(c=>c.method!=='GET');
  assert.deepEqual(writes[0].body,{applied_tags:['t1']});
  assert.ok(writes[1].body.content.includes('Send report'));
- assert.deepEqual(writes[2].body,{archived:true,locked:true});
+ assert.deepEqual(writes[2].body,{archived:true},"never locked: a new message opens it again");
  assert.ok(writes.every(w=>w.headers['X-Audit-Log-Reason']));
  assert.deepEqual(store(st,a.id),{asked_at:NOW,reminded:false,tagged:true});
  f=mk();await bugHygiene(hygieneLive,{load:f.load,state:st,now:NOW+3*3600000});

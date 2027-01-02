@@ -15,6 +15,7 @@
 // The embeds carry no cookies, no third-party requests and only escaped text; links are https only.
 import {notesRows,boardRows,syncBoard,notesEnv} from './mission-notes.mjs';
 import {makeState} from './discord-automation.mjs';
+import {readPlayed,playedWords} from './played.mjs';
 
 export const KNOWN_CHANNEL='known-issues',KNOWN_STATE='known:board',SITE='https://d1reimagined.com';
 export const LIMITS={bytes:24<<10};
@@ -66,7 +67,9 @@ export async function writeKnown(request,env,{load=fetch,state=makeState(env.DB)
 export const publicMission=m=>({name:m.name,world:m.world,release:m.release??null,at:m.at,playability:m.playability||'',works:m.works,broken:m.broken});
 export async function boardData(db){
  const {groups,updated}=boardRows(await notesRows(db));
- return {updated:updated?new Date(updated).toISOString():null,groups:groups.map(g=>({destination:g.destination,missions:g.missions.map(publicMission)}))};
+ const played=await readPlayed(makeState(db)).catch(()=>[]),words=new Map(played.flatMap(m=>{const w=playedWords(m);return w?m.worlds.map(x=>[x,w.text]):[];}));
+ return {updated:updated?new Date(updated).toISOString():null,groups:groups.map(g=>({destination:g.destination,missions:g.missions.map(m=>publicMission({...m,playability:words.get(m.world)||m.playability}))})),
+  played:played.map(({drop:_,...m})=>m)};
 }
 
 // ---- tiny markdown for the embed: headings, bullets, bold, inline code, https links, -# small print
