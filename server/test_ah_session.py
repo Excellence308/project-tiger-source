@@ -234,10 +234,10 @@ class ActivityHostSession(unittest.TestCase):
             time.sleep(0.003)
         c.notify(15, b"\x41")
         c.notify(b.AH_CLIENT_STATE, b"\x00")
-        pushes = c.pushes(0.3)
-        self.assertTrue(any(subtype == b.AH_SIMULATION
-                            and objects_in(self.schema, data).get((0x10, 3, 0)) == {0: 9}
-                            for _, subtype, data in pushes))
+        deadline = time.monotonic() + 30
+        while not any(subtype == b.AH_SIMULATION and objects_in(self.schema, data).get((0x10, 3, 0)) == {0: 9}
+                      for _, subtype, data in c.pushes(0.03)):
+            self.assertLess(time.monotonic(), deadline, "the rule's answer never came")
         folder = next(Path(self.tmp.name).glob("*/events.jsonl")).parent
         # The server thread handles the messages at its own pace: a busy Windows runner had written
         # only 11 frames when a fixed 0.3 s ended. Wait for the last message's console line, which

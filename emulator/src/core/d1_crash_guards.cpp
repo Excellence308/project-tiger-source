@@ -22,6 +22,9 @@
 //                  (room for three, never checked) fills up with views that are gone.
 //   no own player  0x65FD84: a label over a player while there is no own player to compare with:
 //                  the player is compared with itself.
+//   unknown type   0x102C243 and five more: a value in another console's update whose type (six
+//                  bits) is past the table of 42 readers is read as type 0, nothing.
+//   unset parent   0x32F5C0: an object attached by a reference that was never set stays where it is.
 //   physics memory 0x2114A0, 0x2114BD: 8 MB, not 3, or the game halts when an area is built again.
 // D1_CRASH_GUARDS=0 leaves them all out.
 
@@ -65,12 +68,14 @@ enum Guard {
     BlankUpdate,
     LeftView,
     NoOwnPlayer,
+    UnknownType,
+    UnsetParent,
     GuardCount,
 };
 constexpr std::array<const char*, GuardCount> Names = {
     "render object", "absent entity", "physics pair", "session result", "list count",
     "copied count",  "no definition", "stale map",    "blank update",   "left view",
-    "no own player"};
+    "no own player", "unknown type",   "unset parent"};
 std::array<std::atomic<u64>, GuardCount> g_caught{};
 
 /// Counts a catch and logs the first and every 100th. Returns true, for the skips.
@@ -202,6 +207,19 @@ void PS4_SYSV_ABI OnLabel(Regs* r, u64) {
         r->rax = other == 0xFFFF ? 0 : other;
         Caught(NoOwnPlayer);
     }
+}
+
+// rax: the type just read.
+void PS4_SYSV_ABI OnValueType(Regs* r, u64) {
+    if (static_cast<u32>(r->rax) >= 42) {
+        r->rax = 0;
+        Caught(UnknownType);
+    }
+}
+
+// rsi: the attachment, its reference at +0x18: a handle and, at +0x20, the place in that object.
+bool PS4_SYSV_ABI SkipUnsetParent(Regs* r) {
+    return At<u32>(r->rsi + 0x18) == 0 && At<u64>(r->rsi + 0x20) == 0 && Caught(UnsetParent);
 }
 
 /// Bytes that must be at a place, so a site is only touched in the code it was found in.
@@ -340,6 +358,17 @@ void InstallCrashGuards() {
     InstallGuard(
         Names[NoOwnPlayer], {{0x65FD8E, {0x83, 0xF9, 0xFF}, 3}}, {},
         {{{0x65FD84, {0x44, 0x0F, 0xB7, 0xE0, 0x8B, 0x8D, 0xE4, 0xFE, 0xFF, 0xFF}, 10}, OnLabel}});
+    InstallGuard(
+        Names[UnknownType], {}, {},
+        {{{0x102C243, {0x48, 0x8B, 0x04, 0xC1, 0x4C, 0x89, 0xEF}, 7}, OnValueType},
+         {{0x102C2B3, {0x89, 0xC0, 0x48, 0x8D, 0x7D, 0xC8}, 6}, OnValueType},
+         {{0x102CE73, {0x48, 0x8B, 0x84, 0xC1, 0x50, 0x01, 0x00, 0x00}, 8}, OnValueType},
+         {{0x102CEE3, {0x89, 0xC0, 0x48, 0x8D, 0x7D, 0xC8}, 6}, OnValueType},
+         {{0x102D88B, {0x41, 0x89, 0xC6, 0x49, 0x8D, 0x7F, 0x04}, 7}, OnValueType},
+         {{0x102DFEB, {0x41, 0x89, 0xC6, 0x49, 0x8D, 0x7F, 0x04}, 7}, OnValueType}});
+    InstallGuard(
+        Names[UnsetParent], {{0x32F5B5, {0xC3}, 1}},
+        {{{0x32F5C0, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, 6}, 0x32F5B5, SkipUnsetParent}}, {});
     InstallGuard(
         Names[ListCount],
         {{0x10231A6, {0x49, 0x63, 0x04, 0x03}, 4}, {0x102332E, {0x49, 0x63, 0x04, 0x03}, 4}}, {},

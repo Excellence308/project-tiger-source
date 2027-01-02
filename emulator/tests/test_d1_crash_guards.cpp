@@ -128,6 +128,23 @@ static void Decisions() {
         OnLabel(&r, 0);
         assert(r.rax == (own == 2 ? 2 : 5));
     }
+
+    // a value's type past the 42 readers is read as nothing
+    for (const u64 type : {41, 42, 61}) {
+        r = {.rax = type};
+        OnValueType(&r, 0);
+        assert(r.rax == (type == 41 ? 41 : 0));
+    }
+
+    // an attachment without a parent is skipped; one with either half of the reference is not
+    u64 attached[5]{};
+    r = {.rsi = Addr(attached)};
+    assert(SkipUnsetParent(&r));
+    attached[4] = 0x80;
+    assert(!SkipUnsetParent(&r));
+    attached[4] = 0;
+    attached[3] = 0x2001;
+    assert(!SkipUnsetParent(&r));
 }
 
 static void Sites(const char* path) {
@@ -145,7 +162,7 @@ static void Sites(const char* path) {
     }
     MemoryPatcher::g_eboot_address = Addr(image.data());
     InstallCrashGuards();
-    assert(g_sites == 25);
+    assert(g_sites == 32);
     assert(At<u32>(Addr(image.data()) + 0x2114A0) == 8u << 20);
 }
 

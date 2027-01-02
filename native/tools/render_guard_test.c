@@ -336,6 +336,30 @@ static void test_label(void) {
     assert(r[15] == 5 && g_counts[20] == 1);
 }
 
+// The game's own reader of a typed value and its own attachment, each given what ended the game.
+static void test_value_type(u8* code) {
+    u64 r[16] = {[15] = 41};
+    on_value_type(r, NULL);
+    assert(r[15] == 41 && g_counts[21] == 0);
+    _Alignas(16) u8 out[16] = {0xFF}, bits[16] = {49 << 2}, stream[0x80] = {0};
+    *(u64*)(stream + 8) = (u64)bits + sizeof bits;
+    *(s32*)(stream + 0x30) = 64;  // nothing read ahead
+    *(u64*)(stream + 0x38) = (u64)bits;
+    assert(!mprotect(code + 0x1913000, 4096, PROT_READ | PROT_WRITE));
+    static const u32 runs[] = {0x72000, 0x2C0000, 0x102E000};  // its reader of bits, the ret, its own second half
+    for (int i = 0; i < 3; i++) assert(!mprotect(code + runs[i], 4096, PROT_READ | PROT_EXEC));
+    *(u64*)(code + 0x1913060 + 0x3F0) = (u64)code + 0x2C03A0;  // what the loader puts there for type 0: a ret
+    __attribute__((sysv_abi)) void (*game)(void*, int, void*, void*, void*) = (void*)(code + 0x102DFC0);
+    game(out, 8, NULL, stream, NULL);
+    assert(out[0] == 0 && g_counts[21] == 1);
+}
+static void test_unset_parent(u8* code) {
+    u64 entry[8] = {0};
+    __attribute__((sysv_abi)) void (*follow)(int, void*, int) = (void*)(code + 0x32F5C0);
+    follow(0, entry, 1);  // without the guard: a fault at 0x325DBC
+    assert(g_counts[22] == 1);
+}
+
 int main(void) {
     test_log_errors();
     test_print_stack();
@@ -401,6 +425,8 @@ int main(void) {
     // the render guards: every site's bytes are the real executable's
     assert(code[0x935322] == 0xE9 && code[0x935341] == 0xE9 && code[0x7D6AA6] == 0xE9 && code[0x3458D3] == 0xE9);
     assert(code[0xB621B0] == 0xE9 && code[0x65FD84] == 0xE9);
+    static const u32 typed[] = {0x102C243, 0x102C2B3, 0x102CE73, 0x102CEE3, 0x102D88B, 0x102DFEB, 0x32F5C0};
+    for (int i = 0; i < 7; i++) assert(code[typed[i]] == 0xE9);
     u64 rax = 1;
     assert(d1_guard_fault(base + 0x5D3C0, &rax) && *(u64*)rax == 0 && ((u64*)rax)[1] == 0);
     assert(!d1_guard_fault(base + 0x5D3C1, &rax) && !d1_guard_fault(base + 0x6494E, &rax));
@@ -442,6 +468,8 @@ int main(void) {
     test_stale_node();
     test_left_view(code);
     test_label();
+    test_value_type(code);
+    test_unset_parent(code);
     test_stale_map(code);
     test_null_guards(code);
     test_session_result();
