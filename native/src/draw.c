@@ -290,7 +290,7 @@ static struct {
     u64 now;  // time of the current draw
     u64 tex_dyn, tex_dyn_at, vram_room;  // limit from the GPU's free memory, when it was measured
     int mem_budget_ok;
-    u64 tex_stale;
+    u64 tex_stale, tex_shared;
     u64 img_made[7];  // images created, per place: IMG_*
     u64 spare_max;    // bytes of target copies kept for reuse (see Spare)
     u64 tex_uploads, tex_reuploads, tex_deferred, tex_evicted, tex_bytes, tex_budget, tex_upload_bytes;
@@ -4672,6 +4672,7 @@ typedef struct Tex {
     u64 changed, film;  // when the CPU last changed it, and when it last did so twice in a row (a film's pictures)
     u64 use_batch, up_batch, use_draw;  // last batch sampled/uploaded and draw counter when sampled
     int next, live;
+    struct Tex* peer;  // the next one showing the same image, in a ring; NULL: the image is its own. One of them has its `bytes`
     u8 dirty;  // written since its last upload: upload it whatever the checksum says
     u8 icon;   // a pad button's picture (d1prompts.c), plus 1
 } Tex;
@@ -4680,6 +4681,7 @@ static int g_tex_head[TEX_HASH], g_tex_free = -1, g_ntex, g_tex_inited;
 static u8 g_morton[64];
 // g_tex[i]'s memory [g_ta[i], g_te[i]) again, packed: every write to game memory looks through all textures
 static u64 g_ta[MAX_TEX], g_te[MAX_TEX];
+static u64 g_tc[MAX_TEX];  // tex_content() of what its image was made from, 0: not known
 
 static void tex_init(void) {
     if (g_tex_inited) return;
@@ -4869,7 +4871,52 @@ static u64 tex_sum(const u8* p, u64 n, int words) {
     return h;
 }
 
+// All of a texture's bytes, for sharing its image: a mistake would stay on the screen, so nothing is sampled and every
+// step mixes the high bits down (tex_sum leaves a word's top bit where it is). 0: too odd a size.
+static u64 tex_content(const u8* p, u64 n) {
+    if (!n || n % 32) return 0;
+    const u64 m = 0xff51afd7ed558ccdull;
+    u64 a[4] = {n, n + 1, n + 2, n + 3}, h = n, q[4];
+    for (u64 o = 0; o < n; o += 32) {
+        memcpy(q, p + o, 32);
+        for (int k = 0; k < 4; k++) { a[k] = (a[k] ^ q[k]) * m; a[k] ^= a[k] >> 32; }
+    }
+    for (int k = 0; k < 4; k++) { h = (h ^ a[k]) * m; h ^= h >> 32; }
+    return h ? h : 1;
+}
+// The game keeps moving what it has streamed in to other addresses, even while nobody moves. The same bytes read the same
+// way are the same picture: x shows the image that is there already. 0: there is none.
+static int tex_share(Tex* x, u64 content) {
+    if (!content) return 0;
+    for (int i = 0; i < g_ntex; i++) {
+        Tex* o = &g_tex[i];
+        if (g_tc[i] != content || o == x || !o->live || !o->img || o->size != x->size || ((o->key[1] ^ x->key[1]) & ~0xffu) ||
+            memcmp(&o->key[2], &x->key[2], sizeof x->key - 2 * sizeof x->key[0])) continue;  // all but the address
+        x->img = o->img; x->mem = o->mem; x->view = o->view; x->icon = o->icon;
+        x->bytes = o->bytes;
+        o->bytes = 0;
+        x->peer = o->peer ? o->peer : o;
+        o->peer = x;
+        return 1;
+    }
+    return 0;
+}
+
 static void tex_free(Tex* x) {
+    Tex* p = x->peer;
+    if (p) {  // the others keep the image, and have to know when it was last used
+        Tex* q = p;
+        while (q->peer != x) q = q->peer;
+        q->peer = q == p ? NULL : p;
+        p->bytes += x->bytes;
+        if (p->use_batch < x->use_batch) p->use_batch = x->use_batch;
+        if (p->up_batch < x->up_batch) p->up_batch = x->up_batch;
+        if (p->use_draw < x->use_draw) p->use_draw = x->use_draw;
+        x->img = VK_NULL_HANDLE; x->mem = VK_NULL_HANDLE; x->view = VK_NULL_HANDLE;
+        x->peer = NULL;
+        x->bytes = 0;
+        return;
+    }
     retire_image(x->img, x->mem, x->view);
     x->img = VK_NULL_HANDLE; x->mem = VK_NULL_HANDLE; x->view = VK_NULL_HANDLE;
     D.tex_bytes -= x->bytes;
@@ -4882,7 +4929,7 @@ static void tex_remove(int i) {
     while (*pp != i) pp = &g_tex[*pp].next;
     *pp = x->next;
     x->live = 0;
-    g_ta[i] = g_te[i] = 0;
+    g_ta[i] = g_te[i] = g_tc[i] = 0;
     x->next = g_tex_free;
     g_tex_free = i;
 }
@@ -5026,6 +5073,7 @@ static int tex_upload_(Tex* x, const u32 t[8], u32 type, const TexLayout* L, con
     u64 start_off = 0;
     TexStage* stage = tex_stage_take(&D.ts, &D.slot[D.cur].tstage, need, D.now, stage_reclaim_completed, stage_wait_oldest, NULL, &start_off);
     if (!stage) { D.tex_deferred++; D.tex_short = 1; return -2; }
+    if (x->peer) tex_free(x);  // the others go on showing the old picture
     int is_new = !x->img;
     if (is_new) {
         u64 t0 = now_ns();
@@ -5220,10 +5268,24 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
     u64 sum = had ? tex_look(x, src, L.total) : 0;
     x->checked = D.now;
     if (had && sum == x->sum && !x->dirty) return tex_shown(x);
+    u64 t0 = now_ns(), content = x->film ? 0 : tex_content(src, L.total);
+    int same = !had && tex_share(x, content);
+    t0 = now_ns() - t0;  // part of what new textures cost
+    D.tu_ns += t0;
+    D.tu_frame += t0;
+    if (same) {
+        g_tc[x - g_tex] = content;
+        x->sum = tex_look(x, src, L.total);
+        x->dirty = 0;
+        D.tex_shared++;
+        tex_drop_overlapping(x);
+        return tex_shown(x);
+    }
     int ur = tex_upload(x, t, type, &L, src);
     if (!ur && !had) sum = tex_look(x, src, L.total);
     if (ur == -1 && !had) { x->size = 0; note_unsupported((t[1] >> 20) & 0x3f, (t[1] >> 26) & 0xf, 99, type); }
     if (ur) {
+        g_tc[x - g_tex] = 0;
         if (ur == -2) {
             x->checked = 0;
             x->dirty = 1;
@@ -5239,6 +5301,7 @@ static VkImageView texture_upload_view(const u32 t[8], u32 type) {
         x->changed = D.now;
     }
     x->sum = sum;
+    g_tc[x - g_tex] = content;
     x->dirty = 0;
     if (had) D.tex_reuploads++;
     else { D.tex_uploads++; tex_drop_overlapping(x); }
@@ -7625,8 +7688,8 @@ void d1_draw_stats(void) {
         d1_log("[draw] flattened draws: %lu with loads left reading tables from memory; %lu buffers read from table-dump memory copied at draws, %lu dumps copied for user-data pointers",
                g_unflat_draws, P.dump_snaps, P.dump_copies);
     if (D.tex_on)
-        d1_log("[tex] %d texture slots, %d samplers, %lu MB on the GPU (GPU memory free: %ld MB); %lu uploads, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled (%lu MB spilled, %lu MB spill pool, %lu spill allocs / %lu reuses); not handled (dfmt/nfmt/tile/type, then why: f format, l tiling, s slices, z size, m memory): %s",
-               g_ntex, D.nsmp, D.tex_bytes >> 20, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,
+        d1_log("[tex] %d texture slots, %d samplers, %lu MB on the GPU (GPU memory free: %ld MB); %lu uploads, %lu moved by the game and not uploaded again, %lu re-uploads (memory changed), %lu put off to a later batch, %lu evicted, %lu stale dropped; %lu MB untiled (%lu MB spilled, %lu MB spill pool, %lu spill allocs / %lu reuses); not handled (dfmt/nfmt/tile/type, then why: f format, l tiling, s slices, z size, m memory): %s",
+               g_ntex, D.nsmp, D.tex_bytes >> 20, D.mem_budget_ok > 0 ? (long)(vram_room() >> 20) : -1L, D.tex_uploads, D.tex_shared, D.tex_reuploads, D.tex_deferred, D.tex_evicted, D.tex_stale, D.tex_upload_bytes >> 20,
                D.ts.spill_bytes >> 20, (D.ts.spill_capacity + D.ts.spill_pool_bytes) >> 20, D.ts.spill_allocs, D.ts.spill_reuses,
                D.tex_unsupported[0] ? D.tex_unsupported : "-");
     u64 t = now_ns(), span = t - D.t_last;

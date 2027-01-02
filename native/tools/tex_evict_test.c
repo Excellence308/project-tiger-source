@@ -83,7 +83,48 @@ static int check(u64 need, u64 limit) {
     return count;
 }
 
+// The same bytes at another address show one image; whoever leaves last gives it back, once.
+static void shared(void) {
+    static u8 px[4096];
+    for (u32 i = 0; i < sizeof px; i++) px[i] = (u8)(i * 7 ^ i >> 5);
+    u64 c = tex_content(px, sizeof px);
+    assert(c && c == tex_content(px, sizeof px) && !tex_content(px, 40) && c != tex_content(px, sizeof px - 32));
+    px[7] ^= 0x80; px[39] ^= 0x80;  // the top bit of two words of one lane
+    assert(tex_content(px, sizeof px) != c);
+
+    fill(6);
+    u64 all = D.tex_bytes;
+    g_tc[0] = c;
+    for (int i = 1; i < 5; i++) {
+        tex_free(&g_tex[i]);
+        g_tex[i].key[1] = 0x12 + i;  // another address
+    }
+    D.ngarbage = 0;
+    g_tex[3].key[3] = 1;            // other channels
+    g_tex[4].key[1] |= 1u << 20;    // another format
+    assert(!tex_share(&g_tex[1], 0) && !tex_share(&g_tex[1], c + 1) && !tex_share(&g_tex[3], c) && !tex_share(&g_tex[4], c));
+    g_tex[2].size++;
+    assert(!tex_share(&g_tex[2], c));
+    g_tex[2].size--;
+    VkImage img = g_tex[0].img;
+    for (int i = 1; i < 3; i++) {
+        assert(tex_share(&g_tex[i], c) && g_tex[i].img == img && g_tex[i].view == g_tex[0].view);
+        g_tc[i] = c;
+    }
+    assert(D.tex_bytes == all - 4 * UNIT && g_tex[0].bytes + g_tex[1].bytes + g_tex[2].bytes == UNIT);
+    g_tex[2].use_batch = 9;
+    tex_free(&g_tex[2]);  // used in batch 9: whoever has the image now must not upload into it before that batch's draws
+    tex_free(&g_tex[0]);
+    assert(!D.ngarbage && !g_tex[0].img && !g_tex[2].img && g_tex[1].img == img && !g_tex[1].peer);
+    assert(g_tex[1].use_batch == 9 && g_tex[1].bytes == UNIT && D.tex_bytes == all - 4 * UNIT);
+    assert(!tex_share(&g_tex[1], c));  // not with itself
+    tex_free(&g_tex[1]);
+    assert(D.ngarbage == 1 && D.garbage[0].img == img && D.tex_bytes == all - 5 * UNIT);
+    memset(g_tc, 0, sizeof g_tc);
+}
+
 int main(void) {
+    shared();
     fill(0);
     assert(check(UNIT, 0) == 0);
     fill(2);
