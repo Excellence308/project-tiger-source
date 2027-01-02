@@ -5,9 +5,11 @@
 #
 # The Oversoul and Crota's throne (rows dark_lens.*): what hangs in the sky over the
 # arena, the thing it throws at the party (o_lens_attack, an object with health: it can
-# be shot down), and the throne, once as it stands and once as it breaks when he gets
-# up. sq_crota, a second Crota beside the one of the fight, is not used. Our name for
-# the class.
+# be shot down), and the arch he comes through. It lies broken until he does
+# (o_throne_animated at 0), builds itself (at 1, then it is gone) and stands from then on
+# (o_throne_static). Seen in the game; the recording of the original has the orders, not
+# when the standing one is made. sq_crota, a second Crota beside the one of the fight, is
+# not used. Our name for the class.
 
 object o_throne_static
 object o_throne_animated
@@ -17,20 +19,38 @@ object o_lens_attack
 def raise():
     o_lens_skybox.create()
     o_lens_skybox.set_device_position(0)
-    o_throne_static.create()
-
-# He gets up. One run of the original has the sky at 0.1 from then on.
-def throne_breaks():
-    o_lens_skybox.set_device_position(0.1)
-    o_throne_static.delete_object()
     o_throne_animated.create()
-    sleep(0.3)
-    o_throne_animated.set_device_position(1)
 
-# And after a wipe it stands there again.
-def throne_stands():
-    o_throne_animated.delete_object()
+# He comes. Both tries of that run have the sky first and the arch 3.5 s after it. It is
+# built 12 s later and gone by 20 s: the standing one is put in its place between the two.
+def throne_builds():
+    o_lens_skybox.set_device_position(0.1)
+    sleep(3.5)
+    o_throne_animated.set_device_position(1)
+    sleep(13)
     o_throne_static.create()
+    sleep(1)
+    o_throne_animated.delete_object()
+
+# And after a wipe it lies there again.
+def throne_lies():
+    o_throne_static.delete_object()
+    o_throne_animated.delete_object()
+    sleep(0.3)
+    o_throne_animated.create()
+
+# The first try of that run, 338 s in and 24 s before the room was ready again. That it is his rage is inferred.
+def rages():
+    o_lens_skybox.set_device_position(0.3)
+    sleep(4)
+    o_throne_static.set_device_position(0.1)
+    sleep(10)
+    falls_silent()
+
+# The end of the second try: he is dead.
+def falls_silent():
+    o_throne_static.set_device_position(0.2)
+    o_lens_skybox.set_device_position(0.2)
 
 def summon():
     o_lens_skybox.set_device_position(1)

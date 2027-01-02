@@ -85,9 +85,9 @@ script ss_crota():
         if raid1_lens_finale.risen != risen:
             risen = raid1_lens_finale.risen
             if risen:
-                dark_lens.throne_breaks()
+                dark_lens.throne_builds()
             else:
-                dark_lens.throne_stands()
+                dark_lens.throne_lies()
         if raid1_lens_finale.lit != lit or raid1_lens_finale.here != ready:
             lit = raid1_lens_finale.lit
             ready = raid1_lens_finale.here
@@ -98,6 +98,16 @@ script ss_crota():
             else:
                 crystal.rest()
         sleep(0.25)
+
+@startup()
+script ss_crota_ends():
+    while true:
+        sleep_until(raid1_lens_finale.enraged or raid1_lens_finale.crota_dead, 0.25)
+        if raid1_lens_finale.crota_dead:
+            dark_lens.falls_silent()
+        else:
+            dark_lens.rages()
+        sleep_until(not raid1_lens_finale.enraged and not raid1_lens_finale.crota_dead, 0.25)
 
 # The Oversoul (raid1_lens_finale.oversoul: 0 nothing, 1 called, 2 shot down, 3 it came
 # down). The finale asks for it and is told how it ended.
