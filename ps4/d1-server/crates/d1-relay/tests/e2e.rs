@@ -10,7 +10,7 @@
 use d1_relay::client::{self, ClientConfig, ClientEvent};
 use d1_relay::frame::Frame;
 use d1_relay::keys::{sha256_hex, KeyStore};
-use d1_relay::mux::{out_queue_with_cap, End, Limits, Mux, OutRx, Side, Targets, PINGS_PER_SEC};
+use d1_relay::mux::{out_queue_with_cap, End, Limits, Mux, OutRx, Side, Targets, PINGS_PER_SEC, SEAT_PORT, SEAT_WEB_PORT};
 use d1_relay::ports::{Allowlist, RolePorts};
 use d1_relay::server::{self, ServerLimits, ServerState};
 use d1_relay::sets::{Manager, SetConfig, Sets};
@@ -19,7 +19,7 @@ use std::io::BufRead;
 use std::net::{IpAddr, SocketAddr};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::mpsc;
@@ -74,7 +74,8 @@ fn free_port() -> u16 {
             NEXT_PORT.store(20_001, Ordering::SeqCst);
             p = 20_000;
         }
-        let free = ALL_ADDRS.iter().all(|a| {
+        // the relay never lets a client open these two
+        let free = p != SEAT_PORT && p != SEAT_WEB_PORT && ALL_ADDRS.iter().all(|a| {
             std::net::TcpListener::bind((ip(a), p)).is_ok() && std::net::UdpSocket::bind((ip(a), p)).is_ok()
         });
         if free {
@@ -3567,4 +3568,207 @@ async fn reset_names_only_the_keys_own_guardians_and_is_limited() {
     let (s, v) = post_reset(&url, "key-a", ours).await;
     assert_eq!((s, v["result"].as_str()), (500, Some("failed")));
     assert_eq!(at("together", "Alice_A"), before);
+}
+
+/// The road between a client and its server, and what can go wrong on it. What is lost under TCP comes late, never out of order.
+#[derive(Default)]
+struct Road {
+    /// One way, and up to how much more, in ms.
+    delay: std::sync::atomic::AtomicU64,
+    jitter: std::sync::atomic::AtomicU64,
+    /// Percent of the pieces that are lost once: they, and all behind them, come 200 ms later.
+    loss: std::sync::atomic::AtomicU64,
+    /// Connections up to this one carry nothing any more, and nobody is told.
+    dead: std::sync::atomic::AtomicU64,
+    /// Connections up to this one are reset.
+    reset: std::sync::atomic::AtomicU64,
+    /// No connection carries anything.
+    closed: std::sync::atomic::AtomicBool,
+    made: std::sync::atomic::AtomicU64,
+}
+
+impl Road {
+    async fn to(server: String) -> (Arc<Road>, String) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/relay/v1", l.local_addr().unwrap());
+        let road = Arc::new(Road::default());
+        let r = road.clone();
+        tokio::spawn(async move {
+            loop {
+                let (a, _) = l.accept().await.unwrap();
+                let Ok(b) = TcpStream::connect(&server).await else { continue };
+                let n = r.made.fetch_add(1, SeqCst) + 1;
+                let ((ar, aw), (br, bw)) = (a.into_split(), b.into_split());
+                tokio::spawn(r.clone().carry(n, ar, bw));
+                tokio::spawn(r.clone().carry(n, br, aw));
+            }
+        });
+        (road, url)
+    }
+
+    async fn carry(self: Arc<Self>, n: u64, mut from: tokio::net::tcp::OwnedReadHalf, mut to: tokio::net::tcp::OwnedWriteHalf) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (tx, mut rx) = mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+        let me = self.clone();
+        let out = tokio::spawn(async move {
+            while let Some((at, b)) = rx.recv().await {
+                tokio::time::sleep_until(at).await;
+                while me.closed.load(SeqCst) || me.dead.load(SeqCst) >= n {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if me.reset.load(SeqCst) >= n {
+                        return;
+                    }
+                }
+                if to.write_all(&b).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let (mut b, mut dice, mut last) = (vec![0; 16384], n.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, tokio::time::Instant::now());
+        let mut roll = |below: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            dice % below.max(1)
+        };
+        loop {
+            tokio::select! {
+                r = from.read(&mut b) => match r {
+                    Ok(k) if k > 0 => {
+                        let late = if roll(100) < self.loss.load(SeqCst) { 200 } else { 0 };
+                        let ms = self.delay.load(SeqCst) + roll(self.jitter.load(SeqCst)) + late;
+                        last = last.max(tokio::time::Instant::now() + Duration::from_millis(ms));
+                        let _ = tx.send((last, b[..k].to_vec()));
+                    }
+                    // the end of it takes the same way, so a dead line does not tell
+                    _ => break,
+                },
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+            if self.reset.load(SeqCst) >= n {
+                return out.abort();
+            }
+        }
+        drop(tx);
+        let _ = out.await;
+    }
+
+    fn all(&self) -> u64 {
+        self.made.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The game's stream: a number every 20 ms, echoed. What came back late, and the longest wait.
+async fn numbers(s: TcpStream, count: u32) -> Duration {
+    let (mut r, mut w) = s.into_split();
+    let start = Instant::now();
+    let send = async {
+        for i in 0..count {
+            w.write_all(&i.to_be_bytes()).await.expect("the game's stream broke");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let take = async {
+        let (mut b, mut last, mut most) = ([0; 4], start, Duration::ZERO);
+        for i in 0..count {
+            r.read_exact(&mut b).await.expect("the game's stream broke");
+            assert_eq!(u32::from_be_bytes(b), i, "lost, twice or out of order");
+            most = most.max(last.elapsed());
+            last = Instant::now();
+        }
+        most
+    };
+    tokio::join!(send, take).1
+}
+
+fn road_server(r: &Rig) -> String {
+    r.url.trim_start_matches("ws://").split('/').next().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_games_streams_go_on_when_the_line_dies_or_breaks() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = rig().await;
+    let (road, url) = Road::to(road_server(&r)).await;
+    for (a, n) in [(&road.delay, 20), (&road.jitter, 20), (&road.loss, 2)] {
+        a.store(n, SeqCst);
+    }
+    let (_c, ..) = start_client_with_config(ClientConfig { url, ..client_cfg(&r, KEY) }).await;
+    let game = tokio::spawn(numbers(app_connect(CLIENT_LAB, r.echo).await, 900));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    road.reset.store(road.all(), SeqCst);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(road.all(), 2, "broken: another at once");
+    road.dead.store(road.all(), SeqCst);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(road.all(), 3, "silent: another");
+    // no way at all for a while: another network
+    road.closed.store(true, SeqCst);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    road.dead.store(road.all(), SeqCst);
+    road.closed.store(false, SeqCst);
+    let most = game.await.unwrap();
+    println!("longest wait {most:?}, {} connections", road.all());
+    assert!(most < Duration::from_secs(9), "{most:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_or_lossy_line_is_kept_and_much_data_survives_a_break() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let r = rig().await;
+    let (road, url) = Road::to(road_server(&r)).await;
+    for (a, n) in [(&road.delay, 150), (&road.jitter, 100), (&road.loss, 10)] {
+        a.store(n, SeqCst);
+    }
+    let (_c, ..) = start_client_with_config(ClientConfig { url, ..client_cfg(&r, KEY) }).await;
+    numbers(app_connect(CLIENT_LAB, r.echo).await, 300).await;
+    assert_eq!(road.all(), 1, "bad, but it works");
+    for (a, n) in [(&road.delay, 5), (&road.jitter, 1), (&road.loss, 0)] {
+        a.store(n, SeqCst);
+    }
+    let (mut from, mut to) = app_connect(CLIENT_LAB, r.echo).await.into_split();
+    let data: Vec<u8> = (0..24u32 << 20).map(|i| (i ^ (i >> 9)) as u8).collect();
+    let sent = data.clone();
+    let send = tokio::spawn(async move { to.write_all(&sent).await.map(|_| to) });
+    let mut got = vec![0; data.len()];
+    for part in got.chunks_mut(4 << 20) {
+        let (a, b) = part.split_at_mut(1 << 20);
+        tokio::time::timeout(Duration::from_secs(30), from.read_exact(a)).await.expect("stuck").unwrap();
+        road.reset.store(road.all(), SeqCst); // in the middle of it, both ways
+        tokio::time::timeout(Duration::from_secs(30), from.read_exact(b)).await.expect("stuck").unwrap();
+    }
+    let _to = send.await.unwrap().unwrap();
+    assert!(got == data, "not what was sent");
+    // on a busy machine two breaks may hit one connection (6 seen): the data is what counts
+    assert!(road.all() > 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_taken_over_only_by_its_own_player_and_ends_without_a_game() {
+    let r = rig().await;
+    let ask = |session: &str, resume: &str| format!(r#"{{"v":1,"session":"orbit","tester_key":"{KEY}","install_id":"{session}","launcher_version":"0","release":"t","resume":{{"session":"{resume}","got":0}}}}"#);
+    let talk = |text: String| {
+        let url = r.url.clone();
+        async move {
+            let (mut w, mut s) = raw_connect(&url).await;
+            w.send(Message::Text(text.into())).await.unwrap();
+            let Some(Ok(Message::Text(t))) = s.next().await else { panic!("no answer") };
+            (w, s, serde_json::from_str::<serde_json::Value>(&t).unwrap())
+        }
+    };
+    let (w, _s, ack) = talk(ask("a", "")).await;
+    let id = ack["session"].as_str().unwrap().to_string();
+    assert_eq!(ack["resume"], serde_json::json!([0, 0]));
+    assert_eq!(talk(ask("b", &id)).await.2["error"], "session over", "another install");
+    assert_eq!(talk(ask("a", "x")).await.2["error"], "session over");
+    let (w2, _s2, ack) = talk(ask("a", &id)).await;
+    assert_eq!((ack["ok"].as_bool(), ack["session"].as_str()), (Some(true), Some(id.as_str())));
+    // nobody's game has a stream in it: nothing is held when the line breaks
+    drop((w, _s, w2, _s2));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(talk(ask("a", &id)).await.2["error"], "session over");
+    // an older client is told nothing new
+    let (mut w, mut s) = raw_connect(&r.url).await;
+    assert!(raw_hello(&mut w, &mut s, KEY).await.get("resume").is_none());
 }

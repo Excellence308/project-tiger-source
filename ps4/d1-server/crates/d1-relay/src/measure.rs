@@ -18,6 +18,28 @@ struct State {
     links: std::collections::BTreeMap<u8, LinkWord>,
 }
 
+/// Half a minute of quick pings.
+const WORD_OF: usize = 60;
+/// A lost packet is sent again after 200 ms at the earliest, so the answer comes that much later than the others.
+const LOST_MS: u32 = 190;
+
+fn word(trips: &[u32]) -> (&'static str, &'static str) {
+    let mut t = trips.to_vec();
+    t.sort_unstable();
+    let (Some(&half), Some(&most)) = (t.get(t.len() / 2), t.get(t.len() * 9 / 10)) else { return ("Good", "") };
+    let lost = t.iter().filter(|&&ms| ms >= half + LOST_MS).count();
+    let why = if lost * 50 >= t.len() && lost > 1 {
+        "packets get lost on the way; on Wi-Fi a cable helps"
+    } else if most >= half + 60 {
+        "the delay goes up and down; something else may be using your internet"
+    } else if half >= 300 {
+        "it takes long to our servers and back"
+    } else {
+        return ("Good", "");
+    };
+    (if lost * 10 >= t.len() || half >= 600 { "Bad" } else { "Unsteady" }, why)
+}
+
 #[derive(Default)]
 pub struct Measure(Mutex<State>, std::sync::OnceLock<String>);
 
@@ -53,6 +75,12 @@ impl State {
 impl Measure {
     pub fn trip(&self, ms: u64) {
         self.0.lock().unwrap().trips.push(ms.min(60_000) as u32);
+    }
+
+    /// The client's word on its own connection for the player, from the last half minute: how it is, and why.
+    pub fn word(&self) -> (&'static str, &'static str) {
+        let s = self.0.lock().unwrap();
+        word(&s.trips[s.trips.len().saturating_sub(WORD_OF)..])
     }
 
     pub fn late(&self, d: Duration) {
@@ -107,6 +135,19 @@ impl Measure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_word_for_the_player_says_why() {
+        assert_eq!(word(&[]).0, "Good");
+        // the worst tenth of real players: far away, but even
+        assert_eq!(word(&[[184; 54].as_slice(), &[203; 6]].concat()), ("Good", ""));
+        assert_eq!(word(&[[40; 59].as_slice(), &[548]].concat()).0, "Good", "once is no loss");
+        let lossy = |n: usize| word(&[vec![40; 60 - n], vec![260; n]].concat());
+        assert!(lossy(3).0 == "Unsteady" && lossy(3).1.starts_with("packets get lost"));
+        assert_eq!(lossy(8).0, "Bad");
+        assert!(word(&[vec![40; 40], vec![130; 20]].concat()).1.starts_with("the delay"));
+        assert_eq!(word(&[350; 60]), ("Unsteady", "it takes long to our servers and back"));
+    }
 
     #[test]
     fn a_line_says_how_each_activity_went() {

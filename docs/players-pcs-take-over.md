@@ -23,6 +23,9 @@ clients are told of nobody, and nobody takes over. A player's own switch is the 
 - **Moved?** With the fourth failed try in a row, and then at most every three minutes, the client asks the website where Our servers are
   (`D1_LAUNCHER_RELAY_API`, from the launcher) and goes there if that is another address and it answers. So it comes before anybody takes over. No
   answer changes nothing, and an address the player set by hand stays.
+- **First the session itself is kept.** When the connection breaks or falls silent for two seconds, the client takes the same session to a new
+  connection, and the game notices nothing. That is tried for 40 seconds, or for 5 when something answers that Our servers aren't there. Only then
+  the session is over and what follows begins.
 - **Gone** means four failed tries in a row over at least 8 seconds, and not before the time an announced update is over. Who still
   reaches Our servers says so to the others, and then nobody takes over.
 - **One host.** Each PC votes for the best it sees; one hosts only with the votes of all it sees, after they stayed the same for 6 seconds

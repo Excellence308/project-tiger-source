@@ -79,6 +79,8 @@ pub const UDP_IDLE: Duration = Duration::from_secs(120);
 /// Pings answered per second; the excess is dropped.
 pub const PINGS_PER_SEC: u32 = 4;
 const TICK: Duration = Duration::from_secs(5);
+/// A client that can move to another line: half of what the other side answers.
+const QUICK_PING: Duration = Duration::from_millis(500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Per session: items streams open at once, and opens (refused ones included) per window. The page takes one
@@ -136,7 +138,7 @@ pub enum End {
 #[derive(Clone)]
 pub struct OutQueue {
     tx: mpsc::UnboundedSender<Vec<u8>>,
-    /// PEER frames: sent before whatever else waits, as one that comes late is worth nothing.
+    /// PEER frames: sent before whatever else waits, as one that comes late is worth nothing. And what must not wait behind data (`pass`).
     first: mpsc::UnboundedSender<Vec<u8>>,
     queued: Arc<AtomicUsize>,
     notify: Arc<Notify>,
@@ -178,10 +180,23 @@ pub fn out_queue_with_cap(hard_cap: usize) -> (OutQueue, OutRx) {
 
 impl OutRx {
     pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        self.recv_if(true).await
+    }
+
+    /// What came too late to be worth anything: the games' words to each other, and answers to a line that is gone.
+    pub fn skip_first(&mut self) {
+        while let Ok(b) = self.first.try_recv() {
+            self.queued.fetch_sub(b.len(), Ordering::Relaxed);
+        }
+    }
+
+    /// `all`: false takes only what passes everything else, and waits for it.
+    pub async fn recv_if(&mut self, all: bool) -> Option<Vec<u8>> {
         let b = tokio::select! {
             biased;
             Some(b) = self.first.recv() => b,
-            b = self.rx.recv() => b?,
+            b = self.rx.recv(), if all => b?,
+            else => return None,
         };
         self.queued.fetch_sub(b.len(), Ordering::Relaxed);
         self.notify.notify_waiters();
@@ -190,6 +205,11 @@ impl OutRx {
 }
 
 impl OutQueue {
+    /// Before everything that waits.
+    pub fn pass(&self, f: &Frame) {
+        self.push(&self.first, f.encode());
+    }
+
     fn push(&self, tx: &mpsc::UnboundedSender<Vec<u8>>, b: Vec<u8>) {
         if self.overflow.load(Ordering::Relaxed) {
             return; // the session is being closed; stop growing the queue
@@ -342,6 +362,8 @@ pub struct Mux {
     pub measure: Arc<Measure>,
     /// Client: where a STATUS frame goes. Unset: it is ignored.
     pub on_status: OnceLock<Arc<dyn Fn(&[u8]) + Send + Sync>>,
+    /// Client: this session can move to another line (`crate::ws::Again`), so a silent one is worth noticing at once.
+    pub quick: AtomicBool,
     /// Client: where COMPANY and GUARDIAN frames go.
     pub take_over: OnceLock<Arc<crate::takeover::TakeOver>>,
 }
@@ -414,6 +436,7 @@ impl Mux {
             dialed: Arc::default(),
             measure: Arc::default(),
             on_status: OnceLock::new(),
+            quick: AtomicBool::new(false),
             take_over: OnceLock::new(),
         });
         mux.measure.name(mux.short_id());
@@ -427,6 +450,11 @@ impl Mux {
 
     pub fn open_streams(&self) -> usize {
         self.state.lock().unwrap().tasks.len()
+    }
+
+    /// Tells the other side how many of its kept frames came.
+    pub fn confirm(&self, n: u64) {
+        self.out.pass(&Frame::Ack(n));
     }
 
     /// Inbound bytes currently queued for local sockets.
@@ -907,6 +935,7 @@ impl Mux {
         match (&self.side, f) {
             (_, Frame::Ping(n)) => self.out.send(&Frame::Pong(n)),
             (_, Frame::Pong(_)) => {} // `run` takes it
+            (_, Frame::Ack(_)) => {}  // `ws::pump` takes it
             (Side::Server(t), Frame::OpenTcp { id, role, port }) => {
                 return self.server_open_tcp(t, id, role, port);
             }
@@ -1007,7 +1036,8 @@ impl Mux {
     /// The frame loop: decode, dispatch, ping, time out, sweep idle flows.
     pub async fn run(self: Arc<Self>, mut in_rx: mpsc::Receiver<Vec<u8>>) -> End {
         let started = Instant::now();
-        let mut tick = tokio::time::interval(TICK);
+        let quick = self.quick.load(Ordering::Relaxed);
+        let mut tick = tokio::time::interval(if quick { QUICK_PING } else { TICK });
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_rx = Instant::now();
         let mut last_ping = Instant::now();
@@ -1048,9 +1078,15 @@ impl Mux {
                     if last_rx.elapsed() >= DEAD_AFTER {
                         return End::Timeout;
                     }
+                    if quick {
+                        // past the data that waits: an upload must not look like a dead line
+                        self.out.pass(&Frame::Ping(started.elapsed().as_millis() as u64));
+                    }
                     if last_ping.elapsed() >= PING_EVERY {
                         last_ping = Instant::now();
-                        self.out.send(&Frame::Ping(started.elapsed().as_millis() as u64));
+                        if !quick {
+                            self.out.send(&Frame::Ping(started.elapsed().as_millis() as u64));
+                        }
                         if let Some(links) = self.links() {
                             self.out.send(&Frame::Company(links));
                         }

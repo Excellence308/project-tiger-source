@@ -7,7 +7,7 @@ use crate::direct::Direct;
 use crate::peer::{PeerLink, PeerSockets, MAX_PEERS, OLD_PEERS, PEER_PORTS};
 use crate::ports::Allowlist;
 use crate::takeover::{Outage, TakeOver, Way, TRIES};
-use crate::ws::{pump, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_MESSAGE, SUBPROTOCOL};
+use crate::ws::{pump, Ack, Again, BoxSink, BoxStream, Hello, Line, Resume, WsIn, WsOut, MAX_MESSAGE, SUBPROTOCOL};
 use futures_util::{SinkExt, StreamExt};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -26,6 +26,14 @@ use tokio_tungstenite::Connector;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The server may start a whole server set before answering the handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(200);
+/// A line that can be replaced is, after this long without a word: four unanswered pings. Twice as long each time it happens again
+/// within a minute, so that a line which is only slow is not left over and over.
+const QUIET: Duration = Duration::from_secs(2);
+const QUIET_MOST: Duration = Duration::from_secs(16);
+/// How long a session is tried to be kept: the server lets a silent one go after `mux::DEAD_AFTER`.
+const KEEP_FOR: Duration = Duration::from_secs(40);
+/// ... and when something answers in the server's place, which then is being started again or gone.
+const NOT_THERE_FOR: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct ClientConfig {
@@ -198,6 +206,8 @@ pub enum ClientEvent {
     PeerAddress { n: u8, player: String },
     /// Player `n` is reached directly, or through the server again.
     Way { n: u8, direct: bool },
+    /// How this PC's connection to Our servers is, in a word, and why; said when that changes.
+    Connection { word: &'static str, why: &'static str },
     /// The server does not offer the items stream (said once, and again when it stops offering it after a reconnect).
     ItemsNotOffered,
     /// The server offers items but the local port could not be bound; the session goes on without them.
@@ -214,6 +224,8 @@ impl ClientEvent {
             ClientEvent::Waiting => "d1-relay: waiting".to_string(),
             ClientEvent::Moved { port, host } => format!("d1-relay: moved {port}={host}"),
             ClientEvent::Way { n, direct } => format!("d1-relay: player {n} {}", if *direct { "direct" } else { "through the server" }),
+            ClientEvent::Connection { word, why: "" } => format!("d1-relay: connection {word}"),
+            ClientEvent::Connection { word, why } => format!("d1-relay: connection {word}: {why}"),
             ClientEvent::PeerAddress { n, player } => format!("d1-relay: peer address=10.78.0.{n} player={player}"),
             ClientEvent::Items { port } => format!("d1-relay: items port={port}"),
             ClientEvent::ItemsNotOffered => "d1-relay: items not offered".to_string(),
@@ -565,6 +577,7 @@ async fn connect(url: &str) -> Result<(BoxSink, BoxStream), String> {
     .map_err(|e| match e {
         tokio_tungstenite::tungstenite::Error::Http(r) => format!("http status {}", r.status()),
         tokio_tungstenite::tungstenite::Error::Tls(_) => "tls error".to_string(),
+        tokio_tungstenite::tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => "connection refused".to_string(),
         _ => "connection failed".to_string(), // never echo addresses
     })?;
     let proto = resp.headers().get("Sec-WebSocket-Protocol").and_then(|v| v.to_str().ok());
@@ -602,6 +615,8 @@ pub struct Dialled {
     items: bool,
     peer: Option<u8>,
     player: String,
+    /// The session can go on over another connection.
+    again: bool,
 }
 
 enum Attempt {
@@ -618,9 +633,8 @@ async fn dial(cfg: &ClientConfig, direct: Option<String>, number: Option<u8>) ->
     }
 }
 
-/// `ours`: false on another player's PC, which gets neither the tester key nor the install id: the connection itself says who this is.
-async fn handshake(cfg: &ClientConfig, direct: Option<String>, number: Option<u8>, mut sink: BoxSink, mut stream: BoxStream, ours: bool) -> Attempt {
-    let hello = Hello {
+fn hello(cfg: &ClientConfig, direct: Option<String>, number: Option<u8>, ours: bool) -> Hello {
+    Hello {
         v: 1,
         session: cfg.session_name.clone(),
         tester_key: if ours { cfg.key.clone() } else { String::new() },
@@ -633,7 +647,87 @@ async fn handshake(cfg: &ClientConfig, direct: Option<String>, number: Option<u8
         take_over: cfg.take_over.as_ref().map(|t| t.offer()),
         number,
         peers: Some(peers_here(cfg.peer_net)),
+        resume: ours.then(|| Resume { session: String::new(), got: 0 }),
+    }
+}
+
+/// One try to take `session` to a new connection. Err(true): the server, or what stands before it, says it isn't there.
+async fn dial_again(cfg: &ClientConfig, session: &str, again: &Again, quiet: Duration) -> Result<Option<Line>, bool> {
+    let url = cfg.ask.as_ref().and_then(|a| a.st.lock().unwrap().url.clone()).unwrap_or_else(|| cfg.url.clone());
+    let (mut sink, mut stream) = connect(&url).await.map_err(|e| e.starts_with("http status") || e == "connection refused")?;
+    if !again.lost(quiet) {
+        return Ok(None); // the old one came back, and the server was told nothing yet
+    }
+    let hello = Hello { resume: Some(Resume { session: session.into(), got: again.got() }), ..hello(cfg, None, None, true) };
+    sink.send(WsOut::Text(serde_json::to_string(&hello).unwrap())).await.map_err(|_| false)?;
+    let Some(Ok(WsIn::Text(t))) = stream.next().await else { return Err(false) };
+    match serde_json::from_str::<Ack>(&t) {
+        Ok(Ack { ok: true, session: Some(s), resume: Some((has, from)), .. }) if s == session => Ok(Some(Line { sink, stream, has, from: Some(from), ack: None })),
+        _ => Err(true),
+    }
+}
+
+/// Watches over the line of one session, and takes the session to a new one when it breaks or falls silent: the game's streams stay, and
+/// notice a pause at most. Without this every break, however short, puts the player back to the title screen. Says how the connection is, too.
+async fn keep(cfg: ClientConfig, session: String, mux: Arc<Mux>, again: Arc<Again>, to: mpsc::Sender<Line>, give_up: oneshot::Sender<End>, events: mpsc::UnboundedSender<ClientEvent>) {
+    const LOOK: Duration = Duration::from_millis(100);
+    let (mut quiet, mut moved) = (QUIET, None::<Instant>);
+    let (mut said, mut looked) = ("", Instant::now());
+    let mut say = |word: &'static str, why: &'static str| {
+        if said != word {
+            said = word;
+            let _ = events.send(ClientEvent::Connection { word, why });
+        }
     };
+    loop {
+        tokio::time::sleep(LOOK).await;
+        if !again.lost(quiet) {
+            if looked.elapsed() >= Duration::from_secs(5) {
+                looked = Instant::now();
+                match mux.measure.word() {
+                    ("Good", _) if moved.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) => say("Unsteady", "the connection broke for a moment"),
+                    (word, why) => say(word, why),
+                }
+            }
+            continue;
+        }
+        // a PC that was busy or asleep: what has come meanwhile is read first
+        tokio::time::sleep(LOOK).await;
+        let (since, mut not_there) = (Instant::now().checked_sub(again.silent()).unwrap_or_else(Instant::now), None::<Instant>);
+        let mut tries = 0;
+        while again.lost(quiet) {
+            tries += 1;
+            match tokio::time::timeout(Duration::from_secs(2 + tries), dial_again(&cfg, &session, &again, quiet)).await {
+                Ok(Ok(Some(line))) => {
+                    tracing::info!(%session, tries, silent_ms = since.elapsed().as_millis() as u64, "the session goes on over another connection");
+                    let now = Instant::now();
+                    quiet = if moved.is_some_and(|t| now - t < Duration::from_secs(60)) { (quiet * 2).min(QUIET_MOST) } else { QUIET };
+                    (moved, looked) = (Some(now), now);
+                    again.renewed();
+                    if to.send(line).await.is_err() {
+                        return;
+                    }
+                    say("Unsteady", "the connection broke for a moment");
+                    break;
+                }
+                Ok(Err(true)) if not_there.get_or_insert_with(Instant::now).elapsed() >= NOT_THERE_FOR => {
+                    let _ = give_up.send(End::Closed);
+                    return;
+                }
+                _ => say("Bad", "no answer from our servers; trying again"),
+            }
+            if since.elapsed() >= KEEP_FOR {
+                let _ = give_up.send(End::Timeout);
+                return;
+            }
+            tokio::time::sleep(LOOK * 3).await;
+        }
+    }
+}
+
+/// `ours`: false on another player's PC, which gets neither the tester key nor the install id: the connection itself says who this is.
+async fn handshake(cfg: &ClientConfig, direct: Option<String>, number: Option<u8>, mut sink: BoxSink, mut stream: BoxStream, ours: bool) -> Attempt {
+    let hello = hello(cfg, direct, number, ours);
     if sink.send(WsOut::Text(serde_json::to_string(&hello).unwrap())).await.is_err() {
         return Attempt::Failed("send failed".into());
     }
@@ -644,8 +738,8 @@ async fn handshake(cfg: &ClientConfig, direct: Option<String>, number: Option<u8
             Ok(Ack { ok: true, activity, .. }) if activity != cfg.activity => {
                 Attempt::Refused("the server did not take the chosen activity (it may be older)".into())
             }
-            Ok(Ack { ok: true, session: Some(session), slot: Some(slot), items, peer, player, .. }) => {
-                Attempt::Up(Dialled { sink, stream, session, slot, items: items && ours, peer, player: player.unwrap_or_default() })
+            Ok(Ack { ok: true, session: Some(session), slot: Some(slot), items, peer, player, resume, .. }) => {
+                Attempt::Up(Dialled { sink, stream, session, slot, items: items && ours, peer, player: player.unwrap_or_default(), again: resume.is_some() && ours })
             }
             Ok(Ack { ok: false, error, .. }) => Attempt::Refused(error.unwrap_or_else(|| "refused".into())),
             _ => Attempt::Failed("malformed handshake reply".into()),
@@ -744,7 +838,7 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
-            Attempt::Up(Dialled { sink, stream, session, slot, items, peer, player }) => {
+            Attempt::Up(Dialled { sink, stream, session, slot, items, peer, player, again }) => {
                 let came = outage.is_some();
                 if with_player.is_none() && outage.take().is_some() {
                     let _ = events.send(ClientEvent::Servers("ours"));
@@ -854,7 +948,21 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                     };
                     (kill, watching) = (Some(rx), Some(o.watch(here, ours, tx, found.clone())));
                 }
-                let end = pump(mux, stream, sink, out_rx, kill).await;
+                // another player's PC is reached over a connection that changes its path by itself
+                let mut keeper = None;
+                let again = again.then(|| {
+                    let (to, lines) = mpsc::channel(1);
+                    let (give_up, rx) = oneshot::channel();
+                    let a = Again::new(KEEP_FOR * 2); // `keep` gives up before
+                    mux.quick.store(true, std::sync::atomic::Ordering::Relaxed);
+                    kill = Some(rx);
+                    keeper = Some(tokio::spawn(keep(cfg.clone(), session.clone(), mux.clone(), a.clone(), to, give_up, events.clone())).abort_handle());
+                    (a, lines)
+                });
+                let end = pump(mux, stream, sink, out_rx, kill, again).await;
+                if let Some(k) = keeper {
+                    k.abort();
+                }
                 if let Some(w) = watching {
                     w.abort();
                 }
@@ -984,6 +1092,8 @@ mod tests {
         }
         assert_eq!(ClientEvent::ItemsNotOffered.line(), "d1-relay: items not offered");
         assert_eq!(ClientEvent::ItemsCannotBind.line(), "d1-relay: items cannot bind");
+        assert_eq!(ClientEvent::Connection { word: "Good", why: "" }.line(), "d1-relay: connection Good");
+        assert_eq!(ClientEvent::Connection { word: "Bad", why: "x" }.line(), "d1-relay: connection Bad: x");
         assert_eq!(ClientEvent::Reconnecting.line(), "d1-relay: reconnecting");
         assert_eq!(ClientEvent::Waiting.line(), "d1-relay: waiting");
         assert_eq!(ClientEvent::Moved { port: 8080, host: 28180 }.line(), "d1-relay: moved 8080=28180");

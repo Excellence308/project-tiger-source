@@ -17,6 +17,8 @@ pub const T_UDP: u8 = 0x10;
 pub const T_PEER: u8 = 0x11;
 pub const T_PING: u8 = 0x20;
 pub const T_PONG: u8 = 0x21;
+/// How many kept frames ([`kept`]) of the other side came so far. Only on a session that can move to another line (`crate::ws::Again`).
+pub const T_ACK: u8 = 0x22;
 /// Server to client only, and only to a client whose Hello asked (`status`): the player's Discord
 /// status as JSON (`d1_status::Status`), id 0.
 pub const T_STATUS: u8 = 0x30;
@@ -35,6 +37,11 @@ pub const T_RUN: u8 = 0x34;
 pub const MAX_COMPANY: usize = 32768;
 /// Largest STATUS or WAYS payload.
 pub const MAX_STATUS: usize = 2048;
+
+/// Whether an encoded frame is sent again on the next line when it got lost with the last one. The rest is worth nothing later.
+pub fn kept(b: &[u8]) -> bool {
+    !matches!(b.first(), None | Some(&(T_UDP | T_PEER | T_PING | T_PONG | T_ACK)))
+}
 
 /// Largest DATA payload in one frame.
 pub const MAX_DATA: usize = 65536;
@@ -61,6 +68,7 @@ pub enum Frame {
     Peer { peer: u8, sport: u16, port: u16, data: Vec<u8> },
     Ping(u64),
     Pong(u64),
+    Ack(u64),
     Status(Vec<u8>),
     Ways(Vec<u8>),
     Company(Vec<u8>),
@@ -130,13 +138,13 @@ impl Frame {
                 v.extend_from_slice(data);
                 v
             }
-            Frame::Ping(n) => {
-                let mut v = head(T_PING, 0, 8);
-                v.extend_from_slice(&n.to_be_bytes());
-                v
-            }
-            Frame::Pong(n) => {
-                let mut v = head(T_PONG, 0, 8);
+            Frame::Ping(n) | Frame::Pong(n) | Frame::Ack(n) => {
+                let t = match self {
+                    Frame::Ping(_) => T_PING,
+                    Frame::Pong(_) => T_PONG,
+                    _ => T_ACK,
+                };
+                let mut v = head(t, 0, 8);
                 v.extend_from_slice(&n.to_be_bytes());
                 v
             }
@@ -224,13 +232,17 @@ impl Frame {
                     data: p[5..].to_vec(),
                 })
             }
-            T_PING | T_PONG => {
+            T_PING | T_PONG | T_ACK => {
                 // 8 bytes, or none (read as 0)
                 if p.len() != 8 && !p.is_empty() {
-                    return Err(FrameError::BadLength("PING/PONG"));
+                    return Err(FrameError::BadLength("PING, PONG or ACK"));
                 }
                 let n = if p.is_empty() { 0 } else { u64::from_be_bytes(p.try_into().unwrap()) };
-                Ok(if t == T_PING { Frame::Ping(n) } else { Frame::Pong(n) })
+                Ok(match t {
+                    T_PING => Frame::Ping(n),
+                    T_PONG => Frame::Pong(n),
+                    _ => Frame::Ack(n),
+                })
             }
             T_STATUS | T_WAYS => {
                 if p.len() > MAX_STATUS {
@@ -270,6 +282,7 @@ mod tests {
         rt(Frame::Peer { peer: 3, sport: 2001, port: 3074, data: vec![] });
         rt(Frame::Ping(u64::MAX));
         rt(Frame::Pong(5));
+        rt(Frame::Ack(6));
         rt(Frame::Status(b"{}".to_vec()));
     }
 

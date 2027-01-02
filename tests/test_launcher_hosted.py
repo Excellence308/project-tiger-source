@@ -78,7 +78,7 @@ class HostedSecrets(unittest.TestCase):
         hosted = (ROOT / "tools" / "launcher" / "src" / "hosted.cpp").read_text(encoding="utf-8")
         for m in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', hosted):
             lit = m.group(1)
-            if " " in lit and not lit.startswith(("wss", "Bearer")):
+            if " " in lit and not lit.startswith(("wss", "Bearer", "d1-relay: ")):  # the last: a log line that is looked for
                 self.assertNotRegex(lit, r"(?i)\b(relay|vps|hosted)\b|!", lit)
 
 

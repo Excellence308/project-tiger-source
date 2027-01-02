@@ -10,7 +10,7 @@ use crate::peer::PeerHub;
 use crate::ports::Allowlist;
 use crate::sets::{SessionEnder, Sets};
 use crate::ws::{
-    pump, shared_set, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS,
+    pump, shared_set, Ack, Again, BoxSink, BoxStream, Hello, Line, WsIn, WsOut, HOLD, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS,
     CLOSED, SHARED_SESSION, SUBPROTOCOL,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -29,7 +29,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tower_service::Service;
 
 /// Short on purpose: pre-auth connection limits are otherwise the reverse proxy's job.
@@ -360,6 +360,8 @@ struct Entry {
     /// The shared set this session plays in.
     shared: Option<&'static str>,
     kill: Option<oneshot::Sender<End>>,
+    /// Its id, and where another connection for it goes (`ws::Again`).
+    again: Option<(String, mpsc::Sender<Line>)>,
     /// Resolves once the session is fully gone (set released, entry removed).
     done: Option<oneshot::Receiver<()>>,
 }
@@ -413,8 +415,23 @@ impl Registry {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (ktx, krx) = oneshot::channel();
         let (dtx, drx) = oneshot::channel();
-        v.push(Entry { id, install: install.to_string(), shared, kill: Some(ktx), done: Some(drx) });
+        v.push(Entry { id, install: install.to_string(), shared, kill: Some(ktx), again: None, done: Some(drx) });
         Some((SessionToken { reg: self.clone(), tester: tester.to_string(), id, _done: dtx }, krx))
+    }
+
+    /// The session of `token` can go on over another connection.
+    fn resumable(&self, token: &SessionToken, session: &str, to: mpsc::Sender<Line>) {
+        let mut g = self.live.lock().unwrap();
+        if let Some(e) = g.get_mut(&token.tester).and_then(|v| v.iter_mut().find(|e| e.id == token.id)) {
+            e.again = Some((session.into(), to));
+        }
+    }
+
+    /// Where another connection for this tester's own `session`, from the same install, goes.
+    fn again(&self, tester: &str, install: &str, session: &str) -> Option<mpsc::Sender<Line>> {
+        let g = self.live.lock().unwrap();
+        let e = g.get(tester)?.iter().find(|e| e.install == install && e.kill.is_some() && e.again.as_ref().is_some_and(|a| a.0 == session))?;
+        e.again.as_ref().map(|a| a.1.clone())
     }
 
     /// Run `f` while no session of these testers is live and none can register; None when one is.
@@ -991,7 +1008,7 @@ async fn reply(sink: &mut BoxSink, ack: &Ack) {
 }
 
 async fn refuse(sink: &mut BoxSink, error: &str) {
-    reply(sink, &Ack { ok: false, session: None, slot: None, activity: None, error: Some(error.into()), items: false, peer: None, player: None }).await;
+    reply(sink, &Ack { ok: false, session: None, slot: None, activity: None, error: Some(error.into()), items: false, peer: None, player: None, resume: None }).await;
     let _ = sink.send(WsOut::Close(1000)).await;
 }
 
@@ -1092,6 +1109,16 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         return refuse(&mut sink, "unknown key").await;
     };
     let (tester, account, public) = (hit.tester, hit.account, hit.public);
+    if let Some(r) = hello.resume.as_ref().filter(|r| !r.session.is_empty()) {
+        // no new one in its place: the client asks for that as it always did, once it knows
+        let Some(to) = s.sessions.again(&tester, &hello.install_id, &r.session) else {
+            return refuse(&mut sink, "session over").await;
+        };
+        tracing::info!(%tester, session = %r.session, "session goes on over another connection");
+        let ack = Ack { ok: true, session: Some(r.session.clone()), slot: None, activity: None, error: None, items: false, peer: None, player: None, resume: None };
+        let _ = to.send(Line { sink, stream, has: r.got, from: None, ack: Some(ack) }).await;
+        return;
+    }
     // a shared set is named by this; a tester of that name would share it with everyone
     if shared_set(&tester).is_some() {
         return refuse(&mut sink, "unknown key").await;
@@ -1172,6 +1199,11 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         "session start"
     );
     s.write_session_map(&tester, &session_id, &lease.log_session, lease.slot).await;
+    let again = hello.resume.as_ref().map(|_| {
+        let (to, lines) = mpsc::channel(1);
+        s.sessions.resumable(&token, &session_id, to);
+        (Again::new(HOLD), lines)
+    });
     reply(
         &mut sink,
         &Ack {
@@ -1183,6 +1215,7 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
             items: s.items_port.is_some(),
             peer: seat.as_ref().map(|p| p.n),
             player: seat.as_ref().map(|p| shared_name(&tester, account.as_ref(), p.nth)),
+            resume: again.as_ref().map(|_| (0, 0)),
         },
     )
     .await;
@@ -1224,7 +1257,7 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         let ah = lease.targets.addr(0, crate::status::AH_PORT);
         tokio::spawn(crate::status::push(mux.dialed.clone(), mux.measure.clone(), status_out, ah, d1_status::Badge::Solo, crate::status::STALE)).abort_handle()
     });
-    let end = pump(mux, stream, sink, out_rx, Some(kill_rx)).await;
+    let end = pump(mux, stream, sink, out_rx, Some(kill_rx), again).await;
     for t in ready.into_iter().chain([status]).flatten() {
         t.abort();
     }

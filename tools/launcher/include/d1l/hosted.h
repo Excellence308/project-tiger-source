@@ -189,6 +189,8 @@ std::string hostedWaitDetail(long long secondsSinceStart, bool emulatorStarted);
 // boot-progress.log); "" until then. linux/d1-launcher.py shows the same sentence.
 std::string graphicsWaitDetail(std::string_view bootProgress);
 std::string nobodyAnswersDetail(std::string_view bootProgress);  // Our servers don't answer, and no player's PC can take over yet
+// How the connection is while the game runs, from the last "d1-relay: connection ..." line of relay.log: "Connection: Unsteady (why)". "" without one.
+std::string connectionDetail(std::string_view relayLog);
 
 // --- the child's environment -----------------------------------------------------------------------------------------------
 constexpr const wchar_t* kRelayUrlEnv = L"D1_LAUNCHER_RELAY_URL";

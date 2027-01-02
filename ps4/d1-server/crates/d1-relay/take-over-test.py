@@ -273,6 +273,7 @@ try:
     assert all("key-of-" not in f.read_text(errors="replace") for f in DIR.rglob("*.log")), "a key in a log"
     for p in (ana, cyd):
         p.kill()
+    time.sleep(13)                                        # a killed client may come back: the server keeps its place for 10 s (ws::HOLD)
     players[:] = [Player(4, "Dan", 50, f"ws://127.0.0.1:{free}/relay/v1", ["false"])]
     until("Dan plays on Our servers", lambda: players[0].on == "ours" and len(company(players[0])) == 1)
     ours.kill()

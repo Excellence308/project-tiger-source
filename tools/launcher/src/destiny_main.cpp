@@ -142,6 +142,7 @@ struct App {
     d1_events::ProcessWatch watch;
     DWORD emulatorId = 0;           // the emulator last seen in this session
     bool scriptEndLogged = false;
+    std::string connection;         // how the connection is, as the Playing screen says it (d1l::connectionDetail)
     std::string runFolderLogged;    // the run folder the start log named, once written to the timeline
     bool gameSeen = false;
     HWND gameHwnd = nullptr;  // the game window last seen: the launcher comes forward only once it is gone (a frozen game leaves its window a moment)
@@ -2290,8 +2291,19 @@ void tick() {
             // nowhere. End session ends this session's processes like Cancel and returns to the menu.
             ShowWindow(app.window, SW_SHOWMINNOACTIVE);
             const std::string off = app.hosted ? std::string() : d1l::scriptsNote(readFile(app.logPath));
+            app.connection.clear();
             setStatus(widen(d1l::playingTitle(missionRoute())), widen(off + (off.empty() ? "" : "  ") + d1l::playingDetail(missionRoute(), app.hosted)));
             SetForegroundWindow(game);
+        }
+        if (app.hosted && !app.runFolderLogged.empty()) {
+            std::string word;
+            for (const wchar_t* sub : {L"\\relay.log", L"\\boot\\relay.log"}) {
+                if (word.empty()) word = d1l::connectionDetail(readFile(widen(app.runFolderLogged) + sub));
+            }
+            if (word != app.connection) {
+                app.connection = word;
+                setStatus(widen(d1l::playingTitle(missionRoute())), widen(word + "  " + d1l::playingDetail(missionRoute(), true)));
+            }
         }
         wchar_t title[64] = L"";
         GetWindowTextW(game, title, static_cast<int>(std::size(title)));

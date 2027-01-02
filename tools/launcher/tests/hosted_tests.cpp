@@ -258,6 +258,10 @@ int main() {
     // --- the boot's "still preparing its graphics" line on the start screen.
     EXPECT(graphicsWaitDetail("2026-12-24T10:00:00Z emulator started\n").empty());
     EXPECT(nobodyAnswersDetail("2027-01-02T10:00:00Z servers ready (local)\n").empty());
+    EXPECT(connectionDetail("d1-relay: ready session=s slot=1\r\n").empty());
+    EXPECT(connectionDetail("d1-relay: connection Bad: x\r\nd1-relay: connection Good\r\n") == "Connection: Good.");
+    EXPECT(connectionDetail("d1-relay: connection Good\nd1-relay: connection Unsteady: packets get lost\n") == "Connection: Unsteady (packets get lost).");
+    EXPECT(connectionDetail("x d1-relay: connection Good\n").empty() && connectionDetail("d1-relay: connection Fine\n").empty());
     EXPECT(has(nobodyAnswersDetail("2027-01-02T10:00:00Z waiting for our servers or a player's PC\n"), "You get in by yourself"));
     EXPECT(graphicsWaitDetail("2026-12-24T10:02:00Z the emulator is still preparing its graphics\n") ==
           "The game is still preparing its graphics. This can take a few minutes.");

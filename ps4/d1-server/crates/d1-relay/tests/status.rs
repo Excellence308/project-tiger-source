@@ -82,16 +82,21 @@ async fn set(answers: bool) -> u16 {
     port - AH
 }
 
-/// A way to the relay that can be cut: returns the URL through it and the switch.
-async fn wire(url: String) -> (String, tokio::sync::broadcast::Sender<()>) {
+/// A way to the relay that can be cut for a while: returns the URL through it and the switch.
+async fn wire(url: String) -> (String, tokio::sync::broadcast::Sender<Duration>) {
     let to = url.strip_prefix("ws://").unwrap().split('/').next().unwrap().to_string();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (cut, _) = tokio::sync::broadcast::channel::<()>(1);
+    let (cut, _) = tokio::sync::broadcast::channel::<Duration>(1);
     let cuts = cut.clone();
     tokio::spawn(async move {
+        let mut off = cuts.subscribe();
         loop {
-            let (mut a, _) = listener.accept().await.unwrap();
+            let (mut a, _) = tokio::select! {
+                biased;
+                Ok(long) = off.recv() => { tokio::time::sleep(long).await; continue }
+                a = listener.accept() => a.unwrap(),
+            };
             let mut b = TcpStream::connect(&to).await.unwrap();
             let mut cut = cuts.subscribe();
             tokio::spawn(async move {
@@ -187,13 +192,21 @@ async fn the_player_sees_their_own_activity_then_orbit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dropped_session_shows_orbit_and_the_next_answer_restores() {
+async fn a_session_that_goes_on_keeps_what_is_shown_a_lost_one_shows_orbit_and_the_next_answer_restores() {
     let (url, cut) = wire(relay(set(true).await).await).await;
     let (h, file) = start(url, "127.0.0.64").await;
     let _bap = TcpStream::connect(("127.0.0.64", BAP)).await.unwrap();
     let _ah = TcpStream::connect(("127.0.0.64", AH)).await.unwrap();
     shows(&file, "Dust Palace").await;
-    cut.send(()).unwrap();
+    cut.send(Duration::ZERO).unwrap();
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shows(&file, "Dust Palace").await;
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("In orbit"));
+    }
+    // longer than the server keeps it
+    cut.send(d1_relay::ws::HOLD + Duration::from_secs(2)).unwrap();
+    tokio::time::sleep(d1_relay::ws::HOLD).await;
     shows(&file, "Orbit").await;
     // the client reconnects by itself; the game connects again
     tokio::time::sleep(Duration::from_secs(3)).await;

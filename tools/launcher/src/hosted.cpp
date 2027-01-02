@@ -641,6 +641,20 @@ std::string graphicsWaitDetail(std::string_view bootProgress) {
     return "The game is still preparing its graphics. This can take a few minutes.";
 }
 
+std::string connectionDetail(std::string_view relayLog) {
+    constexpr std::string_view mark = "d1-relay: connection ";
+    const size_t at = relayLog.rfind(mark);
+    if (at == std::string_view::npos || (at > 0 && relayLog[at - 1] != '\n')) return "";
+    const std::string_view rest = relayLog.substr(at + mark.size());
+    const std::string_view line = rest.substr(0, rest.find_first_of("\r\n"));
+    const size_t colon = line.find(": ");
+    const std::string_view word = line.substr(0, colon);
+    if ((word != "Good" && word != "Unsteady" && word != "Bad") || line.size() > 200) return "";
+    std::string out = "Connection: " + std::string(word);
+    if (colon != std::string_view::npos) out += " (" + std::string(line.substr(colon + 2)) + ")";
+    return out + ".";
+}
+
 std::string nobodyAnswersDetail(std::string_view bootProgress) {
     if (bootProgress.find("waiting for our servers or a player's PC") == std::string_view::npos) return "";
     return "Our servers don't answer. You get in by yourself as soon as they, or another player's PC, can take you.";

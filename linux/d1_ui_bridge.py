@@ -683,6 +683,17 @@ def notice_file_text(notice, now, data=None):
     return moved if moved.startswith("v1\n") else f"v1\n{notice[0]}\n{notice[1]}\n" if notice_active(notice, now) else ""
 
 
+def connection_text(run):
+    """How the connection is while the game runs, from the last "d1-relay: connection ..." line of the run's relay.log (connectionDetail in
+    tools/launcher/src/hosted.cpp); "" without one."""
+    try:
+        lines = (Path(run) / "relay.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    said = [m for m in (re.fullmatch(r"d1-relay: connection (Good|Unsteady|Bad)(?:: (.{1,180}))?", line) for line in lines) if m]
+    return "" if not said else f"Connection: {said[-1][1]}" + (f" ({said[-1][2]})" if said[-1][2] else "") + "."
+
+
 def players_text(body):
     doc = _json_object(body)
     n = doc.get("online") if doc else None

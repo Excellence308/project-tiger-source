@@ -215,6 +215,15 @@ class Messages(unittest.TestCase):
         self.assertEqual(B.site_api_url("https://example.invalid/a/b?c", "/api/x", lambda u: True), "https://example.invalid/api/x")
         self.assertEqual(B.site_api_url("https://example.invalid/a", "/api/x", lambda u: False), "")
 
+    def test_how_the_connection_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(B.connection_text(d), "")
+            log = Path(d) / "relay.log"
+            for text, want in (("d1-relay: ready session=s slot=1\n", ""), ("d1-relay: connection Good\n", "Connection: Good."),
+                               ("d1-relay: connection Good\nd1-relay: connection Bad: no answer\n", "Connection: Bad (no answer)."), ("d1-relay: connection Fine\n", "")):
+                log.write_text(text, encoding="utf-8")
+                self.assertEqual(B.connection_text(d), want)
+
     def test_clan_answers(self):
         p = json.loads(B.clan_message(200, b'{"clan":null,"invites":[],"clans":[]}'))["payload"]
         self.assertEqual(set(p), ts_fields("ClanUpdate"))

@@ -45,6 +45,8 @@ Client stdout lines:
 - `d1-relay: ended: <text>` then exit 4: the server closed the session on purpose and the client does not
   reconnect (see "Close codes")
 - `d1-relay: player N direct` / `d1-relay: player N through the server` when the way to another player of the shared set changes
+- `d1-relay: connection Good|Unsteady: <why>|Bad: <why>` when that changes: how this PC's connection to the server is (`Measure::word`). The
+  launchers show it while the game runs
 - `d1-relay: reconnecting` before each retry (backoff 1, 2, 4 ... 30 s; local streams are closed)
 - With `--items-port`, after `ready` and only when the state changes: `d1-relay: items port=<n>` (the port
   really bound, so `--items-port 0` reports the one the system chose), `d1-relay: items not offered` (also
@@ -53,6 +55,14 @@ Client stdout lines:
 
 `session busy` is treated as transient: the client prints `d1-relay: reconnecting` and retries with
 backoff for up to 60 s before refusing (exit 3).
+
+A session outlives its connection. Client and server say in the handshake that they can (`resume` in both messages; an older one on either
+side leaves it out, and everything is as before). The client then pings twice a second, and after two seconds without a word, or at once when
+the connection breaks, it opens another and names its session. Both say how many frames they have, and what the other did not get is sent
+again, so the game's streams go on where they were (`ws::Again`, `client::keep`). Datagrams are not sent again. Frames are confirmed with
+ACK (`0x22`, `u64` count of all but UDP, PEER, PING, PONG and ACK frames) at least every 256 KiB or 64 frames and with every ping. The client tries for 40 s;
+the server keeps a session whose connection broke for 10 s, one that only fell silent for the usual 45 s, or not at all when no stream is open in it, as the game has left then. Only the same
+key and install get a session back; `session over` is the answer for one that is gone.
 
 In a shared set the players' own UDP goes straight from PC to PC where that works (`src/direct.rs`): each client makes a public key
 when it starts, the server names the players' keys to each other, and the first datagram to somebody opens an encrypted connection to
