@@ -11,17 +11,22 @@
 # the wall's area loads (pf_gateway._o_gateway_push_1, pf_gateway._o_gateway_push_2 and
 # _o_gateway_extended_push[0..3]: tools/strike-gen/recorded_data.mjs AT_AREA) — a tester of 27
 # December 2026 reports that touching the rupture throws nobody back and says nothing with ours,
-# which never made them. Not written: the gateway prefab's other objects, the blight objects, the
-# first-tier-only and second-tier squads that run does not show (_t2, the explosive thrall, the
-# Taken thrall 1 and 3, the cheese punish squads other than the one under the portal, the boss
-# knights), the wall trigger, the Rocksteady's death trigger, the thrall trackers, the boss
-# performance and the portal anchors' spawn information: one run of the live capture does not show
-# them change and what places them is not in the rows, or they have no volume row. The boss fodder
-# squads are the six whose names start _sq_hive_boss_fodder_ and do not name a Taken thrall (open:
-# whether that run's list means those six).
+# which never made them. The Echo's entrance plays as he is placed: the content gives his table of
+# sequences (class 0x808013f3) the key 0xD6EA3EF0 turing_taken_ultra_knight_spawn, the only
+# entrance in it; that the row boss_performance is for it is inferred from the names (the bundle's
+# one performance row, and the wall's boss is the Echo); "complete" ends the scene, without which
+# it never lets go of him (#2519). Not written: the gateway prefab's other objects, the blight
+# objects, the first-tier-only and second-tier squads that run does not show (_t2, the explosive
+# thrall, the Taken thrall 1 and 3, the cheese punish squads other than the one under the portal,
+# the boss knights), the wall trigger, the Rocksteady's death trigger, the thrall trackers and the
+# portal anchors' spawn information: one run of the live capture does not show them change and
+# what places them is not in the rows, or they have no volume row. The boss fodder squads are the
+# six whose names start _sq_hive_boss_fodder_ and do not name a Taken thrall (open: whether that
+# run's list means those six).
 
 @activity_bundle(0x14d44d70)
 bool contain_done = false
+performance boss_performance
 trigger_volume _tr_spawn_two_thrall_on_wall_entry
 player_trigger pt_spawn_two_thrall_on_wall_entry bind(_tr_spawn_two_thrall_on_wall_entry)
 trigger_volume _tr_start_rocksteady_retreat
@@ -311,6 +316,7 @@ script sc_boss():
     place_squads([_sq_hive_boss_portal_anchor_left_t1, _sq_hive_boss_portal_anchor_right_t1], [])
     sleep(2.7)
     place_squads([_sq_echo], [])
+    boss_performance.start_performance("0xD6EA3EF0", "complete")
     sc_turrets.wake()
     sleep(11.2)
     place_squads([_sq_hive_boss_fodder_low_side, _sq_hive_boss_fodder_taken_thrall_1], [])

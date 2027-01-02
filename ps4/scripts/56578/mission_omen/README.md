@@ -68,7 +68,7 @@ Order is `capture`. The objectives of a phase are listed in the order one run of
 | 3 | `goto_wall_phase` | `hold` (96, then 152) | goto the wall | none | the wall monitor's count; three triggers declared |
 | 4 | `activate_rupture_phase` | `wall` (152) | scout the wall, scout the rupture, scan the first statue, scan the other statues | `bundle_14d44d70` | the wall squads; the entry and retreat triggers; the statue trigger; a wait (open value, ours) |
 | 5 | `contain_rupture_phase` | `wall` (152) | approach, contain, enter the rupture | `bundle_14d44d70` | the gate trigger; the portal thralls, done once dead (ours); the enter trigger |
-| 6 | `kill_gatekeeper_phase` | `wall` (152) | defeat the gatekeeper | `bundle_14d44d70` | the echo and the boss fodder, done once the echo is dead (ours); `set_activity_complete()` and the lifetime's `end_game(30)` |
+| 6 | `kill_gatekeeper_phase` | `wall` (152) | defeat the gatekeeper | `bundle_14d44d70` | the echo and the boss fodder, done once the echo is dead (ours); the echo's entrance performance (the content's key 0xD6EA3EF0, `boss_performance`); `set_activity_complete()` and the lifetime's `end_game(30)` |
 
 Regions: a phase's region is the slice its first objective is served in in that run.
 
@@ -98,7 +98,7 @@ Everything the scripts do about them is ours and labelled so above.
 - The hold-to-breach and hold-to-wall door devices, the taken lure object and device, the music score, the nav points and action points, the open-breech-door trigger and volume (no phase prefix).
 - The ship's second-tier squads (`_t2`), the rearguard phalanx, the invulnerability and half-damage hop-ons and filters, the dropship's command scripts.
 - The hold's front-room psions and nook fodder, the mid room's catwalk anchor, the room triggers.
-- The Wall's gateway prefab's other objects (its device and object are written, and the push volumes a recording of the original has from the moment the wall's area loads: `_o_gateway_push_1`, `_o_gateway_push_2` and `_o_gateway_extended_push[0..3]`), the blight objects, the explosive thrall and the other Taken thralls, the cheese punish squads other than the one under the portal, the boss knights, the second-tier squads, the wall trigger, the Rocksteady's death trigger, the thrall trackers, the boss performance and the portal anchors' spawn information.
+- The Wall's gateway prefab's other objects (its device and object are written, and the push volumes a recording of the original has from the moment the wall's area loads: `_o_gateway_push_1`, `_o_gateway_push_2` and `_o_gateway_extended_push[0..3]`), the blight objects, the explosive thrall and the other Taken thralls, the cheese punish squads other than the one under the portal, the boss knights, the second-tier squads, the wall trigger, the Rocksteady's death trigger, the thrall trackers and the portal anchors' spawn information.
 - The squad groups (the rows list no children).
 - Checkpoints and rewards: not in the rows.
 
