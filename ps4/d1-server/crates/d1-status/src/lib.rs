@@ -11,7 +11,7 @@
 //! logged once and never touches serving.
 //!
 //! The small picture, the first that applies: fireteam (2 or more players); native (put on by d1native
-//! itself); testing (Test servers); host (servers on this PC); solo.
+//! itself); host (servers on this PC); solo.
 
 pub mod names;
 pub mod reset;
@@ -67,7 +67,6 @@ fn is_zero(n: &u32) -> bool {
 /// The small picture of a player with no fireteam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Badge {
-    Testing,
     Host,
     Solo,
 }
@@ -92,7 +91,6 @@ impl Status {
     pub fn badged(mut self, badge: Badge) -> Status {
         if self.small_image.is_empty() {
             let (picture, text) = match badge {
-                Badge::Testing => ("testing", "Test servers"),
                 Badge::Host => ("host", "Own servers"),
                 Badge::Solo => ("solo", "Solo"),
             };
@@ -436,7 +434,7 @@ mod tests {
         let table = parse_tables(ACTIVITIES, WORLDS);
         let mut urls: Vec<String> = table.values().map(|a| activity(Some(a), 1).large_image).collect();
         urls.extend([orbit().large_image, activity(None, 2).small_image]);
-        urls.extend([Badge::Testing, Badge::Host, Badge::Solo].map(|b| orbit().badged(b).small_image));
+        urls.extend([Badge::Host, Badge::Solo].map(|b| orbit().badged(b).small_image));
         for u in urls {
             assert!(dir.join(u.strip_prefix(IMAGES).unwrap()).is_file(), "{u}");
         }
@@ -460,7 +458,7 @@ mod tests {
         assert_eq!(show(&a("Tower", "ACTIVITY_TYPE_SOCIAL", "city_tower_fol", "city_tower"), 1), t("The Tower", "Social space", "tower.jpg"));
         assert_eq!(show(&a("A Spark", "QUEST", "x", ""), 1), t("A Spark", "Quest", "mission.jpg"));
         let solo = activity(Some(&a("Control", "PVP_2V2", "-", "")), 1);
-        assert!(solo.small_image.is_empty() && solo.badged(Badge::Testing).small_image.ends_with("badge_testing.png"));
+        assert!(solo.small_image.is_empty() && solo.badged(Badge::Host).small_image.ends_with("badge_host.png"));
         // a fireteam's badge is never replaced
         assert!(activity(None, 2).badged(Badge::Host).small_image.ends_with("badge_fireteam.png"));
         assert_eq!(orbit().state, "In orbit");

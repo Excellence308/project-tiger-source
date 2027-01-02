@@ -91,6 +91,7 @@ mod age_of_triumph; // D1_AOT_STUB: logs the record-book progression rows (Age o
 mod bot_cards; // what the other games are told of a bot in the fireteam: its look, gear and name
 mod bot_friends; // D1_BOT_FRIENDS: the bots in the roster of the one player of a server on this PC
 mod chat; // D1_CHAT: the chat mod's server side (needs D1_MP=1)
+mod tim; // D1_TIM_BIND: TIM for a shared set (needs D1_MP=1, D1_STORE=1)
 mod mp; // MP(H): multiplayer services, D1_MP=1
 mod players; // stream O3: which player each connection and op is for (D1_MP=1)
 mod investment; // ⭐ stream P: 402 turn-in, 406, 801/802, 804, 904, 1801-1803 (investment/mod.rs)
@@ -3079,9 +3080,11 @@ fn without_emblem((name, payload): (String, Vec<u8>)) -> (String, Vec<u8>) {
     }
 }
 
-/// Whether a family rooted at `root` is not the player's (`own`) but somebody else's: another player's, or a bot's.
+/// Whether a family rooted at `root` is not the player's (`own`) but somebody else's. Nobody need be signed on as that account: a game asks
+/// for every name in its match, its bots' too, and each has an account from then on. Taken for the player's own, the bots' cards began the
+/// player's numbers again at 1, and the first kill with them in the match took the player out of it (2 Jan, launcher 0.1.49: 7 matches).
 fn anothers_card(root: u64, own: u64) -> bool {
-    players::of_account(root).is_some_and(|o| o.account != own) || bot_cards::bot_of(root).is_some()
+    root != own
 }
 
 /// The cards served for `root_soid`'s roster: its own, on or off ([`offline_cards`]).
@@ -3714,6 +3717,10 @@ const KNOBS: &[(&str, &str, &str)] = &[
     ("D1_CHAT_VOUCHED", "0", "with D1_CHAT: 1 = only connections the relay vouches for may chat (set for the hosted shared sets)"),
     ("D1_CHAT_ROLES", "<unset>", "with D1_CHAT: TSV tester<TAB>title<TAB>admin 0|1, read again as it changes; only for connections the relay vouches for"),
     ("D1_CHAT_SEAT_BIND", "<unset>", "with D1_CHAT: a loopback address:port serving the web API for the relay's vouched connections; unset: no fireteam chat"),
+    ("D1_TIM_BIND", "<unset>", "a loopback address:port serving TIM (read, move, equip, lock; nothing is ever given) to the relay's vouched connections; unset: no TIM"),
+    ("D1_TIM_SECRET_FILE", "<unset>", "with D1_TIM_BIND: the file with the set's secret, which the relay sends before each connection"),
+    ("D1_TIM_PAGE", "<unset>", "with D1_TIM_BIND: the folder of the built page (tools/tim/build.py)"),
+    ("D1_TIM_NAMES", "<unset>", "with D1_TIM_BIND: the folder of the public item definitions (tools/item_manager/manifest_fetch.py)"),
     ("D1_CHAT_SECRET_FILE", "<unset>", "with D1_CHAT: the file with the set's secret, which shadnet-server and the relay send; needed with D1_CHAT_VOUCHED"),
     ("D1_CHAT_STATE", "<unset>", "with D1_CHAT: JSON file keeping mutes across restarts"),
     ("D1_CHAT_REPORTS", "<unset>", "with D1_CHAT: folder /report writes to (at most 200 files); unset: no reports"),
@@ -4468,6 +4475,7 @@ async fn main() -> Result<()> {
     mp::init(&args.npid, env_soid_raw("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001)); // MP(H)
     chat::start();
     chat::serve_web_seat(router(cfg.clone()));
+    tim::start();
 
     let mut tasks = Vec::new();
 
@@ -7117,6 +7125,9 @@ mod tests {
         assert_eq!(players::run_as(b, || next_loadout_version(0)), 1);
         players::run_as(a, || reset_loadout_version(0));
         assert_eq!((players::run_as(a, || next_loadout_version(0)), players::run_as(b, || next_loadout_version(0))), (1, 2));
+        // the card of a name nobody is signed on as (a bot's) is not the player's own
+        let (own, bot) = (a.unwrap().account, player_store::Identity::allocated(93).account);
+        assert!(anothers_card(bot, own) && !anothers_card(own, own));
     }
 
     #[test]
@@ -8585,6 +8596,7 @@ mod items_before_profile_tests {
                 PlayerStore::put_item(&mut *s, 0x902, b"rewards and investment");
                 let object = s.chr().profile_object.clone().unwrap_or_else(|| vec![0; 29_560]);
                 let _ = s.commit_vendor(VendorCommit {
+                    other: None,
                     profile_payload: b"p".to_vec(),
                     profile_object: object,
                     account_payload: Vec::new(),

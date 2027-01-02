@@ -355,6 +355,24 @@ void PipelineCache::WarmUp() {
     // Check if cache is compatible
     std::vector<u8> profile_data{};
     Storage::DataBase::Instance().Load(Storage::BlobType::ShaderProfile, "profile", profile_data);
+    Shader::Profile cached_profile{};
+    if (profile_data.size() == sizeof(cached_profile)) {
+        std::memcpy(&cached_profile, profile_data.data(), sizeof(cached_profile));
+    }
+    // D1 FORK-LOCAL: saved for another graphics card, driver or version: made again from here on,
+    // where upstream leaves the saved ones and saves nothing until somebody deletes them.
+    if (!profile_data.empty() &&
+        (profile_data.size() != sizeof(cached_profile) || cached_profile != profile)) {
+        if (!Storage::DataBase::Instance().Clear()) {
+            LOG_WARNING(Render, "The saved shaders are for another graphics card, driver or "
+                                "version and can't be deleted. Ignoring them");
+            Storage::DataBase::Instance().Close();
+            return;
+        }
+        LOG_WARNING(Render, "The saved shaders were for another graphics card, driver or version: "
+                            "deleted, they are saved again as the game needs them");
+        profile_data.clear();
+    }
     if (profile_data.empty()) {
         Storage::DataBase::Instance().FinishPreload();
 
@@ -362,22 +380,6 @@ void PipelineCache::WarmUp() {
         std::memcpy(profile_data.data(), &profile, sizeof(profile));
         Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "profile",
                                            std::move(profile_data));
-        return;
-    }
-    if (profile_data.size() != sizeof(Shader::Profile)) {
-        LOG_WARNING(Render,
-                    "Pipeline cache profile has unexpected size ({} != {}). Ignoring the cache",
-                    profile_data.size(), sizeof(Shader::Profile));
-        Storage::DataBase::Instance().Close();
-        return;
-    }
-
-    Shader::Profile cached_profile{};
-    std::memcpy(&cached_profile, profile_data.data(), sizeof(cached_profile));
-    if (cached_profile != profile) {
-        LOG_WARNING(Render,
-                    "Pipeline cache isn't compatible with current system. Ignoring the cache");
-        Storage::DataBase::Instance().Close();
         return;
     }
 

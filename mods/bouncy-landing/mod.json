@@ -1,0 +1,16 @@
+{
+    "id": "bouncy-landing",
+    "name": "Bouncy landing",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "The ground is a trampoline. Every fall throws you back up; hold crouch to land for good.",
+    "group": "Movement",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "bounce", "type": "number", "label": "How much comes back (percent)", "min": 20, "max": 110, "step": 10, "default": 80 }
+    ]
+}

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-bug-link - every 5 minutes (d1-bug-link.timer), as root, on the machine that takes the reports: which sessions and server logs belong to a
+report (an id of the website's bug intake, or an R-… folder of the launcher's reports). Writes /srv/d1-reports/links/<id>.json, private.
+
+The sessions are those open from 30 minutes before the report to 2 minutes after it, on this machine and on the other one (README.md, "Two
+machines"); the logs of the ones found there are brought here, so that a link always opens. `find` is the part that runs on both: reports on
+stdin, {id: [session]} out."""
+import json, os, re, subprocess, sys, time, urllib.request
+from datetime import datetime
+import d1_sessions
+
+REPORTS, LOGS, DAYS = '/srv/d1-reports', '/srv/d1-relay/logs', 3
+FOLDER = re.compile(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+')
+
+
+def epoch(s):
+    return datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()
+
+
+def utc(t):
+    return t and time.strftime('%FT%TZ', time.gmtime(t))
+
+
+def set_logs(name, slot, start, end):
+    """A shared set's log folders of the time of one session (its own id names none)."""
+    folder = os.path.join(LOGS, name)
+    for d in os.listdir(folder) if os.path.isdir(folder) else []:
+        try:
+            with open(os.path.join(folder, d, 'set.log'), errors='replace') as f:
+                text = f.read()
+        except OSError:
+            continue
+        up = re.search(r'^(\S+) start slot=(\d+) ', text, re.M)
+        down = re.search(r'^(\S+) (?:stop slot=|stopped|a server exited)', text, re.M)
+        if up and int(up[2]) == slot and epoch(up[1]) <= start + 5 and (not down or epoch(down[1]) >= start):
+            yield f'{name}/{d}'
+
+
+def find(reports, played):
+    out = {}
+    for r in reports:
+        at, install, session = epoch(r['at']), r.get('install'), r.get('session')
+        who = set(r['testers']) | {s['tester'] for s in played if (install and s['install'] == install or session == s['session']) and s['started'] > at - 86400}
+        out[r['id']] = [{'tester': s['tester'], 'session': s['session'], 'kind': s['name'], 'slot': s['slot'], 'release': s['release'],
+                         'started': utc(s['started']), 'ended': utc(s['ended']),
+                         'log_dirs': [d for d in [f"{s['tester']}/{s['session']}"] if os.path.isdir(os.path.join(LOGS, d))] + list(set_logs(s['name'], s['slot'], s['started'], s['ended']))}
+                        for s in played if s['tester'] in who and (not install or s['install'] == install)
+                        and s['started'] <= at + 120 and (not s['ended'] or s['ended'] >= at - 1800)]
+    return out
+
+
+def asked():
+    """The reports of the last days that have no link yet."""
+    with open('/etc/d1-relay/keys-feed.token') as f:
+        token = f.read().strip()
+    url = f"{os.environ['D1_SITE_INTERNAL_API']}bug-intake?since={int((time.time() - DAYS * 86400) * 1000)}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'd1-bug-link'}), timeout=20) as f:
+        out = json.load(f)['reports']
+    for d in os.scandir(REPORTS):
+        if d.name.startswith('R-') and d.stat().st_mtime > time.time() - DAYS * 86400:
+            try:
+                with open(os.path.join(d.path, 'meta.json')) as f:
+                    j = json.load(f)
+                out.append({'id': d.name, 'at': j['meta'].get('occurred_at') or j['received_at'], 'testers': [], 'install': j['meta'].get('install_id'),
+                            'session': j['meta'].get('relay_session')})
+            except (OSError, ValueError, KeyError):
+                continue
+    return [r for r in out if not os.path.exists(f"{REPORTS}/links/{r['id']}.json")]
+
+
+def other(command, **how):
+    return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', os.environ['D1W_PEER_SSH'], command], check=True, capture_output=True, timeout=600, **how).stdout
+
+
+def main():
+    reports = asked()
+    if not reports:
+        return
+    here = find(reports, d1_sessions.sessions(DAYS + 1))
+    there, silent = {}, False
+    if os.environ.get('D1W_PEER_SSH'):
+        try:
+            there = json.loads(other('/srv/d1/slots/d1-bug-link find', input=json.dumps(reports).encode()))
+            want = sorted({d for found in there.values() for s in found for d in s['log_dirs'] if FOLDER.fullmatch(d)})
+            if want:
+                subprocess.run(['tar', '-C', LOGS, '-xz', '--', *want], input=other(f"tar -C {LOGS} -cz --warning=no-file-changed {' '.join(want)} || [ $? = 1 ]"), check=True)
+        except (subprocess.SubprocessError, ValueError) as e:
+            there, silent = {}, True
+            print(f'd1-bug-link: the other machine did not answer ({type(e).__name__})', file=sys.stderr)
+    os.makedirs(REPORTS + '/links', exist_ok=True)
+    for r in reports:
+        found, at = here[r['id']] + there.get(r['id'], []), epoch(r['at'])
+        if not found and (silent or time.time() - at < 1800):   # a session may not have ended up in the journal yet
+            continue
+        path = f"{REPORTS}/links/{r['id']}.json"
+        with open(path + '.new', 'w') as f:
+            json.dump({'id': r['id'], 'post_at': r['at'], 'window_utc': [utc(at - 1800), utc(at + 120)], 'testers': sorted(set(r['testers']) | {s['tester'] for s in found}),
+                       'sessions': found, 'linked_at': utc(time.time())}, f, indent=1)
+        os.replace(path + '.new', path)
+        print('linked', r['id'], len(found), 'session(s)', flush=True)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['find']:
+        print(json.dumps(find(json.load(sys.stdin), d1_sessions.sessions(DAYS + 1))))
+    else:
+        main()

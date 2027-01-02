@@ -51,7 +51,9 @@
 //                            a node can dangle (seen: rax = 0x15ffacdb1, unreadable). When the 0x30
 //                            bytes at the pointer are not readable, it is replaced by a zeroed
 //                            sink, so the flag is not 1 and the code takes its own "no node" path.
-//                            Set 0 to keep the crash.
+//                            The first is always the ground probe's own shape (0x4D2B40 builds it
+//                            on its stack, gone by now), whose flag is 0: it gets the sink without
+//                            a lookup. Set 0 to keep the crash.
 //   D1_HANDLE_UNHOOK_GUARD=0 default on for 56578: FUN_007d6a20 (a handle -> object lookup, then it
 //                            unhooks each id of the object's relative array at +0x2c0, count at
 //                            +0x2b8, from the hash table at [0x26df170]) loads each id at 0x7D6AA6
@@ -425,16 +427,8 @@ void CountStaleNodeCheck() {
     }
 }
 
+// Always the ground probe's own shape (see the top): never a node, so there is nothing to look up.
 void PS4_SYSV_ABI OnStaleNodeFirst(D1DetourRegisters* regs, u64) {
-    CountStaleNodeCheck();
-    if (Readable(regs->rax, StaleNodeBytes)) {
-        return;
-    }
-    if (g_stale_node_logs.load(std::memory_order_relaxed) < 5 &&
-        g_stale_node_logs.fetch_add(1, std::memory_order_relaxed) < 5) {
-        LOG_WARNING(Core, "D1 stale-node guard: unreadable node at eboot+0x935322 (rax={:#x})",
-                    regs->rax);
-    }
     regs->rax = reinterpret_cast<u64>(g_stale_node_sink.data());
 }
 

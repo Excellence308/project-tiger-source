@@ -151,6 +151,6 @@ test('tester guide: 0.1.8 switches to the self-updating launcher and key-only-fo
  const ch=n=>'#'+n;
  const g7=guideText({tag_name:'v0.1.7'},ch),g8=guideText({tag_name:'v0.1.8'},ch),g10=guideText({tag_name:'v0.1.10'},ch);
  assert.match(g7,/Unzip the new build to a new folder/);assert.doesNotMatch(g7,/updates itself/);assert.doesNotMatch(g7,/only needed/);
- for(const g of [g8,g10]){assert.match(g,/updates itself to each new build/);assert.match(g,/only needed to play on our servers/);}
+ for(const g of [g8,g10]){assert.match(g,/updates itself to each new build/);assert.match(g,/press \*\*Play\*\*/i);assert.doesNotMatch(g,/tester-key/);}
  assert.doesNotMatch(g8,/players at a time/);
 });

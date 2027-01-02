@@ -36,23 +36,14 @@ class NativeSettingsTests(unittest.TestCase):
         for name in ("load_what_works", "say", "set_banner", "refresh_all", "ensure_script"):
             setattr(page, name, Mock())
 
-    def test_another_tester_key_forgets_the_account_and_reports_go_on_hiding_its_name(self):
+    def test_another_guardian_forgets_the_account_and_reports_go_on_hiding_its_name(self):
         app, page = self.app, self.page
         for name, file in (("KEYFILE", "tester-key.txt"), ("ACCOUNT_FILE", "account.json"), ("ACCOUNT_BEFORE", "account-before.json")):
             setattr(app, name, app.CONF_DIR / file)
-        page.key_edit = page.play_key = page.key_state = page.guardian_label = Mock()
-        key = "d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789"
-        edit = app.QLineEdit()
-
-        def save(text):
-            edit.text = lambda: text
-            page.save_key(edit)
-            return (app.read_account_cache() or {}).get("name")
-
-        save(key)
+        page.guardian_label = Mock()
         app.write_account_cache({"name": "Ada_1", "account": "a0123456789ab"})
-        self.assertEqual(save(key), "Ada_1")            # the same key again
-        self.assertIsNone(save(key[:-1] + "8"))
+        page.identity_changed()
+        self.assertIsNone(app.read_account_cache())
         self.assertEqual(app.scrub("Ada_1 joined"), "(hidden) joined")
 
     def test_the_maintenance_notice_reaches_the_game_while_it_runs(self):
@@ -97,24 +88,22 @@ class NativeSettingsTests(unittest.TestCase):
 
     def test_hosted_guardian_reset_responses_and_relay_lookup(self):
         app = self.app
-        ok, err = app.reset_text("ours", 200, b'{"result":"ok"}')
+        ok, err = app.reset_text(200, b'{"result":"ok"}')
         self.assertIn("Our servers", ok)
         self.assertEqual(err, "")
-        ok, err = app.reset_text("test", 409, b'{"result":"session_open"}')
+        ok, err = app.reset_text(409, b'{"result":"session_open"}')
         self.assertEqual(ok, "")
-        self.assertIn("the Test server", err)
-        ok, err = app.reset_text("ours", 429, b'{"result":"already_reset","retry":7200}')
+        self.assertIn("Our servers", err)
+        ok, err = app.reset_text(429, b'{"result":"already_reset","retry":7200}')
         self.assertEqual(ok, "")
         self.assertIn("2 hours", err)
-        ok, err = app.reset_text("ours", 404, b"")
+        ok, err = app.reset_text(404, b"")
         self.assertEqual(ok, "")
         self.assertEqual(err, app.RESET_OLD_SERVER)
-        self.assertIn("Our servers", app.hosted_start_over_ask("ours"))
+        self.assertIn("Our servers", app.hosted_start_over_ask())
 
         (app.CONF_DIR / "launcher.env").write_text(
-            "D1_RELAY_URL=wss://relay.example/relay/v1\nD1_TEST_RELAY_URL=wss://test.example/relay/v1\n",
+            "D1_RELAY_URL=wss://relay.example/relay/v1\n",
             encoding="utf-8",
         )
-        self.assertEqual(app.read_test_relay(), "wss://test.example/relay/v1")
-        self.assertEqual(app.reset_relay_url("ours", "d1t_key", ""), ("wss://relay.example/relay/v1", ""))
-        self.assertEqual(app.reset_relay_url("test", "d1t_key", ""), ("wss://test.example/relay/v1", ""))
+        self.assertEqual(app.reset_relay_url("d1t_key", ""), ("wss://relay.example/relay/v1", ""))

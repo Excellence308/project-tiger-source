@@ -27,10 +27,9 @@ The launcher updates itself when it starts. Your settings and Guardians stay.
 ## Where you play
 
 - **Our servers**: everybody plays together in one world. If they are full, the launcher waits for a place.
-- **Test servers**: for trying things. Start any mission, and give yourself items with the item manager.
-- **This PC**: the servers run on your own computer, for you alone. The first start prepares your game data and takes a while.
+- **This PC**: the servers run on your own computer, for you alone, with every mod and tool: start any mission, and give yourself items with the item manager. The first start prepares your game data and takes a while.
 
-Your Guardians are kept apart on each.
+Your Guardians are kept apart on the two.
 
 ## If your dump isn't found or isn't accepted
 

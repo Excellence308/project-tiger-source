@@ -20,7 +20,7 @@ use iroh::endpoint::{presets, Connection, QuicTransportConfig};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,11 +33,13 @@ const WORD_MOST: usize = 1024;
 pub const GUARDIAN_MOST: usize = 16 << 20;
 pub const SCORE_MOST: u64 = 1000;
 /// Failed tries in a row, and paces since the first, before Our servers count as gone.
-const TRIES: u32 = 4;
+pub const TRIES: u32 = 4;
 /// Good tries in a row before they count as back.
 const BACK: u32 = 3;
 /// How long a host's servers may take to start, in paces; then it is somebody else's turn.
 const START_IN: u32 = 72;
+/// shortcut: the people remembered, those played with last first. Each is asked for during an outage; more when a player knows more.
+const KNOWN: usize = 64;
 
 /// Everybody of the shared set who can go on without the server, as it tells them.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -49,6 +51,23 @@ pub struct Company {
     /// How far they are in this week's raids, as the activity host keeps it.
     #[serde(default)]
     pub raids: serde_json::Value,
+}
+
+/// Everybody this player ever was there with, for an outage: those there now as they are, then the earlier ones. A name or an account is one
+/// person's, under the newest key. An earlier one's number may be somebody else's by now: then it is 0, and the host gives them a free one.
+fn known(now: &Company, before: &Company) -> Company {
+    let mut all = now.clone();
+    for m in &before.players {
+        if all.players.len() >= KNOWN {
+            break;
+        }
+        if all.players.iter().any(|k| k.key == m.key || k.name.eq_ignore_ascii_case(&m.name) || (k.ids["account"].is_string() && k.ids["account"] == m.ids["account"])) {
+            continue;
+        }
+        let n = if all.players.iter().any(|k| k.n == m.n) { 0 } else { m.n };
+        all.players.push(Member { n, ..m.clone() });
+    }
+    all
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -151,7 +170,12 @@ impl Drop for Hosting {
 
 #[derive(Default)]
 struct State {
+    /// Who is there now, by Our servers.
     company: Company,
+    /// ... and everybody before them: who belongs here in an outage.
+    known: Company,
+    /// Who is being connected to.
+    asking: HashSet<String>,
     word: Word,
     seen: HashMap<String, (Word, Instant)>,
     links: HashMap<String, Connection>,
@@ -244,9 +268,9 @@ impl TakeOver {
             Some(s) => s,
             None => crate::pc::score(),
         };
-        let company = std::fs::read(cfg.dir.join("company.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let known = std::fs::read(cfg.dir.join("company.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let word = Word { release: cfg.release.clone(), score, ..Default::default() };
-        Ok(Arc::new(TakeOver { plan: watch::channel(Plan::Wait).0, node: Default::default(), me: key.public().to_string(), key, score, cfg, st: Mutex::new(State { company, word, ..Default::default() }) }))
+        Ok(Arc::new(TakeOver { plan: watch::channel(Plan::Wait).0, node: Default::default(), me: key.public().to_string(), key, score, cfg, st: Mutex::new(State { known, word, ..Default::default() }) }))
     }
 
     /// The file `moved`: there while the game has servers again after it lost them (native/src/d1again.c). In it, on a player's PC, is what the
@@ -267,10 +291,15 @@ impl TakeOver {
     /// The server's word on who plays here.
     pub fn company(self: &Arc<Self>, json: &[u8]) {
         let Ok(c) = serde_json::from_slice::<Company>(json) else { return };
-        if !self.st.lock().unwrap().word.up {
-            return; // only Our servers say who belongs here, never another player's PC
-        }
-        if let Err(e) = write_private(&self.cfg.dir.join("company.json"), json) {
+        let all = {
+            let mut s = self.st.lock().unwrap();
+            if !s.word.up {
+                return; // only Our servers say who belongs here, never another player's PC
+            }
+            s.known = known(&c, &s.known);
+            s.known.clone()
+        };
+        if let Err(e) = serde_json::to_vec(&all).map_err(Into::into).and_then(|v| write_private(&self.cfg.dir.join("company.json"), &v)) {
             tracing::warn!("who plays here was not kept: {e}");
         }
         let others = c.players.iter().any(|m| m.key != self.me);
@@ -352,11 +381,11 @@ impl TakeOver {
     /// Whether the failed tries since `first` mean that Our servers are gone, and there is somebody's word on who plays here.
     pub fn gone(&self, tries: u32, first: Instant) -> bool {
         let s = self.st.lock().unwrap();
-        tries >= TRIES && first.elapsed() >= self.cfg.pace * TRIES && unix() >= s.company.hold && s.company.players.iter().any(|m| m.key == self.me)
+        tries >= TRIES && first.elapsed() >= self.cfg.pace * TRIES && unix() >= s.known.hold && s.known.players.iter().any(|m| m.key == self.me)
     }
 
     fn member(&self, key: &str) -> Option<Member> {
-        self.st.lock().unwrap().company.players.iter().find(|m| m.key == key && name_ok(&m.name)).cloned()
+        self.st.lock().unwrap().known.players.iter().find(|m| m.key == key && name_ok(&m.name)).cloned()
     }
 
     /// `ours`: one try whether Our servers answer.
@@ -476,7 +505,7 @@ impl TakeOver {
             n = n.wrapping_add(1);
             let (away, others) = {
                 let mut s = self.st.lock().unwrap();
-                let others = if s.away { s.company.players.iter().filter(|m| m.key != self.me).map(|m| m.key.clone()).collect() } else { self.linked(&s.company) };
+                let others: Vec<String> = if s.away { s.known.players.iter().filter(|m| m.key != self.me).map(|m| m.key.clone()).collect() } else { self.linked(&s.company) };
                 if !s.away {
                     s.links.retain(|k, c| others.contains(k) && c.close_reason().is_none());
                 }
@@ -489,7 +518,12 @@ impl TakeOver {
             for peer in others {
                 let (t, ep) = (self.clone(), ep.clone());
                 // one that didn't come about is tried again at the next pace
-                tokio::spawn(async move { tokio::time::timeout(Duration::from_secs(15), t.ask(&ep, &peer)).await });
+                if t.st.lock().unwrap().asking.insert(peer.clone()) {
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(Duration::from_secs(15), t.ask(&ep, &peer)).await;
+                        t.st.lock().unwrap().asking.remove(&peer);
+                    });
+                }
             }
             if !away {
                 (with, since) = (Vec::new(), Instant::now());
@@ -560,7 +594,7 @@ impl TakeOver {
     }
 
     async fn start(&self) -> Result<(Hosting, tokio::process::ChildStdout)> {
-        let Company { players, raids, .. } = self.st.lock().unwrap().company.clone();
+        let Company { players, raids, .. } = self.st.lock().unwrap().known.clone();
         let store = self.cfg.dir.join("store");
         // each outage starts from the Guardians as they are now
         let _ = std::fs::remove_dir_all(&store);
@@ -573,8 +607,10 @@ impl TakeOver {
             self.file(&me, &copy);
         }
         let (program, args) = self.cfg.serve.split_first().context("this PC can't host")?;
+        let mut log = std::fs::File::create(self.cfg.dir.join("servers.log"))?; // why they did not start
         let mut cmd = tokio::process::Command::new(program);
-        cmd.args(args).env("D1_TAKEOVER_STORE", &store).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        cmd.args(args).env("D1_TAKEOVER_STORE", &store).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+            .stderr(log.try_clone()?);
         for k in ["D1_RELAY_KEY", "D1_RELAY_URL"] {
             cmd.env_remove(k);
         }
@@ -599,6 +635,7 @@ impl TakeOver {
                 ensure!(t.lab.is_loopback() && t.loopback.is_loopback(), "not this PC's own addresses");
                 break t;
             }
+            let _ = std::io::Write::write_all(&mut log, format!("{text}\n").as_bytes());
         };
         let keys = self.cfg.dir.join("keys.json");
         write_private(&keys, br#"{"keys":[]}"#)?;
@@ -789,6 +826,21 @@ mod tests {
         assert_eq!(decide("b", &mine, &a(w("1", true, true)), true).1, Plan::Join("a".into()));
         mine.players = 2;
         assert_eq!(decide("b", &mine, &a(w("1", true, true)), true).1, Plan::Host);
+    }
+
+    #[test]
+    fn everybody_played_with_is_remembered_once_and_who_is_there_now_keeps_their_number() {
+        let m = |n: u8, key: &str, name: &str, id: u32| Member { n, key: key.into(), name: name.into(), release: "1".into(), score: 1, ids: serde_json::json!({ "account": format!("0x{id:x}") }) };
+        let c = |players| Company { players, ..Default::default() };
+        let list = |c: &Company| c.players.iter().map(|m| (m.n, m.key.clone())).collect::<Vec<_>>();
+        let monday = known(&c(vec![m(1, "a", "Ana", 1), m(2, "b", "Bob", 2), m(3, "c", "Cyd", 3)]), &Company::default());
+        let tuesday = known(&c(vec![m(1, "a", "Ana", 1), m(2, "d", "Dan", 4)]), &monday);
+        assert_eq!(list(&tuesday), [(1, "a".into()), (2, "d".into()), (0, "b".into()), (3, "c".into())]);
+        // Bob on a new PC, Cyd under a new name
+        let friday = known(&c(vec![m(5, "b2", "bob", 2), m(6, "c", "Cleo", 3)]), &tuesday);
+        assert_eq!(list(&friday), [(5, "b2".into()), (6, "c".into()), (1, "a".into()), (2, "d".into())]);
+        let many = c((0..99).map(|i| m(1, &format!("k{i}"), &format!("N{i}"), 100 + i)).collect());
+        assert_eq!(known(&c(vec![m(1, "a", "Ana", 1)]), &many).players.len(), KNOWN);
     }
 
     #[test]

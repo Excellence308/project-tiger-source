@@ -1,0 +1,181 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# setup-machine root@<machine> --name <its public name>: makes an empty Debian machine ready to be Our servers. Run it as root on
+# the machine that is Our servers now (README.md, "Two machines"); everything private goes from here straight to there over ssh.
+# Again at any time: it adds what is missing, brings the release and the scripts to what runs here, and keeps the settings and
+# flags that are there. It never opens the new machine to players, and starts or stops nothing here.
+#   --as NAME       what the record calls the new machine [second]
+#   --here-as NAME  and this one [first]
+#   --check         only the check at the end
+set -euo pipefail
+to= name= as=second me=first check=0
+while (( $# )); do case $1 in
+  --name) name=${2:-}; shift 2;; --as) as=${2:-}; shift 2;; --here-as) me=${2:-}; shift 2;; --check) check=1; shift;;
+  -*) echo "setup-machine: unknown option $1" >&2; exit 2;; *) to=$1; shift;; esac; done
+[[ $to =~ ^[A-Za-z0-9_][A-Za-z0-9_.@:-]*$ && $name =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ && $as =~ ^[a-z][a-z0-9-]*$ && $me =~ ^[a-z][a-z0-9-]*$ && $as != "$me" ]] ||
+  { sed -n '3,10s/^# \?//p' "$0" >&2; exit 2; }
+HERE=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+F=${D1M_FROM:-} T=${D1M_TO:-}   # both roots, for the tests; empty otherwise
+step() { echo "== $*"; }
+there() { ssh -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "$to" "$@"; }
+# remote NAME=value...: runs the script on stdin there, with these values
+remote() { there "env T=$T $* bash -s"; }
+
+check() {
+  step "Check"
+  local bad=0
+  line() { if [[ $1 == 0 ]]; then echo "  ok    $2"; else echo "  NOT   $2${3:+: $3}"; bad=1; fi; }
+  local out; out=$(remote "want=$(basename "$(readlink "$F/srv/d1/current")")" <<'EOS'
+q() { "$@" >/dev/null 2>&1; echo "$?|$what|$why"; }
+what="only ssh and the players' port are open" why="nftables is not active"; q bash -c "systemctl is-enabled nftables && nft list chain inet filter input | grep -q 'policy drop'"
+what="security updates install themselves" why="unattended-upgrades is off"; q systemctl is-enabled unattended-upgrades
+what="the release is the one that runs on the other machine ($want)" why="run setup-machine again"; q test "$(basename "$(readlink $T/srv/d1/current)")" = "$want"
+c=$($T/srv/d1/slots/d1-canary $T/srv/d1/current 2>&1 | tail -1); what="the game servers start and load their missions" why=${c//|/ }; q grep -q "^canary passed" <<<"$c"
+what="the relay runs on this system" why="d1-relay does not start"; q $T/srv/d1/relay/d1-relay --help
+what="systemd accepts the units" why="see systemd-analyze verify d1-relay.service"; q systemd-analyze verify d1-relay.service d1set@1.service d1-world.service
+systemctl start d1-keys-pull.service >/dev/null 2>&1; what="the website gives it the players' keys" why="the keys feed did not answer"; q bash -c "find $T/srv/d1-relay/keys.count -mmin -2 | grep -q ."
+g=$($T/srv/d1/slots/d1-guardians-copy digest 2>&1 | cut -d' ' -f2-); what="a copy of the Guardians is there: $g" why="no copy yet"; q grep -q players <<<"$g"
+if systemctl is-active -q d1-relay.service; then echo "0|it is open: this machine is Our servers|"; else echo "0|it is not open to players (ps4/hosting/move does that)|"; fi
+EOS
+  ) || { echo "  NOT   the machine answers over ssh"; return 1; }
+  local r w y; while IFS='|' read -r r w y; do line "$r" "$w" "$y"; done <<<"$out"
+  # Any answer will do: while the relay is closed the front says 502. Only a good certificate gets this far.
+  local front=0; curl -sS -o /dev/null --max-time 20 "https://$name/" 2>/dev/null || front=$?
+  line "$front" "the players' address answers with a valid certificate" "point the name's DNS at the machine, wait a few minutes, then --check"
+  (( bad )) && echo "Not ready yet: see the lines with NOT." || echo "Ready. Next: ps4/hosting/move"
+  return "$bad"
+}
+if (( check )); then check; exit; fi
+
+[[ $EUID == 0 || -n $F ]] || { echo "setup-machine: run it as root" >&2; exit 1; }
+[[ -L $F/srv/d1/current && -f $F/etc/d1-relay/keys-feed.token ]] || { echo "setup-machine: this is not the machine that is Our servers now" >&2; exit 1; }
+step "The new machine"
+remote "here=$(cat "$F/etc/machine-id")" "version=$(. "$F/etc/os-release"; echo "$VERSION_ID")" <<'EOS'
+set -euo pipefail; die() { echo "setup-machine: $*" >&2; exit 1; }
+[[ $(id -u) == 0 || -n $T ]] || die "sign in there as root"
+. $T/etc/os-release; [[ $ID == debian && ${VERSION_ID%%.*} -ge ${version%%.*} ]] || die "it must run Debian $version or newer (the servers are built on $version)"
+[[ $(uname -m) == x86_64 ]] || die "it must be x86-64"
+[[ $(cat $T/etc/machine-id) != "$here" ]] || die "that is this machine"
+(( $(df -Pk $T/ | awk 'NR==2{print $4}') > ${D1M_FREE_KB:-15000000} )) || die "less than 15 GB free"
+echo "  $(nproc) cores, $(awk '/MemTotal/{printf "%.0f", $2/1048576}' /proc/meminfo) GB memory"
+EOS
+
+step "System: programs, accounts, folders, updates, front, firewall"
+remote "name=$name" <<'EOS'
+set -euo pipefail; export DEBIAN_FRONTEND=noninteractive
+# caddy: the front that holds the certificate (the relay speaks plain WebSocket on loopback).
+need=(); for p in sudo python3 openssl curl nftables unattended-upgrades caddy; do dpkg -s $p >/dev/null 2>&1 || need+=($p); done
+(( ${#need[@]} == 0 )) || { apt-get -qq -o DPkg::Lock::Timeout=300 update; apt-get -qq -y -o DPkg::Lock::Timeout=300 install "${need[@]}" >/dev/null; }
+for g in d1reports d1relayadmin; do getent group $g >/dev/null || groupadd --system $g; done
+id d1srv >/dev/null 2>&1 || useradd --system --user-group --home-dir /srv/d1/home --shell /usr/sbin/nologin d1srv
+id d1relay >/dev/null 2>&1 || useradd --system --user-group --home-dir /srv/d1-relay --shell /usr/sbin/nologin d1relay
+dir() { install -d -m $1 -o ${2%:*} -g ${2#*:} $T$3; }
+dir 711 root:root /srv/d1; dir 755 root:root /srv/d1/releases; dir 755 root:root /srv/d1/relay; dir 755 d1srv:d1srv /srv/d1/run
+dir 750 d1srv:d1srv /srv/d1/cache; dir 750 d1srv:d1srv /srv/d1/home; dir 750 root:d1srv /srv/d1/private; dir 755 root:root /srv/d1/slots
+dir 2771 root:d1relay /srv/d1-relay; dir 2750 d1srv:d1reports /srv/d1-relay/logs; dir 2755 d1relay:d1relay /srv/d1-relay/sessions
+dir 710 d1srv:d1relay /srv/d1-relay/store; dir 700 root:root /srv/d1-copies; dir 751 root:d1relay /etc/d1-relay
+# put FILE MODE: stdin into FILE when it differs; true when it did
+put() { local n; n=$(mktemp); cat > $n; if cmp -s $n $T$1; then rm $n; return 1; fi; install -D -m $2 $n $T$1; rm $n; }
+put /etc/apt/apt.conf.d/20auto-upgrades 644 <<<'APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";' || true
+systemctl enable -q --now unattended-upgrades
+# Keys only: this run came in with one.
+if put /etc/ssh/sshd_config.d/10-d1-keys-only.conf 644 <<<'PasswordAuthentication no
+KbdInteractiveAuthentication no'; then sshd -t; systemctl reload ssh; fi
+# The sets have their own :443 on 127.77.<n>.2, so the front takes the public address alone, not all of them. Port 80 stays
+# shut: the certificate comes over 443. No line is written about a visitor, as the relay writes none.
+ip=$(ip -4 route get 192.0.2.1 | grep -oP 'src \K\S+')
+if put /etc/caddy/Caddyfile 644 <<END; then systemctl enable -q caddy; systemctl restart caddy; fi
+{
+	auto_https disable_redirects
+	servers {
+		protocols h1
+	}
+	log default {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+}
+https://$name {
+	bind $ip
+	reverse_proxy 127.0.0.1:8475
+}
+END
+# Shut for everything but ssh (the port this run came in on) and the players' port. If no new ssh gets through, it opens again.
+port=$(awk '{print $4}' <<<"${SSH_CONNECTION:-}"); port=${port:-22}
+if put /etc/nftables.conf 644 <<END; then
+#!/usr/sbin/nft -f
+flush ruleset
+table inet filter {
+	chain input {
+		type filter hook input priority 0; policy drop;
+		iif lo accept
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		ip6 saddr fe80::/10 udp dport 546 accept
+		tcp dport { $port, 443 } accept
+	}
+	chain forward {
+		type filter hook forward priority 0; policy drop;
+	}
+}
+END
+  systemctl stop d1-firewall-undo.timer 2>/dev/null || true
+  systemd-run -q --on-active=90 --unit=d1-firewall-undo nft flush ruleset
+  nft -f $T/etc/nftables.conf
+fi
+EOS
+there "systemctl stop d1-firewall-undo.timer 2>/dev/null; systemctl enable -q nftables" || { echo "setup-machine: no ssh through the new firewall: it opens again in 90 s. Nothing else was done." >&2; exit 1; }
+
+step "Files: release, scripts, units, what comes from the game"
+# What both sides must have alike. One line per file (path, kind, size, time or target): what differs there is sent.
+list='find srv/d1/{eboot,manifests,node22,third-party,private,cache/sensor-cache,slots,relay/{d1-relay,REVISION},releases/$rev}
+  etc/systemd/system/{d1-relay.service,d1set@.service,d1-keys-pull.*,d1-friends-sync.*,d1-guardians-sync.*,d1-retention.*,d1-recycle-idle.*,d1-status-push.*}{,.d} etc/tmpfiles.d/d1set.conf etc/sudoers.d/d1-relay var/lib/d1-autodeploy/deploys.jsonl
+  \( -path srv/d1/private/backups -o -path srv/d1/private/triage -o -path "srv/d1/private/lab-*" -o -path srv/d1/private/reports-lab -o -name "*aside*" -path "srv/d1/private/*"
+     -o -path "srv/d1/slots/*" \( -name "*.on" -o -name "*.off" -o -name "*.lab-only" -o -name signin-pause -o -name __pycache__ -o -path srv/d1/slots/tests -o -path srv/d1/slots/systemd \)
+     -o \( -path "srv/d1/slots/*" -o -path "etc/*" \) \( -name "*.bak*" -o -name "*.prev" -o -name "*.new" \) \) -prune
+  -o -type d -printf "%p\td\n" -o -type l -printf "%p\tl\t%l\n" -o -type f -printf "%p\tf\t%s\t%Ts\n" 2>/dev/null'
+list=${list//$'\n'/ }; rev=$(basename "$(readlink "$F/srv/d1/current")")
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+(cd "$F/" && { eval "$list" || true; }) | LC_ALL=C sort > "$tmp/here"
+echo "cd $T/; rev=$rev; $list" | remote | LC_ALL=C sort > "$tmp/there" || true
+LC_ALL=C comm -23 "$tmp/here" "$tmp/there" | cut -f1 > "$tmp/send"
+echo "  $(wc -l < "$tmp/send") of $(wc -l < "$tmp/here") files and folders to send"
+# By name, not number: the accounts have other numbers there.
+if [[ -s $tmp/send ]]; then tar -C "$F/" -c --no-recursion --verbatim-files-from -T "$tmp/send" | there "tar -C $T/ -xp"; fi
+
+step "Settings, flags and keys: only what is missing there"
+(cd "$F/" && find etc/d1-hosting.env etc/d1-relay/{keys-feed.token,admin.token,site.env,tester-notice.webhook} srv/d1-relay/keys.json \
+  srv/d1/slots \( -name '*.on' -o -name '*.off' -o -name '*.lab-only' -o -type f ! -path 'srv/*' -o -path srv/d1-relay/keys.json \) -type f -print 2>/dev/null || true) |
+  LC_ALL=C sort -u | tar -C "$F/" -c --no-recursion --verbatim-files-from -T - |
+  there "rm -rf $T/srv/.arriving; install -d -m 700 $T/srv/.arriving && tar -C $T/srv/.arriving -xp && cd $T/srv/.arriving && find . -type f -exec sh -c '[ -e \"\$0/\$1\" ] || cp -a \"\$1\" \"\$0/\$1\"' ${T:-/} {} \\; ; rm -rf $T/srv/.arriving"
+
+step "The two machines know each other"
+# Here too: the two programs, their units and who the other one is. Nothing of it is started.
+for f in d1-world d1-guardians-copy; do cmp -s "$HERE/$f" "$F/srv/d1/slots/$f" || install -m 755 "$HERE/$f" "$F/srv/d1/slots/$f"
+  for u in service timer; do cmp -s "$HERE/systemd/$f.$u" "$F/etc/systemd/system/$f.$u" || install -m 644 "$HERE/systemd/$f.$u" "$F/etc/systemd/system/$f.$u"; done; done
+tar -C "$F/srv/d1/slots" -c d1-world d1-guardians-copy --owner=root --group=root | there "tar -C $T/srv/d1/slots -xp"
+tar -C "$F/etc/systemd/system" -c d1-{world,guardians-copy}.{service,timer} --owner=root --group=root | there "tar -C $T/etc/systemd/system -xp"
+key=$F/etc/d1-relay/copy.key
+[[ -f $key ]] || ssh-keygen -q -t ed25519 -N '' -C d1-guardians-copy -f "$key"
+(umask 077; printf 'D1W_MACHINE=%s\nD1W_PEER_SSH=%s\n' "$me" "$to" > "$F/etc/d1-relay/world.env")
+systemctl daemon-reload
+{ echo "pub='$(cat "$key.pub")'"; cat <<'EOS'; } | remote "as=$as" "rev=$rev"
+set -euo pipefail
+echo "D1W_MACHINE=$as" > $T/etc/d1-relay/world.env
+install -d -m 700 $T/root/.ssh; touch $T/root/.ssh/authorized_keys; chmod 600 $T/root/.ssh/authorized_keys
+grep -qF "$pub" $T/root/.ssh/authorized_keys || echo "command=\"/srv/d1/slots/d1-guardians-copy serve\",restrict $pub" >> $T/root/.ssh/authorized_keys
+visudo -cf $T/etc/sudoers.d/d1-relay >/dev/null
+ln -sfn /srv/d1/releases/$rev $T/srv/d1/current.new; mv -T $T/srv/d1/current.new $T/srv/d1/current
+ls -1dt $T/srv/d1/releases/*/ | { grep -v "/$rev/$" || true; } | tail -n +3 | xargs -r rm -rf
+systemctl daemon-reload
+systemd-tmpfiles --create $T/etc/tmpfiles.d/d1set.conf
+# Not the relay, not d1-world: opening is the move's.
+systemctl enable -q --now d1-keys-pull.timer d1-retention.timer
+EOS
+
+step "A first copy of the Guardians"
+if grep -q '"open": true' "$F/var/lib/d1-world/state.json" 2>/dev/null || [[ ! -e $F/var/lib/d1-world/state.json ]]; then
+  D1W_PEER_SSH=$to D1W_COPY_KEY=$key "$HERE/d1-guardians-copy" push
+else echo "  the other machine is in charge: it gives the copies now"; fi
+check

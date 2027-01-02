@@ -62,11 +62,7 @@ const MATCH_FACTS: [(u32, &str); 35] = [
 #[derive(Default, Clone)]
 pub(super) struct Loadout([Option<&'static str>; 3], Option<&'static str>, Vec<u32>, Option<fn() -> bool>);
 
-/// Whether one of the items `name` lists is held anywhere, or is on.
-pub(super) fn has(s: &super::snapshot::Snapshot, name: &str) -> bool {
-    let held: Vec<u32> = (0..super::snapshot::PROFILE_SLOTS).filter_map(|n| crate::content::item_hash(s.profile_slot(n).0)).collect();
-    wears(&held, name)
-}
+/// Whether one of the items `name` lists is on.
 pub(super) fn has_on(s: &super::snapshot::Snapshot, name: &str) -> bool {
     wears(&Loadout::worn(s).2, name)
 }

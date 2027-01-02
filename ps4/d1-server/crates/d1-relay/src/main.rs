@@ -147,9 +147,12 @@ fn take_over(release: &str) -> anyhow::Result<Option<Arc<TakeOver>>> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let (Some("1"), Some(dir)) = (var("D1_DIRECT").as_deref(), var("D1_TAKEOVER_DIR")) else { return Ok(None) };
     let serve = var("D1_TAKEOVER_SERVE").map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
-    let pace = Duration::from_millis(var("D1_TAKEOVER_PACE").and_then(|p| p.parse().ok()).unwrap_or(2000));
     let score = var("D1_TAKEOVER_SCORE").and_then(|s| s.parse().ok());
-    Ok(Some(TakeOver::new(TakeOverConfig { dir: dir.into(), release: release.into(), serve, pace, score })?))
+    Ok(Some(TakeOver::new(TakeOverConfig { dir: dir.into(), release: release.into(), serve, pace: pace(), score })?))
+}
+
+fn pace() -> Duration {
+    Duration::from_millis(std::env::var("D1_TAKEOVER_PACE").ok().and_then(|p| p.parse().ok()).unwrap_or(2000))
 }
 
 fn load_ports(p: &Option<PathBuf>) -> anyhow::Result<Allowlist> {
@@ -220,6 +223,8 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
                 // the launcher's setting, which tells the player what it does
                 direct: std::env::var("D1_DIRECT").as_deref() == Ok("1"),
                 take_over: take_over(&release_of)?,
+                // the website's /api/tester/relay, from the launcher; not for an address the player set
+                ask: std::env::var("D1_LAUNCHER_RELAY_API").ok().filter(|a| !a.is_empty()).map(|a| client::Ask::new(a, pace() * 90)),
             };
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ClientEvent>();
             tokio::spawn(async move {
@@ -314,6 +319,9 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
             }
             if let Some(p) = std::env::var_os("D1R_TAKEOVER_FILE").filter(|v| !v.is_empty()) {
                 state = state.with_takeover_file(p.into());
+            }
+            if let Some(p) = std::env::var_os("D1R_KEYS_PULL").filter(|v| !v.is_empty()) {
+                state = state.with_keys_pull(p.into());
             }
             if let Some(p) = std::env::var_os("D1R_PAUSE_FILE").filter(|v| !v.is_empty()) {
                 state = state.with_pause_file(p.into());

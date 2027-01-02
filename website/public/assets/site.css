@@ -494,3 +494,9 @@ dialog::backdrop{background:rgba(var(--shade),.85);backdrop-filter:blur(4px)}
 [data-companion]>:is(p,ul,details){max-width:var(--measure);color:var(--text-2)}[data-companion]>h2{margin-top:3rem}[data-companion]>h3{margin-top:2rem}
 [data-companion] summary{min-height:44px;cursor:pointer}
 [data-companion] :is(td,th):not(:first-child){overflow-wrap:break-word}
+.mod-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));column-gap:40px;margin:24px 0 56px;border-top:1px solid var(--border)}
+.mod-list article{padding:20px 0;border-bottom:1px solid var(--border)}
+.mod-list h3{margin:0 0 8px}
+.mod-list p{margin:0;color:var(--text-2);font-size:var(--step--1)}
+.mod-list .caption{margin-top:10px}
+kbd{padding:1px 7px;border:1px solid var(--border);border-radius:5px;font:inherit;font-size:.9em;color:var(--text)}

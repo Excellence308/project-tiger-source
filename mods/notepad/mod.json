@@ -1,0 +1,23 @@
+{
+    "id": "notepad",
+    "name": "Notepad",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Six lines of your own over the game: a shopping list for the Tower, a raid plan, the bounties you are on. They stay for next time.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "open", "type": "key", "label": "Write", "default": "j" },
+        { "key": "show", "type": "bool", "label": "Show the notes while I play", "default": true },
+        { "key": "line1", "type": "text", "label": "Line 1", "default": "" },
+        { "key": "line2", "type": "text", "label": "Line 2", "default": "" },
+        { "key": "line3", "type": "text", "label": "Line 3", "default": "" },
+        { "key": "line4", "type": "text", "label": "Line 4", "default": "" },
+        { "key": "line5", "type": "text", "label": "Line 5", "default": "" },
+        { "key": "line6", "type": "text", "label": "Line 6", "default": "" }
+    ]
+}

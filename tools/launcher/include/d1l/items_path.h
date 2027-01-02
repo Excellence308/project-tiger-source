@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The "Items (This PC)" button: where a release keeps the Python that runs the item manager, the address it serves,
+// The "Open TIM" and "Give items" buttons: where a release keeps the Python that runs the item manager, the address it serves,
 // and when the button is on. Pure string logic (no Windows calls) so it is unit tested; src/items_launch.cpp applies it.
 #pragma once
 
@@ -78,25 +78,18 @@ struct ItemsButton {
 };
 // haveExe: the Rust item-manager.exe (preferred; self-contained). Without it the Python script needs
 // both the bundled pythonw.exe and item_manager.py, as before.
-inline ItemsButton itemsButton(bool ourServers, bool haveExe, bool havePython, bool haveScript) {
-    if (ourServers) {
-        return {false, "Items edits the Guardian stored on this PC. On our servers your Guardian is stored on the "
-                       "VPS, and editing it from here is not supported. Choose This PC under Options to use it."};
-    }
-    if (haveExe) {
-        return {true, "Opens the item manager for your Guardian on This PC, in your browser. Start the game on This PC "
-                      "and sign in once first."};
-    }
+inline ItemsButton itemsButton(bool haveExe, bool havePython, bool haveScript) {
+    const ItemsButton on{true, "Opens in your browser, for your Guardians on This PC. Start the game on This PC and sign in once first."};
+    if (haveExe) return on;
     if (!haveScript) return {false, "The item manager is missing from this folder. Reinstall the release."};
     if (!havePython) return {false, "This release has no bundled Python (bin\\python) or item-manager.exe, so the item manager cannot start."};
-    return {true, "Opens the item manager for your Guardian on This PC, in your browser. Start the game on This PC "
-                  "and sign in once first."};
+    return on;
 }
 
 
 // --- The item manager on our servers --------------------------------------------------------------------------------------------------
 // The relay client (d1-relay client --items-port <port>) listens on 127.0.0.1:<port> once the server offers the items stream, and carries each
-// connection to the session's item manager on the server. The start script writes what the client said to relay-items.txt in the run folder:
+// connection to TIM on the server (moves only, nothing is given). The start script writes what the client said to relay-items.txt in the run folder:
 // exactly the port number, the word "none" (the server does not offer items) or "cannot-bind" (the relay client could not listen on the port).
 // The launcher chose the port, so only that port is believed.
 constexpr const char* kRelayItemsFile = "relay-items.txt";
@@ -126,18 +119,13 @@ inline bool relayItemsCannotBind(std::string_view text) {
     return text == "cannot-bind";
 }
 
-// The Items button on our servers. `started`: a session was started (a port chosen); `offered`: the server offers items and the relay client
+// The "Open TIM" button on our servers. `started`: a session was started (a port chosen); `offered`: the server offers items and the relay client
 // listens on the chosen port (relay-items.txt names it); `cannotBind`: the file says cannot-bind.
 inline ItemsButton hostedItemsButton(bool started, bool offered, bool cannotBind = false) {
-    if (offered) return {true, "Opens the item manager for your Guardian on our servers, in your browser."};
-    if (started && cannotBind) return {false, "The item manager could not start on this PC. Close the game and press Play again."};
+    if (offered) return {true, "Opens TIM in your browser: it moves, equips and locks what your Guardians and your vault have."};
+    if (started && cannotBind) return {false, "TIM could not start on this PC. Close the game and press Play again."};
     if (started) return {false, "Not available on this server yet."};
-    return {false, "Start the game on our servers first. This opens the item manager for your Guardian, if the server offers it."};
-}
-
-// The item manager is a Test server feature: on Our servers and This PC the button is off whatever else is true.
-inline ItemsButton testServerOnly(bool testServer, const ItemsButton& button) {
-    return testServer ? button : ItemsButton{false, "The item manager is part of the Test server."};
+    return {false, "Start the game on our servers first."};
 }
 
 // Whether a Play on This PC brings the item manager along (D1_LAUNCHER_START_ITEMS, on by default): with Python and script present.

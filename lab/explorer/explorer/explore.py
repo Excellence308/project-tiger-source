@@ -2,8 +2,6 @@
 """Destiny explorer: load into any zone of the game, also the cut ones no activity leads to any more. README.md says how.
 
     explore.py --app FOLDER            the explorer (EXPLORE.bat starts this; on Linux EXPLORE-LINUX.sh, which finds the folder itself)
-    explore.py --app FOLDER test       the same, with the Guardian of the launcher's "This PC, Test" from now on (this is the usual one)
-    explore.py --app FOLDER this-pc    the same, with the one of "This PC" from now on
     explore.py --app FOLDER --check    try everything out except the game itself, and say what works on this PC
     explore.py --app FOLDER --tidy RUN  wait until the game is closed, then take that session's files away (runs by itself)
     --wayland                          Linux: leave the game's window to Wayland (then only typing works, no keys and no list)
@@ -34,7 +32,6 @@ SIGNATURE = '''  <Metadata Name="Destiny explorer: take the changed package file
   </Metadata>
 '''
 NOTE = 'd1-explorer.txt'
-WAY_FILE = 'way.txt'                  # which of the launcher's ways to play you want, when it is not the usual one
 SPEEDS = (4, 10, 25, 60, 150, 400)    # metres a second
 # numbers: the cut places 1.., then a hundred for every map with several zones, and one block for the maps with a single zone
 SINGLE = 2001
@@ -163,7 +160,6 @@ class Session:
         self.record = os.path.join(self.work, 'session.json')
         self.profile = os.path.join(rel.launcher, PROFILE)
         self.state = {}
-        self.way = 'test'                            # which of the launcher's ways to play this start is (release.WAYS)
 
     def load(self):
         try:
@@ -308,9 +304,9 @@ class Session:
                 '-Session', 'orbit', '-Name', run, '-Settings', settings, '-Profile', self.profile, *(['-DryRun'] if dry else [])]
 
     def environment(self):
-        """What the launcher gives its start script: the way to play, which decides whose Guardian it is."""
+        """What the launcher gives its start script: that it is This PC."""
         env = {k: v for k, v in os.environ.items() if k.upper() not in ('D1_LAUNCHER_PROFILE', 'D1_LAUNCHER_NATIVE', 'D1_LAUNCHER_SERVERS', 'D1_SHADPS4')}
-        return dict(env, D1_LAUNCHER_SERVERS=release.WAYS[self.way][1])
+        return dict(env, D1_LAUNCHER_SERVERS='this-pc')
 
     # -- and away again ------------------------------------------------------------------------------------------------
     def tidy(self):
@@ -370,12 +366,12 @@ def prepare(rel, log, say, session, mods=None):
     return atlas, w, have
 
 
-SETUP = ('  How to fix it: start Play-Linux.sh, press "Play on This PC" under "Test server" and let it do its one-time setup.\n'
+SETUP = ('  How to fix it: start Play-Linux.sh, choose This PC, press Play and let it do its one-time setup.\n'
          '  When the game has shown its first picture, close it. README.md says more.') if LINUX else (
          '  How to fix it, once:\n'
-         '    1. Open Project Tiger (Destiny.exe) and press "Play on This PC" under "Test server".\n'
+         '    1. Open Project Tiger (Destiny.exe), choose This PC and press Play.\n'
          '    2. If it says that something is not set up: open Setup there, press "Set up everything" (Windows asks for permission\n'
-         '       once) and press "Play on This PC" again.\n'
+         '       once) and press Play again.\n'
          '    3. When the game has shown its first picture, close it and start the explorer.\n'
          '  README.md says more.')
 
@@ -415,7 +411,7 @@ def why_not(session, settings):
     return r.returncode, text, bad
 
 
-# -- which of the launcher's ways to play, and a game the launcher has started ----------------------------------------------------
+# -- your Guardian, and a game the launcher has started ----------------------------------------------------------------------------
 def answer(text, possible):
     """What you typed, one of `possible`; the first one when you just press Enter (or when nobody can type)."""
     while True:
@@ -427,40 +423,11 @@ def answer(text, possible):
             return t[:1] or possible[0]
 
 
-def keep_way(session, way):
-    os.makedirs(session.work, exist_ok=True)
-    with open(os.path.join(session.work, WAY_FILE), 'w', encoding='utf-8') as f:
-        f.write(way + '\n')
-
-
-def which_way(args, rel, session, log, ran=None):
-    """The start is one of the launcher's own: "This PC, Test", or "This PC" when you say so. `ran`: the way
-    of the game that was closed for this. Each way has a Guardian of its own; where the test server has none yet you are asked once."""
-    test, own = (release.WAYS[w][0] for w in ('test', 'this-pc'))
-    kept = read_line(os.path.join(session.work, WAY_FILE))
-    told = next((w for w in args if w in release.WAYS), None)
-    way = told or ran or (kept if kept in release.WAYS else 'test')
-    if not rel.knows(way):
-        way = 'this-pc'
-    if way == 'test' and not ran and not rel.has_guardian('test') and rel.has_guardian('this-pc'):
-        print(f'This starts the game like the launcher\'s "{test}". That way to play has a Guardian of its own,\n'
-              'and there is none yet. What shall it be?\n'
-              f'  1  a copy of your Guardian from "{own}" (that one stays as it is)\n'
-              '  2  a new one: the game lets you make it, and it begins with the first mission\n'
-              f'  3  none: use the Guardian of "{own}" itself, from now on')
-        got = answer('Type 1, 2 or 3 and press Enter (Enter alone is 1): ', '123')
-        if got == '1':
-            rel.copy_guardian()
-            print('  Copied.')
-        way, told = ('this-pc', 'this-pc') if got == '3' else (way, told)
-        log(f'no Guardian on the test server yet: {("copied", "a new one", "the other way to play")[int(got) - 1]}')
-    if told:
-        keep_way(session, way)
-    session.way = way
-    log(f'way to play: {way}; a Guardian is there: {"yes" if rel.has_guardian(way) else "no"}')
-    print(f'Way to play: {release.WAYS[way][0]}' + ('' if rel.has_guardian(way) else '. There is no Guardian yet: the game lets you make one and begins with its\n'
-          'first mission, as always. The explorer can take you places as soon as you are in orbit') + '.')
-    return way
+def whose_guardian(rel, log):
+    there = rel.has_guardian()
+    log(f'a Guardian is there: {"yes" if there else "no"}')
+    print('You play with your Guardian on This PC.' if there else 'There is no Guardian on This PC yet: the game lets you make one and begins with its\n'
+          'first mission, as always. The explorer can take you places as soon as you are in orbit.')
 
 
 def ours(session):
@@ -474,25 +441,24 @@ def ours(session):
 
 def take_over(rel, log):
     """A game is running that the launcher started. The explorer's files have to be there from the first moment, so it has to start the game
-    itself: closes it, if you agree. Returns the way to play it was ('' when that is not known or not one on this PC), None: leave it alone."""
+    itself: closes it, if you agree. False: leave it alone."""
     env = {}
     for pid in client.running(('d1-responder', 'd1-activity-host')):
         env = env or client.environment(pid)
-    ran = '' if not env else 'test' if env.get('D1_STORE_DIR', '').rstrip('\\/').endswith(release.WAYS['test'][2]) else 'this-pc'
-    log(f'a game runs that the explorer did not start: {ran or "not on this PC\'s servers"}')
+    log('a game runs that the explorer did not start' + ('' if env else ', not on this PC\'s servers'))
     print('The game is already running, started by the launcher'
-          + (f' ({release.WAYS[ran][0]}).' if ran else ' on the project\'s servers. The explorer needs the servers on this PC.')
+          + ('.' if env else ' on the project\'s servers. The explorer needs the servers on this PC.')
           + '\nThe explorer has to start the game itself, because its files must be there from the beginning.'
-          + (' It starts it\nthe same way, with the same Guardian.' if ran else ''))
+          + (' It starts it\nthe same way, with the same Guardian.' if env else ''))
     if answer('Close the game now and start it again with the explorer? y or n, then Enter: ', 'ny') != 'y':
         print('Nothing was changed. You can close the game yourself and start the explorer then.')
-        return None
+        return False
     print('Closing the game ...' if client.ask_to_close(rel) else 'The explorer cannot close it. Please close the game yourself; it goes on from here by itself.')
     if not wait_closed(30, seen=True, most=180):
         print('The game (or its servers) is still running. Close it, wait half a minute and start the explorer again.')
-        return None
+        return False
     print('It is closed.')
-    return ran
+    return True
 
 
 # -- the window ------------------------------------------------------------------------------------------------------------------
@@ -551,8 +517,7 @@ HELP = '''
     maps         all maps                       Page Up    fly faster        Page Down  slower
     where        where you are now              End        jump to the next spot of this zone
     orbit        back to orbit                  Insert     remember this spot (End visits it too)
-    guardian     the other Guardian          (the one of "This PC, Test" or the one of
-    quit         close the explorer            "This PC", from the next start on)
+    quit         close the explorer
 
   Places load from orbit. If you are somewhere else already, the explorer takes you there through orbit.
 '''
@@ -968,11 +933,6 @@ class Explorer:
                 self.say('  You are not in a place.')
             else:
                 self.tell('Back to orbit ...' if self.to_orbit() else 'Go to orbit in the game, the normal way')
-        elif t == 'guardian':
-            kept = read_line(os.path.join(self.session.work, WAY_FILE))
-            way = 'test' if kept == 'this-pc' else 'this-pc'
-            keep_way(self.session, way)
-            self.say(f'  From the next start on you play with the Guardian of "{release.WAYS[way][0]}".')
         elif t == 'where':
             s = self.game.seen() if self.game and self.game.block else None
             if self.state == 'world' and s:
@@ -1064,8 +1024,7 @@ def check(rel, log):
         settings = session.make_settings()
         fine = ready(session, settings, print, log)
         print('Project Tiger is set up for the servers on this PC: ' + ('yes' if fine else 'NO (see above)'))
-        for way, (name, *_) in release.WAYS.items():
-            print(f'a Guardian for "{name}": ' + ('this release does not have that way to play' if not rel.knows(way) else 'yes' if rel.has_guardian(way) else 'not yet'))
+        print('a Guardian on This PC: ' + ('yes' if rel.has_guardian() else 'not yet'))
         if LINUX:
             rows = session.dry_run()
             for what, well in rows:
@@ -1075,13 +1034,11 @@ def check(rel, log):
             return good
         code, text, bad = why_not(session, settings)
         ours = [l for l in text.splitlines() if 'D1_AH_WORLDS=' in l or 'D1_AH_WORLDS ' in l]
-        store = any('D1_STORE_DIR' in l and 'player-store' + release.WAYS['test'][2] in l for l in text.splitlines())
         print(f'the launcher\'s dry run ended with {code}' + ('' if code == 0 else ': ' + '; '.join(bad[:6])))
         patch = any('client-patch.xml' in l and 'd1-explorer' in l for l in text.splitlines())
         print('  uses the explorer\'s tables: ' + ('yes' if any('d1-explorer' in l for l in ours) else 'NO'))
         print('  uses the explorer\'s game patch: ' + ('yes' if patch else 'NO'))
-        print('  starts "This PC, Test": ' + ('yes' if store else 'NO'))
-        good = fine and code == 0 and patch and store and any('d1-explorer' in l for l in ours)
+        good = fine and code == 0 and patch and any('d1-explorer' in l for l in ours)
         print(f'\nAll good: {START} can start the game.' if good else '\nNot ready yet, see above.')
         return good
     finally:
@@ -1114,11 +1071,8 @@ def main():
             return 1
         session.x11 = '--wayland' not in args
         linux.stay_parent()
-    ran = None
-    if client.running() and not ours(session):
-        ran = take_over(rel, log)
-        if ran is None:
-            return 1
+    if client.running() and not ours(session) and not take_over(rel, log):
+        return 1
     if client.running():
         if LINUX and not client.Client.find(rel.shad_log):
             print(f'The game of the last explorer start is still running, but the explorer cannot go on with it: {client.Client.why}.\n'
@@ -1137,7 +1091,7 @@ def main():
             return 1
         rel.loc                                    # where the game is; says so when it is not set up yet
         os.makedirs(session.work, exist_ok=True)
-        which_way(args, rel, session, log, ran)
+        whose_guardian(rel, log)
         settings = session.make_settings()
         known = os.path.join(session.work, 'ready.txt')          # this release has started from this folder before: no need to ask again
         if LINUX or read_line(known) != f'{rel.name} | {rel.app}':      # Linux: its network is gone after every restart of the PC
@@ -1171,7 +1125,7 @@ def main():
                 except (OSError, subprocess.SubprocessError) as e:
                     log(f'no reason found: {e}')
                 if ready(session, settings, print, log):
-                    print(f'Does "{release.WAYS[session.way][0]}" work when you start it with the launcher ({rel.STARTER})? If not, try that first.')
+                    print(f'Does This PC work when you start it with the launcher ({rel.STARTER})? If not, try that first.')
                 if not client.running():
                     session.tidy()
                 return 1

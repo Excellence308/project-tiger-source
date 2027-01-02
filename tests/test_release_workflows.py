@@ -175,7 +175,7 @@ class RollingGate(unittest.TestCase):
 
     def test_release_launcher_has_the_webview_home(self):
         build = job_block(self.text, "build")
-        self.assertIn("build.ps1 -Version $env:VERSION -WebViewUi", build)   # #1365: else no Test server choice
+        self.assertIn("build.ps1 -Version $env:VERSION -WebViewUi", build)   # #1365: else no pages
         self.assertIn("actions/setup-node@", build)
 
     def test_only_publish_can_write(self):

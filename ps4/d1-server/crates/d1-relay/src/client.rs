@@ -6,7 +6,7 @@ use crate::mux::{out_queue, End, Limits, Mux, Side};
 use crate::direct::Direct;
 use crate::peer::{PeerLink, PeerSockets, MAX_PEERS, OLD_PEERS, PEER_PORTS};
 use crate::ports::Allowlist;
-use crate::takeover::{Outage, TakeOver, Way};
+use crate::takeover::{Outage, TakeOver, Way, TRIES};
 use crate::ws::{pump, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_MESSAGE, SUBPROTOCOL};
 use futures_util::{SinkExt, StreamExt};
 use std::fmt;
@@ -65,6 +65,75 @@ pub struct ClientConfig {
     pub direct: bool,
     /// Go on with another player's PC when Our servers are gone (`crate::takeover`); only with the `together` session.
     pub take_over: Option<Arc<TakeOver>>,
+    /// Where Our servers are now, when `url` stops answering. None: `url` stays.
+    pub ask: Option<Arc<Ask>>,
+}
+
+/// Asks the website where Our servers are: after `TRIES` failed tries in a row, then once in `every`.
+pub struct Ask {
+    api: String,
+    every: Duration,
+    st: Mutex<Asked>,
+}
+
+#[derive(Default)]
+struct Asked {
+    /// The website's other address, once it answered.
+    url: Option<String>,
+    fails: u32,
+    at: Option<Instant>,
+}
+
+impl Ask {
+    pub fn new(api: String, every: Duration) -> Arc<Ask> {
+        Arc::new(Ask { api, every, st: Mutex::default() })
+    }
+
+    /// One more failed try: whether to ask now.
+    fn due(&self) -> bool {
+        let mut s = self.st.lock().unwrap();
+        s.fails += 1;
+        let due = s.fails >= TRIES && s.at.is_none_or(|t| t.elapsed() >= self.every);
+        if due {
+            s.at = Some(Instant::now());
+        }
+        due
+    }
+
+    /// No answer, or none that can be used: None. Nothing of it is logged.
+    async fn address(&self, key: &str) -> Option<String> {
+        let web = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls_config().as_ref().clone())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .ok()?;
+        // X-Again: nobody pressed Play, so the website does not count it
+        let r = web.get(&self.api).bearer_auth(key).header("X-Again", "1").send().await.ok()?.error_for_status().ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&r.bytes().await.ok()?).ok()?;
+        v["relay_url"].as_str().filter(|u| url_allowed(u)).map(str::to_string)
+    }
+}
+
+/// One connection to Our servers, where the website says they are when the address at hand is dead.
+async fn ours(cfg: &ClientConfig) -> Result<(BoxSink, BoxStream), String> {
+    let Some(ask) = &cfg.ask else { return connect(&cfg.url).await };
+    let url = ask.st.lock().unwrap().url.clone().unwrap_or_else(|| cfg.url.clone());
+    let (up, moved) = match connect(&url).await {
+        Ok(up) => (up, None),
+        Err(e) if !ask.due() => return Err(e),
+        Err(e) => match ask.address(&cfg.key).await.filter(|new| *new != url) {
+            Some(new) => (connect(&new).await?, Some(new)),
+            None => return Err(e),
+        },
+    };
+    let mut s = ask.st.lock().unwrap();
+    s.fails = 0;
+    if moved.is_some() {
+        tracing::info!("our servers are on another machine now");
+        s.url = moved;
+    }
+    Ok(up)
 }
 
 /// The address block the fork emulator's games talk to each other on.
@@ -119,6 +188,8 @@ pub enum ClientEvent {
     /// Another program holds the game's port `port` on this PC: the client listens on `host` instead.
     Moved { port: u16, host: u16 },
     Reconnecting,
+    /// Our servers don't answer, and the game has not started yet: this client goes on trying, and looks for a player's PC.
+    Waiting,
     /// Whose servers the game is on, when that changed: ours, this PC, a player's PC, none.
     Servers(&'static str),
     /// The items listener is up on 127.0.0.1 at this port (the real one, also when `--items-port 0` asked for any).
@@ -140,6 +211,7 @@ impl ClientEvent {
             ClientEvent::Ready { session, slot } => format!("d1-relay: ready session={session} slot={slot}"),
             ClientEvent::Servers(whose) => format!("d1-relay: servers {whose}"),
             ClientEvent::Reconnecting => "d1-relay: reconnecting".to_string(),
+            ClientEvent::Waiting => "d1-relay: waiting".to_string(),
             ClientEvent::Moved { port, host } => format!("d1-relay: moved {port}={host}"),
             ClientEvent::Way { n, direct } => format!("d1-relay: player {n} {}", if *direct { "direct" } else { "through the server" }),
             ClientEvent::PeerAddress { n, player } => format!("d1-relay: peer address=10.78.0.{n} player={player}"),
@@ -540,7 +612,7 @@ enum Attempt {
 
 /// One try at Our servers.
 async fn dial(cfg: &ClientConfig, direct: Option<String>, number: Option<u8>) -> Attempt {
-    match connect(&cfg.url).await {
+    match ours(cfg).await {
         Ok((sink, stream)) => handshake(cfg, direct, number, sink, stream, true).await,
         Err(e) => Attempt::Failed(e),
     }
@@ -645,11 +717,16 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                 }
             },
         };
-        if let (Some(t), None, Attempt::Failed(_)) = (&cfg.take_over, &outage, &attempt) {
+        if let (None, Attempt::Failed(_)) = (&outage, &attempt) {
             fails.1 += 1;
+            if fails.1 == TRIES && !announced {
+                let _ = events.send(ClientEvent::Waiting);
+            }
+        }
+        if let (Some(t), None, Attempt::Failed(_)) = (&cfg.take_over, &outage, &attempt) {
             if t.gone(fails.1, fails.0) {
-                let url = cfg.url.clone();
-                match t.outage(move || { let url = url.clone(); async move { connect(&url).await.is_ok() } }).await {
+                let cfg = cfg.clone();
+                match t.outage(move || { let cfg = cfg.clone(); async move { ours(&cfg).await.is_ok() } }).await {
                     Ok(o) => {
                         outage = Some(o);
                         t.moved(None);
@@ -825,6 +902,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_website_is_asked_after_the_first_tries_then_now_and_then() {
+        let ask = Ask::new(String::new(), Duration::from_secs(3600));
+        let asked: Vec<bool> = (0..TRIES * 3).map(|_| ask.due()).collect();
+        assert_eq!(asked.iter().position(|&a| a), Some(TRIES as usize - 1));
+        assert_eq!(asked.iter().filter(|&&a| a).count(), 1);
+        ask.st.lock().unwrap().at = Instant::now().checked_sub(Duration::from_secs(3600));
+        assert!(ask.due());
+    }
+
+    #[test]
     fn plain_ws_is_loopback_only() {
         // The same vectors, with the same results, are in the launcher's hosted_tests.cpp and tests/test_hosted_contained.py.
         let long = format!("ws://127.0.0.1/{}", "a".repeat(498));
@@ -898,6 +985,7 @@ mod tests {
         assert_eq!(ClientEvent::ItemsNotOffered.line(), "d1-relay: items not offered");
         assert_eq!(ClientEvent::ItemsCannotBind.line(), "d1-relay: items cannot bind");
         assert_eq!(ClientEvent::Reconnecting.line(), "d1-relay: reconnecting");
+        assert_eq!(ClientEvent::Waiting.line(), "d1-relay: waiting");
         assert_eq!(ClientEvent::Moved { port: 8080, host: 28180 }.line(), "d1-relay: moved 8080=28180");
         assert_eq!(ClientEvent::Ready { session: "s-1".into(), slot: 2 }.line(), "d1-relay: ready session=s-1 slot=2");
     }
@@ -938,6 +1026,7 @@ mod tests {
             peer_net: DEFAULT_PEER_NET,
             direct: false,
             take_over: None,
+            ask: None,
             status_file: None,
         };
         (cfg, p)

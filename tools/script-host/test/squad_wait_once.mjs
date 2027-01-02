@@ -23,8 +23,6 @@ import { bossName, transportTest } from "../tools/strike-gen/carry.mjs";
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578");
 const SECONDS = 7200;
 // Worlds whose last kill wait has no squad the shared rule can hold:
-//  - act_cosmo_m1_dome_a: the last kill wait is wizard_dead(), a direct count read (alive_count() == 0) of one squad after wizard_seen(); it is not a
-//    squads_dead()/fight() wait, so it has no wait instance (the count is read as it is).
 //  - moon_portal_2: the last kill wait is boss_dead(), a flag the ogre's own flow sets, not a squads_dead() wait.
 //  - mars_portal_2, mars_portal_3_com01, venus_portal_2, venus_portal_2_redux: the last kill wait is wait_fall() on the boss's own member, not a
 //    squad wait.
@@ -32,10 +30,15 @@ const SECONDS = 7200;
 //  - act_moon_m7_selection, quest_deadflower: every wait of theirs is a plain one, no squad is named as the last fight.
 //  - act_moon_m6_reactor, act_venus_m06_ketch, mars_portal_3, quest_oxygen, strike_dolphin_dlc03, strike_kingpin, strike_tracker: the last wait is the
 //    boss's own death; mission_souvenir: the recording's clock.
-const NO_KILL_WAIT = new Set(["act_cosmo_m1_dome_a", "act_mars_m06_subway", "act_moon_m6_reactor", "act_moon_m7_selection", "act_venus_m06_ketch", "mars_portal_2", "mars_portal_3", "mars_portal_3_com01", "mission_souvenir", "moon_portal_2", "moon_raid_1", "quest_deadflower", "quest_oxygen", "raid_promise", "strike_dolphin_dlc03", "strike_kingpin", "strike_tracker", "venus_portal_2", "venus_portal_2_redux"]);
+const NO_KILL_WAIT = new Set(["act_mars_m06_subway", "act_moon_m6_reactor", "act_moon_m7_selection", "act_venus_m06_ketch", "mars_portal_2", "mars_portal_3", "mars_portal_3_com01", "mission_souvenir", "moon_portal_2", "moon_raid_1", "quest_deadflower", "quest_oxygen", "raid_promise", "strike_dolphin_dlc03", "strike_kingpin", "strike_tracker", "venus_portal_2", "venus_portal_2_redux"]);
 
-// Worlds whose last phase also ends once somebody is at the way out, which the assist answers.
-const ENDS_AT_THE_EXIT = new Set(["mission_mutt"]);
+// Worlds whose last step is no kill: mission_mutt ends once somebody is at the way out and act_mars_m06_subway with the player's scan, both of
+// which the assist answers; mission_souvenir's last fight is survived on the recording's clock.
+const LAST_STEP_IS_NO_KILL = new Set(["act_mars_m06_subway", "mission_mutt", "mission_souvenir"]);
+
+// Worlds replayed without the assist for interactions, which would pick up what no client can have: The World's Grave's key, with its Knight
+// unreported, and the loot of the boss of act_mars_m01_valley before he has come.
+const NO_PICK_UP = new Set(["act_mars_m01_valley", "act_moon_m3_lowercitadel"]);
 
 const walk = (dir) => readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => /\.(es|esu|esp)$/.test(f));
 const worlds = existsSync(SCRIPTS)
@@ -64,8 +67,8 @@ async function once(bs, world) {
   const bundles = readBundlesFile(bundlesPathFor(world, process.env));
   const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, world)), bundles);
   const session = await ActivitySession.create({
-    activity: world, // The World's Grave without "interactable": that assist would also pick up the Knight's key, which no client does with the Knight unreported.
-    assist: { kinds: new Set(["trigger", ...(world === "act_moon_m3_lowercitadel" ? [] : ["interactable"]), "cinematic", "ready"]), seconds: 20 }, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts: synth.scripts,
+    activity: world,
+    assist: { kinds: new Set(["trigger", ...(NO_PICK_UP.has(world) ? [] : ["interactable"]), "cinematic", "ready"]), seconds: 20 }, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 0, scripts: synth.scripts,
   });
   const isTransport = transportTest();
   const rows = new Map();
@@ -119,7 +122,7 @@ export function register(part) {
         const bad = r.carried.filter((c) => fin.has(c));
         assert.deepEqual(bad, [], "a squad of the last kill wait was carried on");
         if (process.env.D1_ONCE_PRINT) console.log(`# ${world} complete=${r.complete === undefined ? "-" : Math.round(r.complete)} finals=${fin.size} carried=${r.carried.length}`);
-        else assert.ok(r.complete === undefined || r.gaveUp.length > 0 || ENDS_AT_THE_EXIT.has(world), "activity_complete only by a fight that went idle, never by a squad's own age");
+        else assert.ok(r.complete === undefined || r.gaveUp.length > 0 || LAST_STEP_IS_NO_KILL.has(world), "activity_complete only by a fight that went idle, never by a squad's own age");
         assert.deepEqual(r.gaveUp.filter((c) => bossName(c)), [], "a boss was given up");
       });
     }

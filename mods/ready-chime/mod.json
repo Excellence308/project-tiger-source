@@ -1,0 +1,19 @@
+{
+    "id": "ready-chime",
+    "name": "Ready chime",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Three notes tell you that the loading is over, so you can look away, stretch or make tea until then.",
+    "group": "Sounds",
+    "untried": true,
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "wait", "type": "number", "label": "Only after a wait of (seconds)", "min": 0, "max": 60, "step": 5, "default": 10 },
+        { "key": "loud", "type": "number", "label": "How loud (percent)", "min": 10, "max": 100, "step": 10, "default": 50 },
+        { "key": "orbit", "type": "bool", "label": "In orbit too", "default": false }
+    ]
+}

@@ -129,7 +129,7 @@ class StoreDirAndRunningTests(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), f"{self.data.as_posix()}/staging/player-store-own")
 
     def test_the_item_manager_is_left_to_find_the_guardian_of_the_session_that_runs(self):
-        # Naming a folder at its start tied it to This PC's Guardian; a Test server session on This PC started later has its own.
+        # Naming a folder at its start tied it to This PC's Guardian; a session started later may have its own.
         (self.home / ".project-tiger" / "player-store").mkdir(parents=True)
         for script in (LINUX_SH, MAC_SH):
             r = subprocess.run([BASH, str(script), "items-env"], capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL, timeout=60)
@@ -258,8 +258,6 @@ class StoreDirTests(unittest.TestCase):
             for script in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
                 r = subprocess.run([find_bash(), str(ROOT / script), "store-dir", "orbit"], capture_output=True, text=True, timeout=60, env=env)
                 self.assertEqual((r.returncode, r.stdout.strip()), (0, f"{tmp}/.project-tiger/player-store"), (script, r.stderr))
-                r = subprocess.run([find_bash(), str(ROOT / script), "store-dir", "orbit"], capture_output=True, text=True, timeout=60, env={**env, "D1_STORE_SUFFIX": "-test"})
-                self.assertEqual(r.stdout.strip(), f"{tmp}/.project-tiger/player-store-test", script)
             out = Path(tmp) / "profile"
             subprocess.run([sys.executable, "-I", str(ROOT / "macos" / "d1-profile.py"), str(ROOT / "tools/launcher/session-base.env"), str(out), f"REPO={ROOT}", "FIXTURES=/f",
                             f"PROFILES={ROOT}/ps4/profiles", "RUN=/r", "BIN=/b", "STAGING=/s", "ROOT=/x", "TOOLS=/t", "WORKSPACE=/w"], check=True, capture_output=True, timeout=60)
@@ -285,22 +283,43 @@ class StoreDirTests(unittest.TestCase):
             self.assertIn('d1-postgame-watch.py" "$out" "$out" "$D1_SRC/ps4/fixtures/56578" "$ah_pid"', run, script.name)
 
 
-@unittest.skipUnless(find_bash(), "needs bash")
-class TestServerStoreTests(unittest.TestCase):
-    """The Test server on This PC has its own Guardian (D1_STORE_SUFFIX=-test from the launcher) on Linux and macOS, as on Windows."""
+class TestGuardianTests(unittest.TestCase):
+    """A player with no Guardian of their own on This PC goes on with a copy of the one of the former Test choice; nothing is moved or deleted."""
 
-    def test_the_servers_get_the_folder_with_the_suffix_and_this_pc_keeps_its_own(self):
+    def cases(self, start, home, said):
+        store = home / "player-store"
+        test = home / "player-store-test"
+        test.mkdir(parents=True)
+        (test / "account-1.json").write_text("test", encoding="utf-8")
+        (test / "guardians").mkdir()
+        (test / "guardians" / "old.json").write_text("old", encoding="utf-8")
+        self.assertIn(said, start())
+        self.assertEqual(((store / "account-1.json").read_text(encoding="utf-8"), (store / "guardians" / "old.json").exists()), ("test", True))
+        self.assertTrue((test / "account-1.json").exists())
+        (store / "account-1.json").write_text("mine", encoding="utf-8")
+        self.assertNotIn(said, start())
+        self.assertEqual((store / "account-1.json").read_text(encoding="utf-8"), "mine")
+        store.rename(home / "player-store.20270102-120000")          # Start over
+        self.assertNotIn(said, start())
+        self.assertFalse(store.exists())
+
+    @unittest.skipUnless(find_bash() and os.name != "nt", "runs bash")
+    def test_linux_and_macos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = f'set -euo pipefail\n. "{FOLDERS.as_posix()}"\nHOME="{tmp}"\ntest_guardian\necho end\n'
+            self.cases(lambda: subprocess.run([find_bash(), "-c", code], capture_output=True, text=True, timeout=30, check=True).stdout, Path(tmp) / ".project-tiger", "is now your Guardian here")
         for script in (LINUX_SH, MAC_SH):
             text = script.read_text(encoding="utf-8")
-            (line,) = [x for x in text.splitlines() if "D1_STORE_SUFFIX" in x and "export D1_STORE_DIR=" in x]
             run = text[text.index("\ncmd_run() {"):]
-            self.assertLess(run.index('done < "$out/profile/server.env"'), run.index(line), script.name)      # after the profile, which unsets D1_STORE_DIR
-            self.assertLess(run.index(line), run.index("/d1-responder\" --bind"), script.name)               # before the servers start
-            for before, want in (("", "/h/.project-tiger/player-store"), ("D1_STORE_DIR=/other/store", "/other/store")):
-                for suffix in ("", "-test"):
-                    code = f'set -euo pipefail\n. "{FOLDERS.as_posix()}"\nHOME=/h\n{before}\nD1_STORE_SUFFIX="{suffix}"\n{line}\nprintf "%s" "${{D1_STORE_DIR:-unset}}"\n'
-                    r = subprocess.run([find_bash(), "-c", code], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-                    self.assertEqual((r.returncode, r.stdout), (0, want + suffix if suffix else (want if before else "unset")), (script.name, r.stderr))
+            self.assertLess(run.index('done < "$out/profile/server.env"'), run.index("|| test_guardian"), script.name)      # after the profile, which unsets D1_STORE_DIR
+            self.assertLess(run.index("|| test_guardian"), run.index("/d1-responder\" --bind"), script.name)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "pwsh is not installed")
+    def test_windows(self):
+        block = re.search(r"(?s)# This PC has one set of Guardians.*?\n}\n", (ROOT / "tools/launcher/Start-D1Session.ps1").read_text(encoding="utf-8"))[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            code = f"$ErrorActionPreference='Stop'; function Get-D1UserFolder {{ '{tmp}' }}; $Hosted=$false; $DryRun=$false; $friends=''\n{block}\n'end'"
+            self.cases(lambda: subprocess.run(["pwsh", "-NoProfile", "-Command", code], capture_output=True, text=True, timeout=60, check=True).stdout, Path(tmp), "is now your Guardian here")
 
 
 if __name__ == "__main__":

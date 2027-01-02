@@ -13,7 +13,7 @@ const stub={type:'ESModule',path:fileURLToPath(new URL('./friends-stub.mjs',impo
 const mf=new Miniflare(convertV4MiniflareOptions({modules:[stub],scriptPath:stub.path,d1Databases:['DB'],compatibilityDate:'2026-10-05'}));
 const DB=await mf.getD1Database('DB');
 await DB.prepare('CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)').run();
-for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0031_friends.sql','0036_friend_asks.sql'])
+for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql','0031_friends.sql','0036_friend_asks.sql'])
  for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).replace(/^--.*$/gm,'').split(';').filter(v=>v.trim()))await DB.prepare(sql).run();
 
 const T0=Date.parse('2026-12-20T12:00:00Z');
@@ -73,8 +73,7 @@ test('online comes from presence, and only while fresh',async()=>{
  assert.deepEqual(await writePresence(new Request('https://d1reimagined.com/x',{method:'PUT',body:JSON.stringify({accounts:[bob.account]})}),env,T0),{ok:true,online:1});
  assert.deepEqual((await call(ana,'',{now:T0+60000})).friends,[{name:'Bob_F',online:true}]);
  assert.deepEqual((await call(ana,'',{now:T0+200000})).friends,[{name:'Bob_F',online:false}]);
- assert.deepEqual(await (await playersOnline(env,T0+60000)).json(),{online:1,in_activity:null,modded:false});
- assert.equal((await (await playersOnline({...env,MODDED_SERVERS:'1'},T0+60000)).json()).modded,true);
+ assert.deepEqual(await (await playersOnline(env,T0+60000)).json(),{online:1,in_activity:null});
  assert.deepEqual(await writePresence(new Request('https://d1reimagined.com/x',{method:'PUT',body:'{"accounts":["nope"]}'}),env,T0),{error:'bad_list'});
 });
 
@@ -102,7 +101,7 @@ test('/friends does the same on the same list, and only who typed it sees it',as
  assert.match((await slash(dee,'add',{name:'Eve_F'})).content,/^You are friends now/);
  for(const o of [{},{member:eve.user,name:'Eve_F'}])assert.match((await slash(dee,'add',o)).content,/one of the two/);
  assert.match((await slash(dee,'add',{member:dee.user})).content,/That is you/);
- assert.match((await slash({user:user()},'list')).content,/tester-key/);
+ assert.match((await slash({user:user()},'list')).content,/Sign in with Discord/);
 });
 
 test('who is asked by Discord member stays unnamed until they accept, and the answer never tells whether they play',async()=>{

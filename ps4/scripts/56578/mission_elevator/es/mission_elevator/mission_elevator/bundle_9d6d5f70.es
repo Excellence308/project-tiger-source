@@ -304,9 +304,9 @@ def begin_bridge():
 
 script sc_bridge():
     elevator_spawn_trigger.reset()
+    ambush_trigger.reset()
     sleep_until(elevator_spawn_trigger.is_triggered())
     place_squads([elevator_squad], [])
-    ambush_trigger.reset()
     sleep_until(ambush_trigger.is_triggered())
     place_squads([sniper_ambush_squad02, lower_ambush_squad], [])
     place_squads([sniper_ambush_squad03, anchor_ambush_squad], [])
@@ -333,15 +333,15 @@ def begin_ring():
 
 script sc_ring():
     spawn_ring_trigger.reset()
+    taken_ring_spawn_trigger.reset()
+    knight_ring_spawn_trigger.reset()
+    lift_spawn_trigger.reset()
     sleep_until(spawn_ring_trigger.is_triggered())
     place_squads([fallen_ring_squad01, fallen_ring_squad02, sniper_ring_squad], [])
-    taken_ring_spawn_trigger.reset()
     sleep_until(taken_ring_spawn_trigger.is_triggered())
     place_squads([phalanx_ring_squad01], [])
-    knight_ring_spawn_trigger.reset()
     sleep_until(knight_ring_spawn_trigger.is_triggered())
     place_squads([phalanx_ring_squad02], [])
-    lift_spawn_trigger.reset()
     sleep_until(lift_spawn_trigger.is_triggered())
     place_squads([lift_sniper_squad, lift_squad, lift_anchor_squad, boss_kill_squad], [])
     ring_done = true

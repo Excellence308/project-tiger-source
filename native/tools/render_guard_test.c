@@ -291,6 +291,51 @@ static void test_handle_owner(u8* code) {
     assert(code[0xBA7EA0] == 0xE9 && code[0xBA7F59] == 0xE9);
 }
 
+// A probe's own shape is never looked at or counted; a body that is gone counts.
+static void test_stale_node(void) {
+    static u64 body[6];
+    u64 r[16] = {[1] = (u64)body, [15] = 0x40};
+    on_probe_shape(r, NULL);
+    on_stale_node(r, NULL);
+    assert(r[15] == (u64)g_node_sink && r[1] == (u64)body && g_counts[5] == 0);
+    r[1] = 0x40;
+    on_stale_node(r, NULL);
+    assert(r[1] == (u64)g_node_sink && g_counts[5] == 1);
+}
+
+// The game's own removal from a peer's list, for a view whose world has another number than when it joined.
+static void test_left_view(u8* code) {
+    static u64 canary, view[2][0x40];
+    *(u64*)(code + 0x1A1F100) = (u64)&canary;
+    static _Alignas(16) u8 list[0x200];
+    static const u32 pages[] = {0x68000, 0xB62000};
+    for (int i = 0; i < 2; i++) assert(!mprotect(code + pages[i], 4096, PROT_READ | PROT_EXEC));
+    *(u32*)(list + 0x10) = *(u32*)(list + 0xA0) = 2;
+    for (u64 i = 0; i < 2; i++) {
+        *(u64*)(list + 0x18 + 16 * i) = *(u64*)(list + 0xA8 + 0x58 * i) = 100 + i;
+        *(u64*)(list + 0xB0 + 0x58 * i) = (u64)view[i] + 0x100;
+    }
+    // rbx: the view, as both callers hold it
+    u64 rdi = (u64)list, rsi = 200, rax = (u64)code + 0xB621B0;
+    __asm__ volatile("mov %%rsp,%%r12; and $-16,%%rsp; call *%%rax; mov %%r12,%%rsp"
+                     : "+D"(rdi), "+S"(rsi), "+a"(rax) : "b"(view[1]) : "rcx", "rdx", "r8", "r9", "r10", "r11", "r12", "memory", "cc");
+    assert(g_counts[19] == 1 && *(u32*)(list + 0xA0) == 1 && *(u64*)(list + 0xB0) == (u64)view[0] + 0x100);
+    u64 r[16] = {[9] = (u64)list, [10] = 100, [12] = (u64)view[0]};
+    on_view_leaves(r, NULL);
+    assert(r[10] == 100 && g_counts[19] == 1);  // the right number: left alone
+}
+
+static void test_label(void) {
+    u8 frame[0x200];
+    u64 r[16] = {[11] = (u64)frame + 0x180, [15] = 2};
+    *(u32*)(frame + 0x180 - 0x11C) = 5;
+    on_label(r, NULL);
+    assert(r[15] == 2 && g_counts[20] == 0);
+    r[15] = 0xFFFFFFFF;
+    on_label(r, NULL);
+    assert(r[15] == 5 && g_counts[20] == 1);
+}
+
 int main(void) {
     test_log_errors();
     test_print_stack();
@@ -355,6 +400,7 @@ int main(void) {
     }
     // the render guards: every site's bytes are the real executable's
     assert(code[0x935322] == 0xE9 && code[0x935341] == 0xE9 && code[0x7D6AA6] == 0xE9 && code[0x3458D3] == 0xE9);
+    assert(code[0xB621B0] == 0xE9 && code[0x65FD84] == 0xE9);
     u64 rax = 1;
     assert(d1_guard_fault(base + 0x5D3C0, &rax) && *(u64*)rax == 0 && ((u64*)rax)[1] == 0);
     assert(!d1_guard_fault(base + 0x5D3C1, &rax) && !d1_guard_fault(base + 0x6494E, &rax));
@@ -393,6 +439,9 @@ int main(void) {
     test_missing_callback(code);
     test_blank_update(code);
     test_handle_owner(code);
+    test_stale_node();
+    test_left_view(code);
+    test_label();
     test_stale_map(code);
     test_null_guards(code);
     test_session_result();

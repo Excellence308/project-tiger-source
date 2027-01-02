@@ -31,32 +31,21 @@ const char* serversKnobValue(Servers s);  // "local" / "hosted"
 // Updates or adds D1_SERVERS in `envText` (preserving other launcher.env entries).
 std::string setServersKnob(std::string_view envText, Servers mode);
 
-// --- the tester key ---------------------------------------------------------------------------------------------------------
+// --- the identity ("tester key") ---------------------------------------------------------------------------------------------
+// Who this PC is on our servers. The launcher gets it by itself at the first Play (kNewEndpoint); no player asks for it, sees it or types it.
 // d1t_ and 32 Crockford base32 characters (0-9 and A-Z without I, L, O, U): 36 characters.
 constexpr const char* kKeyPrefix = "d1t_";
 constexpr std::size_t kKeyLength = 36;
-enum class KeyProblem { None, Empty, WrongStart, TooShort, TooLong, BadCharacter };
 struct KeyParse {
     bool ok = false;
-    KeyProblem problem = KeyProblem::None;
     std::string key;  // the key as it is stored: prefix d1t_, the rest in capitals; "" unless ok
 };
-// A pasted text: blanks, quotes (straight, curly and the backtick Discord uses for code) and a byte order mark around it are
-// removed, lower case is accepted and raised (the prefix stays d1t_). Nothing is looked up: a key that has the right shape is "ok".
-KeyParse parseTesterKey(std::string_view pasted);
-// What to tell the tester about a problem; never quotes the pasted text.
-std::string keyProblemText(KeyProblem p);
-// The key for the screen: every character but the last four hidden (U+2022), the same length as the key. "" for text that is not a key.
-std::string maskKey(std::string_view key);
-// tester-key.txt: the key and one line end, UTF-8 without a byte order mark. Reading it back: the first line, the same rules as a paste.
+// Blanks, quotes (straight, curly and the backtick Discord uses for code) and a byte order mark around it are
+// removed (older releases kept pasted ones), lower case is accepted and raised (the prefix stays d1t_). Nothing is looked up: a key that has the right shape is "ok".
+KeyParse parseTesterKey(std::string_view text);
+// tester-key.txt: the key and one line end, UTF-8 without a byte order mark. Reading it back: the first line, the same rules.
 std::string keyFileText(std::string_view key);
 KeyParse parseKeyFile(std::string_view bytes);
-// "Should this clipboard text be taken as the tester key now?" for the key step of Setup (and Settings' Change key, which opens it). True
-// only when the key box is showing, no key is saved yet, the clipboard has changed since the launcher last examined it (`sequence`,
-// Windows' GetClipboardSequenceNumber, differs from `lastExamined`; 0 means the clipboard could not be asked and is never taken) and the text
-// passes parseTesterKey, the check a Paste uses. The caller records `sequence` as examined whenever the box was showing with no key saved
-// (taken or not), so a refused text is not looked at again until the clipboard changes. Nothing here keeps or logs the text.
-bool shouldTakeClipboardKey(bool keyBoxShowing, bool keySaved, unsigned long sequence, unsigned long lastExamined, std::string_view text);
 
 // --- the relay address request ----------------------------------------------------------------------------------------------
 constexpr const char* kRelayEndpoint = "https://d1reimagined.com/api/tester/relay";
@@ -70,9 +59,10 @@ bool relayUrlOk(std::string_view url);
 // kServerMessageMax characters (with "..." when it was longer).
 std::string cleanServerMessage(std::string_view raw);
 
-// --- sign in with Discord (the tester key without copy and paste) ----------------------------------------------------------------
-// POST kLinkEndpoint (no body) starts a link; the launcher opens `link` in the browser and polls kLinkPollEndpoint with the poll token as a
+// --- sign in with Discord (your Guardian on another PC) ----------------------------------------------------------------
+// POST kLinkEndpoint (no body; this PC's key, when there is one, as the Bearer token: it becomes the account's) starts a link; the launcher opens `link` in the browser and polls kLinkPollEndpoint with the poll token as a
 // Bearer token. The poll token and the key are secrets: never logged, shown, written (but the key into tester-key.txt) or put in a report.
+constexpr const char* kNewEndpoint = "https://d1reimagined.com/api/tester/new";
 constexpr const char* kLinkEndpoint = "https://d1reimagined.com/api/tester/link";
 constexpr const char* kLinkPollEndpoint = "https://d1reimagined.com/api/tester/link/poll";
 constexpr const char* kLinkOpenPrefix = "https://d1reimagined.com/api/tester/link/open?c=";
@@ -141,12 +131,6 @@ std::string localServersLabel(std::string_view hostPort);
 // The Play error for a rejected value: "D1_LOCAL_RELAY_URL in launcher.env is not a local address: <reason>".
 std::string localRelayRejectedText(std::string_view reason);
 
-// --- the test server (D1_TEST_RELAY_URL) -------------------------------------------------------------------------------------
-// launcher.env D1_TEST_RELAY_URL=wss://... is the separate endpoint of the "Test server" choice: Play connects like Our servers but to this
-// address, with no request to the website for one. Never hardcoded; "" when missing, empty or not a valid relay address (relayUrlOk).
-constexpr const char* kKnobTestRelay = "D1_TEST_RELAY_URL";
-std::string testRelayFromEnvText(std::string_view envText);
-
 // --- friends (GET/POST <site>/api/friends, the tester key as the Bearer token) ----------------------------------------------------
 constexpr const char* kFriendsEndpoint = "https://d1reimagined.com/api/friends";
 constexpr const char* kClansEndpoint = "https://d1reimagined.com/api/clans";
@@ -167,36 +151,40 @@ struct RelayAnswer {
 // anything else Unknown. `body` is read up to kRelayBodyMax bytes (a longer answer is Unknown on a 200 and has no message otherwise).
 // `retryAfter` is the Retry-After header (seconds; a date is ignored).
 RelayAnswer parseRelayAnswer(int status, std::string_view body, std::string_view retryAfter);
-// The dialog for a refusal: `openKeyBox` says the main button opens the key box (a refused key). Ok has no dialog (empty text).
+// The answer of kNewEndpoint (POST, nothing sent): Ok puts the key in `key`; anything else reads as parseRelayAnswer does.
+RelayAnswer parseNewKey(int status, std::string_view body, std::string_view retryAfter, std::string& key);
+// The dialog for a refusal: `whoAreYou` says it offers "Sign in with Discord" and "Start new" (the servers do not know this PC's Guardian).
+// Ok has no dialog (empty text).
+constexpr const char* kUnknownGuardianText = "Our servers do not know the Guardian on this PC. Press Play to sign in or to start new.";
 struct RelayDialog {
     std::string title, text;
-    bool openKeyBox = false;
+    bool whoAreYou = false;
 };
 RelayDialog relayDialog(const RelayAnswer& a);
 
-// --- "Start over" on a hosted server (POST on the relay's own address, the tester key as the Bearer token) -------------------------
+// --- "Start over" on Our servers (POST on the relay's own address, the tester key as the Bearer token) -------------------------
 // The words are linux/d1-launcher.py's and the Servers page's.
 struct ResetResult {
     bool done = false;
     std::string text;  // what worked, or why not
 };
-// A Guardian's server: this-pc, ours, test, modded, test-this-pc or modded-this-pc. Its name in a sentence, "" for anything else.
+// A Guardian's server: this-pc or ours. Its name in a sentence, "" for anything else.
 std::string guardianWhere(std::string_view server);
-std::string guardianResetBody(std::string_view server);  // {"server":"ours"|"test"|"modded"}
+constexpr const char* kGuardianResetBody = R"({"server":"ours"})";
 // `status` 0 = no answer. A server that does not know the call gives "not available on this server yet" and nothing else.
-ResetResult guardianResetAnswer(std::string_view server, int status, std::string_view body);
+ResetResult guardianResetAnswer(int status, std::string_view body);
 std::string guardianResetAsk(std::string_view server);  // the question before it, for This PC's too
 
 // --- exit codes 75 and 76 of the session script ------------------------------------------------------------------------------
 constexpr unsigned long kExitServersFull = 75;  // the relay said "refused: server full" (also while Our servers are paused for an update)
 constexpr unsigned long kExitKeyNew = 76;       // the relay said "refused: unknown key": the VPS has not learned a new key yet
 constexpr int kFullWaitSeconds = 30;
-constexpr int kKeyNewWaitSeconds = 15;
-constexpr int kKeyNewMaxSeconds = 180;  // all the waiting for a new key, then the key dialog
+constexpr int kKeyNewWaitSeconds = 5;
+constexpr int kKeyNewMaxSeconds = 180;  // all the waiting for a new key, then the "who are you" dialog
 enum class RetryKind { None, Full, KeyNew };
 RetryKind retryKindForExit(unsigned long exitCode);
 struct RetryStep {
-    bool retry = false;     // wait and start again (false: give up; for KeyNew that is the key dialog)
+    bool retry = false;     // wait and start again (false: give up; for KeyNew that is the "who are you" dialog)
     int waitSeconds = 0;
 };
 // `retriesDone`: how many times this kind has already started the script again in this Play. Full never gives up (until Cancel).
@@ -206,8 +194,6 @@ int secondsLeft(int waitSeconds, long long elapsedMs);
 // The two lines of the waiting screen: the title, and the sentence with the countdown.
 std::string retryTitle(RetryKind kind);
 std::string retryText(RetryKind kind, int secondsLeft);
-// Shown when a new key is still not known after kKeyNewMaxSeconds.
-std::string keyNewGaveUpText();
 // A hosted start that has run this long with no emulator yet is waiting on our servers (the connection program waits up to about 5 minutes
 // for the servers to set up the session); the detail line then says so in plain words instead of leaving a bare counter. "" before that,
 // and once the emulator has started.
@@ -216,6 +202,7 @@ std::string hostedWaitDetail(long long secondsSinceStart, bool emulatorStarted);
 // The start screen's line once the boot wrote that the emulator is still preparing its graphics (`bootProgress`: the run's
 // boot-progress.log); "" until then. linux/d1-launcher.py shows the same sentence.
 std::string graphicsWaitDetail(std::string_view bootProgress);
+std::string nobodyAnswersDetail(std::string_view bootProgress);  // Our servers don't answer, and no player's PC can take over yet
 
 // --- the child's environment -----------------------------------------------------------------------------------------------
 constexpr const wchar_t* kRelayUrlEnv = L"D1_LAUNCHER_RELAY_URL";

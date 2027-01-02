@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""d1-keys-pull — every minute (d1-keys-pull.timer): fetch the active tester keys (hashes, tester ids, and the website account when a tester has made one) from the
+"""d1-keys-pull — every minute (d1-keys-pull.timer), and when somebody the relay does not know connects (D1R_KEYS_PULL): fetch the active tester keys (hashes, tester ids, and the website account when a tester has made one) from the
 website's /api/internal/tester-keys into /srv/d1-relay/keys.json, the relay's --keys file. Written only when the answer
 is valid and different; a failed fetch keeps the last good file (so an outage never locks testers out)."""
 import time, json, os, re, sys, urllib.request
 URL = 'https://d1reimagined.com/api/internal/tester-keys'
 OUT = '/srv/d1-relay/keys.json'
+TMP = f'.{os.getpid()}.tmp'  # the timer's run and the relay's can overlap
 token = open('/etc/d1-relay/keys-feed.token').read().strip()
 try:
     req = urllib.request.Request(URL, headers={'Authorization': 'Bearer ' + token, 'User-Agent': 'd1-keys-pull'})
@@ -31,16 +32,16 @@ def entry(k):
 text = json.dumps({'keys': [entry(k) for k in keys]}, indent=1) + '\n'
 # For the dashboard: only the number of active keys and when it was last pulled (no hashes, no tester ids).
 COUNT = os.path.join(os.path.dirname(OUT), 'keys.count')
-with open(COUNT + '.tmp', 'w') as f:
+with open(COUNT + TMP, 'w') as f:
     f.write(json.dumps({'active': len(keys), 'pulled_at': int(time.time())}) + '\n')
-os.chmod(COUNT + '.tmp', 0o644)
-os.replace(COUNT + '.tmp', COUNT)
+os.chmod(COUNT + TMP, 0o644)
+os.replace(COUNT + TMP, COUNT)
 try:
     if open(OUT).read() == text:
         sys.exit(0)
 except FileNotFoundError:
     pass
-tmp = OUT + '.tmp'
+tmp = OUT + TMP
 with open(tmp, 'w') as f:
     f.write(text)
 os.chmod(tmp, 0o640)

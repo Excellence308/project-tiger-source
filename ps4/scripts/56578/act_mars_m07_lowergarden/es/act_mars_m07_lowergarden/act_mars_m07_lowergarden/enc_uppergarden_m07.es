@@ -331,6 +331,7 @@ script lane_pit():
 
 script lane_descent():
     pt_stair.reset()
+    pt_bottom.reset()
     sleep_until(pt_stair.is_triggered())
     sleep(1)
     sq_stair_goblin.set_task("0x42775CC8")
@@ -342,7 +343,6 @@ script lane_descent():
     sq_stair_hobgoblin_b.set_task("0x3576FE3E")
     sq_stair_hobgoblin_b.place()
     placed_sq_stair_hobgoblin_b = true
-    pt_bottom.reset()
     sleep_until(pt_bottom.is_triggered())
     sleep(1)
     sq_bottom_minotaur.set_task("0x4566D60C")

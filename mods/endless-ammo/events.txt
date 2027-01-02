@@ -1,0 +1,14 @@
+# What it does without a game: modrun mods/endless-ammo mods/endless-ammo/events.txt
+where world
+at 5
+frame
+absent ammo
+held fire
+frame
+expect ammo
+at 7
+frame
+absent ammo
+at 11
+frame
+expect ammo

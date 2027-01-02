@@ -629,9 +629,13 @@ impl Mux {
         let h = tokio::spawn(async move {
             let connect = async {
                 if let Some((seat_addr, line)) = seat {
-                    if let Ok(mut s) = TcpStream::connect(seat_addr).await {
-                        s.write_all(line.as_bytes()).await?;
-                        return Ok(s);
+                    match TcpStream::connect(seat_addr).await {
+                        Ok(mut s) => {
+                            s.write_all(line.as_bytes()).await?;
+                            return Ok(s);
+                        }
+                        Err(e) if items => return Err(e),
+                        Err(_) => {}
                     }
                 }
                 TcpStream::connect(addr).await
@@ -706,7 +710,13 @@ impl Mux {
             return Ok(());
         }
         let addr = targets.addr(1, port);
-        self.spawn_connect(&mut st, id, addr, 0, true, None);
+        // A set several players share is told whose connection it is; one it cannot be told is nobody's and is not opened.
+        let seat = self.seat.get().map(|line| (addr, line.clone()));
+        if self.peer.is_some() && seat.is_none() {
+            self.out.send(&Frame::OpenResult { id, status: ST_NOT_ALLOWED });
+            return Ok(());
+        }
+        self.spawn_connect(&mut st, id, addr, 0, true, seat);
         Ok(())
     }
 

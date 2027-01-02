@@ -66,11 +66,14 @@ def checkout(pin, folder, source=None):
 
 
 def rename(folder):
-    """The page's own texts say TIM, in every language: the DIM team does not make or support this copy."""
+    """The page's own texts say TIM, in every language: the DIM team does not make or support this copy. Nor is it the publisher's site that
+    answers: an error is the server's own words, and the rest names the project."""
     for file in glob.glob(os.path.join(folder, "*.json")):
         with open(file, encoding="utf-8", newline="") as f:
             text = f.read()
-        text = re.sub(r"\bDIM\b", "TIM", text.replace("Destiny Item Manager", "Tiger Item Manager"))
+        text = re.sub(r"\bDIM\b", "TIM", text.replace("Destiny Item Manager", "Tiger Item Manager"), flags=re.ASCII)
+        text = re.sub(r'("UnknownError": )"[^"]*\{\{message\}\}"', r'\1"{{message}}"', text)
+        text = re.sub(r"Bungie\.net", "Project Tiger", text, flags=re.I)
         with open(file, "w", encoding="utf-8", newline="") as f:
             f.write(text)
 

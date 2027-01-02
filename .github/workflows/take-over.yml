@@ -1,0 +1,47 @@
+# Players' PCs take over when Our servers are down (docs/players-pcs-take-over.md): several PCs in one runner, on both systems, and on Windows
+# with the release's own start script. Not a required check: the PCs find each other over the internet.
+name: take-over
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/take-over.yml
+      - ps4/d1-server/crates/d1-relay/**
+      - ps4/d1-server/Cargo.lock
+      - tests/test_tester_mode.py
+      - tools/launcher/Start-D1Session.ps1
+      - tools/launcher/session-base.env
+      - tools/ps4_setup/d1-full-game.ps1
+      - tools/ps4_setup/Start-D1ContainedBoot.ps1
+      - tools/ps4_setup/D1Paths.ps1
+permissions:
+  contents: read
+concurrency:
+  group: take-over-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  take-over:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ps4/d1-server/target
+          key: take-over-${{ matrix.os }}-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: take-over-${{ matrix.os }}-
+      - run: cargo build --locked -p d1-relay --bin d1-relay
+        working-directory: ps4/d1-server
+      - if: runner.os == 'Linux'
+        run: sudo sysctl net.ipv4.ip_unprivileged_port_start=0
+      - run: python ps4/d1-server/crates/d1-relay/take-over-test.py ps4/d1-server/target/debug/d1-relay${{ runner.os == 'Windows' && '.exe' || '' }}

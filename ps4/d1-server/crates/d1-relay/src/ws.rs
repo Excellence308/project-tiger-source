@@ -19,18 +19,16 @@ pub const MAX_MESSAGE: usize = 70_000;
 /// Largest handshake text frame.
 pub const MAX_HANDSHAKE: usize = 4096;
 /// The session names a tester may ask for; each has its own server settings.
-pub const SESSIONS: [&str; 6] = ["orbit", "mission1", "tower", SHARED_SESSION, TEST_SHARED_SESSION, MODDED_SESSION];
+pub const SESSIONS: [&str; 4] = ["orbit", "mission1", "tower", SHARED_SESSION];
+/// What 0.1.49 and older are told when they ask for a server that is gone; the launcher shows it.
+pub const CLOSED: &str = "The Test and Modded servers have closed. Choose Our servers, or This PC";
 /// The session every tester joins together: one server set (owned by this name, not by a tester)
 /// and a peer number per player.
 pub const SHARED_SESSION: &str = "together";
-/// The same for the Test servers: a second set with its own players and Guardians, for tester keys only.
-pub const TEST_SHARED_SESSION: &str = "test-together";
-/// The Modded servers' shared set: as the Test servers', with Guardians of its own.
-pub const MODDED_SESSION: &str = "modded";
 
-/// The shared set this session (or set owner) name stands for; None for a tester's own.
+/// The shared set, if this session (or set owner) name is its; None for a dev key's own.
 pub fn shared_set(name: &str) -> Option<&'static str> {
-    [SHARED_SESSION, TEST_SHARED_SESSION, MODDED_SESSION].into_iter().find(|s| *s == name)
+    (name == SHARED_SESSION).then_some(SHARED_SESSION)
 }
 
 pub enum WsIn {

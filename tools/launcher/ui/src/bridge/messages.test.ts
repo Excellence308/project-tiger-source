@@ -33,7 +33,7 @@ describe("parseHostMessage", () => {
 
 describe("home messages", () => {
   it("accepts info and friends answers, keeps the error-only form, and rejects bad shapes", () => {
-    const info = { rotation: "", players: "", status: "", news: "x", teleport: true, teleportKey: "F1", language: 5, setup: "Setup", setupState: "", setupNext: "", setupHint: "", playMode: "", moddedWhy: "" };
+    const info = { rotation: "", players: "", status: "", news: "x", teleport: true, teleportKey: "F1", language: 5, setup: "Setup", setupState: "", setupNext: "", setupHint: "", playMode: "" };
     expect(parseHostMessage({ type: "state/info", payload: info })).toEqual({ type: "state/info", payload: info });
     expect(parseHostMessage({ type: "state/info", payload: { ...info, teleport: "yes" } })).toBeNull();
     expect(parseHostMessage({ type: "state/info", payload: { ...info, language: "it" } })).toBeNull();
@@ -94,9 +94,9 @@ describe("state/game", () => {
 
 describe("state/servers", () => {
   it("accepts the page's state and rejects bad shapes", () => {
-    const s = { servers: "hosted", thisPcWhy: "", keySaved: true, guardian: "Ada", renameWhy: "", resetWhy: "", notice: "", error: "" };
+    const s = { servers: "hosted", thisPcWhy: "", guardian: "Ada", renameWhy: "", resetWhy: "", notice: "", error: "" };
     expect(parseHostMessage({ type: "state/servers", payload: s })).toEqual({ type: "state/servers", payload: s });
-    for (const bad of [{ servers: "test" }, { guardian: null }, { error: 1 }, { thisPcWhy: undefined }, { keySaved: "d1t_" }, { keySaved: undefined }]) {
+    for (const bad of [{ servers: "test" }, { guardian: null }, { error: 1 }, { thisPcWhy: undefined }]) {
       expect(parseHostMessage({ type: "state/servers", payload: { ...s, ...bad } })).toBeNull();
     }
   });

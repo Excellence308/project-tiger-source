@@ -1,0 +1,19 @@
+# What it does without a game: modrun mods/rapid-trigger mods/rapid-trigger/events.txt
+where world
+at 2
+frame
+held fire
+at 2.01
+frame
+absent block
+at 2.1
+frame
+expect block fire
+at 2.16
+frame
+expect block nothing
+key v
+at 2.25
+frame
+absent block
+expect "Rapid trigger off"

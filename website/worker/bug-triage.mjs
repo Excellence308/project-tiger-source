@@ -156,8 +156,8 @@ const cmpRelease=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Num
 const WEASEL='The game shows this as the "weasel" connection error.';
 const ENDED=[
  ['staff-ended',`The Project Tiger team ended this session on our servers. ${WEASEL} Press Play to start again.`],
- ['replaced',`A newer session with the same tester key started from this PC and took over this one. ${WEASEL} Press Play to start again.`],
- ['key-refused',`Our servers no longer accept this tester key. ${WEASEL} A team member will look at your key; there is nothing to change on your side yet.`,true],
+ ['replaced',`A newer session started from this PC and took over this one. ${WEASEL} Press Play to start again.`],
+ ['key-refused',`Our servers no longer accepted the Guardian on this PC. ${WEASEL} A team member will look at it; there is nothing to change on your side yet.`,true],
  ['servers-full',`The connection was lost, and our servers were full when it tried to come back. ${WEASEL} Press Play to wait for a place.`],
  ['ended',`The connection to our servers ended and could not be made again. ${WEASEL} Press Play to start again.`],
 ];

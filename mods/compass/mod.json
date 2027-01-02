@@ -1,0 +1,16 @@
+{
+    "id": "compass",
+    "name": "Compass",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "A compass along the top of the screen. \"Enemies in the west\" means the same to everyone in your fireteam.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "size", "type": "choice", "label": "Size", "options": ["Small", "Large"], "default": "Small" }
+    ]
+}

@@ -1,0 +1,13 @@
+# What it does without a game: modrun mods/clock mods/clock/events.txt
+at 1
+frame
+expect "21:05   0:00 played"
+set hours "12 hours"
+at 3700
+frame
+expect 9:05 pm   1:01 played
+expect You have played for 61 minutes
+expect tone 520.0
+at 3720
+frame
+absent stretch

@@ -35,13 +35,16 @@
     // signing key (REPORTS_HMAC_SECRET) are Worker secrets, never vars. REPORTS_ENABLED "1" since 7 December 2026 (the privacy
     // text is live); set "0", or remove a secret, to close /api/reports (503: the launcher keeps reports and retries later).
     "REPORTS_ENABLED": "1",
-    // Members with this role (Scout) can get a hosted test server key with /tester-key.
+    // The Scout role.
     "DISCORD_SCOUT_ROLE_ID": "1559642597973299200",
     // Hosted play (GET /api/tester/relay): "1" answers with the relay address, the Worker secret RELAY_URL. "0", or no
     // secret, answers 503 paused.
     "TESTER_HOSTED_ENABLED": "1",
-    // "1" = the Modded servers take players: the launcher's "Modded servers" can be chosen (/api/players-online). "0": "Not open yet.".
-    "MODDED_SERVERS": "0",
+    // "1" = the address is that of the machine the record names (worker/world.mjs), from the Worker secret RELAY_URLS. "0": RELAY_URL, as before.
+    "WORLD_RECORD": "0",
+    // New players a day on our servers (POST /api/tester/new, asked by the launcher at the first Play). "0" switches new ones off;
+    // everybody who plays already plays on.
+    "TESTER_NEW_PER_DAY": "500",
     // Same for the update jobs in worker/discord-updates.mjs (dev digest, progress, releases, polls), switched separately. Live since 5 Dec 2026.
     "DISCORD_UPDATES_DRY_RUN": "0",
     // 22 Dec (owner): no release is announced by itself. "." skips every tag (remembered as seen, silent).

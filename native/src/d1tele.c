@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// d1native: the local Guardian, its position and "teleport forward" (testing; F1 by default or F10 > Tester, on the Test servers).
+// d1native: the local Guardian, its position and "teleport forward" (testing; F1 by default or F10 > Tester, on This PC).
 //
 // The structures come from Project Tiger's findings for build 56578 (d1_teleport.cpp): the local
 // player is one of the table at [[eboot+0x273EA80]+8] (local_player); its unit handle is at +0x644, resolved through the object table
@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "d1.h"
+#include "d1play.h"
 #include "d1rules.h"
 #ifdef D1_LAB
 #include "d1lab.h"
@@ -98,7 +99,7 @@ static int unit_vec(V3 v) {
 }
 
 // the unit, its transform record and its rigid body; 0 and a reason if any link is missing
-static const char* find(u64* unit_out, u64* tr_out, u64* rb_out) {
+const char* d1_local_body(u64* unit_out, u64* tr_out, u64* rb_out) {
     u64 player, unit, tbase, handles, pe, ents, rb;
     u32 uh, th, tstride, peh, owner;
     u8 flag;
@@ -122,7 +123,7 @@ static const char* find(u64* unit_out, u64* tr_out, u64* rb_out) {
 int d1_player_pos(float pos[3]) {
     u64 unit, tr, rb;
     V3 p;
-    if (find(&unit, &tr, &rb) || !RD(rb + 0x1C0, p)) return 0;
+    if (d1_local_body(&unit, &tr, &rb) || !RD(rb + 0x1C0, p)) return 0;
     pos[0] = p.x; pos[1] = p.y; pos[2] = p.z;
     return 1;
 }
@@ -159,7 +160,7 @@ static void tele_place_now(char* status, int n) {
     pthread_mutex_lock(&g_tele_status_m);
     memcpy(&to, g_tele_place, sizeof to);
     pthread_mutex_unlock(&g_tele_status_m);
-    const char* why = find(&unit, &tr, &rb);
+    const char* why = d1_local_body(&unit, &tr, &rb);
     if (!why && !RD(rb + 0x1C0, from)) why = "position unreadable";
     if (!why && (!d1_mem_valid(tr + 0xC0, 12) || !d1_mem_valid(tr + 0xE0, 12) || !d1_mem_valid(rb + 0x230, 12))) why = "not writable";
     if (why) {
@@ -176,7 +177,11 @@ static void tele_place_now(char* status, int n) {
 }
 
 void d1_teleport_to(const float pos[3]) {
-    if (!d1_teleport_on() || !isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2])) return;
+    if (d1_teleport_on()) d1_tele_place(pos);
+}
+
+void d1_tele_place(const float pos[3]) {
+    if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2])) return;
     pthread_mutex_lock(&g_tele_status_m);
     memcpy(g_tele_place, pos, sizeof g_tele_place);
     pthread_mutex_unlock(&g_tele_status_m);
@@ -186,7 +191,7 @@ void d1_teleport_to(const float pos[3]) {
 // Applies the teleport on Game:Main at a simulation tick boundary.
 static void tele_apply_now(float metres, char* status, int n) {
     u64 unit, tr, rb;
-    const char* why = find(&unit, &tr, &rb);
+    const char* why = d1_local_body(&unit, &tr, &rb);
     V3 f1, f2, from;
     if (!why && (!RD(unit + 0x230, f1) || !RD(unit + 0x3A0, f2) || !unit_vec(f1) || !unit_vec(f2))) why = "facing unreadable";
     float yaw = 0;
@@ -242,6 +247,7 @@ int d1_tele_tick(void) {
 #ifdef D1_LAB
     d1_lab_tick();
 #endif
+    d1_play_tick();
     if (!atomic_load_explicit(&g_tele_pending, memory_order_acquire)) return 0;
     int what = atomic_exchange_explicit(&g_tele_pending, 0, memory_order_acq_rel);
     if (!what) return 0;
@@ -265,9 +271,8 @@ static void on_tele_clock_update(u64* r, float* x) {
     d1_tele_tick();
 }
 
-// Ensures Game:Main drains queued teleports even when interpolation and clock continuity are off.
+// Ensures Game:Main drains queued teleports and what the mods ask for (d1play.c) even when interpolation and clock continuity are off.
 void d1_tele_install(void) {
-    if (!d1_teleport_on()) return;
     if (atomic_load_explicit(&g_tele_hooked, memory_order_acquire)) return;
     static const u8 s_sec0[10] = {0x48, 0x8D, 0x05, 0xC9, 0xB1, 0x12, 0x02, 0x48, 0x8B, 0x00};
     static const u8 s_upd[6] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57};

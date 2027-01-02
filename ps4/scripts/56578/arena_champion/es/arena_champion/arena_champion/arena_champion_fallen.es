@@ -471,15 +471,10 @@ def clear_way():
     o_door_block.delete_object()
     o_door_block_1.delete_object()
     o_warden.set_device_position(1)  # recorded: 14.6 s after the field door, 8 s before the room's own
-    sc_warden_off.wake()
-
-# In footage of the original he is gone about 15 s after the field door opened. Here he lights up and stays in the tunnel, so he is taken
-# away; the 2 s are ours
-script sc_warden_off():
-    sleep(2)
-    o_warden.delete_object()
 
 def enter_field():
+    # ours: in footage of the original he is gone about 15 s after the field door opened; here he hovers at the end of the tunnel for good
+    o_warden.delete_object()
     sleep(2)
     fallen_door.set_device_position(1)
     sleep_until_timeout(pm_fallen.test_any_inside() and pm_fallen.test_all_inside(), 30)

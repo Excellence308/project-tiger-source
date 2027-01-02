@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Which sessions and logs belong to a report, every 5 minutes
+[Timer]
+OnBootSec=120
+OnUnitActiveSec=300
+[Install]
+WantedBy=timers.target

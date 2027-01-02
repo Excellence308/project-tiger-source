@@ -20,8 +20,8 @@ namespace d1l_settings {
 // its own length only (destiny_main.cpp), and puts the originals back. Everything applies at the next start.
 void open();
 bool isOpen();
-// True once after "Change key" (Servers tab) was pressed: the caller opens Setup at the key box.
-bool takeKeyRequest();
+// True once after "Sign in with Discord" (Servers tab) was pressed.
+bool takeSignInRequest();
 // The tester terms (Servers tab, tester release): the caller tells the screen whether they are accepted (and which version) before it opens and
 // after every change; the screen shows Read and Withdraw (Withdraw only while accepted). Each take...() is true once after its button was pressed:
 // Read: the caller shows the terms (with Accept when they are not accepted); Withdraw: the caller asks to confirm (d1l::kTermsWithdrawEffect).
@@ -34,7 +34,7 @@ bool takeRenameRequest();
 std::string guardianName();
 // True once after "Start over on This PC": the caller asks to confirm, then sets the saved Guardian aside.
 std::string takeStartOverRequest();  // whose (d1l::guardianWhere), "" none
-// The Guardian name the servers gave this key (account.json cache); "" when none is saved. Settings need not be open.
+// The Guardian name the servers gave this PC (account.json cache); "" when none is saved. Settings need not be open.
 std::string savedGuardianName();
 // The key bindings (action id -> key name) in the launcher's own files, and keeping them there; false when they could not be written.
 std::map<std::string, std::string> loadKeys();

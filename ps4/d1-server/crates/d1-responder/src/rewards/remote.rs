@@ -1035,7 +1035,8 @@ mod tests {
         let c = parse(&line.split_whitespace().skip(1).collect::<Vec<_>>()).unwrap();
         assert_eq!(format(&c), line);
         let paid = [(); 2].map(|_| execute(&mut s, &c, &index, 0, true).unwrap());
-        assert!((4..=6).contains(&paid[0].items) && (1..=3).contains(&paid[1].items), "{} {}", paid[0].items, paid[1].items);
+        // At most a weapon, armour, an Exotic and a cipher.
+        assert!((4..=7).contains(&paid[0].items) && (1..=4).contains(&paid[1].items), "{} {}", paid[0].items, paid[1].items);
         // A Strike Hoard (`hoard_line` there): shut without a Skeleton Key, and one key for each opening.
         let line = format!("grant {:#018x} 0x00000000 completed source=strike-hoard chest=hoard:strike_overlord", s.identity().character);
         let c = parse(&line.split_whitespace().skip(1).collect::<Vec<_>>()).unwrap();

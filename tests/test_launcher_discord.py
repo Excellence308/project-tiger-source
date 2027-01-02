@@ -39,7 +39,7 @@ def knobs(script, env, session="orbit", activity="", tsv=TSV):
 class Knobs(unittest.TestCase):
     def test_on_by_default_with_the_state_named_after_the_session(self):
         for script in SCRIPTS:
-            for session, state in (("orbit", "In orbit"), ("together", "In orbit"), ("test-together", "In orbit"), ("tower", "The Tower"),
+            for session, state in (("orbit", "In orbit"), ("together", "In orbit"), ("tower", "The Tower"),
                                    ("mission1", "A Guardian Rises")):
                 self.assertEqual(knobs(script, {}, session), ("1", state), (script, session))
 

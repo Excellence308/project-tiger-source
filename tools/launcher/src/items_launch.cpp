@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Destiny.exe - the "Items (This PC)" button (items_launch.h). The paths, address and tooltip rules are pure and live in
+// Destiny.exe - the "Open TIM" and "Give items" buttons (items_launch.h). The paths, address and tooltip rules are pure and live in
 // d1l/items_path.h (unit tested); this file only applies them: start bin\item-manager.exe (the Rust port) when the
 // release has one, else pythonw.exe on tools\item_manager\item_manager.py, hidden, put it in a kill-on-close job (so
 // its helper, d1-oracle, ends with it), and end it by its process id on exit.
@@ -75,8 +75,8 @@ bool answering() {
     return open;
 }
 
-void openPage() {
-    ShellExecuteW(nullptr, L"open", d1l::itemManagerUrl(port()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+void openPage(bool tim) {
+    ShellExecuteW(nullptr, L"open", (d1l::itemManagerUrl(port()) + (tim ? L"/tim/" : L"")).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 void problem(const wchar_t* text) {
@@ -181,20 +181,20 @@ std::string hostedUrl() {
     return d1l::hostedItemsUrl(hosted.chosen);
 }
 
-d1l::ItemsButton button(bool ourServers, bool testServer) {
+d1l::ItemsButton button(bool ourServers) {
     if (ourServers) {
         bool started;
         { std::lock_guard<std::mutex> g(hostedLock); started = hosted.chosen != 0; }
         const bool offered = offeredNow(false);
         bool cannot;
         { std::lock_guard<std::mutex> g(hostedLock); cannot = hosted.cannotBind; }
-        return d1l::testServerOnly(testServer, d1l::hostedItemsButton(started, offered, cannot));
+        return d1l::hostedItemsButton(started, offered, cannot);
     }
     // Looked at once: the files do not appear or vanish while the launcher is open.
     static const bool haveExe = !managerExe().empty();
     static const bool havePython = d1lw::exists(pythonExe());
     static const bool haveScript = d1lw::exists(script());
-    return d1l::testServerOnly(testServer, d1l::itemsButton(ourServers, haveExe, havePython, haveScript));
+    return d1l::itemsButton(haveExe, havePython, haveScript);
 }
 
 void stop() {
@@ -206,10 +206,10 @@ void stop() {
     forget();
 }
 
-static bool start(bool quiet) {  // true: running or answering afterwards
+static bool start(bool quiet, bool tim = false) {  // true: running or answering afterwards
     if (running.process && !alive()) forget();
     if (answering()) {  // already up (started earlier, or by hand): just show it
-        if (!quiet) openPage();
+        if (!quiet) openPage(tim);
         if (!quiet || alive()) return true;
     }
     if (alive()) {
@@ -224,9 +224,9 @@ static bool start(bool quiet) {  // true: running or answering afterwards
     // The Rust exe when there is one (it is self-contained); the Python script otherwise.
     std::wstring line;
     if (const std::wstring exe = managerExe(); !exe.empty()) {
-        line = L"\"" + exe + L"\"" + (quiet ? L" --no-browser" : L"");
+        line = L"\"" + exe + L"\"" + (quiet ? L" --no-browser" : tim ? L" --tim" : L"");
     } else {
-        line = d1l::itemManagerCommandLine(pythonExe(), script()) + (quiet ? L" --no-browser" : L"");
+        line = d1l::itemManagerCommandLine(pythonExe(), script()) + (quiet ? L" --no-browser" : tim ? L" --tim" : L"");
     }
     STARTUPINFOW si{};
     si.cb = sizeof si;
@@ -264,20 +264,20 @@ static bool start(bool quiet) {  // true: running or answering afterwards
     return true;
 }
 
-void open() {
+void open(bool tim) {
     bool started;
     { std::lock_guard<std::mutex> g(hostedLock); started = hosted.chosen != 0; }
     if (started) {  // our servers: read the answer again (a reconnect may have turned it into "none"), then open the relay client's address
         std::string url;
         if (offeredNow(true)) url = hostedUrl();
         if (url.empty()) {
-            MessageBoxW(GetActiveWindow(), L"Not available on this server yet.", L"Items", MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(GetActiveWindow(), L"Not available on this server yet.", L"TIM", MB_OK | MB_ICONINFORMATION);
             return;
         }
-        ShellExecuteW(nullptr, L"open", d1lw::widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        ShellExecuteW(nullptr, L"open", (d1lw::widen(url) + L"/tim/").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    start(false);
+    start(false, tim);
 }
 
 bool isUp() { return alive() || answering(); }

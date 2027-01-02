@@ -26,14 +26,12 @@ dev=0; d1h_is_dev "$D1R_TESTER" && dev=1
 rm -rf "$RUN"; mkdir -p "$RUN/staging" "$LOGS/uploads" "$LOGS/character-transcripts"
 
 log(){ printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOGS/set.log"; }
-# test-together and modded are for tester keys only, so there a missing tier is refused like any other.
-if [[ $D1R_SESSION == @(test-together|modded) ]]; then D1R_TIER=${D1R_TIER:-unknown}; else D1R_TIER=${D1R_TIER:-tester}; fi
+D1R_TIER=${D1R_TIER:-tester}
 log "start slot=$slot tester=$D1R_TESTER tier=$D1R_TIER session=$D1R_SESSION release=$(basename "$(readlink -f "$CUR")")"
-# A tier=public set (a keyless Our servers player) is orbit or together only and never takes a chosen activity, so no pick
-# applies to it. d1-slot refuses the same; this guards a hand-written env file. An orbit start may still become mission1
-# (A Guardian Rises for a new Guardian, below): that is the game's own new-player flow.
+# A tier=public set (a keyless Our servers player) is together only and never takes a chosen activity, so no pick
+# applies to it. d1-slot refuses the same; this guards a hand-written env file.
 if [[ $D1R_TIER != tester ]]; then
-  if [[ $D1R_TIER != public ]] || [[ $D1R_SESSION != orbit && $D1R_SESSION != together ]] || [[ -n ${D1R_ACTIVITY:-} ]]; then
+  if [[ $D1R_TIER != public ]] || [[ $D1R_SESSION != together ]] || [[ -n ${D1R_ACTIVITY:-} ]]; then
     log "refused: tier $D1R_TIER may not start session '$D1R_SESSION' activity '${D1R_ACTIVITY:-}'"
     echo "d1-set-run: tier $D1R_TIER may not start session '$D1R_SESSION' with activity '${D1R_ACTIVITY:-}'" >&2
     exit 1
@@ -88,13 +86,10 @@ if [[ $D1R_SESSION == tower ]] && d1h_flag_lab pick-orbit; then
   D1R_SESSION=orbit
 fi
 # Playing together: one orbit set for everybody who picks the relay's `together` session. Its store is its own
-# (D1H_STORE_ROOT/together); each player starts there from a copy of their own Guardian (D1_STORE_IMPORT, the list d1-slot writes).
-# `test-together` is the Test servers' own such set and `modded` the Modded servers' (stores of their own under D1H_STORE_ROOT): the same path, except that the
-# together-*.on flags are not about it and a player with no Guardian of their own always makes one.
-together=0; testset=0; name=$D1R_SESSION
+# (D1H_STORE_ROOT/together), and nothing from another store ever comes into it.
+together=0
 CHAT_ARGS=()
-[[ $D1R_SESSION == @(test-together|modded) ]] && testset=1
-[[ $D1R_SESSION == together || $testset == 1 ]] && { together=1; D1R_SESSION=orbit; }
+[[ $D1R_SESSION == together ]] && { together=1; D1R_SESSION=orbit; }
 # The reverse: an orbit set whose player has no Guardian that finished A Guardian Rises (no store yet, no character, or
 # the prologue not done) plays it first, as a plain mission1 set (creation, then A Guardian Rises), never the shared
 # fixture Guardian in orbit.
@@ -188,8 +183,8 @@ fi
 #                           (d1-pick-gate) keep it, WITHOUT D1_CREATE_IF_NEW (creation stays mission1-only); dev keys
 #                           always take this path when the gate applies, and keep the full store when it holds
 #   store-pick.on           the store stays on in pick sets (see below)
-#   items.on                every set with a store also runs ONE hosted item manager (tools/item_manager, D1_ITEMS_HOSTED=1) on
-#                           the set's loopback address, confined to that tester's own store; the relay reaches it with --items-port
+#   items.on                the shared sets answer TIM (moves, equips and locks a player's own items) on their loopback address; the relay
+#                           reaches it with --items-port
 #   pick-arm.off            see "armed from sign-in" below
 #   pick-orbit.on           a pick by a Guardian who has finished A Guardian Rises starts in orbit instead (above)
 #   new-guardian-orbit.on   an orbit set of a saved Guardian can make a new one, and plain mission1 starts there (above)
@@ -347,12 +342,13 @@ if [[ $together != 1 ]]; then
 fi
 if [[ $together == 1 ]]; then
   # The set's own player name comes first in the store and takes the fixtures' identity; nobody signs in with it.
+  # A player without a Guardian here starts with a new one: none is ever copied from another store (D1_STORE_IMPORT=).
   printf '%s\n' D1_STORE=1 "D1_STORE_DIR=$D1R_STORE_DIR" D1_STORE_PLAYER=together-host "D1_STORE_CONTROL=$RUN/store-control.txt" \
-    "D1_STORE_IMPORT=$D1H_ENV_DIR/$slot.players.tsv" D1_MP=1 D1_MP_ONE_PLAYER=0 D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 \
+    D1_STORE_IMPORT= D1_MP=1 D1_MP_ONE_PLAYER=0 D1_AH_SHARED_INSTANCES=1 D1_AH_DISTINCT_HOST_IDS=1 D1_AH_PUBLIC_GROW=1 \
     D1_SOCIAL=1 D1_SOCIAL_STOCK=0 "D1_SHADNET_PUSH=$D1R_LOOP_ADDR:31316" D1_MM_MIN_PLAYERS= D1_MM_START_WAIT_S= > "$RUN/together.env"
   # Optional per-match Crucible fill. The relay delivers each player's assignment.
   # Leave the shared matchmaking parameters alone for social spaces and PvE.
-  if d1h_flag pvp-bots.on || { [[ $testset == 1 ]] && d1h_flag pvp-bots-test.on; }; then
+  if d1h_flag pvp-bots.on; then
     printf '%s\n' D1_PVP_BOT_FILL=1 D1_BOT_CARDS=1 >> "$RUN/together.env"
     log "Crucible bot fill enabled after 60 seconds in a shared match"
   fi
@@ -361,14 +357,19 @@ if [[ $together == 1 ]]; then
   if d1h_flag friends.on && [[ -f $D1H_PRIVATE/friends.tsv ]]; then printf '%s\n' "D1_MP_FRIENDS=$D1H_PRIVATE/friends.tsv" >> "$RUN/together.env"; fi
   # The players' clans (the website's list, written by d1-friends-sync): the name on their cards and the roster's Clan page.
   if [[ -f $D1H_PRIVATE/clans.tsv ]]; then printf '%s\n' "D1_CLANS=$D1H_PRIVATE/clans.tsv" >> "$RUN/together.env"; fi
-  # together-fresh.on: Our servers keep their own Guardians, so a new player starts with a new Guardian here instead of
-  # a copy of the one their key's own store has (that one is the Test server's, with its test gear).
-  # The Modded servers never take anybody's Guardian from elsewhere.
-  if [[ $name == modded ]] || { [[ $testset == 0 ]] && d1h_flag together-fresh.on; }; then printf '%s\n' "D1_STORE_IMPORT=" >> "$RUN/together.env"; fi
-  # chat.on, chat-test.on: the chat mod's server side, in both shared sets or the Test servers' alone. ShadNet takes the relay's vouched connections on 31317 (the
+  # items.on: TIM, for each player's own Guardians and vault (the responder's tim.rs: it moves, equips and locks, and has no
+  # way to give). The item manager that gives runs on This PC only, never for a set of ours.
+  if d1h_flag items.on; then
+    printf '%s\n' "D1_TIM_BIND=$D1R_LOOP_ADDR:$D1H_ITEMS_PORT" "D1_TIM_SECRET_FILE=$D1H_ENV_DIR/$slot.seat" \
+      "D1_TIM_PAGE=$D1H_PRIVATE/tim" "D1_TIM_NAMES=$D1H_PRIVATE/item-names" >> "$RUN/together.env"
+    for f in tim/index.html item-names/d1-manifest-base.json.gz item-names/d1-manifest-strings-en.json.gz; do
+      [[ -r $D1H_PRIVATE/$f ]] || log "TIM: D1H_PRIVATE/$f is missing (README.md): the page cannot open"
+    done
+  fi
+  # chat.on: the chat mod's server side. ShadNet takes the relay's vouched connections on 31317 (the
   # relay opens no such port for a client) and passes mod messages to the responder on 31318. What it keeps is under the
-  # store root (a set may write there, not under D1H_PRIVATE); the hub folder is how the two sets reach each other.
-  if d1h_chat_on "$testset"; then
+  # store root (a set may write there, not under D1H_PRIVATE).
+  if d1h_flag chat.on; then
     chat=$D1H_STORE_ROOT/.chat
     [[ $DRY == 1 ]] || (umask 077; mkdir -p "$chat/hub" "$chat/reports") || log "chat: cannot make $chat"
     printf '%s\n' D1_CHAT=1 D1_CHAT_VOUCHED=1 "D1_CHAT_BIND=$D1R_LOOP_ADDR:31318" "D1_CHAT_ROLES=$D1H_PRIVATE/chat-roles.tsv" \
@@ -377,15 +378,15 @@ if [[ $together == 1 ]]; then
     CHAT_ARGS=(--seat-bind "$D1R_LOOP_ADDR:31317" --mod-forward "$D1R_LOOP_ADDR:31318" --seat-secret-file "$D1H_ENV_DIR/$slot.seat")
   fi
   merge_env "$RUN/together.env"
-  log "$name: the shared set, store=$D1R_STORE_DIR"
+  log "together: the shared set, store=$D1R_STORE_DIR"
   # #1255 together-new.on: Our servers are only the shared set, so a player with no Guardian yet makes one here and plays
   # A Guardian Rises first, as an orbit set with new-guardian-orbit.on does; a returning player stops at character select.
-  if [[ $testset == 1 ]] || d1h_flag together-new.on; then
+  if d1h_flag together-new.on; then
     printf '%s\n' D1_CREATE_IF_NEW=1 D1_CHARACTER_SELECT=1 D1_GUARDIANS=3 > "$RUN/together-new.env"
     merge_env "$RUN/together-new.env"
     new_guardian_env
     CHARSEL=1
-    log "$name: a new Guardian can be made here and plays A Guardian Rises first"
+    log "together: a new Guardian can be made here and plays A Guardian Rises first"
   fi
 fi
 # Patrols run their public events and moving enemies (#1065; D1_AH_PUBLIC_AMBIENT in the templates) unless public-events.off is there.
@@ -442,41 +443,12 @@ if [[ $dev == 1 ]]; then
 fi
 AH_DUMP=(); [[ ${#AH_ENV[@]} -gt 0 ]] && AH_DUMP=(env "${AH_ENV[@]}")
 
-# The hosted item manager (items.on): only for a set whose store is on, started from a clean environment (env -i) with
-# exactly these names, from the release copy. It binds the set's loopback address, the one the relay's OPEN_ITEMS stream
-# connects to, at D1H_ITEMS_PORT. Its data folder is per tester (one tester's backups are never visible to another).
-# The public item names it shows are read from D1H_PRIVATE/item-names (manifest_fetch.py puts them there, README.md); a set never
-# downloads them, so without that folder every item is a number and a search by name finds nothing.
-ITEMS_CMD=(); ITEMS_DATA=
-if d1h_flag items.on; then
-  if [[ -z $storemode || -z ${D1R_STORE_DIR:-} ]]; then
-    log "item manager: not started (this set has no store)"
-  elif [[ ! $D1H_ITEMS_PORT =~ ^[0-9]{1,5}$ ]]; then
-    log "item manager: not started (D1H_ITEMS_PORT is not a port number)"
-  else
-    ITEMS_DATA=$D1H_CACHE_ROOT/item-manager/$(basename "$D1R_STORE_DIR")
-    ITEMS_NAMES=()
-    if [[ -r $D1H_PRIVATE/item-names/d1-manifest-base.json.gz && -r $D1H_PRIVATE/item-names/d1-manifest-strings-en.json.gz ]]; then
-      ITEMS_NAMES=("D1_DIM_MANIFEST_DIR=$D1H_PRIVATE/item-names")
-    else
-      log "item manager: no item names (D1H_PRIVATE/item-names is missing or incomplete): items show as numbers"
-    fi
-    ITEMS_CMD=(env -i "PATH=$PATH" "HOME=$RUN" D1_ITEMS_HOSTED=1 "D1_STORE_DIR=$D1R_STORE_DIR"
-      "D1_STORE_CONTROL=${D1_STORE_CONTROL:-}" "D1_PROFILE_PUSH_FILE=${D1_PROFILE_PUSH_FILE:-}"
-      "D1_ITEM_MANAGER_DATA=$ITEMS_DATA" "D1_ITEM_MANAGER_BIND=$D1R_LOOP_ADDR" "D1_ITEM_MANAGER_PORT=$D1H_ITEMS_PORT"
-      "D1_ORACLE=${D1_ORACLE:-}" "D1_EBOOT=${D1_EBOOT:-}" "D1_RESPONDER_ALIVE_FILE=$RUN/responder.alive"
-      D1_ITEM_MANAGER_NO_FETCH=1 "${ITEMS_NAMES[@]}" "D1_FIXTURES=${D1_FIXTURES:-$CUR/repo/ps4/fixtures/56578}"
-      python3 -I -B "$CUR/repo/tools/item_manager/item_manager.py")
-  fi
-fi
-
 if [[ $DRY == 1 ]]; then
   echo "d1-set-run: dry run: slot $slot tester=$D1R_TESTER session=$D1R_SESSION activity=${D1R_ACTIVITY:--}; environment in $LOGS/server-environment.txt, decisions in $LOGS/set.log"
   [[ ${D1_ACTIVITY_HOST:-0} == 1 ]] && echo "would start: ${AH_DUMP[*]} $AH_BIN serve --bind $D1R_LAB_ADDR:4110 ${AH_ARGS[*]}"
   echo "would start: $CUR/bin/shadnet-server --bind $D1R_LOOP_ADDR:31313 ${CHAT_ARGS[*]}"
   echo "would start: $RESP_BIN --bind $D1R_LAB_ADDR --cert $RUN/tls.crt --key $RUN/tls.key"
   echo "would start: $RESP_BIN --bind $D1R_LOOP_ADDR (without the primary-only knobs)"
-  [[ ${#ITEMS_CMD[@]} -gt 0 ]] && echo "would start: item-manager: $(printf '%q ' "${ITEMS_CMD[@]}")"
   [[ $POSTGAME == 1 && ${D1_ACTIVITY_HOST:-0} == 1 ]] && echo "would start: python3 $CUR/repo/tools/ps4_setup/d1-postgame-watch.py $RUN $LOGS"
   echo "d1-set-run: dry run: nothing started"
   exit 0
@@ -527,34 +499,9 @@ if [[ $POSTGAME == 1 && -n ${ah_pid:-} ]]; then
   watch_pid=$!; log "started postgame-watch pid=$watch_pid"
 fi
 
-# The hosted item manager (items.on, a set with a store): like the post-game watcher it is not part of the set's lifetime,
-# so its exit (or a refusal to start: no eboot, a bad path) never stops the servers. The responder.alive file exists
-# while the set's servers run (an exit of any of them ends the set); it is what the item manager reads as "responder running".
-items_pid=
-if [[ ${#ITEMS_CMD[@]} -gt 0 ]]; then
-  mkdir -p "$ITEMS_DATA/staging" && chmod 700 "$ITEMS_DATA" || log "item manager: cannot make its data folder"
-  # It reads talent grids from its own staging folder and cannot extract them (no packages here): it gets a copy of
-  # the shared entries. Not a link: it refuses a data folder that holds a link leading out of it.
-  if [[ -d $D1H_PRIVATE/staging/content-cache ]]; then
-    [[ ! -L $ITEMS_DATA/staging/content-cache ]] || rm "$ITEMS_DATA/staging/content-cache"
-    cp -rn --no-preserve=all "$D1H_PRIVATE/staging/content-cache" "$ITEMS_DATA/staging/" ||
-      log "item manager: cannot copy the shared talent grids: given items keep the copied grid"
-  fi
-  : > "$RUN/responder.alive"
-  "${ITEMS_CMD[@]}" > "$LOGS/item-manager.log" 2> "$LOGS/item-manager.err.log" &
-  items_pid=$!
-  for ((i = 0; i < 15; i++)); do sleep 0.2; kill -0 "$items_pid" 2>/dev/null || break; done
-  if kill -0 "$items_pid" 2>/dev/null; then
-    log "started item-manager pid=$items_pid python3 item_manager.py bind=$D1R_LOOP_ADDR:$D1H_ITEMS_PORT"
-  else
-    log "item manager: not started ($(grep -v '^[[:space:]]*$' "$LOGS/item-manager.err.log" 2>/dev/null | tail -n1 | cut -c1-300 | sed 's/^D1 item manager: //'))"
-    items_pid=; rm -f "$RUN/responder.alive"
-  fi
-fi
-
-trap 'log "stop requested"; rm -f "$RUN/responder.alive"; kill "${pids[@]}" $watch_pid $items_pid 2>/dev/null; wait; log "stopped"; exit 0' TERM INT
+trap 'log "stop requested"; kill "${pids[@]}" $watch_pid 2>/dev/null; wait; log "stopped"; exit 0' TERM INT
 set +e
 wait -n "${pids[@]}"; rc=$?
 log "a server exited (rc=$rc); stopping the set"
-rm -f "$RUN/responder.alive"; kill "${pids[@]}" $watch_pid $items_pid 2>/dev/null; wait
+kill "${pids[@]}" $watch_pid 2>/dev/null; wait
 exit 1

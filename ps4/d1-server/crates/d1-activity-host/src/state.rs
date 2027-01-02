@@ -4889,6 +4889,10 @@ impl ActivityInstance {
             Some((region, peer, token)) if (region, token) != (target, client_token) => {
                 self.pah_region = Some((target, peer, client_token));
                 self.membership_dirty = true;
+                // A wipe loads the area it stands in again, under a new token: the others find it there by this one.
+                if self.current_slice == Some(target) {
+                    self.current_slice_token = client_token;
+                }
                 if self.hold_steps_cap.is_some() {
                     if self.current_slice == Some(target) {
                         // Back to the set it is in: nothing is loading, so nothing waits for an arrival.
@@ -6548,6 +6552,31 @@ mod tests {
         assert!(!there(&i), "turned back");
         i.current_slice = Some(88);
         assert!(there(&i));
+    }
+
+    /// A wipe loads the area a player stands in again, under a new token. Who joins later finds it there by that one, not by
+    /// the one it first came with (Devils' Lair, 2 January: neither game ever got anything of the other's).
+    #[test]
+    fn a_wipe_renews_the_token_of_the_area_a_player_stands_in() {
+        let (mut i, now) = instance();
+        i.set_pah_region(16, 0, 1);
+        let mut says = |current: u32, target: u32, token: u8| {
+            let mut img = vec![0u8; 0x220];
+            for (at, set) in [(0xB8, current), (0x158, target)] {
+                img[at..at + 4].copy_from_slice(&set.to_le_bytes());
+                img[at + 4..at + 8].copy_from_slice(&u32::from(set != u32::MAX).to_le_bytes());
+            }
+            img[0x1F8] = token;
+            i.on_client_message(&ClientMessage::ClientAuthoritativeDataUpdate { struct_image: img }, now);
+            let view = i.region_view().unwrap();
+            (view.region, view.token, view.standing)
+        };
+        const NONE: u32 = u32::MAX;
+        says(16, NONE, 21);
+        assert_eq!(says(NONE, 16, 41), (16, 41, None));
+        says(16, NONE, 41);
+        assert_eq!(says(16, 152, 42), (152, 42, Some((16, 41))));
+        assert_eq!(says(16, 152, 43), (152, 43, Some((16, 41))), "a retry of the way out is not the area's");
     }
 
     /// ⭐ A client walking into another bubble gets the region record for its target, once.

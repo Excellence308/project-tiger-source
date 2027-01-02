@@ -120,6 +120,7 @@ enum D1GuardReg { D1_GUARD_RDI, D1_GUARD_RCX, D1_GUARD_RAX, D1_GUARD_RSI, D1_GUA
 int d1_pointer_guard(u64 va, const u8* span, u32 site_len, enum D1GuardReg reg,
                      const u8* compare, u32 clen, const u8* normal, u32 nlen, u64 normal_va,
                      const u8* skip_code, u32 slen, u64 skip_va, u64* counter);
+const char* d1_bad_package(void);      // hle_kernel.c: the first package file the game refuses, or ""
 void d1_error_box(const char* text);   // input.c: an error box on both systems (SDL's on Linux)
 void d1_gpu_gone(const char* what, int vk_result) __attribute__((noreturn));   // vk.c: says so in a box and ends the game
 void d1_guards_install(void);       // d1guard.c
@@ -127,11 +128,14 @@ void d1_shot_square(void);          // vk.c: like the F12 screenshot, the square
 void d1_shot_key(void);             // the screenshot key: also to the clipboard (g_set.shot_copy)
 int d1_shot_busy(void);
 void d1_damage_install(void);       // d1damage.c: how hard the player hits enemies and they hit back, for the mods
+void d1_ammo_fill(void);            // all three kinds, for the mods (d1play.c)
 void d1_ammo_install(void);         // d1ammo.c: using an Ammo Synthesis fills that ammunition
 void d1_sparrow_install(void);      // d1sparrow.c: a quick press of the button that calls the Sparrow, for the mods
 int d1_local_entity(u32* entity);   // d1tele.c: the local Guardian's entity handle
 int d1_local_unit(u64* player, u64* unit);  // d1tele.c: where the local player's record and Guardian lie
 int d1_object(u32 handle, u64* at);  // d1tele.c: where the object with this handle lies
+void d1_tele_place(const float pos[3]);  // there, in this world, on the next tick
+const char* d1_local_body(u64* unit, u64* transform, u64* body);  // our Guardian's; NULL, or why there is none
 void d1_tele_install(void);         // d1tele.c: Game:Main tick hook for queued teleports
 void d1_tele_note_tick_hook(void);  // d1tele.c: notes an existing Game:Main tick caller
 int d1_tele_tick(void);             // d1tele.c: applies any queued teleport on Game:Main

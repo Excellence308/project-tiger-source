@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Is this machine Our servers? Follows the record on the website, every 30 s
+[Timer]
+OnBootSec=20
+OnUnitInactiveSec=30
+AccuracySec=2
+[Install]
+WantedBy=timers.target

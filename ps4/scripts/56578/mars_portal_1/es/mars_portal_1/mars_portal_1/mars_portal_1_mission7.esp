@@ -22,8 +22,8 @@ trigger_volume tv_courtyard_objectives
 player_trigger pt_courtyard_objectives bind(tv_courtyard_objectives)
 script main():
     pt_courtyard_entrance01.reset()
-    sleep_until(pt_courtyard_entrance01.is_triggered())
     pt_courtyard_objectives.reset()
+    sleep_until(pt_courtyard_entrance01.is_triggered())
     sleep_until(pt_courtyard_objectives.is_triggered())
     pf_killsquads_preboss.announce()
     pf_killsquads_preboss._player_objective.nav_point_activate(ap_courtyard_objective)  # waypoint: by analogy (ours)

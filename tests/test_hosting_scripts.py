@@ -24,9 +24,10 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 HOSTING = REPO / 'ps4' / 'hosting'
 SHELL = ['d1-slot', 'd1-set-run', 'd1-release', 'd1-retention', 'd1-tower-areas', 'd1-canary', 'install-systemd',
-         'd1h-common.sh', 'up']
+         'd1h-common.sh', 'up', 'move', 'setup-machine']
 PYTHON = ['d1-render-env', 'd1-activity-env', 'd1-orbit-env', 'd1-pick-gate', 'd1-geared-profile', 'd1h_overlay.py',
-          'd1-store-unlock-sync', 'd1-together-players', 'd1-keys-pull', 'd1-recycle-idle', 'd1-guardians-sync']
+          'd1-store-unlock-sync', 'd1-keys-pull', 'd1-recycle-idle', 'd1-guardians-sync', 'd1-guardians-copy', 'd1-world',
+          'd1-friends-sync', 'd1-status-push', 'd1-bug-link', 'd1_sessions.py']
 
 
 def find_bash():
@@ -221,29 +222,15 @@ class SlotDryRun(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('session=together', r.stdout)
 
-    def test_the_test_servers_shared_set_is_for_testers_only(self):
-        ask = dict(D1R_SESSION='test-together', D1R_TESTER='test-together', D1R_STORE_DIR='/nowhere/store/test-together',
-                   D1R_LOG_DIR='/nowhere/logs/test-together/s1')
-        r = self.start(D1R_TIER='tester', **ask)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('session=test-together', r.stdout)
-        for tier in ('public', None, ''):
-            with self.subTest(tier=tier):
-                r = self.start(D1R_TIER=tier, **ask)
-                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-                self.assertNotIn('would start', r.stdout)
-
-    def test_the_modded_servers_shared_set_is_for_testers_only(self):
-        ask = dict(D1R_SESSION='modded', D1R_TESTER='modded', D1R_STORE_DIR='/nowhere/store/modded',
-                   D1R_LOG_DIR='/nowhere/logs/modded/s1')
-        r = self.start(D1R_TIER='tester', **ask)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('session=modded', r.stdout)
-        for tier in ('public', None, ''):
-            with self.subTest(tier=tier):
-                r = self.start(D1R_TIER=tier, **ask)
-                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-                self.assertNotIn('would start', r.stdout)
+    def test_where_there_are_dev_keys_only_they_get_a_set_of_their_own(self):
+        shared = dict(D1R_SESSION='together', D1R_TESTER='together', D1R_STORE_DIR='/nowhere/store/together', D1R_LOG_DIR='/nowhere/logs/together/s1')
+        for dev, ask, code in (('tlab*', {}, 3), ('tlab*', dict(D1R_SESSION='mission1'), 3), ('tal*', {}, 0), ('tlab*', shared, 0)):
+            with self.subTest(dev=dev, **ask):
+                r = self.start(D1H_DEV_TESTERS=dev, **ask)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                self.assertEqual('would start' in r.stdout, code == 0)
+        for gone in ('test-together', 'modded'):
+            self.assertEqual(self.start(D1R_SESSION=gone).returncode, 2, gone)
 
     def test_bad_inputs_are_refused(self):
         bad = {
@@ -278,13 +265,12 @@ class SlotDryRun(unittest.TestCase):
                        D1R_STORE_DIR='/nowhere/store/a0123456789ab')
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_a_public_tier_gets_orbit_and_together_only(self):
-        self.assertEqual(self.start(D1R_TIER='public').returncode, 0)
+    def test_a_public_tier_gets_together_only(self):
         self.assertEqual(self.start(D1R_TIER='tester', D1R_SESSION='mission1').returncode, 0)
         r = self.start(D1R_TIER='public', D1R_SESSION='together', D1R_TESTER='together',
                        D1R_STORE_DIR='/nowhere/store/together', D1R_LOG_DIR='/nowhere/logs/together/s1')
         self.assertEqual(r.returncode, 0, r.stderr)
-        for what, change in {'mission1': dict(D1R_SESSION='mission1'), 'tower': dict(D1R_SESSION='tower'),
+        for what, change in {'orbit': {}, 'mission1': dict(D1R_SESSION='mission1'), 'tower': dict(D1R_SESSION='tower'),
                              'activity': dict(D1R_ACTIVITY='168')}.items():
             with self.subTest(what):
                 r = self.start(D1R_TIER='public', **change)
@@ -534,30 +520,15 @@ class Hygiene(unittest.TestCase):
                     found.append(f'{rel}: {m.group(0)!r}')
             for m in self.ADDRESS.finditer(text):
                 a = m.group(0)
-                if not (a.startswith(('127.', '10.77.0.')) or a == '0.0.0.0'):
+                if not (a.startswith(('127.', '10.77.0.', '192.0.2.')) or a == '0.0.0.0'):
                     found.append(f'{rel}: address {a}')
-            if re.search(r'https?://(?!127\.0\.0\.1|localhost|sh\.rustup\.rs|github\.com/Blam|api\.github\.com/repos/\$REPO/|d1reimagined\.com/api/internal/tester-keys)', text):
+            if re.search(r'https?://(?!127\.0\.0\.1|localhost|\$name|sh\.rustup\.rs|github\.com/Blam|api\.github\.com/repos/\$REPO/|d1reimagined\.com/api/internal/tester-keys)', text):
                 found.append(f'{rel}: a URL')
         self.assertEqual(found, [])
 
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class TogetherPlayers(unittest.TestCase):
-    def test_lists_name_and_store_folder_of_keys_with_a_store(self):
-        import json
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / 'a1b2').mkdir()
-            (Path(d) / 'talice').mkdir()
-            keys = Path(d) / 'keys.json'
-            keys.write_text(json.dumps({'keys': [{'tester': 't1', 'account': 'a1b2', 'name': 'A' * 20},
-                                                 {'tester': 'talice'}, {'tester': 'nostore'}]}))
-            r = subprocess.run([sys.executable, '-I', str(HOSTING / 'd1-together-players'), d, str(keys)],
-                               capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([l.split('\t')[0] for l in r.stdout.splitlines()], ['A' * 16, 'talice'])
 
 
 class KeysPull(unittest.TestCase):

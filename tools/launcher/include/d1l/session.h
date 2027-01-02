@@ -109,7 +109,7 @@ inline std::string playingDetail(bool missionRoute, bool hosted) {
     if (missionRoute)
         return "Finished, or stuck on the Activity Rewards screen? Missions & strikes has no Orbit to hold triangle for. Press Alt+Tab to "
                "this window and choose End session: the game stops and you are back at the menu.";
-    return hosted ? "This window stays on the taskbar. Press Alt+Tab to it for Items or End session: the game stops and you are back at the menu."
+    return hosted ? "This window stays on the taskbar. Press Alt+Tab to it for TIM or End session: the game stops and you are back at the menu."
                   : "This window stays on the taskbar. Press Alt+Tab to it and choose End session: the game stops and you are back at the menu.";
 }
 
@@ -121,13 +121,12 @@ struct Command {
 
 // `<pwsh> -NoProfile -ExecutionPolicy Bypass -File <script> -Session <id> -Name <name> [-Settings <file>] [-DryRun]`.
 // `script` is tools/launcher/Start-D1Session.ps1, which runs this repository's own lab scripts. A nonzero `activity` adds `-Activity <n>`
-// (the Missions & strikes list; only with the mission1 session on our servers). `playTrace` adds `-PlayTrace` (before -DryRun): the session sets
+// (the Missions & strikes list; only with the mission1 session on This PC). `playTrace` adds `-PlayTrace` (before -DryRun): the session sets
 // D1_PLAYTRACE for the emulator. The launcher passes it exactly while the tester terms are accepted (d1l/terms.h). A nonzero `itemsPort` adds
 // `-ItemsPort <n>` (after -PlayTrace): the local port the launcher chose for the item manager on our servers (the relay client's --items-port).
 // `together` (our servers, Play together): the Orbit session is then started as -Session together; no other session changes.
-// `otherSet` ("test-together", "modded"): the same with that shared set instead.
 Command sessionCommand(Session s, std::string_view pwsh, std::string_view script, std::string_view name,
-                       std::string_view settingsFile, bool dryRun, int activity = 0, bool playTrace = false, int itemsPort = 0, bool together = false, std::string_view otherSet = {});
+                       std::string_view settingsFile, bool dryRun, int activity = 0, bool playTrace = false, int itemsPort = 0, bool together = false);
 
 // A run name the lab scripts accept (letters, digits, '_' and '-'): "play-YYYYMMDD-HHMMSS".
 std::string runName(int year, int month, int day, int hour, int minute, int second);
@@ -181,7 +180,6 @@ constexpr const char* kKnobAscendToLight = "D1_LAUNCHER_ASCEND_TO_LIGHT";
 constexpr const char* kKnobStartItems = "D1_LAUNCHER_START_ITEMS";
 constexpr const char* kKnobDiscord = "D1_LAUNCHER_DISCORD";  // the automatic-reports key is kKnobAutoReports (d1l/upload.h)
 constexpr const char* kKnobDirect = "D1_LAUNCHER_DIRECT";
-constexpr const char* kKnobPlay = "D1_LAUNCHER_PLAY";  // where the last Play of the home was (its mode): the home opens with it
 constexpr const char* kKnobLanguage = "D1_LAUNCHER_LANGUAGE";  // the game language id (languageOk); written to the emulator's config.json for each session
 
 // Why a knob's value cannot be used ("" = fine): D1_FPS (0 or 10-1000), D1_FPS_FLOOR (10-60), D1_FPS_FAST_GUARD

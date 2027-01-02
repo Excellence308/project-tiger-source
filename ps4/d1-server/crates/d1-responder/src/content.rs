@@ -79,6 +79,10 @@ pub fn is_shown_as_reward(index: u16) -> bool {
 pub fn progression_index(hash: u32) -> Option<u16> {
     indices().progressions.get(&hash).copied()
 }
+/// The manifest hash of a progression by its runtime index.
+pub fn progression_hash(index: u16) -> Option<u32> {
+    indices().progressions.iter().find(|(_, i)| **i == index).map(|(h, _)| *h)
+}
 pub fn grid_index(hash: u32) -> Option<u16> {
     indices().grids.get(&hash).copied()
 }
@@ -242,6 +246,12 @@ fn sample(points: &[(i32, f32)], x: f32) -> Option<f32> {
 impl StatCurve {
     pub fn quality(&self, x: f32) -> Option<f32> {
         sample(&self.quality_points, x)
+    }
+    /// The number a page shows for a copy at `level`, its quality added; the slot weights left out.
+    pub fn shown(&self, level: i32, quality_index: i16) -> Option<u32> {
+        let points: Vec<_> = self.points.iter().map(|p| (p[0], p[1] as f32)).collect();
+        let quality = self.quality(f32::from(quality_index)).unwrap_or(0.0);
+        sample(&points, level as f32 + quality).map(|v| v.round().max(0.0) as u32)
     }
     /// The integer curve after quality has been added to the primary instance input. This is
     /// the primary, base-only part of 0x281A20, not a complete rolled/talented item calculation.

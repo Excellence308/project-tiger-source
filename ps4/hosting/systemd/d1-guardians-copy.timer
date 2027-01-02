@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=The other machine's copy of the Guardians, every 30 s
+[Timer]
+OnBootSec=40
+OnUnitInactiveSec=30
+AccuracySec=2
+[Install]
+WantedBy=timers.target

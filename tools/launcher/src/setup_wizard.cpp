@@ -105,23 +105,12 @@ struct Wizard {
     bool preview = false;        // snapshot mode: sample data, no disk access
     bool previewUsable = true;
     Job previewJob = Job::Check;
-    // The hosted servers: the tester key box. The typed or pasted text is wiped as soon as it is taken (saved or refused).
     bool hosted = false;         // this screen sets up for the hosted servers (launcher.env D1_SERVERS, else the tester release's default)
-    bool keySaved = false;       // a key of the right shape is kept on this PC
-    bool keyEditing = false;     // the entry box is shown (no key yet, or "Change key" was pressed)
-    std::string keyMasked;       // the saved key as shown: all but its last four characters hidden
-    char keyBox[128] = "";
-    // The key from the clipboard: examined when the window gets focus and once when the box first shows (see clipboardKey()).
-    bool keyBoxSeen = false;       // the key box was drawn last frame
-    bool windowActive = false;     // the launcher window was active last frame
-    bool wasActive = true;         // the same for the whole screen (draw)
-    bool wasBusy = false;          // a job was running last frame (a key copied meanwhile is looked at when it ends)
-    unsigned long clipSeqSeen = 0; // the clipboard sequence number last examined while the box was open with no key
-    bool keyFromClipboard = false; // the saved key came from the clipboard: one line says so
+    bool wasActive = true;       // the launcher window was active last frame (draw)
 } w;
 
 // What the home screen's pill and tile need without reading files at every frame (set by refreshHosted, read by summary()).
-std::atomic<bool> g_hosted{false}, g_keyOk{false};
+std::atomic<bool> g_hosted{false};
 
 // The outcome of the last check, whoever ran it (guarded: workers write it).
 struct Last {
@@ -201,176 +190,15 @@ void setStatus(const std::wstring& s) { w.status = narrow(s); }
 // Everything else is ready but a warning row (sku_config, or the old network setup) must be read: Setup stays open, Go to Play is the player's choice.
 const wchar_t* const kWarnStatus = L"You can play, but there is a note to read first. Read the note next to the warning, or press Go to Play.";
 
-// --- the hosted servers' tester key ------------------------------------------------------------------------------
+// --- the hosted servers ---
 
 bool hostedNow() { return w.hosted; }
 
-// Reads the servers choice and the key file once (never every frame) into the screen and into what the home screen shows.
+// Reads the servers choice once (never every frame) into the screen and into what the home screen shows.
 void refreshHosted() {
     if (w.preview) return;
     w.hosted = testerMode() && d1_hosted::servers(true) == d1l::Servers::Hosted;
-    const d1_hosted::KeyState k = d1_hosted::keyState();
-    w.keySaved = k.present;
-    w.keyMasked = k.masked;
-    if (!w.hosted) w.keyEditing = false;
-    else if (!w.keySaved) w.keyEditing = true;
     g_hosted = w.hosted;
-    g_keyOk = w.keySaved;
-}
-
-void wipeKeyBox() { SecureZeroMemory(w.keyBox, sizeof w.keyBox); }
-
-// --- "Sign in with Discord": the tester key without copy and paste -----------------------------------------------------------------
-// A worker thread asks the website for a link, opens the browser and polls until a key, a stop answer, Cancel or the time limit. Nothing
-// but the code (shown for the tester to compare) and plain sentences reach the screen; the poll token never leaves the worker, and the key
-// is handed to the UI thread in memory and saved exactly as a pasted one (takeKeyText). Leaked on purpose: a worker may outlive the window.
-struct SignIn {
-    enum class Phase { Idle, Starting, Waiting, Stopped, Got };
-    std::mutex lock;
-    Phase phase = Phase::Idle;
-    std::string code, text, key;
-    std::atomic<unsigned> gen{0};  // the worker that holds the current value is the live one; Cancel and a new start change it
-};
-SignIn& signIn() {
-    static SignIn* s = new SignIn;
-    return *s;
-}
-std::atomic<bool> g_signInRequested{false};  // Settings asked for sign-in: the key box starts it when it first shows
-
-bool signInActive() {
-    SignIn& s = signIn();
-    std::lock_guard<std::mutex> g(s.lock);
-    return s.phase == SignIn::Phase::Starting || s.phase == SignIn::Phase::Waiting;
-}
-
-void cancelSignIn() {
-    SignIn& s = signIn();
-    ++s.gen;
-    std::lock_guard<std::mutex> g(s.lock);
-    d1_hosted::wipe(s.key);
-    s.phase = SignIn::Phase::Idle;
-    s.code.clear();
-    s.text.clear();
-}
-
-void signInWorker(unsigned gen) {
-    SignIn& s = signIn();
-    const auto live = [&] { return s.gen.load() == gen; };
-    // Under the lock, only while this worker is still the live one.
-    const auto set = [&](SignIn::Phase p, std::string text, std::string code = {}, std::string key = {}) {
-        std::lock_guard<std::mutex> g(s.lock);
-        if (!live()) {
-            d1_hosted::wipe(key);
-            return;
-        }
-        s.phase = p;
-        s.text = std::move(text);
-        s.code = std::move(code);
-        d1_hosted::wipe(s.key);
-        s.key = std::move(key);
-    };
-    const auto withMessage = [](std::string sentence, const std::string& message) {
-        return message.empty() ? sentence : sentence + " " + message;
-    };
-    const d1l::LinkStart start = d1_hosted::startLink();
-    if (!live()) return;
-    if (start.result != d1l::LinkStartResult::Ok) {
-        set(SignIn::Phase::Stopped, withMessage(d1l::linkStartText(start), start.message));
-        return;
-    }
-    std::string poll = start.poll;
-    if (!d1_hosted::openLink(start.link)) {
-        d1_hosted::wipe(poll);
-        set(SignIn::Phase::Stopped, "Destiny could not open your browser. Paste your key instead: type /tester-key in our Discord.");
-        return;
-    }
-    set(SignIn::Phase::Waiting, {}, start.code);
-    using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::seconds(start.expiresSeconds);
-    const auto pause = [&](int seconds) {  // in slices, so Cancel is quick
-        const auto until = Clock::now() + std::chrono::seconds(seconds);
-        while (live() && Clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    };
-    int lost = 0;
-    int wait = start.intervalSeconds;
-    while (live()) {
-        pause(wait);
-        if (!live()) break;
-        if (Clock::now() >= deadline) {
-            d1l::LinkPoll over;
-            over.result = d1l::LinkPollResult::Expired;
-            set(SignIn::Phase::Stopped, d1l::linkStopText(over));
-            break;
-        }
-        d1l::LinkPoll p = d1_hosted::pollLink(poll);
-        wait = start.intervalSeconds;
-        if (p.result == d1l::LinkPollResult::Pending) {
-            lost = 0;
-        } else if (p.result == d1l::LinkPollResult::RateLimited) {
-            lost = 0;
-            wait = std::max(wait, p.retryAfterSeconds);
-        } else if (p.result == d1l::LinkPollResult::Unreachable && ++lost < 3) {
-            // a dropped connection or two: try again at the next interval
-        } else if (p.result == d1l::LinkPollResult::Key) {
-            set(SignIn::Phase::Got, {}, {}, std::move(p.key));
-            break;
-        } else {
-            set(SignIn::Phase::Stopped, withMessage(d1l::linkStopText(p), p.message));
-            break;
-        }
-    }
-    d1_hosted::wipe(poll);
-}
-
-void startSignIn() {
-    if (signInActive() || w.busy) return;
-    SignIn& s = signIn();
-    const unsigned gen = ++s.gen;
-    {
-        std::lock_guard<std::mutex> g(s.lock);
-        d1_hosted::wipe(s.key);
-        s.phase = SignIn::Phase::Starting;
-        s.code.clear();
-        s.text.clear();
-    }
-    std::thread(signInWorker, gen).detach();
-}
-
-bool takeKeyText(const std::string& text);
-
-// On the UI thread, every frame while Setup is open: a key the worker got is saved like a pasted one.
-void takeSignInKey() {
-    SignIn& s = signIn();
-    std::string key;
-    {
-        std::lock_guard<std::mutex> g(s.lock);
-        if (s.phase != SignIn::Phase::Got) return;
-        key = std::move(s.key);
-        s.key.clear();
-        s.phase = SignIn::Phase::Idle;
-    }
-    if (takeKeyText(key)) w.keyFromClipboard = false;
-    d1_hosted::wipe(key);
-}
-
-// The pasted or typed text is taken: refused at once (nothing is sent anywhere) or kept. Returns true when the key was saved.
-bool takeKeyText(const std::string& text) {
-    std::string why;
-    if (!keepKey(text, why)) {
-        setStatus(widen(why));
-        return false;
-    }
-    setStatus(L"Your key is saved.");
-    if (d1l::allChecksPassed(w.checks, 0)) {
-        if (d1l::hasWarning(w.checks)) {
-            setStatus(kWarnStatus);
-        } else {
-            w.celebrate = true;
-            w.celebrateAt = ImGui::GetTime();
-            setStatus(L"Everything is ready. Taking you to Play\x2026");
-        }
-    }
-    return true;
 }
 
 // Script output as UTF-8 text: as is when well-formed, else read as the console's OEM code page.
@@ -834,17 +662,12 @@ void stopGuided(int step, const wchar_t* status) {
 // Does the next thing the guided run needs (see d1l::guidedNext), or stops and says what the tester has to do.
 void advanceGuided() {
     if (!w.guided || w.busy) return;
-    const d1l::GuidedDo next = d1l::guidedNext(w.checks, !w.pwsh.empty(), dumpUsable(), w.prog, w.hosted && !w.keySaved);
+    const d1l::GuidedDo next = d1l::guidedNext(w.checks, !w.pwsh.empty(), dumpUsable(), w.prog);
     if (w.firstRun && (next == d1l::GuidedDo::Network || next == d1l::GuidedDo::RenameUpdate)) {
         stopGuided(0, L"Your game was found. Press Set up everything to go on.");
         return;
     }
     switch (next) {
-    case d1l::GuidedDo::NeedsKey:
-        w.keyEditing = true;
-        stopGuided(4, w.firstRun ? L"Your game is ready. Press Sign in with Discord to finish." : L"Finish the sign-in in your browser, or paste your tester key in the box.");
-        if (!w.firstRun) startSignIn();
-        break;
     case d1l::GuidedDo::Find:
         startFind();
         break;
@@ -930,18 +753,16 @@ Summary summary() {
     std::lock_guard<std::mutex> g(last.lock);
     s.problem = last.problem;
     if (last.have && last.problem == Summary::Problem::None) {
-        const bool hosted = g_hosted.load(), keyMissing = hosted && !g_keyOk.load();
-        s.next = d1l::nextStepFor(last.checks, true, keyMissing);
-        const d1l::CheckCount n = d1l::countChecks(last.checks, hosted, !keyMissing);
+        s.next = d1l::nextStepFor(last.checks, true);
+        const d1l::CheckCount n = d1l::countChecks(last.checks);
         s.total = n.total;
         s.passed = n.passed;
         for (const d1l::CheckResult& c : last.checks) {
             if (!c.ok) s.failed.push_back(d1l::plainCheckLabel(c.id));
             if (c.ok && c.id == "param_sfo") s.dumpTitleId = d1l::titleIdFromParamSfoDetail(c.detail);
         }
-        if (keyMissing) s.failed.push_back(d1l::plainCheckLabel(d1l::kKeyCheckId));
-        s.hosted = hosted;
-        s.state = d1l::allChecksPassed(last.checks, last.exitCode) && !keyMissing ? Summary::State::Complete : Summary::State::Needed;
+        s.hosted = g_hosted.load();
+        s.state = d1l::allChecksPassed(last.checks, last.exitCode) ? Summary::State::Complete : Summary::State::Needed;
     } else if (last.problem == Summary::Problem::ScriptMissing) {
         s.state = Summary::State::Needed;
     } else if (last.problem != Summary::Problem::None) {
@@ -963,7 +784,6 @@ d1l::NextStep takeFirstRunStep() {
         std::lock_guard<std::mutex> g(last.lock);
         if (!last.have || last.problem != Summary::Problem::None) return d1l::NextStep::None;
         if (d1l::checkFailed(last.checks, "game")) step = d1l::NextStep::FindGame;
-        else if (g_hosted.load() && !g_keyOk.load()) step = d1l::NextStep::EnterKey;  // game fine, no key yet
     }
     if (step == d1l::NextStep::None) return step;
     if (firstRunFindDone.exchange(true)) return d1l::NextStep::None;
@@ -972,23 +792,6 @@ d1l::NextStep takeFirstRunStep() {
 }
 
 void reloadServers() { refreshHosted(); }
-
-bool keepKey(const std::string& text, std::string& why) {
-    d1l::KeyParse p = d1l::parseTesterKey(text);
-    if (!p.ok) {
-        why = d1l::keyProblemText(p.problem);
-        return false;
-    }
-    const bool saved = d1_hosted::saveKey(p.key, why);
-    d1_hosted::wipe(p.key);
-    if (!saved) return false;
-    wipeKeyBox();
-    w.keySaved = true;
-    w.keyEditing = false;
-    w.keyMasked = d1_hosted::keyState().masked;
-    g_keyOk = true;
-    return true;
-}
 
 void setReleaseLabel(const std::string& label) { releaseLabelText = label; }
 
@@ -1098,7 +901,7 @@ void onReportSaved() {
                     narrow(zip + L"\n\nIt holds a summary, the setup check results, facts about your PC (Windows, processor, memory, graphics card and driver, "
                                  L"monitors, the folders the game uses), Windows' own crash records of our programs, and the logs of the last three runs "
                                  L"(errors first), with your home folder replaced by %USERPROFILE%. It never holds game files, screenshots, the manifest "
-                                 L"or ELF, config.json, paths.json or your key. Look through it, then attach it to your report."),
+                                 L"or ELF, config.json, paths.json or your sign-in. Look through it, then attach it to your report."),
                     {{"OK", 1, true}});
 }
 
@@ -1167,14 +970,9 @@ void preview(const Preview& p) {
     w.celebrate = p.celebrate;
     w.openDetails = p.openDetails;
     w.hosted = p.hosted;
-    w.keySaved = p.keyState == 1;
-    w.keyEditing = p.hosted && p.keyState != 1;
-    w.keyMasked = p.keyMasked;
 }
 
 bool hostedServers() { return g_hosted.load(); }
-bool keySaved() { return g_keyOk.load(); }
-void requestDiscordSignIn() { g_signInRequested = true; }
 
 bool isOpen() { return w.open; }
 bool busy() { return w.open && w.busy; }
@@ -1258,7 +1056,6 @@ void onWorkerDone() {
     w.checks = j.checks;
     if (!j.servers.empty()) {
         w.hosted = j.servers == "hosted";
-        if (w.hosted && !w.keySaved) w.keyEditing = true;
     }
     w.view = View::Checks;
     if (!j.warning.empty()) w.message += std::string(w.message.empty() ? "" : "\n") + narrow(j.warning);
@@ -1270,9 +1067,7 @@ void onWorkerDone() {
     const bool prepareNext = w.autoPrepare && j.job == Job::Check && j.note.empty() &&
                              d1l::nextStepFor(j.checks, !w.pwsh.empty()) == d1l::NextStep::PrepareData;
     w.autoPrepare = false;
-    if (d1l::allChecksPassed(j.checks, j.exitCode) && j.note.empty() && w.hosted && !w.keySaved) {
-        setStatus(L"Your game is ready. Press Sign in with Discord to finish.");
-    } else if (d1l::allChecksPassed(j.checks, j.exitCode) && j.note.empty()) {
+    if (d1l::allChecksPassed(j.checks, j.exitCode) && j.note.empty()) {
         setStatus(d1l::hasWarning(j.checks) ? kWarnStatus : L"Everything is ready.");
     } else if (j.note.empty()) {
         setStatus(L"Some checks failed. Follow the fix under each, then press Check again.");
@@ -1292,8 +1087,6 @@ bool requestClose(HWND) {
     }
     w.open = false;
     w.state.reset();
-    wipeKeyBox();
-    cancelSignIn();
     return true;
 }
 
@@ -1311,8 +1104,6 @@ void open(HWND notify, const std::wstring& root, const std::wstring& pwsh, bool 
     w.pendingAct = 0;
     w.autoPrepare = false;
     w.firstRun = false;
-    w.keyBoxSeen = false;
-    w.keyFromClipboard = false;
     w.guided = false;
     w.prog = {};
     w.needStep = -1;
@@ -1327,13 +1118,9 @@ void open(HWND notify, const std::wstring& root, const std::wstring& pwsh, bool 
         w.checks = last.checks;  // what the last check found, until this screen checks again
     }
     loadBoxes();
-    wipeKeyBox();
     refreshHosted();
-    if (action == d1l::NextStep::EnterKey && w.hosted) w.keyEditing = true;  // also with a saved key: it was refused, or "Change key"
     const bool usable = d1l::pickDumpFolderText(narrow(boxText(w.game))).ok && !boxText(w.data).empty();
-    if (action == d1l::NextStep::EnterKey) {
-        setStatus(L"Paste your tester key in the box.");
-    } else if (action == d1l::NextStep::FindGame) {
+    if (action == d1l::NextStep::FindGame) {
         w.firstRun = firstRunFindAuto.exchange(false);
         startGuided();
     } else if (action == d1l::NextStep::PrepareData && usable) {
@@ -1354,7 +1141,6 @@ void open(HWND notify, const std::wstring& root, const std::wstring& pwsh, bool 
 
 bool afterFrame(HWND parent) {
     bool did = false;
-    if (w.open) takeSignInKey();
     if (w.pendingClose) {
         w.pendingClose = false;
         requestClose(parent);
@@ -1364,7 +1150,6 @@ bool afterFrame(HWND parent) {
     w.pendingAct = 0;
     if (act != 0 && w.open) {
         if (act == 2) bugReport(parent, w.root);
-        if (act == 5) d1_hosted::openDiscordInvite();
         if (act == 3) {
             const std::wstring run = d1_report::lastRunFolder(d1_report::launcherLogFolder() + L"\\destiny-launcher.log");
             d1_report::openFolder(run.empty() ? d1_report::launcherLogFolder() : run);
@@ -1392,13 +1177,13 @@ bool afterFrame(HWND parent) {
                 w.message.clear();
                 if (dumpUsable()) {
                     checkNow();
-                    setStatus(mode == d1l::Servers::Local ? L"Switched to This PC (no tester key needed). Checking setup\x2026"
+                    setStatus(mode == d1l::Servers::Local ? L"Switched to This PC. Checking setup\x2026"
                                                           : L"Switched to our servers. Checking setup\x2026");
                 } else if (!w.pwsh.empty()) {
-                    run(Job::Check, mode == d1l::Servers::Local ? L"Switched to This PC (no tester key needed). Checking setup\x2026"
+                    run(Job::Check, mode == d1l::Servers::Local ? L"Switched to This PC. Checking setup\x2026"
                                                                   : L"Switched to our servers. Checking setup\x2026");
                 } else {
-                    setStatus(mode == d1l::Servers::Local ? L"Switched to This PC (no tester key needed)." : L"Switched to our servers.");
+                    setStatus(mode == d1l::Servers::Local ? L"Switched to This PC." : L"Switched to our servers.");
                 }
             }
         }
@@ -1477,147 +1262,22 @@ float labelledInput(const char* caption, const char* id, char* buffer, float x, 
     return y + h;
 }
 
-// While the key box is open with no key saved: when the window has just got focus (or the box has just appeared) look at the clipboard once
-// per content. A text that passes the Paste check is taken exactly as Paste does; anything else is ignored without a word. The text is never
-// logged, shown or kept: the copy is wiped.
-void clipboardKey() {
-    if (w.busy) return;
-    const unsigned long seq = GetClipboardSequenceNumber();
-    if (seq == 0 || seq == w.clipSeqSeen) return;
-    // A key is a few dozen characters: a long clipboard (a copied file or page) is not copied out.
-    const char* clip = ImGui::GetClipboardText();
-    std::string text = clip && strnlen(clip, 512) < 512 ? clip : "";
-    const bool take = d1l::shouldTakeClipboardKey(true, w.keySaved, seq, w.clipSeqSeen, text);
-    w.clipSeqSeen = seq;
-    if (take && takeKeyText(text)) w.keyFromClipboard = true;
-    d1_hosted::wipe(text);
-}
-
-// The sign-in row under the key box: the button; while it runs the code to compare, what it is waiting for and Cancel; after a stop one
-// plain sentence. Returns the y of the next row.
-float signInRow(ImDrawList* dl, float x, float y, float width, float rowH) {
-    SignIn& si = signIn();
-    SignIn::Phase phase;
-    std::string code, text;
-    {
-        std::lock_guard<std::mutex> g(si.lock);
-        phase = si.phase;
-        code = si.code;
-        text = si.text;
-    }
-    if (phase == SignIn::Phase::Starting) {
-        drawTextMid(dl, fonts.inter400, ds::caption, x, y + rowH * 0.5f, colour::muted, "Asking the website for a sign-in link\xE2\x80\xA6");
-        const float bw = buttonWidth("Cancel", rowH);
-        if (button("##signincancel", ImVec2(x + width - bw, y), ImVec2(bw, rowH), "Cancel", ButtonKind::Outline, true).pressed) cancelSignIn();
-        return y + rowH + S(8);
-    }
-    if (phase == SignIn::Phase::Waiting) {
-        drawTextMid(dl, fonts.inter400, ds::caption, x, y + S(10), colour::muted, "Check that the website shows the same code:");
-        const float codeCy = y + S(44);
-        drawTextMid(dl, fonts.sg700, 32, x, codeCy, colour::text, code.c_str());
-        const float bw = buttonWidth("Cancel", rowH);
-        const float bx = std::min(x + textWidth(fonts.sg700, 32, code.c_str()) + S(20), x + width - bw);
-        if (button("##signincancel", ImVec2(bx, codeCy - rowH * 0.5f), ImVec2(bw, rowH), "Cancel", ButtonKind::Outline, true).pressed) cancelSignIn();
-        return codeCy + rowH * 0.5f + S(10);
-    }
-    const float bw = buttonWidth("Sign in with Discord", rowH);
-    if (button("##signin", ImVec2(x, y), ImVec2(bw, rowH), "Sign in with Discord", ButtonKind::Primary, !w.busy).pressed) startSignIn();
-    if (phase == SignIn::Phase::Stopped && !text.empty()) {
-        std::vector<std::string> lines = wrapText(fonts.inter400, ds::caption, text.c_str(), std::max(S(120), width - bw - S(12)));
-        float ty = y + rowH * 0.5f - static_cast<float>(lines.size()) * S(8);
-        for (const std::string& l : lines) {
-            drawTextMid(dl, fonts.inter400, ds::caption, x + bw + S(12), ty + S(8), colour::warnText, l.c_str());
-            ty += S(16);
-        }
-        return y + std::max(rowH, static_cast<float>(lines.size()) * S(16)) + S(8);
-    }
-    return y + rowH + S(8);
-}
-
-// The tester key (hosted servers): a masked entry box with Paste while there is no key (or Change key was pressed), else the saved key with
-// all but its last four characters hidden and Change key. Under the entry box one line says where the key comes from. What is wrong with a
-// pasted text is said at once, in the status line, without any request. Returns the y under it.
-float keyBlock(ImDrawList* dl, float x, float y, float width) {
-    drawText(dl, fonts.inter600, ds::caption, ImVec2(x, y), colour::secondary, "Tester key");
-    y += S(22);
-    const float btnW = S(128), gap = S(12), h = S(ds::medium);
-    const bool windowActive = GetActiveWindow() != nullptr;
-    if (w.keyEditing && !w.keySaved) {
-        if (!w.keyBoxSeen || (windowActive && !w.windowActive) || (w.wasBusy && !w.busy)) clipboardKey();
-        w.keyBoxSeen = true;
-    } else {
-        w.keyBoxSeen = false;
-    }
-    w.windowActive = windowActive;
-    w.wasBusy = w.busy;
-    if (w.keyEditing) {
-        bool committed = false;
-        textField("##key", ImVec2(x, y), width - btnW - gap, w.keyBox, sizeof w.keyBox, !w.busy, false, "Paste your tester key", ImGuiInputTextFlags_Password,
-                  &committed);
-        if (button("##keypaste", ImVec2(x + width - btnW, y), ImVec2(btnW, h), "Paste", ButtonKind::Outline, !w.busy).pressed) {
-            const char* clip = ImGui::GetClipboardText();
-            std::string text = clip ? clip : "";
-            takeKeyText(text);
-            d1_hosted::wipe(text);
-        } else if (committed && w.keyBox[0] != '\0') {
-            std::string text = w.keyBox;
-            takeKeyText(text);  // wipes the box when the key was kept; a refused text stays to be corrected
-            d1_hosted::wipe(text);
-        }
-        const float rowH = S(ds::compact);
-        float ry = y + h + S(8);
-        if (g_signInRequested.exchange(false)) startSignIn();
-        ry = signInRow(dl, x, ry, width, rowH);
-        const float cy = ry + rowH * 0.5f;
-        const char* line = "Get your key: type /tester-key in our Discord.";
-        drawTextMid(dl, fonts.inter400, ds::caption, x, cy, colour::muted, line);
-        const float bx = x + textWidth(fonts.inter400, ds::caption, line) + S(12);
-        const float bw = buttonWidth("Open Discord", rowH);
-        if (button("##discord", ImVec2(bx, ry), ImVec2(bw, rowH), "Open Discord", ButtonKind::Outline, true).pressed) w.pendingAct = 5;
-        if (w.keySaved && link("##keepkey", bx + bw + S(16), cy, "Keep my current key")) {
-            w.keyEditing = false;
-            wipeKeyBox();
-        }
-        const float ry2 = ry + rowH + S(2), cy2 = ry2 + S(12);
-        if (d1_hosted::underWine()) drawTextMid(dl, fonts.inter400, ds::caption, x, cy2, colour::muted, d1l::kThisPcNeedsWindows);
-        else if (link("##uselocal", x, cy2, "Play on this PC instead (no key needed)", !w.busy)) w.pendingAct = 6;
-        return ry2 + S(24);
-    }
-    char shown[128];
-    std::snprintf(shown, sizeof shown, "%s", w.keyMasked.c_str());
-    textField("##keysaved", ImVec2(x, y), width - btnW - gap, shown, sizeof shown, true, true);
-    if (button("##keychange", ImVec2(x + width - btnW, y), ImVec2(btnW, h), "Change key", ButtonKind::Outline, !w.busy).pressed) {
-        w.keyEditing = true;
-        w.keyFromClipboard = false;
-        wipeKeyBox();
-    }
-    float ry2 = y + h + S(6);
-    if (w.keyFromClipboard) {
-        drawTextMid(dl, fonts.inter400, ds::caption, x, ry2 + S(10), colour::muted, "Key pasted from your clipboard");
-        ry2 += S(22);
-    }
-    const float cy2 = ry2 + S(12);
-    if (d1_hosted::underWine()) drawTextMid(dl, fonts.inter400, ds::caption, x, cy2, colour::muted, d1l::kThisPcNeedsWindows);
-    else if (link("##uselocal_saved", x, cy2, "Play on this PC instead (no key needed)", !w.busy)) w.pendingAct = 6;
-    return ry2 + S(24);
-}
-
 // The four steps of "Set up everything", as one row of marks with their names under them.
 void stepper(ImDrawList* dl, float x, float y, float width) {
     static const char* const kNames[4] = {"Find your game", "Prepare game data", "Set up the network", "Check everything"};
     static const d1l::GuidedStep kSteps[4] = {d1l::GuidedStep::FindGame, d1l::GuidedStep::PrepareData, d1l::GuidedStep::Network, d1l::GuidedStep::Verify};
     // Local servers: the four steps, without the network one unless the script lists that check (an emulator with its own network needs
-    // none). Hosted servers: the three of d1l::hostedSteps (the data and network jobs, when the script lists a check for them, count under
+    // none). Hosted servers: the two of d1l::hostedSteps (the data and network jobs, when the script lists a check for them, count under
     // "Check everything").
     const bool noNetwork = !w.hosted && !d1l::extraButtonsFor(w.checks).network;
-    const int n = w.hosted || noNetwork ? 3 : 4;
-    const std::vector<d1l::StepMark> hostedMarks = w.hosted ? d1l::hostedSteps(w.checks, w.keySaved) : std::vector<d1l::StepMark>();
+    const int n = w.hosted ? 2 : noNetwork ? 3 : 4;
+    const std::vector<d1l::StepMark> hostedMarks = w.hosted ? d1l::hostedSteps(w.checks) : std::vector<d1l::StepMark>();
     const float col = width / static_cast<float>(n), r = S(14), cy = y + r;
     int running = w.busy ? stepOfJob(currentJob()) : -1;
     int need = w.needStep;
     if (w.hosted) {
-        running = running < 0 ? -1 : running == 0 ? 0 : 2;
-        need = need < 0 ? -1 : need == 0 ? 0 : need == 4 ? 1 : 2;
+        running = std::min(running, 1);
+        need = std::min(need, 1);
     }
     // Without the network step, the check is the third mark.
     const auto step = [noNetwork](int i) { return noNetwork && i == 2 ? 3 : i; };
@@ -1653,10 +1313,6 @@ void runFix(d1l::FixAction a) {
     case d1l::FixAction::SetupNetwork: run(Job::Network, L"Waiting for the administrator network setup to finish\x2026"); break;
     case d1l::FixAction::RemoveOldNetwork: run(Job::RemoveNetwork, L"Waiting for the administrator step that removes the old network setup\x2026"); break;
     case d1l::FixAction::RenameUpdate: run(Job::RenameUpdate, L"Renaming the update folder\x2026"); break;
-    case d1l::FixAction::SignIn:
-        w.keyEditing = true;
-        startSignIn();
-        break;
     case d1l::FixAction::None: break;
     }
 }
@@ -1715,16 +1371,7 @@ void checksPanel(ImDrawList* dl, ImVec2 min, ImVec2 max) {
     const bool foundView = w.view == View::Found && !w.found.candidates.empty();
     const float headCy = min.y + S(40);
     drawTextMid(dl, fonts.sg600, ds::heading, min.x + pad, headCy, colour::text, foundView ? "Games found" : "Checks");
-    // The rows: the script's checks, and on the hosted servers the tester key as one more, after the game's own checks.
-    std::vector<d1l::CheckResult> shown = w.checks;
-    if (w.hosted && !shown.empty()) {
-        d1l::CheckResult key{d1l::kKeyCheckId, w.keySaved, w.keySaved ? w.keyMasked : std::string("No key saved yet"), "Sign in with Discord, or paste your tester key in the box on the left."};
-        size_t at = shown.size();
-        for (size_t i = 0; i < shown.size(); ++i) {
-            if (shown[i].id == "packages") at = i + 1;
-        }
-        shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(at), key);
-    }
+    const std::vector<d1l::CheckResult>& shown = w.checks;
     // The right of the header: the toggle between the two lists (when there is a list of games to go back to) and the count.
     float hx = max.x - pad;
     const int total = static_cast<int>(shown.size());
@@ -1915,12 +1562,12 @@ bool draw(ImVec2 size) {
     y += S(30 + 22);
     y += drawText(dl, fonts.sg700, ds::title, ImVec2(x0, y), colour::text, "Let's get your game ready", leftW) + S(6);
     y += drawParagraph(dl, fonts.inter400, 15, ImVec2(x0, y), colour::secondary,
-                       w.hosted ? "Point Destiny at your own dump of the game (update 01.33) and sign in with Discord. Nothing from your dump leaves this PC."
+                       w.hosted ? "Point Destiny at your own dump of the game (update 01.33). Nothing from your dump leaves this PC."
                                 : "Point the launcher at your own dump of Destiny (update 01.33; US or a region whose executable matches). Nothing from your dump ever leaves this PC.",
                        leftW, Align::Left, 1.5f) + S(w.hosted ? 14.0f : 20.0f);
 
     // The one primary path: Set up everything (or what is left to do once it has been done).
-    const bool allPassed = d1l::allChecksPassed(w.checks, 0) && (!w.hosted || w.keySaved);
+    const bool allPassed = d1l::allChecksPassed(w.checks, 0);
     const bool needPwsh = w.pwsh.empty();
     const char* label = w.busy ? (w.guided ? "Setting up\xE2\x80\xA6" : "Working\xE2\x80\xA6") : allPassed ? "Go to Play" : needPwsh ? "Install PowerShell 7" : "Set up everything";
     const Icon icon = w.busy ? Icon::None : allPassed ? Icon::Play : needPwsh ? Icon::Download : Icon::Shield;
@@ -1934,7 +1581,7 @@ bool draw(ImVec2 size) {
     }
     y += S(56) + S(12);
     y += drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(x0, y), colour::muted,
-                       w.hosted ? "Finds your game and checks that everything is in place. You sign in with Discord once."
+                       w.hosted ? "Finds your game and checks that everything is in place."
                                 : d1l::extraButtonsFor(w.checks).network
                                       ? "Finds your game, prepares its data and sets up the network. Windows asks for your permission once, for the network."
                                       : "Finds your game and prepares its data. Nothing in Windows is changed.",
@@ -1944,11 +1591,15 @@ bool draw(ImVec2 size) {
 
     const bool usable = dumpUsable();
     y = labelledInput("Game dump", "##game", w.game, x0, y, leftW, 2, !w.busy, "Choose the CUSA00219 folder of your dump") + S(12);
-    if (w.hosted) y = keyBlock(dl, x0, y, leftW) + S(8);
+    if (w.hosted) {
+        if (d1_hosted::underWine()) drawTextMid(dl, fonts.inter400, ds::caption, x0, y + S(12), colour::muted, d1l::kThisPcNeedsWindows);
+        else if (link("##uselocal", x0, y + S(12), "Play on this PC instead", !w.busy)) w.pendingAct = 6;
+        y += S(32);
+    }
     else {
         y = labelledInput("Data folder", "##data", w.data, x0, y, leftW, 1, !w.busy, nullptr) + S(6);
         if (testerMode()) {
-            if (link("##usehosted", x0, y + S(12), "Use our servers instead (needs a tester key)", !w.busy)) w.pendingAct = 7;
+            if (link("##usehosted", x0, y + S(12), "Use our servers instead", !w.busy)) w.pendingAct = 7;
             y += S(28);
         } else {
             y += S(8);

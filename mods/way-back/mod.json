@@ -1,0 +1,17 @@
+{
+    "id": "way-back",
+    "name": "Way back",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Mark the place you stand at with one key and be back there with another: for jumping puzzles and for looking around.",
+    "group": "Movement",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "mark", "type": "key", "label": "Mark this place", "default": "k" },
+        { "key": "back", "type": "key", "label": "Back to the mark", "default": "l" }
+    ]
+}

@@ -43,9 +43,13 @@ fn table() -> &'static BTreeMap<u16, u16> {
     })
 }
 
+/// The Last Word, both years' ([`crate::content`] index), and the flag (1164) the Gunsmith's Jolly Holliday asks for. No item sets
+/// it, so that it stands for this one is ours; the account keeps it (kind 1), and in a list of flags it did nothing.
+const LAST_WORD: ([u16; 2], u16) = ([2078, 5077], 705);
+
 /// The account flags of items with these content indices.
 pub fn flags(contents: impl IntoIterator<Item = u16>) -> BTreeSet<u16> {
-    contents.into_iter().filter_map(|c| table().get(&c).copied()).collect()
+    contents.into_iter().flat_map(|c| [table().get(&c).copied(), LAST_WORD.0.contains(&c).then_some(LAST_WORD.1)]).flatten().collect()
 }
 
 /// Whether an account flag is one that an item sets when it is acquired.
@@ -113,6 +117,7 @@ mod tests {
     fn items_set_the_flag_their_collection_reads() {
         assert_eq!(flags([5058]), BTreeSet::from([1837]));
         assert_eq!(flags([5072, 5072, 869]), BTreeSet::from([1852]), "Glimmer sets none");
+        assert!(LAST_WORD.0.iter().all(|c| flags([*c]).contains(&705)));
         // Every blueprint the kiosks (42 weapons, 43 armour) sell has a flag of the account's, but for the few whose
         // flag the character's profile keeps.
         let sales = include_str!("../../../../fixtures/56578/vendor/vendor-sales.tsv");

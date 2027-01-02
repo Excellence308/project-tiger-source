@@ -475,7 +475,7 @@ fn guardians_allowed() -> u64 {
 }
 
 /// The first Guardian's character SOID is the player's own ([`Identity::character`]), the others' are this far on.
-const GUARDIAN_STEP: u64 = 0x10;
+pub(crate) const GUARDIAN_STEP: u64 = 0x10;
 
 /// A player's SOIDs. The first player's are the responder's knobs (`D1_ACCOUNT_SOID`,
 /// `D1_CHARACTER_SOID`, `D1_PROFILE_SOID`), so turning the store on changes no served id; later
@@ -1029,8 +1029,19 @@ pub struct Store {
     reset_at: u64,
 }
 
+/// A Guardian who does not play, after a change of what they hold.
+pub struct OtherGuardian {
+    pub character: u64,
+    pub payload: Vec<u8>,
+    pub object: Vec<u8>,
+    /// The item that goes with it, and whether it goes to the vault (to who plays) or comes from there.
+    pub moved: Option<(u64, bool)>,
+}
+
 /// What a vendor change (901, 403, 402) leaves: vendor.rs's state after it, encoded.
 pub struct VendorCommit {
+    /// Another Guardian of the account, changed in the same save (TIM).
+    pub other: Option<OtherGuardian>,
     pub profile_payload: Vec<u8>,
     pub profile_object: Vec<u8>,
     pub account_payload: Vec<u8>,
@@ -1487,11 +1498,12 @@ impl Store {
         out.extend(crate::investment::sleeper::flags(profile));
         // These are in the 50 of the 503 too, but that one only goes out with the next loading.
         out.extend(crate::investment::starter_quest::offer_flags(self));
-        out.extend(crate::investment::starter_quest::kiosk_flags(self));
         // The week's modifiers, which find no room in the 50 once the story is done: the Heroic strikes' card named none.
         if crate::modifier_flags_on() {
             out.extend(d1_bap::modifier_weeks::flags(now as i64));
         }
+        // Last: there are 130 of them, and one that finds no place comes when another has been taken.
+        out.extend(crate::investment::starter_quest::kiosk_flags(self));
         let mut seen = std::collections::BTreeSet::new();
         out.retain(|f| seen.insert(*f));
         out.truncate(crate::vendors::listed::PLACES);
@@ -1719,6 +1731,24 @@ impl Store {
     }
 
     pub fn commit_vendor(&mut self, c: VendorCommit) -> anyhow::Result<Vec<String>> {
+        if let Some(o) = c.other {
+            let summary = summarize(&o.object, &self.curves);
+            let key = soid_key(o.character);
+            anyhow::ensure!(o.character != self.character && self.record.characters.contains_key(&key), "no other Guardian {:#x}", o.character);
+            if let Some((soid, to_vault)) = o.moved {
+                self.unsent.remove(&soid);
+                let (from, to) = if to_vault { (key.clone(), soid_key(self.character)) } else { (soid_key(self.character), key.clone()) };
+                let items = self.record.characters.get_mut(&from).map(|c| &mut c.items);
+                let item = items.and_then(|i| i.iter().position(|i| i.soid == soid).map(|at| i.remove(at)));
+                let to = &mut self.record.characters.get_mut(&to).ok_or_else(|| anyhow::anyhow!("nobody plays"))?.items;
+                to.retain(|i| i.soid != soid);
+                to.extend(item);
+            }
+            if let Some(who) = self.record.characters.get_mut(&key) {
+                (who.profile, who.profile_object, who.summary) = (Some(o.payload), Some(o.object), Some(summary));
+                who.profile_source = "vendor".into();
+            }
+        }
         self.set_profile(&c.profile_payload, "vendor");
         self.mark_mission_items(&c.mission_items);
         let events = self.adopt_object(&c.profile_payload, c.profile_object)?;
@@ -4615,8 +4645,11 @@ pub fn with_acquired(account: Vec<u8>) -> Vec<u8> {
     if let Some(l) = listed {
         account = crate::acquired::serve(account, crate::vendors::listed::FIELD, crate::vendors::listed::image(&l));
     }
-    if crate::acquired::enabled() && !flags.is_empty() {
-        account = crate::acquired::serve(account, crate::acquired::FIELD, crate::acquired::image(&flags));
+    if crate::acquired::enabled() {
+        account = crate::acquired::serve(account, crate::vendors::listed::LICENCES, crate::vendors::listed::licences());
+        if !flags.is_empty() {
+            account = crate::acquired::serve(account, crate::acquired::FIELD, crate::acquired::image(&flags));
+        }
     }
     account
 }
@@ -5750,6 +5783,32 @@ fn wait_for_push_taken_within(most: std::time::Duration) {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
+}
+
+/// Whether the game has taken the last profile push, or does within `most`.
+pub(crate) fn push_taken_within(most: std::time::Duration) -> bool {
+    wait_for_push_taken_within(most);
+    profile_push_file().is_none_or(|p| !p.exists())
+}
+
+/// The decoded profile and the level of `chr`, a Guardian of the current player.
+pub(crate) fn guardian_profile(chr: u64) -> anyhow::Result<(Vec<u8>, Option<u32>)> {
+    let (object, payload, level) = view(|s| {
+        let c = s.record.characters.get(&soid_key(chr)).filter(|_| s.guardians().contains(&chr))?;
+        Some((c.profile_object.clone(), c.profile.clone(), c.summary.as_ref().map(|m| m.level)))
+    }).flatten().ok_or_else(|| anyhow::anyhow!("no such Guardian"))?;
+    let object = match (object, payload) {
+        (Some(o), _) => o,
+        (None, Some(p)) => crate::vendor::decode_object(&crate::vendor::oracle_path(), "0x80801743", &p, "guardian-profile")?,
+        (None, None) => anyhow::bail!("this Guardian has not played yet: sign in as them once first"),
+    };
+    Ok((object, level))
+}
+
+/// The stored element of an item `chr` holds (who plays holds the vault's).
+pub(crate) fn element_of(chr: u64, soid: u64) -> anyhow::Result<Vec<u8>> {
+    view(|s| s.record.characters.get(&soid_key(chr))?.items.iter().find(|i| i.soid == soid).map(|i| i.element.clone())).flatten()
+        .ok_or_else(|| anyhow::anyhow!("item {soid:#x} has no stored element"))
 }
 
 /// The reader takes the push file first, then the item beside it: wait (up to 1 s) until `.item` is gone.
@@ -13355,6 +13414,7 @@ mod tests {
         let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
         TEST_STORE.with(|t| t.set(Some(m)));
         let change = move |payload: &[u8]| commit_and_push(VendorCommit {
+            other: None,
             profile_payload: payload.to_vec(),
             profile_object: profile_object(),
             account_payload: vec![1],
@@ -13396,6 +13456,7 @@ mod tests {
         let mut slots = s.record.account.slots.clone();
         slots.insert(20, (1234, 1));
         s.commit_vendor(VendorCommit {
+            other: None,
             profile_payload: b"vault".to_vec(),
             profile_object: profile_object(),
             account_payload: vec![1, 2, 3],
@@ -14940,6 +15001,7 @@ mod tests {
         assert!(r.character_attribute(ATTR_GIVEN).is_none());
         assert_ne!(r.chr().profile_object.as_ref(), Some(&w.profile));
         s.commit_vendor(VendorCommit {
+            other: None,
             profile_payload: b"mission".to_vec(),
             profile_object: w.profile.clone(),
             account_payload: Vec::new(),

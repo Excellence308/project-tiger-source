@@ -26,7 +26,7 @@ recoil, jumping and the ground probes at 60), keyboard and mouse work alongside 
 F10 (unless you changed it) opens a settings panel. Interpolated rendering (simulate at 30 Hz, draw faster) is there but off
 by default. F10 > Video raises the render size to 1440p or 4K (4K is not tried yet).
 
-On Windows it builds with MinGW-w64 (`build-win.ps1`) and plays story missions on the Test server (22 Dec). The Windows launcher runs it with Settings >
+On Windows it builds with MinGW-w64 (`build-win.ps1`) and plays story missions (22 Dec). The Windows launcher runs it with Settings >
 "Run without the emulator (experimental)", from the release's `bin/native/` (d1native under the emulator's file name, with `SDL3.dll`,
 `libssl-3.dll` and `libcrypto-3.dll`); it takes the emulator's `-p PATCH -g eboot.bin` command line and logs to `user/log/shad_log.txt`.
 The Linux launcher (`linux/d1-launcher.py`) has the same toggle when the source has this `native/` folder: Settings >
@@ -35,7 +35,7 @@ newer), so it needs no compiler or system headers. From a source checkout, Play 
 (`make d1native`, only what changed; the first time can take a minute; the output is in `~/.local/share/ProjectTiger/data/d1native-build.log`)
 and starts it through `d1native-emu.sh` with the 60 Hz client patch. It uses the lab network (the Network step), not a contained one: only the names in
 `tools/ps4_setup/d1-hosts.txt` are redirected, and nothing else is blocked. The setting does not change what `native/Play-Native.sh` runs.
-It works on Our servers, the Test server and This PC. `native/Play-Native.sh` is the separate native launcher.
+It works on Our servers and This PC. `native/Play-Native.sh` is the separate native launcher.
 Contained network on Windows: with `D1_NET_CONTAINED` (set by the launcher's boot) every host name resolves to the relay and a numeric
 address that is not on this PC is refused. `D1_NET_HOSTS` is not read (all names go to the relay), and `D1_NET_LOW_PORT_OFFSET` is not
 supported, so a PC where another program (often the system's HTTP service) holds port 80 or 443 on 127.77.0.2 can fail to start the relay.
@@ -138,7 +138,7 @@ A build without the switch is a plain `-O3` build with link-time optimisation (`
 4. Start as usual: `linux/d1-linux.sh hosted orbit` (Our servers) or `linux/d1-linux.sh run`
    (This PC). The log is the run folder's `emulator.log`.
 5. In game, by default: F10 settings (frame rate, FSR, mouse, keys, overlay, tester tools), F11 fullscreen,
-   F1 test teleport (Test servers only), F12 screenshot
+   F1 test teleport (This PC only), F12 screenshot
    (saved in `screenshots` in the game's user folder).
 
 Or use the launcher: `./Play-Native.sh` (next section) does all of this from a window.
@@ -170,7 +170,7 @@ release updates. What's different:
 - **Update** updates the Project Tiger release folder (servers, relay, patches). A release that brings
   d1native ready-built replaces that too; one you built yourself isn't changed.
 
-Your linux.env, tester key, Guardian name and game folders are shared with the original
+Your linux.env, sign-in, Guardian name and game folders are shared with the original
 launcher, so both keep working side by side. `launcher/` is GPL-2.0-or-later, like the Project
 Tiger source it comes from (`launcher/LICENSE`).
 
@@ -255,7 +255,7 @@ Useful environment variables:
 | `D1_DRAW_SPLIT_AB=1` | turn the second thread on and off every 20 s in one run, to compare: `[split]` logs the frame rate of each stretch, and `[timeline]` lines say `split on`, `split off` or `split changed` |
 | `D1_DRAW_SPLIT_CHECK=1` | with both threads: read every draw a second time the way it is read without the split, and count the ones that differ (`[split] compared ...`). Slow |
 | `D1_DUMP_CHAINS=0`, `D1_FLAT_GROUPS=0`, `D1_CODE_RECHECK=1` | each takes back one saving of the thread that reads the command buffers, to compare: table dumps are looked up in the older index, flattened loads are read one by one, and a shader's code is looked at again for every draw |
-| `D1_DRAW_RECORD_THREADS=N` | threads that record the draws of long render passes for the drawing thread (0 to 4). `0` or not set: it records everything itself. Worth a try (`1` or `2`) where the drawing thread holds the picture rate back. A pass of 128 draws or more is handed over in runs of 128; targets, barriers, uploads and reads of game memory stay on the drawing thread, in the same order. Off during a frame capture and with `D1_GPU_PASSES`. `[record]` in the log says how much was handed over and how long the drawing thread waited for it |
+| `D1_DRAW_RECORD_THREADS=N` | threads that record the draws of long render passes for the drawing thread (0 to 4). `0`: it records everything itself. Not set: none with up to 4 logical processors, 1 up to 8, otherwise 2. A pass of 128 draws or more is handed over in runs of 128; targets, barriers, uploads and reads of game memory stay on the drawing thread, in the same order. Off during a frame capture and with `D1_GPU_PASSES`. `[record]` in the log says how much was handed over and how long the drawing thread waited for it |
 | `D1_JOB_THREADS=6,2` | the game's own job threads: how many for its frame work and how many for loading. Its own numbers are `4,4`, of 8 at most, which leaves three threads for the picture work; `6,2` makes that five. Worth a try on a processor with 12 or more threads. `[jobs]` in the log says what it runs with |
 | `D1_DRAW_RECORD_AB=1` | turn those threads on and off every 20 s in one run, to compare: `[record] last ... s on` / `off` gives the frame rate and the drawing thread's CPU time for each draw |
 | `D1_COMPUTE=1` | run the game's compute shaders (experimental, off by default: none are run, only the SDK image copy). Each dispatch is waited for, so it is slow. A dispatch with anything not supported is not run at all and is named once in the log (`[compute]`) |
@@ -319,7 +319,7 @@ Move left / Move right keys always side-dodges like Destiny 2 PC, even when the 
 
 | shortcut | default |
 |---|---|
-| Teleport forward (Test servers) | F1 |
+| Teleport forward (This PC) | F1 |
 | Settings panel | F10 |
 | Fullscreen | F11 |
 | Screenshot | F12 |
@@ -328,7 +328,7 @@ Move left / Move right keys always side-dodges like Destiny 2 PC, even when the 
 | Mark problem | F9 |
 
 A shortcut takes two keys, of the keyboard or mouse 4 / 5 (not Esc). The first four do only the shortcut, even if a
-game action has the key too; a key moves only from another shortcut. So F1 is the teleport on the Test servers, where
+game action has the key too; a key moves only from another shortcut. So F1 is the teleport on This PC, where
 I still opens the character screen, and F1 and I both open it everywhere else. The settings panel always has a key:
 clearing it or giving its only key to another shortcut brings F10 back. Join and Ignore apply while an invitation shows.
 
@@ -365,10 +365,10 @@ clearing it or giving its only key to another shortcut brings F10 back. Join and
   leaving the mission; `D1_MISSION_STATE` and `D1_MISSION_CONTROL`, which the launcher sets). With teleport also **Save place**,
   **Back to it**, **Enemies can't hurt me** and **One hit kills** (until the game closes). **Teleport forward** (1 to 30 m along the facing, also on
   **F1** by default; for testing, it moves the physics body and both transform positions together; there only
-  with `D1_TELEPORT=1`, which the Windows launcher and `linux/d1-linux.sh` pass on the Test servers alone; `Play-Native.sh`
-  has no Test server, so it has no teleport); **Open
-  item manager** opens this session's item manager in the browser, once something answers there:
-  - Our servers: the server runs the session's item manager and the relay client carries it to
+  with `D1_TELEPORT=1`, which the Windows launcher and `linux/d1-linux.sh` pass on This PC alone; `Play-Native.sh`
+  has no teleport); **Open
+  TIM** opens your items (`/tim/`) in the browser, and on This PC **Give items** opens the item manager, once something answers there:
+  - Our servers: the server answers TIM for the player (it moves, equips and locks; nothing is given) and the relay client carries it to
     `127.0.0.1:<D1_LAUNCHER_ITEMS_PORT>`. The launcher picks that port; from a terminal
     (`d1-linux.sh hosted orbit`) put `D1_LAUNCHER_ITEMS_PORT=8778` (any free port 1024-65535) in
     `linux.env`. d1native takes the port from `D1_ITEMS_URL` (set by the script when the relay was
@@ -415,8 +415,8 @@ into it and the game gets no keys or mouse; F10 still opens the panel and a cont
 The game takes the mods in the `mods` folder beside the program (every release has it there; a build in this
 checkout takes `../mods`). The files there are not checked for changes. Switches and settings are saved in
 `mods.json` in the game's user folder, beside `settings.ini`, so updates keep them. Some mods only run on some
-servers. Which these are the launchers say in `D1_LAUNCHER_SERVERS` (`this-pc`, `test-this-pc` and `modded-this-pc`: This PC, `test` and `modded`: the Test
-server, anything else or nothing: Our servers); `D1_MODS_SERVER` (`our`, `test` or `this-pc`) goes before it. Only a build made
+servers. Which these are the launchers say in `D1_LAUNCHER_SERVERS` (`this-pc`: This PC, where every
+mod runs; anything else or nothing: Our servers); `D1_MODS_SERVER` (`our` or `this-pc`) goes before it. Only a build made
 with `-DD1MOD_DEV` (the tests) also takes `D1_MODS_DIR` and `D1_MODS_STATE`.
 
 The Button icons mod chooses the controller whose buttons stand in the game's prompts in place of the DualShock 4's: Xbox 360, Xbox One or
@@ -452,6 +452,10 @@ A mod can also move the camera, through `src/d1camera.c` (the Free camera and Th
 camera and is about to use it, the place and the way it looks are written over; in third person only the place, from the way ahead and
 up of that frame, so the Guardian still moves, aims and shoots, the mouse still goes to the game, and the HUD stays. Nothing else in
 the game knows. `[camera]` lines say when.
+
+What the smaller mods ask for goes through `src/d1play.c`: a push, other gravity, another place, held and blocked buttons, zoom, tilt, the HUD,
+the sound's volume and a note of its own. A mod leaves a wish there, and each is carried out at one place in the game's own work, on the
+game's thread: the Guardian's body at the simulation tick, the buttons once the game has read them, the view just before it is used.
 
 A mod can also take the player from a social space or a patrol to an activity, through `src/d1travel.c` (the Tower travel mod). The game has no
 launch from there, but it does go from a mission to the next one by itself: the activity to come stands in a record, the fireteam's goal
@@ -748,6 +752,7 @@ Or set `D1_CAPTURE_FRAME=N` to capture frame N. Captures go to `<user dir>/captu
 - `D1_CRASH_GUARDS` also covers the render guards (the fork's): a stale node in the per-frame cull loop (eboot+0x935322), a stale id array when a world is left (eboot+0x7d6aa6), an unregistered slice set on loading (eboot+0x3458d3) and the game's call-stack capture following a bad link (eboot+0x5d2ef..0x6494e). A guard whose bytes do not match is left out and the `[guard] render guards` line says NOT FOUND.
 - `D1_CRASH_GUARDS` also covers the session result (eboot+0x2b6294): a new session whose good answer arrives while the game asks about it no longer counts as failed, which put the player back at the title. The log says `[guard] session result` when it happens.
 - `D1_CRASH_GUARDS` also covers list counts: a count larger than its list's room becomes 0 where the game checks a state's resources (eboot+0x1022d00) and where it copies a state (the four walks that call eboot+0x102e470). The log says `[guard] list count past its room` or `copied list count past its room` when it happens.
+- `D1_CRASH_GUARDS` also covers a peer's list of worlds (eboot+0xb621b0: a view that left under another number stayed in it until the list, with room for three, ran over) and the label over a player while there is no own player to compare with (eboot+0x6600f5). The log says `[guard] view left in a peer's list` or `label without an own player`.
 - `D1_HITCH_HALT=1`: keep the game's own halt after a long pause. The game watches its jobs, and one that stood still for about 30 s made it write a report and stop itself (the thread `BLOCK_DETECT`, eboot+0xb40799). By default it writes the report and carries on, as the emulator does under the project's launchers. `D1_CRASH_GUARDS=0` keeps the halt too.
 - Ammo Synthesis (the fork's): using one fills that ammunition on your own Guardian; `[ammo]` in the log. `D1_AMMO_SYNTHESIS=0` turns it off.
 - Doors: an order also reaches a device the game holds as not active, and such a door opens for who comes near (the Exclusion Zone's garage door and the first door of The Coming War stayed shut); `D1_DEVICE_ORDERS_ALL=0` (or `D1_CRASH_GUARDS=0`) keeps the game's skip (eleven places from eboot+0x5d18c4 to +0x5d3eda, and +0x404178).

@@ -817,17 +817,6 @@ class PlayTogether(BootBase):
         self.assertIn('D1_NET_SELF=10.78.0.7', self.seen.read_text())
         self.assertEqual(self.users(), 'Peer-One_2')
 
-    def test_the_test_servers_set_takes_the_peer_line_and_an_older_relay_says_the_same(self):
-        r, out = self.boot(self.emu_capable, session='test-together', extra_env={'FAKE_PEER': self.PEER})
-        self.assertEqual(r.returncode, 0, out)
-        self.assertIn('--session test-together ', self.args_file.read_text())
-        self.assertIn('D1_NET_SELF=10.78.0.7', self.seen.read_text())
-        self.assertEqual(self.users(), 'Peer-One_2')
-        self.setUp()
-        r, out = self.boot(self.emu_capable, session='test-together', relay_mode='unknownsession')
-        self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn(self.NOT_YET, out)
-
     def test_other_sessions_never_set_the_address_or_change_the_name(self):
         r, out = self.boot(self.emu_capable, extra_env={'FAKE_PEER': self.PEER, 'D1_PLAYER_NAME': 'Usual-Name'})
         self.assertEqual(r.returncode, 0, out)

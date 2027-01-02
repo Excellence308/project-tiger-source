@@ -194,10 +194,10 @@ script lane_upper_rush():
 
 # the wizard has appeared, then is dead (the original's order: it waits for one alive, then for none)
 def wizard_seen():
-    return sq_hive_upper_wizard01.was_reported_alive() or squad_gone(sq_hive_upper_wizard01)  # not alive_count(): it counts a placed squad before the game has shown it
+    return sq_hive_upper_wizard01.was_reported_alive() or squads_dead([sq_hive_upper_wizard01], [])  # not alive_count(): it counts a placed squad before the game has shown it
 
 def wizard_dead():
-    return sq_hive_upper_wizard01.alive_count() == 0 or squad_gone(sq_hive_upper_wizard01)  # or the game never showed her (the shared wait)
+    return sq_hive_upper_wizard01.alive_count() == 0 or squads_dead([sq_hive_upper_wizard01], [])  # or the game never showed her: the shared wait's rule for a last fight, which reads the squads_dead() list
 
 # a player is in the trigger volume on the upper floor's far side
 def far_side_reached():

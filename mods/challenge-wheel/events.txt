@@ -1,0 +1,22 @@
+# What it does without a game: modrun mods/challenge-wheel mods/challenge-wheel/events.txt
+where world
+at 10
+frame
+absent text
+key u
+expect tone 700.0
+frame
+expect    3:00
+at 70
+frame
+expect    2:00
+at 191
+frame
+expect tone 700.0
+where orbit
+expect block nothing
+expect gravity 100
+expect tilt 0
+expect hud 1
+frame
+absent text

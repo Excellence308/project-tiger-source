@@ -49,25 +49,15 @@ int main() {
     // Both paths are quoted, so a folder with spaces survives.
     EXPECT(itemManagerCommandLine(L"a b\\pythonw.exe", L"a b\\im.py") == L"\"a b\\pythonw.exe\" \"a b\\im.py\"");
 
-    // The button: off on our servers (the store is on the VPS), on with the Rust exe alone, otherwise needs
+    // The button: on with the Rust exe alone, otherwise needs
     // Python and script, off without any of them.
-    EXPECT(itemsButton(false, true, false, false).enabled);
-    EXPECT(itemsButton(false, true, false, true).enabled);
-    EXPECT(!itemsButton(true, true, true, true).enabled);
-    EXPECT(std::strstr(itemsButton(true, true, true, true).tip, "VPS") != nullptr);
-    EXPECT(!itemsButton(false, false, false, true).enabled);
-    EXPECT(std::strstr(itemsButton(false, false, false, true).tip, "Python") != nullptr);
-    EXPECT(!itemsButton(false, false, true, false).enabled);
-    EXPECT(std::strstr(itemsButton(false, false, true, false).tip, "missing") != nullptr);
-    EXPECT(itemsButton(false, false, true, true).enabled);  // the Python fallback still works
-    // The item manager is part of the Test server: Our servers and This PC get the tip, whatever else is true; both Test servers keep the button.
-    for (const bool test : {false, true}) {
-        const ItemsButton thisPc = testServerOnly(test, itemsButton(false, true, false, false));
-        EXPECT(thisPc.enabled == test);
-        EXPECT(test || std::strcmp(thisPc.tip, "The item manager is part of the Test server.") == 0);
-        EXPECT(testServerOnly(test, hostedItemsButton(true, true)).enabled == test);
-    }
-    EXPECT(itemsButton(true, false, false, false).enabled == false);  // our servers wins: the tooltip says why first
+    EXPECT(itemsButton(true, false, false).enabled);
+    EXPECT(itemsButton(true, false, true).enabled);
+    EXPECT(!itemsButton(false, false, true).enabled);
+    EXPECT(std::strstr(itemsButton(false, false, true).tip, "Python") != nullptr);
+    EXPECT(!itemsButton(false, true, false).enabled);
+    EXPECT(std::strstr(itemsButton(false, true, false).tip, "missing") != nullptr);
+    EXPECT(itemsButton(false, true, true).enabled);  // the Python fallback still works
 
     // Our servers: the url has exactly the shape the emulator accepts; relay-items.txt is a port number or "none".
     EXPECT(hostedItemsUrl(50123) == "http://127.0.0.1:50123");
@@ -85,18 +75,17 @@ int main() {
     EXPECT(!relayItemsCannotBind("none") && !relayItemsCannotBind("50123") && !relayItemsCannotBind("cannot bind") && !relayItemsCannotBind(""));
     EXPECT(parseRelayItems("cannot-bind") == 0);
     EXPECT(!hostedItemsButton(true, false, true).enabled &&
-           std::strcmp(hostedItemsButton(true, false, true).tip, "The item manager could not start on this PC. Close the game and press Play again.") == 0);
+           std::strcmp(hostedItemsButton(true, false, true).tip, "TIM could not start on this PC. Close the game and press Play again.") == 0);
     EXPECT(std::strcmp(hostedItemsButton(true, false, false).tip, "Not available on this server yet.") == 0);  // none: unchanged
     EXPECT(hostedItemsButton(true, true, true).enabled);  // a port the file names wins
     EXPECT(!hostedItemsButton(false, false, true).enabled && std::strstr(hostedItemsButton(false, false, true).tip, "Start the game") != nullptr);
     EXPECT(std::strcmp(kRelayItemsFile, "relay-items.txt") == 0);
 
-    // Start with the launcher: needs the setting and a working Items button (so never on our servers, never without a manager).
-    EXPECT(startItemsWithGame(true, itemsButton(false, true, false, false)));
-    EXPECT(!startItemsWithGame(false, itemsButton(false, true, false, false)));
-    EXPECT(!startItemsWithGame(true, itemsButton(true, true, true, true)));
-    EXPECT(!startItemsWithGame(true, itemsButton(false, false, false, true)));
-    EXPECT(!startItemsWithGame(true, itemsButton(false, false, true, false)));
+    // Start with the launcher: needs the setting and a working Items button (so never without a manager).
+    EXPECT(startItemsWithGame(true, itemsButton(true, false, false)));
+    EXPECT(!startItemsWithGame(false, itemsButton(true, false, false)));
+    EXPECT(!startItemsWithGame(true, itemsButton(false, false, true)));
+    EXPECT(!startItemsWithGame(true, itemsButton(false, true, false)));
 
     if (failures) return 1;
     std::puts("items_tests: ok");

@@ -935,14 +935,6 @@ mod env_tests {
             get(&env, "D1R_LOG_DIR").map(PathBuf::from),
             Some(PathBuf::from("logs").join("together").join("s1"))
         );
-        // the Test servers' shared set has a store and logs of its own
-        let env = hook_env(&cfg(), false, "test-together", None, 3, "test-together", "s2", ip, ip, None);
-        assert_eq!(get(&env, "D1R_SESSION"), Some("test-together"));
-        assert_eq!(get(&env, "D1R_STORE_DIR").map(PathBuf::from), Some(PathBuf::from("store").join("test-together")));
-        assert_eq!(
-            get(&env, "D1R_LOG_DIR").map(PathBuf::from),
-            Some(PathBuf::from("logs").join("test-together").join("s2"))
-        );
     }
 
     #[test]

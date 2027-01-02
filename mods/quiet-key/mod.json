@@ -1,0 +1,19 @@
+{
+    "id": "quiet-key",
+    "name": "Quiet key",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "The phone rings: one key turns the game down, and the same key turns it up again. It can also be quieter in orbit and menus.",
+    "group": "Sounds",
+    "untried": true,
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "key", "type": "key", "label": "Quiet and back", "default": "b" },
+        { "key": "level", "type": "number", "label": "How loud when quiet (percent)", "min": 0, "max": 80, "step": 5, "default": 15 },
+        { "key": "orbit", "type": "bool", "label": "Quieter in orbit and while it loads", "default": false }
+    ]
+}

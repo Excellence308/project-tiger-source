@@ -4,9 +4,10 @@
     "version": "1.0.0",
     "author": "Project Tiger contributors",
     "description": "After a long sprint you can sprint again at once, as with the artifact Memory of Jolder, whichever artifact you wear.",
+    "group": "Movement",
     "licence": "GPL-2.0-or-later",
     "game": "56578",
     "api": 1,
     "main": "main.js",
-    "servers": ["test", "this-pc"]
+    "servers": ["this-pc"]
 }

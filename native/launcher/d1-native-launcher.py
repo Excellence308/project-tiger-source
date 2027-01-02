@@ -13,9 +13,9 @@ Run:  ./Play-Native.sh   (or python3 launcher/d1-native-launcher.py)
 Needs PyQt6:  sudo dnf install python3-pyqt6   (Fedora)
 
 Everything the command line does is here: a Setup checklist that shows what is done and runs what is
-missing, Play / Stop, Settings (edits ~/.config/ProjectTiger/linux.env and the tester key file), and a
+missing, Play / Stop, Settings (edits ~/.config/ProjectTiger/linux.env and the file with this PC's sign-in), and a
 Diagnostics tab that makes a bug report with keys and addresses removed. Administrator passwords are asked
-in a dialog (sudo --askpass). The tester key is never shown or logged.
+in a dialog (sudo --askpass). This PC's secret is never shown or logged.
 """
 import contextlib
 import getpass
@@ -74,6 +74,11 @@ except ImportError:      # a copy of native/ kept apart from the source tree: d1
             return was
         return now if os.path.normcase(os.path.normpath(to)) == os.path.normcase(str(now)) else was
     d1paths = type("d1paths", (), {"user_folder": staticmethod(_user_folder)})
+sys.path.insert(0, str(HERE.parents[1] / "linux"))
+try:
+    import d1_identity  # noqa: E402
+except ImportError:      # the same copy: it plays on this PC only
+    d1_identity = None
 for _k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME"):      # a relative XDG folder is ignored, as the XDG spec says
     if _k in os.environ and not os.path.isabs(os.environ[_k]):
         del os.environ[_k]
@@ -479,17 +484,6 @@ def data_dir(env=None):
     return Path(env.get("D1_DATA") or d1paths.user_folder(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share", "ProjectTiger/data", "D1Reimagined"))
 
 
-def valid_key_text(text):
-    """The launcher's rule: d1t_ in lower case, then 32 characters 0-9 A-Z without I L O U (any case typed)."""
-    t = "".join(text.split()).strip("\"'")
-    if len(t) != 36 or t[:4].lower() != "d1t_":
-        return None
-    rest = t[4:].upper()
-    if any(c not in "0123456789ABCDEFGHJKMNPQRSTVWXYZ" for c in rest):
-        return None
-    return "d1t_" + rest
-
-
 # ---------------------------------------------------------------- system tools
 def pkg_manager():
     for m in ("dnf", "apt-get", "pacman"):
@@ -694,19 +688,15 @@ def config_done(env):
     return bool(st.get("config_done")) and st.get("size") == size_key(env)
 
 
-def key_saved():
-    return KEYFILE.is_file() and KEYFILE.stat().st_size > 0
-
-
 # ---------------------------------------------------------------- the account on our servers: the Guardian name
 # On the project's servers a tester has an account: a Guardian name (the one other players see, like a PSN name) and how the Guardian
-# starts. GET/PUT https://d1reimagined.com/api/tester/account with the tester key; the answers are read as the Windows launcher reads them
+# starts. GET/PUT https://d1reimagined.com/api/tester/account with this PC's secret; the answers are read as the Windows launcher reads them
 # (tools/launcher/src/account.cpp). The name goes to the game as D1_PLAYER_NAME (d1-linux.sh signs in to the shadNet as it); the key goes
 # only in the Authorization header of this one address (no redirect is followed) and never into a log. The name is never logged and is
 # hidden in a bug report; the log says "account set (a0123456789ab)" with the account id only.
 ACCOUNT_URL = "https://d1reimagined.com/api/tester/account"
 ACCOUNT_FILE = CONF_DIR / "account.json"        # display only: refreshed at every Play on the project's servers
-ACCOUNT_BEFORE = CONF_DIR / "account-before.json"     # the account of the key before this one: read only to keep its name out of reports
+ACCOUNT_BEFORE = CONF_DIR / "account-before.json"     # the account before this one: read only to keep its name out of reports
 NAME_HINT = "3 to 16 letters, digits, _ or -"
 BODY_MAX = 65536
 
@@ -720,10 +710,7 @@ def account_id_ok(i):
 
 
 def read_key():
-    try:
-        return valid_key_text(KEYFILE.read_text()) or ""
-    except OSError:
-        return ""
+    return d1_identity.read(KEYFILE) if d1_identity else ""
 
 
 def clean_server_message(raw):
@@ -771,6 +758,8 @@ def parse_account(status, body, retry_after, is_put):
 
 
 def failed_text(ans):
+    if ans.get("message"):
+        return ans["message"]
     r, m = ans["result"], ans.get("retry", 0)
     if r == "too_many":
         if m > 0:
@@ -783,8 +772,7 @@ def failed_text(ans):
     return f"The servers gave an answer Destiny does not understand (status {ans['status']}). Try again in a little while."
 
 
-KEY_REFUSED_TEXT = ("The servers did not accept your tester key. Check that you pasted all of it, or get a new key: "
-                    "type /tester-key in our Discord.")
+UNKNOWN_GUARDIAN = "Our servers do not know the Guardian on this PC. Press Play to sign in or to start new."
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -812,57 +800,40 @@ def account_request(method, key, name="", start=""):
     return parse_account(status, raw, ra, method == "PUT")
 
 
-def read_test_relay():
-    """D1_TEST_RELAY_URL of launcher.env: the test server's own address, as on Windows; "" when missing or not a wss:// address. Never logged."""
-    try:
-        text = (CONF_DIR / "launcher.env").read_text(encoding="utf-8-sig")
-    except OSError:
-        return ""
-    value = ""
-    for line in text.splitlines():
-        k, eq, v = line.strip().partition("=")
-        if eq and k.strip() == "D1_TEST_RELAY_URL":
-            value = v.strip()
-    return value if re.fullmatch(r"wss://[^\s\"'\\/][^\s\"'\\]{0,500}", value) else ""
-
-
-GUARDIAN_SERVERS = {"this-pc": "This PC", "ours": "Our servers", "test": "the Test server"}
 RELAY_API = "https://d1reimagined.com/api/tester/relay"
-RESET_DONE = ("Done. At your next sign-in on {} the game opens character creation, and your old Guardian is set aside then. "
+RESET_DONE = ("Done. At your next sign-in on Our servers the game opens character creation, and your old Guardian is set aside then. "
               "An operator can undo this.")
-RESET_SESSION_OPEN = "A game of yours is still connected to {}. Close it, wait a minute and try again."
-RESET_AGAIN = "You have already started over on {} in the last 24 hours. Try again in {} hour{}."
+RESET_SESSION_OPEN = "A game of yours is still connected to Our servers. Close it, wait a minute and try again."
+RESET_AGAIN = "You have already started over on Our servers in the last 24 hours. Try again in {} hour{}."
 RESET_OLD_SERVER = "Starting over is not available on this server yet."
-RESET_OFFLINE = "Can't reach {}. Check your internet connection and try again."
+RESET_OFFLINE = "Can't reach Our servers. Check your internet connection and try again."
 RESET_FAILED = "The server could not start over. Your Guardian is unchanged. Try again later."
-RESET_NO_KEY = "Paste your tester key first to start over on hosted servers."
+RESET_NO_KEY = "There is no Guardian on this PC yet: press Play."
 
 
-def hosted_start_over_ask(server):
-    where = GUARDIAN_SERVERS[server]
-    return (f"Your Guardian's level, gear and progress on {where} start again, and the next Play there opens character creation. "
+def hosted_start_over_ask():
+    return ("Your Guardian's level, gear and progress on Our servers start again, and the next Play there opens character creation. "
             "Your name and friends stay. An operator can undo this.")
 
 
-def reset_text(server, status, body):
+def reset_text(status, body):
     """(what worked, "") or ("", why not) for the relay's answer; status 0 is no answer."""
-    where = GUARDIAN_SERVERS[server]
     try:
         d = json.loads(body.decode("utf-8"))
         result, retry = d.get("result"), d.get("retry")
     except (ValueError, UnicodeDecodeError, AttributeError):
         result, retry = None, None
     if status == 200 and result == "ok":
-        return RESET_DONE.format(where), ""
+        return RESET_DONE, ""
     if status == 0:
-        return "", RESET_OFFLINE.format(where)
+        return "", RESET_OFFLINE
     if status == 401:
-        return "", KEY_REFUSED_TEXT
+        return "", UNKNOWN_GUARDIAN
     if status == 409 and result == "session_open":
-        return "", RESET_SESSION_OPEN.format(where)
+        return "", RESET_SESSION_OPEN
     if status == 429 and result == "already_reset":
         hours = max(1, (retry + 3599) // 3600) if isinstance(retry, int) else 24
-        return "", RESET_AGAIN.format(where, hours, "" if hours == 1 else "s")
+        return "", RESET_AGAIN.format(hours, "" if hours == 1 else "s")
     if result == "failed":
         return "", RESET_FAILED
     if status in (200, 403, 404, 405, 426):        # a server that does not know the call, or does not offer it to this key
@@ -871,7 +842,7 @@ def reset_text(server, status, body):
 
 
 def key_request(url, key, body=None):
-    """(HTTP status, body) of one request with the tester key as the Bearer token; (0, b"") with no answer. No redirect is followed."""
+    """(HTTP status, body) of one request with this PC's secret as the Bearer token; (0, b"") with no answer. No redirect is followed."""
     headers = {"Authorization": "Bearer " + key, "Accept": "application/json", "User-Agent": f"ProjectTigerLinuxLauncher/{VERSION}"}
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -884,10 +855,9 @@ def key_request(url, key, body=None):
         return 0, b""
 
 
-def reset_relay_url(server, key, src):
-    """(the relay address of `server` as d1-linux.sh hosted finds it, "") or ("", why not). Never logged."""
-    url = read_test_relay() if server == "test" else ""
-    url = url or os.environ.get("D1_LAUNCHER_RELAY_URL", "")
+def reset_relay_url(key, src):
+    """(Our servers' relay address as d1-linux.sh hosted finds it, "") or ("", why not). Never logged."""
+    url = os.environ.get("D1_LAUNCHER_RELAY_URL", "")
     for folder in (CONF_DIR, Path(src) if src else None, HERE.parents[1]):
         if url or folder is None:
             continue
@@ -901,26 +871,26 @@ def reset_relay_url(server, key, src):
     if not url:
         status, body = key_request(os.environ.get("D1_RELAY_API") or RELAY_API, key)
         if status in (401, 403):
-            return "", KEY_REFUSED_TEXT
+            return "", UNKNOWN_GUARDIAN
         try:
             url = json.loads(body.decode("utf-8"))["relay_url"] if status == 200 else ""
         except (ValueError, UnicodeDecodeError, KeyError, TypeError):
             url = ""
     if not isinstance(url, str) or not re.match(r"wss?://[^\s\"']+$", url):
-        return "", RESET_OFFLINE.format(GUARDIAN_SERVERS[server])
+        return "", RESET_OFFLINE
     return url, ""
 
 
-def reset_hosted_guardian(key, server, src):
-    """(notice, error) after asking the server `server` ("ours" or "test") to start the key's Guardian over. Blocking."""
-    url, why = reset_relay_url(server, key, src)
+def reset_hosted_guardian(key, src):
+    """(notice, error) after asking Our servers to start the key's Guardian over. Blocking."""
+    url, why = reset_relay_url(key, src)
     if not url:
         return "", why
-    return reset_text(server, *key_request("http" + url[2:], key, json.dumps({"server": server}).encode()))
+    return reset_text(*key_request("http" + url[2:], key, b'{"server": "ours"}'))
 
 
 def forget_account():
-    """Another tester key is saved: the kept account is not its own. Set aside, not deleted: earlier logs hold that name, and scrub() hides it."""
+    """Another Guardian signed in: the kept account is not its own. Set aside, not deleted: earlier logs hold that name, and scrub() hides it."""
     try:
         if read_account_cache():
             os.replace(ACCOUNT_FILE, ACCOUNT_BEFORE)
@@ -970,16 +940,12 @@ def read_what_works(src):
 
 # ---------------------------------------------------------------- plain-language errors
 FRIENDLY = [
-    (r"relay lookup said HTTP 40[13]", "The tester key was rejected.",
-     "Get a new key with /tester-key in the project's Discord and paste it on the Setup page."),
+    (r"relay lookup said HTTP 40[13]|refused: unknown key", "Our servers do not know the Guardian on this PC.", "Press Play again to sign in or to start new."),
     (r"relay lookup said HTTP 429", "Too many connection attempts.", "Wait a minute and press Play again."),
     (r"relay lookup said HTTP 503", "The project's servers are not taking connections right now.", "Try again in a few minutes."),
     (r"relay lookup failed", "Could not reach the project's servers.", "Check your internet connection and try again."),
-    (r"no tester key", "There is no tester key yet.", "Paste your tester key on the Setup page."),
-    (r"is not in the d1t_", "That does not look like a tester key.", "Copy it again from Discord (it starts with d1t_)."),
+    (r"no Guardian on this PC yet", "Our servers could not give this PC a place.", "Check your internet connection and press Play again."),
     (r"servers are full|refused: server full|All places are taken", "The servers are full or being updated right now.", "Waiting and retrying automatically."),
-    (r"still say 'unknown key'|refused: unknown key|Check your tester key", "The servers do not recognise this key.",
-     "Get a new key with /tester-key in Discord and paste it on the Setup page."),
     (r"cannot bind", "The connection needs ports 80 and 443.", "Run Setup > Ports 80 and 443, then press Play again."),
     (r"a game or relay is already running", "A game is already running.", "Close it (or press Stop) and wait a few seconds."),
     (r"emulator did not confirm its contained network|exited before it confirmed", "The emulator did not start properly.",
@@ -1091,7 +1057,7 @@ def build_report(run, env):
     lines.append("d1native settings: " + " ".join(f"{k}={ini[k]}" for k in ("fps", "fps_guard", "fsr", "mouse", "stats") if k in ini))
     lines.append(f"servers built: {servers_built(env.get('D1_SRC', ''))} (relay only: {servers_built(env.get('D1_SRC', ''), True)}); "
                  f"prepared: {prepared(env)} (hosted: {prepared(env, True)}); "
-                 f"network: {lab_up()}; key saved: {key_saved()}; low ports open: {ports_ok()}")
+                 f"network: {lab_up()}; signed in: {bool(read_key())}; low ports open: {ports_ok()}")
     if run is not None:
         run = Path(run)
         lines += ["", f"run folder: {run.name}", "files: " + ", ".join(sorted(p.name for p in run.iterdir()))[:400]]
@@ -1117,15 +1083,21 @@ class AccountThread(QThread):
         self.args = (method, key, name, start)
 
     def run(self):
-        self.done.emit(account_request(*self.args))
+        method, key, *rest = self.args
+        if method == "GET" and not key:              # the first Play on this PC
+            key, status, why = d1_identity.own(KEYFILE) if d1_identity else ("", -1, "Our servers need the whole project folder, not native/ alone.")
+            if not key:
+                self.done.emit({**parse_account(status, b"", "", False), "message": why})
+                return
+        self.done.emit(account_request(method, key, *rest))
 
 
 class ResetThread(QThread):
     done = pyqtSignal(object)
 
-    def __init__(self, parent, key, server, src):
+    def __init__(self, parent, key, src):
         super().__init__(parent)
-        self.args = (key, server, src)
+        self.args = (key, src)
 
     def run(self):
         self.done.emit(reset_hosted_guardian(*self.args))
@@ -1181,7 +1153,7 @@ class AccountDialog(QDialog):
             return
         key = read_key()
         if not key:
-            self.err.setText("Add your tester key first (Settings, Tester key).")
+            self.err.setText(UNKNOWN_GUARDIAN)
             return
         self.busy = True
         self.err.setText("Asking the servers...")
@@ -1204,7 +1176,7 @@ class AccountDialog(QDialog):
         elif r == "rejected":
             self.err.setText(ans["message"])
         elif r == "key_refused":
-            self.err.setText(KEY_REFUSED_TEXT)
+            self.err.setText(UNKNOWN_GUARDIAN)
         else:
             self.err.setText(failed_text(ans))
 
@@ -1293,7 +1265,7 @@ QGroupBox::title { subcontrol-origin: margin; left: 14px; color: #dbb768; }
 # ---------------------------------------------------------------- updating the release (a newer Linux zip of the project)
 # The same rules as the Windows launcher (tools/launcher/src/update.cpp): the newest release comes from the project's own address,
 # only a vX.Y.Z tag counts, the zip must match the SHA-256 in SHA256SUMS-linux.txt (and the digest the release lists, when it lists
-# one), nothing outside the release folder is written, and the user's own data (settings, tester key, the emulator's user/ folder)
+# one), nothing outside the release folder is written, and the user's own data (settings, sign-in, the emulator's user/ folder)
 # is never replaced. The files are swapped in one by one, each old file kept in a backup that puts them back if a step fails.
 UPDATE_URL = "https://d1reimagined.com/api/releases/latest"
 UPDATE_ENV = "D1_UPDATE_API"                      # a test server; plain http is allowed only to 127.0.0.1 or localhost
@@ -3173,17 +3145,10 @@ def read_activities(src):
     return out
 
 
-def activity_problem(activities, hosted, index):
-    """The Windows launcher's rule (activityProblem): '' when the activity can be started."""
-    if not hosted:
-        return "activities are only available on our servers (This PC cannot start them)"
-    if not any(a[0] == index for a in activities):
-        return f"activity {index} is not in activities.tsv"
-    return ""
-
-
 # ---------------------------------------------------------------- the window
-class Launcher(QMainWindow):
+class Launcher(QMainWindow, d1_identity.Window if d1_identity else object):
+    identity_file = KEYFILE
+
     def __init__(self):
         super().__init__()
         ver = ""
@@ -3220,7 +3185,7 @@ class Launcher(QMainWindow):
         self.current_label = ""
         self.problem = None
         self.stopping = False
-        self.full_retries = 0
+        self.full_retries = self.new_retries = 0
         self.last_play = None
         self.ask_cache = None
         self.ask_pid = None
@@ -3300,7 +3265,7 @@ class Launcher(QMainWindow):
             self.set_banner(self.script_problem, "bad" if tiger_dir() else "info")
         elif self.first_run():
             self.tabs.setCurrentIndex(1)
-            self.set_banner("Welcome. Open Setup to choose your game folder and paste your tester key, then press Play. "
+            self.set_banner("Welcome. Open Setup to choose your game folder, then press Play. "
                             "Play does the one-time setup for you, including building d1native.", "info")
         else:
             self.set_banner("Ready.", "ok")
@@ -3480,7 +3445,11 @@ class Launcher(QMainWindow):
         b.setToolTip("Copies a report (keys and server addresses removed) to paste into a message")
         b.clicked.connect(self.copy_report)
         row.addWidget(b)
-        self.items_btn = QPushButton("Items")
+        self.tim_btn = QPushButton("Open TIM")
+        self.tim_btn.clicked.connect(self.on_tim)
+        row.addWidget(self.tim_btn)
+        self.items_btn = QPushButton("Give items")
+        self.items_btn.setToolTip("A local page to look at and change what your Guardians on This PC carry.")
         self.items_btn.clicked.connect(self.on_items)
         row.addWidget(self.items_btn)
         b = QPushButton("Known issues")
@@ -3544,7 +3513,7 @@ class Launcher(QMainWindow):
         t = title_label("Let's get your game ready")
         t.setStyleSheet("font-size: 32px;")
         left.addWidget(t)
-        p = QLabel("Point the launcher at your own copy of the game (update 01.33) and at your Project Tiger release, and paste your tester key. "
+        p = QLabel("Point the launcher at your own copy of the game (update 01.33) and at your Project Tiger release. "
                    "Nothing from your copy of the game leaves this PC.")
         p.setObjectName("cardtext")
         p.setWordWrap(True)
@@ -3578,23 +3547,6 @@ class Launcher(QMainWindow):
         left.addLayout(row)
         self.play_tiger_ok = QLabel("")
         left.addWidget(self.play_tiger_ok)
-        self.key_box = QWidget()
-        kv = QVBoxLayout(self.key_box)
-        kv.setContentsMargins(0, 6, 0, 0)
-        kv.addWidget(QLabel("Tester key (from /tester-key in the project's Discord)"))
-        kl = QHBoxLayout()
-        self.play_key = QLineEdit()
-        self.play_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.play_key.setPlaceholderText("d1t_...")
-        kl.addWidget(self.play_key, 1)
-        b = QPushButton("Paste")
-        b.clicked.connect(lambda: self.play_key.setText(QGuiApplication.clipboard().text()))
-        kl.addWidget(b)
-        b = QPushButton("Save key")
-        b.clicked.connect(lambda: self.save_key(self.play_key))
-        kl.addWidget(b)
-        kv.addLayout(kl)
-        left.addWidget(self.key_box)
         left.addStretch()
         row = QHBoxLayout()
         b = QPushButton("Set up everything")
@@ -3631,7 +3583,6 @@ class Launcher(QMainWindow):
             ("network", "Network", "Local address and hosts entries. Needed again after each restart.", self.act_network),
             ("native", "Build d1native", "Compiles the native game program (gcc and make; under a minute). Again after d1native changes.", self.act_native),
             ("caps", "Ports 80 and 443", "Lets ordinary programs use ports 80 and 443 (until restart). Only for emulators without their own network.", self.act_caps),
-            ("key", "Tester key", "Needed for the project's servers.", self.act_key),
         ]
         for i, (key, title, tip, fn) in enumerate(steps):
             icon = QLabel("")
@@ -3786,27 +3737,11 @@ class Launcher(QMainWindow):
             label_row(form, "Servers", holder, "This PC runs the servers on this computer (an offline test). The item manager needs it.")
             self.rb_local.toggled.connect(self.on_mode)
             self.session = QComboBox()
-            self.session.addItem("Automatic (recommended)", "auto")
             self.session.addItem("Orbit", "orbit")
             self.session.addItem("Mission 1 (A Guardian Rises)", "mission1")
             self.session.setMaximumWidth(420)
             self.session.currentIndexChanged.connect(lambda _i: self.update_card())
             label_row(form, "Start at", self.session, "This PC only. Our servers always start in Orbit, with everyone else.")
-            kh = QWidget()
-            kl = QHBoxLayout(kh)
-            kl.setContentsMargins(0, 0, 0, 0)
-            self.key_edit = QLineEdit()
-            self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-            self.key_edit.setPlaceholderText("d1t_...")
-            kl.addWidget(self.key_edit, 1)
-            for text, fn in (("Paste", lambda: self.key_edit.setText(QGuiApplication.clipboard().text())), ("Save key", self.save_key), ("Remove", self.remove_key)):
-                b = QPushButton(text)
-                b.clicked.connect(fn)
-                kl.addWidget(b)
-            self.key_state = QLabel("")
-            self.key_state.setObjectName("hint")
-            kl.addWidget(self.key_state)
-            label_row(form, "Tester key", kh, "From /tester-key in the project's Discord. It is never shown or logged.")
             gh = QWidget()
             gl = QHBoxLayout(gh)
             gl.setContentsMargins(0, 0, 0, 0)
@@ -3814,6 +3749,9 @@ class Launcher(QMainWindow):
             gl.addWidget(self.guardian_label, 1)
             b = QPushButton("Change name...")
             b.clicked.connect(self.on_rename)
+            gl.addWidget(b)
+            b = QPushButton("Sign in with Discord")
+            b.clicked.connect(lambda: self.sign_in())
             gl.addWidget(b)
             label_row(form, "Guardian", gh)
             lh = QWidget()
@@ -3901,7 +3839,7 @@ class Launcher(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(56, 26, 56, 22)
-        v.addWidget(kicker("On our servers"))
+        v.addWidget(kicker("On This PC"))
         v.addWidget(title_label("Missions & strikes"))
         v.addSpacing(8)
         self.act_list = QListWidget()
@@ -3927,7 +3865,6 @@ class Launcher(QMainWindow):
         row.addStretch()
         v.addLayout(row)
         self.activities = []
-        self.activity = 0
         return w
 
     # ---------------------------------------------------------------- Missions & strikes
@@ -4002,24 +3939,16 @@ class Launcher(QMainWindow):
     def play_activity(self, index):
         if index is None or self.proc is not None:
             return
-        problem = activity_problem(self.activities, self.rb_hosted.isChecked(), index)
-        if problem:
-            QMessageBox.information(self, "This activity cannot start", problem[0].upper() + problem[1:] + ".")
-            return
-        bl = self.blockers(True)
+        bl = self.blockers(False)
         if bl:
             QMessageBox.information(self, "Before we start", "\n".join(bl))
             self.go(1)
             return
         self.qs.setValue("activity_pick", index)
-        self.qs.setValue("servers", "hosted")
-        self.player_name = ""
-        self.activity = index
+        self.qs.setValue("servers", "local")
+        self.rb_local.setChecked(True)
         self.go(0)
-        if read_key():
-            self.check_account("mission1")
-        else:
-            self.start_play(True, "mission1")
+        self.start_play("mission1", index)
 
     def build_diag_tab(self):
         w = QWidget()
@@ -4078,7 +4007,6 @@ class Launcher(QMainWindow):
         self.load_native_settings()
         self.tiger_edit.setText(str(tiger_dir() or read_native().get("D1N_TIGER", "")))
         self.validate_paths()
-        self.update_key_state()
 
     def load_native_settings(self):
         ini = read_ini()
@@ -4234,43 +4162,16 @@ class Launcher(QMainWindow):
         self.set_banner("Project Tiger folder saved." if self.script else self.script_problem, "ok" if self.script else "bad")
         self.refresh_all()
 
-    def save_key(self, edit=None):
-        edit = edit if isinstance(edit, QLineEdit) else self.key_edit
-        key = valid_key_text(edit.text())
-        if not key:
-            QMessageBox.warning(self, "Tester key", "That is not a tester key: d1t_ followed by 32 characters "
-                                "(0-9 and A-Z without I, L, O, U). Copy it again from Discord.")
-            return
-        CONF_DIR.mkdir(parents=True, exist_ok=True)
-        before = read_key()
-        fd = os.open(KEYFILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(key + "\n")
-        os.chmod(KEYFILE, 0o600)
-        if key != before:
-            forget_account()
-        self.key_edit.clear()
-        self.play_key.clear()
-        self.update_key_state()
+    def identity_changed(self):
+        """Another Guardian plays on this PC now: the kept name is not its own."""
+        forget_account()
         self.update_guardian_label()
         self.refresh_all()
-        self.set_banner("Tester key saved.", "ok")
-
-    def remove_key(self):
-        if KEYFILE.is_file() and QMessageBox.question(self, "Tester key", "Remove the saved tester key?") == QMessageBox.StandardButton.Yes:
-            KEYFILE.unlink()
-            self.update_key_state()
-            self.refresh_all()
-
-    def update_key_state(self):
-        if hasattr(self, "guardian_choice"):
-            self.fill_guardian_choice()
-        self.key_state.setText("key saved" if key_saved() else "no key yet")
 
     def restore_choices(self):
         if self.qs.value("servers", "hosted") == "local":
             self.rb_local.setChecked(True)
-        i = self.session.findData(self.qs.value("play_start", "auto"))
+        i = self.session.findData(self.qs.value("play_start", "orbit"))
         if i >= 0:
             self.session.setCurrentIndex(i)
         self.on_mode()
@@ -4315,7 +4216,6 @@ class Launcher(QMainWindow):
             out["caps"] = ("na", "not needed: ports are moved above 1024")
         else:
             out["caps"] = ("ok", "open") if ports_ok() else ("todo", "closed (the Network step opens them too)")
-        out["key"] = ("ok", "saved") if key_saved() else ("na" if self.rb_local.isChecked() else "todo", "not needed for local" if self.rb_local.isChecked() else "no key yet")
         return out
 
     def lite(self):
@@ -4330,22 +4230,20 @@ class Launcher(QMainWindow):
             m, c = marks[s]
             icon.setText(f"<span style='color:{c};font-size:18px'>{m}</span>")
             detail.setText(d)
-            btn.setEnabled(not busy and (self.script is not None or key in ("tools", "folders", "native", "key")))
+            btn.setEnabled(not busy and (self.script is not None or key in ("tools", "folders", "native")))
             btn.setText("Redo" if s == "ok" else "Run")
         hosted = self.rb_hosted.isChecked()
-        self.key_box.setVisible(hosted)
         for w_ in self.build_row_widgets:      # a release carries its servers: nothing to build
             w_.setVisible(REL is None and tiger_dir() is not None)
-        todo = [k for k, (s, _) in st.items() if s == "todo" and (hosted or k not in ("caps", "key"))]
+        todo = [k for k, (s, _) in st.items() if s == "todo" and (hosted or k != "caps")]
         names = {"tools": "system tools", "folders": "folders", "build": "build the servers", "prepare": "prepare the game data",
-                 "network": "network", "native": "build d1native", "caps": "relay permission", "key": "tester key"}
+                 "network": "network", "native": "build d1native", "caps": "relay permission"}
         self.todo_label.setText("Still to do before Play: " + ", ".join(names[k] for k in todo) + "." if todo else "Everything is set up.")
         self.update_card()
         self.update_chrome(st, busy, todo)
         self.play_btn.setEnabled(not busy and self.script is not None)
         self.stop_btn.setEnabled(busy)
         self.bar.setRange(0, 0 if busy else 1)
-        self.update_key_state()
         if self.runs.count() == 0:
             self.refresh_runs()
 
@@ -4363,7 +4261,7 @@ class Launcher(QMainWindow):
         self.status_pill.setProperty("state", state)
         self.status_pill.style().unpolish(self.status_pill)
         self.status_pill.style().polish(self.status_pill)
-        shown = [k for k in st if k != "key" or hosted]
+        shown = list(st)
         passed = sum(1 for k in shown if st[k][0] in ("ok", "na"))
         self.setup_btn.setText(f"Setup  {passed} of {len(shown)}")
         self.checks_pill.setText(f"{passed} of {len(shown)} passed")
@@ -4462,6 +4360,17 @@ class Launcher(QMainWindow):
             self.set_banner(f"The servers are full or being updated right now. Trying again in 30 seconds (attempt {self.full_retries} of 8)...", "warn")
             item = self.last_play
             QTimer.singleShot(30000, lambda: self.retry_play(item))
+        elif code == 76 and label.startswith("Play") and self.new_retries < 12:
+            # d1-linux.sh exits 76 when the servers do not know this PC yet: a Guardian made just now
+            self.queue = []
+            self.new_retries += 1
+            self.set_banner("Getting ready... The first time this can take a minute.", "info")
+            item = self.last_play
+            QTimer.singleShot(5000, lambda: self.retry_play(item))
+        elif code == 76 and label.startswith("Play"):
+            self.queue = []
+            self.set_banner("Our servers do not know the Guardian on this PC.", "warn")
+            self.who_is_playing("", self.check_account)
         elif code != 0:
             self.queue = []
             title, advice = self.problem or (f"\"{label}\" did not finish (exit {code}).",
@@ -4480,7 +4389,6 @@ class Launcher(QMainWindow):
     # ---------------------------------------------------------------- the Play card, the What works panel
     def update_card(self):
         self.card_label.setText(CARD_TEXT)
-        self.card_label.setVisible(self.session.currentData() == "auto")
 
     def load_what_works(self):
         sections = read_what_works(D1N_HOME)
@@ -4516,30 +4424,36 @@ class Launcher(QMainWindow):
         return "none", ""
 
     def refresh_items_button(self):
+        self.items_btn.setVisible(self.rb_local.isChecked())
         if self.rb_local.isChecked():
-            self.items_btn.setEnabled(True)
-            self.items_btn.setToolTip("A local page to look at and change what your Guardian carries, while the game runs on This PC servers.")
+            self.tim_btn.setEnabled(True)
+            self.tim_btn.setToolTip("Moves, equips and locks what your Guardians on This PC have, in your browser.")
             return
         st, _ = self.hosted_items_state()
-        tips = {"idle": "Press Play on our servers first: the item manager is reached through the running session.",
-                "wait": "Waiting for the server to say whether it offers the item manager.",
-                "ok": "A local page to look at and change what your Guardian carries on our servers.",
+        tips = {"idle": "Press Play on our servers first: TIM is reached through the running session.",
+                "wait": "Waiting for the server to say whether it offers TIM.",
+                "ok": "Moves, equips and locks what your Guardians on Our servers have, in your browser. Nothing is given.",
                 "none": "Not available on this server yet.",
-                "cannot": "The item manager could not start on this PC. Close the game and press Play again."}
-        self.items_btn.setEnabled(st == "ok")
-        self.items_btn.setToolTip(tips[st])
+                "cannot": "TIM could not start on this PC. Close the game and press Play again."}
+        self.tim_btn.setEnabled(st == "ok")
+        self.tim_btn.setToolTip(tips[st])
 
-    def on_items(self):
+    def on_tim(self):
+        self.on_items(tim=True)
+
+    def on_items(self, _checked=False, tim=False):
+        """Give items, which is This PC's only, or TIM (/tim/), all there is on Our servers."""
+        self.items_page = "tim/" if tim else ""
         if not self.rb_local.isChecked():
             st, url = self.hosted_items_state()         # read again now: a reconnect can have changed the answer
             if st == "ok":
-                QDesktopServices.openUrl(QUrl(url))
+                QDesktopServices.openUrl(QUrl(url + "tim/"))
             else:
                 self.refresh_items_button()
-                QMessageBox.information(self, "Items", self.items_btn.toolTip())
+                QMessageBox.information(self, "TIM", self.tim_btn.toolTip())
             return
         if self.items_running():
-            QDesktopServices.openUrl(QUrl(self.items_url))
+            QDesktopServices.openUrl(QUrl(self.items_url + self.items_page))
             return
         self.start_items(quiet=False)
 
@@ -4607,7 +4521,7 @@ class Launcher(QMainWindow):
         if getattr(self, "items_quiet", False):
             self.say("items: the item manager is up (started with the launcher)")
             return
-        QDesktopServices.openUrl(QUrl(self.items_url))
+        QDesktopServices.openUrl(QUrl(self.items_url + self.items_page))
         self.set_banner("Item manager opened in your browser. It ends when this launcher closes.", "ok")
 
     def on_items_finished(self, code, _status):
@@ -4635,33 +4549,32 @@ class Launcher(QMainWindow):
         self.say(f"account set ({acct['account']})")          # the id only, never the name
         self.update_guardian_label()
 
-    def check_account(self, session):
+    def check_account(self):
         """Before a Play on the project's servers: ask for the account (a worker thread), then start_play."""
         key = read_key()
         self.set_banner("Checking your Guardian name...", "info")
         self.play_btn.setEnabled(False)
         th = AccountThread(self, "GET", key)
-        th.done.connect(lambda ans, s=session: self.on_account(ans, s))
+        th.done.connect(self.on_account)
         self.acct_thread = th
         th.start()
 
-    def on_account(self, ans, session):
+    def on_account(self, ans):
         self.play_btn.setEnabled(self.proc is None and self.script is not None)
         r = ans["result"]
         if r == "ok":
             self.set_account(ans["account"])
-            self.start_play(True, session)
+            self.start_play("together")
         elif r == "no_account":
             dlg = AccountDialog(self, True)
             if dlg.exec() == QDialog.DialogCode.Accepted and dlg.account:
                 self.set_account(dlg.account)
-                self.start_play(True, session)
+                self.start_play("together")
             else:
                 self.set_banner("No Play: your Guardian has no name yet.", "warn")
         elif r == "key_refused":
-            self.set_banner("The servers did not accept your tester key.", "bad")
-            QMessageBox.warning(self, "Your key was not accepted", KEY_REFUSED_TEXT)
-            self.tabs.setCurrentIndex(1)
+            self.set_banner("Our servers do not know the Guardian on this PC.", "warn")
+            self.who_is_playing(ans.get("message", ""), self.check_account)
         elif not read_account_cache():
             # the first Play needs the name the servers have for you: no name, no game. Retry asks again.
             self.say("account not known on a first run: the Play stops here")
@@ -4671,18 +4584,15 @@ class Launcher(QMainWindow):
             box.setText(failed_text(ans) + "\n\nYour first Play needs the name our servers have for you, so the game does not start without it.")
             box.setStandardButtons(QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel)
             if box.exec() == QMessageBox.StandardButton.Retry:
-                self.check_account(session)
+                self.check_account()
             else:
                 self.set_banner("No Play: your Guardian name could not be checked.", "warn")
         else:
             self.say("account could not be checked: playing as D1Guardian this time")
-            self.start_play(True, session)
+            self.start_play("together")
 
     def on_rename(self):
         key = read_key()
-        if not key:
-            QMessageBox.information(self, "Guardian name", "Add your tester key first (Settings, Tester key).")
-            return
         self.set_banner("Asking the servers...", "info")
         th = AccountThread(self, "GET", key)
         th.done.connect(self.on_rename_answer)
@@ -4698,26 +4608,25 @@ class Launcher(QMainWindow):
                 self.set_banner("Guardian name saved.", "ok")
                 return
         elif r == "key_refused":
-            QMessageBox.warning(self, "Your key was not accepted", KEY_REFUSED_TEXT)
+            self.who_is_playing("", self.on_rename)
         else:
             QMessageBox.warning(self, "Guardian name", failed_text(ans))
         self.set_banner("Ready.", "ok")
 
     def fill_guardian_choice(self):
-        """The Guardians that can start over: the Test server's only with a tester key."""
+        """The Guardians that can start over."""
         keep = self.guardian_choice.currentData()
         self.guardian_choice.clear()
-        for server, name in (("this-pc", "This PC"), ("ours", "Our servers"), ("test", "Test server")):
-            if server != "test" or read_key():
-                self.guardian_choice.addItem(name, server)
+        for server, name in (("this-pc", "This PC"), ("ours", "Our servers")):
+            self.guardian_choice.addItem(name, server)
         self.guardian_choice.setCurrentIndex(max(0, self.guardian_choice.findData(keep)))
 
     def reset_blocked(self):
         """Why a Guardian cannot be started over now; "" when it can."""
         return "Close the game first." if self.proc is not None or self.queue else ""
 
-    def start_over_hosted(self, server, done):
-        """Ask Our servers or the Test server to start the Guardian over; done(notice, error) with the answer."""
+    def start_over_hosted(self, done):
+        """Ask Our servers to start the Guardian over; done(notice, error) with the answer."""
         if getattr(self, "_reset_thread", None) is not None and self._reset_thread.isRunning():
             done("", "A start-over request is already in progress.")
             return
@@ -4726,13 +4635,13 @@ class Launcher(QMainWindow):
         if why:
             done("", why)
             return
-        t = ResetThread(self, key, server, read_env().get("D1_SRC", ""))
+        t = ResetThread(self, key, read_env().get("D1_SRC", ""))
         self._reset_thread = t
 
         def answered(ans):
             self._reset_thread = None
             notice, error = ans or ("", RESET_FAILED)
-            self.say(f"Guardian start-over on {GUARDIAN_SERVERS[server]}: {'done' if notice else 'refused'}")
+            self.say(f"Guardian start-over on Our servers: {'done' if notice else 'refused'}")
             done(notice, error)
 
         t.done.connect(answered)
@@ -4740,17 +4649,16 @@ class Launcher(QMainWindow):
         t.start()
 
     def on_start_over(self):
-        server = self.guardian_choice.currentData()
-        if server == "this-pc":
+        if self.guardian_choice.currentData() == "this-pc":
             self.on_start_over_local()
             return
-        title = f"Start over on {GUARDIAN_SERVERS[server]}"
+        title = "Start over on Our servers"
         why = self.reset_blocked()
         if why:
             QMessageBox.information(self, title, why)
             return
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
-        if QMessageBox.question(self, title + "?", hosted_start_over_ask(server), yes | no, no) != yes:      # Enter keeps the Guardian
+        if QMessageBox.question(self, title + "?", hosted_start_over_ask(), yes | no, no) != yes:      # Enter keeps the Guardian
             return
 
         def done(notice, error):
@@ -4758,7 +4666,7 @@ class Launcher(QMainWindow):
                 QMessageBox.warning(self, title, error)
             else:
                 self.set_banner(notice, "ok")
-        self.start_over_hosted(server, done)
+        self.start_over_hosted(done)
 
     def on_start_over_local(self):
         """Put the This PC Guardian (the responder's player store) aside, so the next This PC run starts with no Guardian: the game offers its
@@ -4773,8 +4681,6 @@ class Launcher(QMainWindow):
             QMessageBox.information(self, "Start over on This PC", "A This PC session is running (the game or its servers, started here or from a terminal). Close it first.")
             return
         session = self.session.currentData()
-        if session == "auto":
-            session = "orbit"          # where a new Guardian starts is up to the game and the servers
         store = local_store_dir(self.script, session)
         if store is None:
             QMessageBox.warning(self, "Start over on This PC", "Could not find where This PC keeps the Guardian. Set your game and source folders in Setup first.")
@@ -4797,7 +4703,7 @@ class Launcher(QMainWindow):
         self.set_banner("Done. The next Play on This PC starts with no Guardian.", "ok")
 
     def retry_play(self, item):
-        if self.proc is None and not self.stopping and self.full_retries and not self.queue:
+        if self.proc is None and not self.stopping and (self.full_retries or self.new_retries) and not self.queue:
             self.enqueue([item])
 
     def after_config(self):
@@ -4823,10 +4729,6 @@ class Launcher(QMainWindow):
             self.choose_tiger()
         else:
             self.choose_game()
-
-    def act_key(self):
-        self.tabs.setCurrentIndex(1)
-        (self.play_key if self.key_box.isVisible() else self.key_edit).setFocus()
 
     def act_build(self):
         bm = missing_tools("build")
@@ -4922,8 +4824,6 @@ class Launcher(QMainWindow):
             out.append("Choose the Project Tiger folder (Setup page, Browse): the Linux release with Play-Linux.sh.")
         elif not self.ensure_script():
             out.append(self.script_problem)
-        if hosted and not key_saved():
-            out.append("Paste your tester key on the Setup page and press Save key.")
         return out
 
     def on_setup_all(self):
@@ -4947,24 +4847,21 @@ class Launcher(QMainWindow):
         session = self.session.currentData()
         self.qs.setValue("servers", "hosted" if hosted else "local")
         self.qs.setValue("play_start", session)
-        if session == "auto":
-            session = "orbit"          # where a new Guardian starts is up to the game and the servers
         bl = self.blockers(hosted)
         if bl:
             QMessageBox.information(self, "Before we start", "\n".join(bl))
             self.tabs.setCurrentIndex(1)
             return
         self.player_name = ""
-        self.activity = 0
-        if hosted and read_key():
-            self.check_account(session)           # who is this? then start_play
-        else:
-            self.start_play(hosted, session)
-
-    def start_play(self, hosted, session):
-        self.full_retries = 0
         if hosted:
-            session = "together"      # Our servers are multiplayer only: every start there is the shared set
+            self.check_account()           # who is this? then start_play
+        else:
+            self.start_play(session)
+
+    def start_play(self, session, activity=0):
+        """`together` is Our servers' shared set; anything else starts on This PC."""
+        hosted = session == "together"
+        self.full_retries = self.new_retries = 0
         self.hosted_items_port = free_local_port() if hosted else 0       # the item manager on our servers (the relay client's --items-port)
         self.hosted_run = ""
         items = self.plan(hosted)
@@ -4980,7 +4877,7 @@ class Launcher(QMainWindow):
                 return
             items.append((f"Play: project's servers, {session}", self.script_cmd("hosted", session)))
         else:
-            items.append((f"Play: local servers, {session}", self.script_cmd("run", session)))
+            items.append((f"Play: local servers, {session}{f' activity {activity}' if activity else ''}", self.script_cmd("run", session, *([str(activity)] if activity else []))))
         self.enqueue(items)
 
     def on_stop(self):
@@ -5096,7 +4993,7 @@ class Launcher(QMainWindow):
         if QMessageBox.question(self, "Update", f"Update Project Tiger from {version_text(installed_version() or (0, 0, 0))} to {version_text(info['version'])}?\n\n"
                                 f"The launcher downloads the Linux release ({size}), checks it, and replaces the files of {REL}: the servers, "
                                 "the relay and the patches this launcher uses (the original launcher there is updated too). d1native is not "
-                                "changed. Your settings, your tester key and your game folder are kept. The launcher then restarts.") != QMessageBox.StandardButton.Yes:
+                                "changed. Your settings, your sign-in and your game folder are kept. The launcher then restarts.") != QMessageBox.StandardButton.Yes:
             return
         dlg = UpdateDialog(self, info, REL)
         dlg.exec()

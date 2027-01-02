@@ -106,7 +106,7 @@ class Gating(unittest.TestCase):
         for name in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
             text = (ROOT / name).read_text(encoding="utf-8")
             starts = text.count('apply_emu_env "')   # every start of the emulator
-            self.assertEqual(text.count('[[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT'), starts, name)
+            self.assertEqual(text.count('[[ "${D1_LAUNCHER_SERVERS:-}" == this-pc ]] || unset D1_TELEPORT'), starts, name)
             self.assertIn("os.replace(tmp, path)", text, name)
             self.assertIn('gen.get("console_language") == lang', text, name)
 

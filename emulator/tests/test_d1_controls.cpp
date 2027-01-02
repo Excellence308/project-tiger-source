@@ -139,7 +139,7 @@ TEST(D1HotkeysTest, OnlyAValueThatParsesIsNoted) {
 TEST(D1HotkeysTest, TeleportLosingItsKeyIsSaid) {
     std::vector<std::string> file;
     EXPECT_EQ(D1Hotkeys::TakeKey(file, {}, "f1", "F1", {}, IsKey),
-              "Teleport (Test servers) had F1 and has no key now.");
+              "Teleport (This PC) had F1 and has no key now.");
     EXPECT_EQ(file, std::vector<std::string>{"hotkey_d1_teleport = unmapped"});
 }
 

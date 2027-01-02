@@ -98,6 +98,20 @@ class ThisPcScripts(unittest.TestCase):
         self.assertGreater(len(keys), 60)
         self.assertEqual({k: (here.get(k, ''), hosted.get(k, '')) for k in sorted(keys) if here.get(k, '') != hosted.get(k, '')}, {}, '(This PC, hosted)')
 
+    def test_a_picked_mission_starts_in_it_with_a_ready_made_guardian(self):
+        code, said, out = self.tool(lambda *_: self.got, '--activity', '213')
+        self.assertEqual((code, said.strip()), (0, 'Mission scripts: on'))
+        profile = self.run_dir / 'this-pc.env'
+        profile.write_text(f"@include {REPO / 'tools' / 'launcher' / 'session-base.env'}\n{out.read_text(encoding='utf-8')}", encoding='utf-8')
+        here = self.resolved(profile)
+        self.assertEqual(here['D1_AH_ACTIVITY_REMAP'], '164:213')
+        self.assertEqual((here.get('D1_AH_SCRIPTS_SKIP', ''), here['D1_AH_MISSION_STEPS']), ('', ''))
+        self.assertTrue(Path(here['D1_SCRIPTS_DIR']).is_dir())
+        for key in ('D1_PROFILE_FILE', 'D1_INVENTORY', 'D1_ROSTER_DIR', 'D1_AH_WORLD_TABLE', 'D1_AH_SENSOR_CLIENTS'):
+            self.assertTrue(Path(here[key]).exists(), key)
+        self.assertEqual([here[k] for k in ('D1_STORE', 'D1_CHARACTER_SELECT', 'D1_GUARDIANS')], [''] * 3)      # the player's own are not touched
+        self.assertEqual(self.tool(lambda *_: self.got, '--activity', '99999')[0], 3)
+
     def test_the_patrols_content_is_read_beside_the_game_and_no_start_waits_for_it(self):
         real, content = subprocess.Popen, self.tmp / 'patrols'
         content.mkdir()
@@ -157,7 +171,7 @@ class ThisPcScripts(unittest.TestCase):
         self.assertTrue((self.run_dir / 'this-pc.env').read_text(encoding='utf-8').startswith('@include /p/base.env\n'))
         for script in ('linux/d1-linux.sh', 'macos/d1-mac.sh'):
             text = (REPO / script).read_text(encoding='utf-8')
-            self.assertRegex(text, r'"\$want" == orbit \]\] && mission_scripts "\$profile" "\$out" "\$D1_SRC/bin/(linux|macos)/node/.*; then profile="\$out/this-pc.env"; fi', script)
+            self.assertRegex(text, r'"\$want" == orbit \|\| -n "\$activity" \]\]; then\n *if mission_scripts "\$profile" "\$out" "\$D1_SRC/bin/(linux|macos)/node/.*; then profile="\$out/this-pc.env"', script)
             self.assertIn('[[ "$want" != mission1 ]] || say "Mission scripts: off', text, script)
 
     @unittest.skipUnless(PWSH, 'pwsh is not installed')

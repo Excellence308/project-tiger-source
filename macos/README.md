@@ -10,13 +10,12 @@
   runs through Rosetta 2 (the starter offers to install it; or `softwareupdate --install-rosetta --agree-to-license`).
   With an arm64 build of the emulator ([how to build it](../emulator/documents/building-macos-arm64.md)) in `bin/macos/`, Rosetta is not needed and not installed.
 - Your own decrypted PS4 dump of Destiny build **56578** (package `01.33`). No game files ship in the zip.
-- For hosted play: your tester key (`/tester-key` in our Discord).
 
 1. Unzip it, open Terminal and clear macOS's download mark once: `xattr -dr com.apple.quarantine <the unzipped folder>`.
    The programs are not signed, so without this Gatekeeper refuses to open them. (Or right-click `Play-macOS.command` > Open, then confirm.)
-2. Double-click `Play-macOS.command`. Choose **2) First-time setup** once: it asks for the game folder and the tester key, writes the client
+2. Double-click `Play-macOS.command`. Choose **2) First-time setup** once: it asks for the game folder, writes the client
    patch and sets the emulator up. It uses `sudo` for the network aliases (once per boot of the Mac).
-3. Choose **1) Play on our servers** (hosted play on the VPS; `hosted together`, the shared server set, so you have one Guardian there). The key stays in `~/.config/ProjectTiger/tester-key`, mode 600; it is never printed.
+3. Choose **1) Play on our servers** (hosted play on the VPS; `hosted together`, the shared server set, so you have one Guardian there). Nobody needs a key: the first Play gets this Mac an identity of its own.
 
 Local play (the servers run on your Mac, no VPS) is `macos/d1-mac.sh prepare`, `net-up`, `config`, then `run`, as described below; the
 release already points `d1-mac.sh` at `bin/macos/` (set `D1_USE_OWN=1` to use your own build instead). Maintainers: [MACOS-RELEASE.md](MACOS-RELEASE.md).
@@ -60,7 +59,7 @@ Run order:
 
 ## Play on Our servers
 
-The game plays on our servers (the VPS) through `d1-relay` and your tester key. Nothing runs locally except `d1-relay` and the emulator, and nothing talks to any service except our servers. It needs only `d1-relay` from the server programs (`cd $D1_SRC/ps4/d1-server && cargo build --release`, natively on the Mac) and the emulator.
+The game plays on our servers (the VPS) through `d1-relay`. Nothing runs locally except `d1-relay` and the emulator, and nothing talks to any service except our servers. It needs only `d1-relay` from the server programs (`cd $D1_SRC/ps4/d1-server && cargo build --release`, natively on the Mac) and the emulator.
 
 ```sh
 ./macos/d1-mac.sh prepare hosted   # once: writes only the client patch (no ELF or manifest: our servers have their own)
@@ -73,8 +72,8 @@ The game plays on our servers (the VPS) through `d1-relay` and your tester key. 
 
 Put these in `~/.config/ProjectTiger/`:
 
-- `tester-key`: your key on one line, `chmod 600` (get one with `/tester-key` in our Discord). The script only checks that the file is not empty; it never prints or copies the key and hands `d1-relay` the file's path (`--key-file`).
-- `launcher.env` (optional): a line `D1_RELAY_URL=...`. Without one the script asks the project's API for the address with your key, as the Windows launcher does (`GET https://d1reimagined.com/api/tester/relay`, the key in a mode 600 header file, never on a command line). It also looks for a `launcher.env` in `D1_SRC` and in the folder above `macos/`. `D1_LAUNCHER_RELAY_URL` sets it for one run. The script never prints, logs or writes the address, switches xtrace off, and takes it, the key and any `D1_RELAY_*` setting out of the environment before the emulator starts. `d1-relay`'s own logs in the run folder can name our servers: do not post `relay.log` or `relay.err.log` as they are.
+- `tester-key.txt` (or the older `tester-key`): the secret our servers know this Mac by, one line, mode 600, made at the first Play. The script never prints or copies it and hands `d1-relay` the file's path (`--key-file`).
+- `launcher.env` (optional): a line `D1_RELAY_URL=...`. Without one the script asks the project's API for the address with that secret, as the Windows launcher does (`GET https://d1reimagined.com/api/tester/relay`, the key in a mode 600 header file, never on a command line). It also looks for a `launcher.env` in `D1_SRC` and in the folder above `macos/`. `D1_LAUNCHER_RELAY_URL` sets it for one run. The script never prints, logs or writes the address, switches xtrace off, and takes it, the key and any `D1_RELAY_*` setting out of the environment before the emulator starts. `d1-relay`'s own logs in the run folder can name our servers: do not post `relay.log` or `relay.err.log` as they are.
 - `D1_PLAYER_NAME` (in `mac.env` or the environment): the Guardian name the emulator signs in as (3 to 16 letters, digits, `_` or `-`; default `D1Guardian`), set in `users.json` at `config` and at every hosted start.
 
 On macOS `lo0` carries only `127.0.0.1`; Linux routes all of `127.0.0.0/8`. `net-up` therefore adds `127.78.0.1` to `127.78.0.32` (where `d1-relay` stands in for the other players in the shared set), `10.77.0.2` (what the game sees) and `127.77.0.2` (the host side of the emulator's contained network), and `hosted` stops with a message naming `d1-mac.sh net-up` when one it needs is missing, this start's own `127.78.0.<n>` included (binding an address that is not on `lo0` fails with `EADDRNOTAVAIL`). The launcher window plans that step by itself.

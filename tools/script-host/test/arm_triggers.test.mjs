@@ -11,11 +11,22 @@ import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet } from "../src/scripts.mjs";
 import { ActivitySession } from "../src/session.mjs";
-import { armTriggerWaits } from "../tools/strike-gen/arm.mjs";
+import { armChains, armTriggerWaits } from "../tools/strike-gen/arm.mjs";
 import { objectiveClass } from "../tools/strike-gen/lib.mjs";
 import { SYNTHETIC_FILES } from "./synthetic.mjs";
 
 const skip = findBullshcript() ? false : "no built BullShcript checkout (set D1_BULLSHCRIPT_DIR)";
+
+describe("armChains", () => {
+  const wait = (n) => [`    ${n}.reset()`, `    sleep_until(${n}.is_triggered())`];
+  it("arms every spot of a thread in front of the first wait, not those of another thread, and only once", () => {
+    const text = ["script a():", ...wait("pt_a"), "    fight()", ...wait("pt_b"), "script b():", ...wait("pt_c"), ""].join("\n");
+    const armed = ["script a():", "    pt_a.reset()", "    pt_b.reset()", "    sleep_until(pt_a.is_triggered())", "    fight()",
+      "    sleep_until(pt_b.is_triggered())", "script b():", ...wait("pt_c"), ""].join("\n");
+    assert.equal(armChains(text), armed);
+    assert.equal(armChains(armed), armed);
+  });
+});
 
 describe("armTriggerWaits", () => {
   it("arms before the first wait on a declared trigger, once, and only there", () => {

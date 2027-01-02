@@ -1209,26 +1209,30 @@ static void install_crash_handler(void) {
 #include <dirent.h>
 // Destiny writes its own crash report (with a "halt information" reason) to
 // /temp0/temp/crash_folder/orbis/<folder>/crash_info.txt. Show the newest one.
-static void show_game_crash_report(void) {
+static int show_game_crash_report(void) {  // 1: a damaged package ended the game
     const char* halt = (const char*)(D1_EBOOT + 0x274412C);  // build 56578: why the game halted itself, also when it wrote no report
-    if (d1_module_by_addr((u64)halt) && *halt) d1_log("the game halted itself: %.1023s", halt);
+    int package = 0;
+    if (d1_module_by_addr((u64)halt) && *halt) {
+        d1_log("the game halted itself: %.1023s", halt);
+        package = strstr(halt, "package registration failed") && *d1_bad_package();
+    }
     char dir[4200];
     snprintf(dir, sizeof dir, "%s/temp0/temp/crash_folder/orbis", g_userdir);
     DIR* d = opendir(dir);
-    if (!d) return;
+    if (!d) return package;
     char best[256] = "";
     struct dirent* de;
     while ((de = readdir(d)))
         if (!strncmp(de->d_name, "crash_folder_", 13) && strcmp(de->d_name, best) > 0)
             snprintf(best, sizeof best, "%s", de->d_name);
     closedir(d);
-    if (!best[0]) return;
+    if (!best[0]) return package;
     char path[4600];
     snprintf(path, sizeof path, "%s/%s/crash_info.txt", dir, best);
     struct stat st;
-    if (stat(path, &st) || time(NULL) - st.st_mtime > 600) return; // only this run's report
+    if (stat(path, &st) || time(NULL) - st.st_mtime > 600) return package; // only this run's report
     FILE* f = fopen(path, "r");
-    if (!f) return;
+    if (!f) return package;
     char line[512];
     int in_halt = 0;
     d1_log("game crash report (%s), written %ld s ago:", best, (long)(time(NULL) - st.st_mtime));
@@ -1238,6 +1242,7 @@ static void show_game_crash_report(void) {
         if (in_halt && line[0]) d1_log("  %s", line);
     }
     fclose(f);
+    return package;
 }
 
 void d1_gpu_summary(void);
@@ -1279,7 +1284,7 @@ void d1_exit_summary(int code) {
     static atomic_int once;
     if (atomic_exchange(&once, 1)) ending_already(code);
     end_within(5, code);
-    show_game_crash_report();                // first: the rest may wait for a lock the fallen thread holds
+    int package = show_game_crash_report();  // first: the rest may wait for a lock the fallen thread holds
     if (code < 128) d1_input_rumble_stop();  // not from a crash handler
     if (code < 128) d1_discord_stop();
 #ifdef __APPLE__
@@ -1299,6 +1304,14 @@ void d1_exit_summary(int code) {
         unsigned c = atomic_load(&copy[i].calls);
         if (!c) break;
         d1_log("  %8u  %s::%s", c, copy[i].lib, copy[i].name ? copy[i].name : copy[i].nid);
+    }
+    if (package) {  // everything else is done: time to read it
+        char text[400];
+        snprintf(text, sizeof text, "Destiny had to close: the game file %s (in the packages folder) is damaged.\n\n"
+                 "Copy this file again from your own copy of the game, then start Destiny again.", d1_bad_package());
+        d1_log("[run] %s", text);
+        atomic_store(&end_at, mono_s() + 120);
+        d1_error_box(text);
     }
     if (g_report) fclose(g_report);
     g_report = NULL;

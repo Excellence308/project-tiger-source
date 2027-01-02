@@ -75,7 +75,7 @@ const D1Action d1_actions[D1_NACT] = {
     {"Sword light attack",  "light_attack",                      B_R1,          0,      0, {D1_BIND_LMB, 0}, SWD, {D1_KEY_FIRE, D1_KEY_FIRE}},   // Left Mouse Button
     {"Sword heavy attack",  "heavy_attack",                      B_R2,          0,      0, {D1_BIND_RMB, 0}, SWD, {D1_KEY_AIM, D1_KEY_AIM}},   // Right Mouse Button
     {"Sword block",         "block",                             B_L2,          0,      0, {6, 0}, SWD, {D1_KEY_MELEE, D1_KEY_MELEE}},             // C
-    {"Teleport forward (Test servers)",     NULL,                0,             0,      0, {58, 0}, D1_CTX_HOT},      // F1
+    {"Teleport forward (This PC)",          NULL,                0,             0,      0, {58, 0}, D1_CTX_HOT},      // F1
     {"Settings panel",                      NULL,                0,             0,      0, {67, 0}, D1_CTX_HOT},      // F10
     {"Fullscreen",                          NULL,                0,             0,      0, {68, 0}, D1_CTX_HOT},      // F11
     {"Screenshot",                          NULL,                0,             0,      0, {69, 0}, D1_CTX_HOT},      // F12

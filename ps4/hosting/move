@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# move [--go]: Our servers change to the other machine, with every Guardian (README.md, "Two machines"). Without --go it only
+# looks and says what it would do. The same command again moves them back. Run it as root on the machine setup-machine ran on.
+# Players are out for about two minutes; a running game follows by itself. Until the record changes, any failure opens the old machine again.
+set -euo pipefail
+go=0; case ${1:-} in '') ;; --go) go=1;; *) sed -n '3,6s/^# \?//p' "$0" >&2; exit 2;; esac
+F=${D1M_FROM:-}; S=/srv/d1/slots
+set -a; . "$F/etc/d1-relay/world.env"; . "$F/etc/d1-relay/site.env"; set +a
+: "${D1W_PEER_SSH:?set by setup-machine}"
+say() { echo "== $*"; }
+here() { ${D1M_HERE:-bash -c} "$1"; }   # D1M_*: for the tests
+there() { ssh -o BatchMode=yes -o ConnectTimeout=15 "$D1W_PEER_SSH" "$1"; }
+W="set -a; . /etc/d1-relay/site.env; . /etc/d1-relay/world.env; set +a;"
+world() { "$1" "$W $S/d1-world $2"; }
+fail() { echo "move: $*" >&2; exit 1; }
+
+say "Look"
+who=$(world here who) || fail "no record to read: is WORLD_RECORD on, and RELAY_URLS set?"
+other=$(there "$W echo \$D1W_MACHINE") || fail "no ssh to the other machine"
+if [[ $who == "$other" ]]; then from=there to=here target=$D1W_MACHINE; else from=here to=there target=$other; fi
+echo "  in charge: ${who:-nobody yet, $D1W_MACHINE is open}; it would be: $target"
+rel='echo $(basename $(readlink /srv/d1/current)) $(sha256sum < /srv/d1/relay/d1-relay | cut -c1-12) $(cat /srv/d1/slots/d1-world /srv/d1/slots/d1-guardians-copy | sha256sum | cut -c1-12)'
+a=$(here "$rel") b=$(there "$rel"); [[ $a == "$b" ]] || fail "the two do not run the same release, relay and scripts: run setup-machine again"
+front=$(world "$from" peer); [[ $front == closed ]] || fail "the other machine's front should answer, with nothing open behind it; it is: $front"
+echo "  same release; the other machine's address answers and is closed"
+sync() { if [[ $from == here ]]; then here "$W $S/d1-guardians-copy push"; else here "$W $S/d1-guardians-copy sync"; fi; }
+if (( ! go )); then
+  echo "  Guardians now: $("$from" "$S/d1-guardians-copy digest store" | cut -d' ' -f2-)"
+  say "Nothing changed. With --go: copy while people play, close $([[ $from == here ]] && echo "this machine" || echo "the other machine"), copy the rest, compare, change the record, open $target"; exit 0
+fi
+
+held=0
+undo() { local rc=$?; if (( held )); then echo "move: stopped half-way: the record decides who opens" >&2; release; world "$from" tick || true; fi; exit $rc; }
+trap undo EXIT
+release() { held=0; "$from" "rm -f /run/d1-world.hold $S/signin-pause; [ ! -e $S/takeover.on.moved ] || mv $S/takeover.on.moved $S/takeover.on"; }
+
+say "Copy while people play"
+if [[ -z $who ]]; then world here claim; fi
+here "systemctl enable -q --now d1-world.timer d1-guardians-copy.timer"
+there "systemctl enable -q --now d1-world.timer"
+sync
+say "Close: nobody new gets in, and no player's PC takes over"
+held=1
+"$from" "touch /run/d1-world.hold $S/signin-pause; [ ! -e $S/takeover.on ] || mv $S/takeover.on $S/takeover.on.moved"
+sleep "${D1M_WAIT:-35}"   # the players' PCs hear within 15 s that nobody takes over
+"$from" "systemctl stop d1-relay.service"
+say "Copy the rest and compare"
+sync
+a=$("$from" "$S/d1-guardians-copy digest store"); b=$("$to" "$S/d1-guardians-copy digest")
+[[ $a == "$b" ]] || fail "the two do not hold the same Guardians: nothing was moved"
+echo "  the same on both: ${a#* }"
+"$from" "$S/d1-guardians-copy keep"   # so that it can take over again should the other one not open
+say "Change the record"
+world "$from" "give $target"
+release
+world "$from" tick
+"$to" "rm -f $S/signin-pause"
+say "Open there"
+for i in $(seq 1 "${D1M_TRIES:-12}"); do
+  world "$to" tick || true
+  if [[ $(world "$from" peer) == open ]]; then say "Open: $target is Our servers. Back: the same command again"; exit 0; fi
+  sleep 5
+done
+fail "the record names $target, but it does not answer yet: see 'journalctl -u d1-world -u d1-relay' there. If it stays so, the record runs out after 3 minutes and the machine before takes over again by itself"

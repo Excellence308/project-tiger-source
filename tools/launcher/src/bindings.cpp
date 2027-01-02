@@ -68,7 +68,7 @@ const std::vector<BindAction>& bindActions() {
         {"heavy", "Heavy weapon (hold)", "3", "triangle", nullptr},
         {"character", "Character screen", "i", "options", nullptr},
         {"ghost", "Ghost / Director", "tab", "touchpad_center", nullptr},
-        {"teleport", "Teleport forward (Test servers)", "f1", "hotkey_d1_teleport", nullptr},
+        {"teleport", "Teleport forward (This PC)", "f1", "hotkey_d1_teleport", nullptr},
         {"panel", "Settings panel", "f10", "hotkey_d1_panel", nullptr},
         {"fullscreen", "Fullscreen", "f11", "hotkey_fullscreen", nullptr},
         {"screenshot", "Screenshot", "f12", "hotkey_capture_frame", nullptr},

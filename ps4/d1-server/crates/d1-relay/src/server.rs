@@ -11,7 +11,7 @@ use crate::ports::Allowlist;
 use crate::sets::{SessionEnder, Sets};
 use crate::ws::{
     pump, shared_set, Ack, BoxSink, BoxStream, Hello, WsIn, WsOut, MAX_HANDSHAKE, MAX_MESSAGE, PATH, SESSIONS,
-    MODDED_SESSION, SHARED_SESSION, SUBPROTOCOL, TEST_SHARED_SESSION,
+    CLOSED, SHARED_SESSION, SUBPROTOCOL,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, State};
@@ -34,6 +34,8 @@ use tower_service::Service;
 
 /// Short on purpose: pre-auth connection limits are otherwise the reverse proxy's job.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const KEYS_PULL_EVERY: Duration = Duration::from_secs(2);
+const KEYS_PULL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a new session waits for its install's older sessions to finish ending.
 const SUPERSEDE_WAIT: Duration = Duration::from_secs(10);
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -63,10 +65,6 @@ pub struct ServerState {
     sessions: Arc<Registry>,
     /// Player numbers of the shared `together` set.
     peers: Arc<PeerHub>,
-    /// Those of the Test servers' `test-together` set: a hub of its own, so no datagram crosses sets.
-    test_peers: Arc<PeerHub>,
-    /// And those of the Modded servers' `modded` set.
-    modded_peers: Arc<PeerHub>,
     shutdown: watch::Sender<bool>,
     active: AtomicUsize,
     /// Folder for the session map files (`--session-map`); nothing is written when unset.
@@ -76,6 +74,8 @@ pub struct ServerState {
     /// The port OPEN_ITEMS streams connect to on each session's own loopback address
     /// (`--items-port`); None leaves the feature off and the Ack silent about it.
     items_port: Option<u16>,
+    /// Fetches the newest keys file (`D1R_KEYS_PULL`), and when it last started.
+    keys_pull: Option<(std::path::PathBuf, tokio::sync::Mutex<Option<std::time::Instant>>)>,
     /// While this file exists, starts on Our servers are held off (`D1R_PAUSE_FILE`): maintenance.
     /// A tester named in it, one a line, still gets in, to check the new version.
     pause_file: Option<std::path::PathBuf>,
@@ -192,9 +192,7 @@ impl ServerState {
         for h in self.keys.hits() {
             for nth in 1..=self.limits.max_sessions_per_tester.max(1) {
                 let name = shared_name(&h.tester, h.account.as_ref(), nth);
-                for set in [SHARED_SESSION, TEST_SHARED_SESSION, MODDED_SESSION] {
-                    own_name(root, set, &h.tester, &name, nth);
-                }
+                own_name(root, SHARED_SESSION, &h.tester, &name, nth);
             }
         }
     }
@@ -229,6 +227,37 @@ impl ServerState {
     /// Ends every session.
     pub fn close(&self) {
         let _ = self.shutdown.send(true);
+    }
+
+    pub fn with_keys_pull(mut self, program: std::path::PathBuf) -> Self {
+        self.keys_pull = Some((program, Default::default()));
+        self
+    }
+
+    /// Whose key this is. The launcher makes its key, and the player the Guardian name, seconds before the first start, so when the
+    /// file has no such key, or no name with it, the newest file is fetched before anybody is turned away.
+    async fn who(&self, key: &str) -> Option<KeyHit> {
+        let hit = self.keys.lookup_hit(key);
+        let Some((program, started)) = self.keys_pull.as_ref().filter(|_| key.starts_with("d1t_")) else { return hit };
+        if hit.as_ref().is_some_and(|h| h.account.is_some()) {
+            return hit;
+        }
+        let asked = std::time::Instant::now();
+        let mut last = started.lock().await;
+        // Who waited here while a later fetch ran has its answer already, so a flood of bad keys costs one fetch per KEYS_PULL_EVERY.
+        if last.is_none_or(|t| t < asked) {
+            if let Some(t) = *last {
+                tokio::time::sleep_until((t + KEYS_PULL_EVERY).into()).await;
+            }
+            *last = Some(std::time::Instant::now());
+            let run = tokio::process::Command::new(program).stdin(std::process::Stdio::null()).kill_on_drop(true).status();
+            if !matches!(tokio::time::timeout(KEYS_PULL_TIMEOUT, run).await, Ok(Ok(s)) if s.success()) {
+                tracing::warn!("the keys file could not be fetched");
+            }
+        }
+        drop(last);
+        self.keys.poll();
+        self.keys.lookup_hit(key)
     }
 
     pub fn with_pause_file(mut self, path: std::path::PathBuf) -> Self {
@@ -294,12 +323,11 @@ impl ServerState {
             limits,
             sessions,
             peers: PeerHub::new(),
-            test_peers: PeerHub::new(),
-            modded_peers: PeerHub::new(),
             shutdown: watch::channel(false).0,
             active: AtomicUsize::new(0),
             session_map: None,
             activities: None,
+            keys_pull: None,
             pause_file: None,
             direct_file: None,
             takeover_file: None,
@@ -555,7 +583,7 @@ async fn keep_ready(s: Arc<ServerState>, hub: Arc<PeerHub>, out: OutQueue, playe
     }
 }
 
-/// "Reset my Guardian": `POST /relay/v1`, `Authorization: Bearer <tester key>`, body `{"server":"ours"|"test"|"modded"}`. The
+/// "Reset my Guardian": `POST /relay/v1`, `Authorization: Bearer <tester key>`, body `{"server":"ours"}`. The
 /// answer is `{"result":..}`: 200 ok, 400 bad_request, 401 key_refused, 403/404 not_available, 409 session_open,
 /// 429 already_reset (with `retry`, seconds), 500 failed. Only the key's own Guardians are named.
 async fn reset(State(s): State<Arc<ServerState>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
@@ -571,13 +599,11 @@ async fn reset(State(s): State<Arc<ServerState>>, headers: HeaderMap, body: axum
         return answer(StatusCode::UNAUTHORIZED, "key_refused", 0);
     };
     let server = serde_json::from_slice::<serde_json::Value>(&body).ok();
-    let server = match server.as_ref().and_then(|v| v.get("server")).and_then(|v| v.as_str()) {
-        Some("ours") => "ours",
-        Some("test") if !hit.public => "test",
-        Some("modded") if !hit.public => "modded",
-        Some("test" | "modded") => return answer(StatusCode::FORBIDDEN, "not_available", 0),
+    match server.as_ref().and_then(|v| v.get("server")).and_then(|v| v.as_str()) {
+        Some("ours") => {}
+        Some("test" | "modded") => return answer(StatusCode::FORBIDDEN, "not_available", 0), // 0.1.49 offers them
         _ => return answer(StatusCode::BAD_REQUEST, "bad_request", 0),
-    };
+    }
     let Some(root) = s.sets.store_root() else { return answer(StatusCode::NOT_FOUND, "not_available", 0) };
     // The folders and names d1-set-run files this key's Guardians under.
     let leaf_of = |h: &KeyHit| h.account.as_ref().map_or(&h.tester, |a| &a.account).clone();
@@ -593,12 +619,8 @@ async fn reset(State(s): State<Arc<ServerState>>, headers: HeaderMap, body: axum
     }
     // Every key of this account: they share the Guardians.
     let testers: Vec<String> = same.into_iter().map(|h| h.tester).chain([hit.tester.clone()]).collect();
-    let targets = match server {
-        "ours" => vec![d1_status::reset::marker(&root.join(SHARED_SESSION), &name)],
-        "modded" => vec![d1_status::reset::marker(&root.join(MODDED_SESSION), &name)],
-        _ => vec![d1_status::reset::marker(&root.join(&leaf), &leaf), d1_status::reset::marker(&root.join(TEST_SHARED_SESSION), &name)],
-    };
-    let limit = root.join(".reset-limit").join(format!("{server}-{leaf}"));
+    let target = d1_status::reset::marker(&root.join(SHARED_SESSION), &name);
+    let limit = root.join(".reset-limit").join(format!("ours-{leaf}"));
     // Their own set, idle, still holds the old Guardian and was set up for it. In a task of its own: a client that
     // goes away must not cancel a stop half-way.
     let (state, idle) = (s.clone(), testers.clone());
@@ -610,7 +632,7 @@ async fn reset(State(s): State<Arc<ServerState>>, headers: HeaderMap, body: axum
     .await;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // Under the sessions' lock: a session that starts now loads its player after the request is on disk.
-    let Some(done) = s.sessions.if_idle(&testers, || ask_reset(&limit, &targets, now)) else {
+    let Some(done) = s.sessions.if_idle(&testers, || ask_reset(&limit, &target, now)) else {
         return answer(StatusCode::CONFLICT, "session_open", 0);
     };
     let (status, result, retry) = match done {
@@ -621,12 +643,12 @@ async fn reset(State(s): State<Arc<ServerState>>, headers: HeaderMap, body: axum
             (StatusCode::INTERNAL_SERVER_ERROR, "failed", 0)
         }
     };
-    tracing::info!(tester = %hit.tester, %server, %result, "guardian reset");
+    tracing::info!(tester = %hit.tester, %result, "guardian reset");
     answer(status, result, retry)
 }
 
-/// Write the reset request to every marker, or to none. Ok(seconds left) when one was made too recently.
-fn ask_reset(limit: &std::path::Path, targets: &[std::path::PathBuf], now: u64) -> std::io::Result<u64> {
+/// Write the reset request and its time, or neither. Ok(seconds left) when one was made too recently.
+fn ask_reset(limit: &std::path::Path, target: &std::path::Path, now: u64) -> std::io::Result<u64> {
     use d1_status::reset::{stamp, write};
     // An empty or garbled file counts as none, and is written again.
     let stamp = |f: &std::path::Path| match stamp(f) {
@@ -637,12 +659,9 @@ fn ask_reset(limit: &std::path::Path, targets: &[std::path::PathBuf], now: u64) 
     if now < last.saturating_add(RESET_EVERY) {
         return Ok(last + RESET_EVERY - now);
     }
-    let before: Vec<u64> = targets.iter().map(|t| stamp(t)).collect::<std::io::Result<_>>()?;
-    let result = targets.iter().try_for_each(|t| write(t, now)).and_then(|()| write(limit, now));
-    if let Err(e) = result {
-        for (t, &was) in targets.iter().zip(&before) {
-            let _ = if was == 0 { std::fs::remove_file(t) } else { write(t, was) };
-        }
+    let was = stamp(target)?;
+    if let Err(e) = write(target, now).and_then(|()| write(limit, now)) {
+        let _ = if was == 0 { std::fs::remove_file(target) } else { write(target, was) };
         return Err(e);
     }
     Ok(0)
@@ -933,9 +952,9 @@ async fn refuse(sink: &mut BoxSink, error: &str) {
     let _ = sink.send(WsOut::Close(1000)).await;
 }
 
-/// A tier=public key may start orbit or together only, with no chosen activity.
+/// A tier=public key may start the shared set only, with no chosen activity. (Of the others, d1-slot lets only dev keys have a set of their own.)
 fn not_on_our_servers(public: bool, session: &str, activity: Option<u16>) -> bool {
-    public && (!matches!(session, "orbit" | SHARED_SESSION) || activity.is_some())
+    public && (session != SHARED_SESSION || activity.is_some())
 }
 
 #[cfg(test)]
@@ -960,12 +979,10 @@ mod tier_tests {
     }
 
     #[test]
-    fn public_keys_get_orbit_and_together_only() {
+    fn public_keys_get_the_shared_set_only() {
         for (sess, act, refused) in [
-            ("orbit", None, false),
+            ("orbit", None, true),
             ("together", None, false),
-            ("test-together", None, true),
-            ("modded", None, true),
             ("mission1", None, true),
             ("tower", None, true),
             ("orbit", Some(164), true),
@@ -988,15 +1005,11 @@ mod tier_tests {
     }
 
     #[test]
-    fn ending_one_shared_set_leaves_the_other_and_own_sessions() {
-        let r = Arc::new(Registry::new(3));
+    fn ending_the_shared_set_leaves_own_sessions() {
+        let r = Arc::new(Registry::new(2));
         let _own = r.register("a", "i1", None, false).unwrap();
         let _ours = r.register("a", "i2", shared_set("together"), false).unwrap();
-        let _test = r.register("a", "i3", shared_set("test-together"), false).unwrap();
-        let test = r.end("test-together", End::Staff);
-        let ours = r.end("together", End::Staff);
-        assert_eq!((test.len(), ours.len()), (1, 1));
-        assert_ne!(test, ours);
+        assert_eq!((r.end("together", End::Staff).len(), r.end("a", End::Staff).len()), (1, 2));
     }
 }
 
@@ -1027,7 +1040,11 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
     if hello.v != 1 {
         return refuse(&mut sink, "unsupported protocol version").await;
     }
-    let Some(hit) = known.or_else(|| s.keys.lookup_hit(&hello.tester_key)) else {
+    let hit = match known {
+        Some(k) => Some(k),
+        None => s.who(&hello.tester_key).await,
+    };
+    let Some(hit) = hit else {
         tracing::info!(%install, "handshake refused: unknown key");
         return refuse(&mut sink, "unknown key").await;
     };
@@ -1037,11 +1054,14 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         return refuse(&mut sink, "unknown key").await;
     }
     let shared = shared_set(&hello.session);
+    if matches!(hello.session.as_str(), "test-together" | "modded") {
+        return refuse(&mut sink, CLOSED).await;
+    }
     if !SESSIONS.contains(&hello.session.as_str()) {
         return refuse(&mut sink, "unknown session").await;
     }
     if not_on_our_servers(public, &hello.session, hello.activity) {
-        return refuse(&mut sink, "not available on Our servers").await;
+        return refuse(&mut sink, CLOSED).await;
     }
     // "server full" because every launcher already waits and tries again on it.
     if (public || shared.is_some()) && s.pause_file.as_ref().is_some_and(|p| paused(p, &tester)) {
@@ -1067,18 +1087,13 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
     let session_id = new_session_id();
     let (out, out_rx) = out_queue();
     // A number in the shared set, before its (maybe slow) start; kept until the session is gone.
-    let seat = if let Some(set) = shared {
-        let hub = match set {
-            TEST_SHARED_SESSION => &s.test_peers,
-            MODDED_SESSION => &s.modded_peers,
-            _ => &s.peers,
-        };
+    let seat = if shared.is_some() {
         // 0.1.49 says 32, but its start script refuses a number above 12.
         let most = hello.peers.filter(|_| hello.release != "0.1.49").unwrap_or(crate::peer::OLD_PEERS);
-        match hub.join_as(hello.number, most, &tester, &hello.install_id, out.clone()) {
+        match s.peers.join_as(hello.number, most, &tester, &hello.install_id, out.clone()) {
             Some(seat) => Some(seat),
             None => {
-                tracing::warn!(%tester, %install, players = hub.held(), "handshake refused: the shared set is full");
+                tracing::warn!(%tester, %install, players = s.peers.held(), "handshake refused: the shared set is full");
                 return refuse(&mut sink, "server full").await;
             }
         }
@@ -1103,7 +1118,8 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         Err(_) => return,
         Ok(Err(e)) => {
             tracing::warn!(%tester, session = %session_id, "no server set: {e}");
-            return refuse(&mut sink, &e).await;
+            // d1-slot's 3: a set of one's own is for dev keys
+            return refuse(&mut sink, if e.ends_with("exit status: 3") { CLOSED } else { &e }).await;
         }
     };
     tracing::info!(
@@ -1158,12 +1174,10 @@ pub async fn session_on(s: Arc<ServerState>, mut sink: BoxSink, mut stream: BoxS
         }
         _ => None,
     };
-    // The player's Discord status, to a client that can take it. Test servers: every session of a tester
-    // but the Our servers' shared set.
+    // The player's Discord status, to a client that can take it.
     let status = hello.status.then(|| {
-        let badge = if !public && hello.session != SHARED_SESSION { d1_status::Badge::Testing } else { d1_status::Badge::Solo };
         let ah = lease.targets.addr(0, crate::status::AH_PORT);
-        tokio::spawn(crate::status::push(mux.dialed.clone(), mux.measure.clone(), status_out, ah, badge, crate::status::STALE)).abort_handle()
+        tokio::spawn(crate::status::push(mux.dialed.clone(), mux.measure.clone(), status_out, ah, d1_status::Badge::Solo, crate::status::STALE)).abort_handle()
     });
     let end = pump(mux, stream, sink, out_rx, Some(kill_rx)).await;
     for t in [status, ready].into_iter().flatten() {

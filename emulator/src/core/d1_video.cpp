@@ -15,6 +15,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_mouse.h>
@@ -1267,14 +1268,24 @@ void DrawTesterTab() {
         }
     }
 
-    Heading("Item manager");
+    Heading("Items");
     const char* items_url = EnvText("D1_ITEMS_URL");
     const bool items_ok = items_url != nullptr && IsLocalItemsUrl(items_url);
+    const char* items_servers = EnvText("D1_LAUNCHER_SERVERS");
+    // The page that gives items is This PC's only.
+    const std::string_view at = items_servers ? items_servers : "";
+    const bool gives = at == "this-pc";
     if (!items_ok) {
         ImGui::BeginDisabled();
     }
-    if (ImGui::Button("Open item manager") && !SDL_OpenURL(items_url)) {
+    if (ImGui::Button("Open TIM") && !SDL_OpenURL((std::string(items_url) + "/tim/").c_str())) {
         browser_status.Set("Could not open the browser.");
+    }
+    if (gives) {
+        ImGui::SameLine();
+        if (ImGui::Button("Give items") && !SDL_OpenURL(items_url)) {
+            browser_status.Set("Could not open the browser.");
+        }
     }
     if (!items_ok) {
         ImGui::EndDisabled();

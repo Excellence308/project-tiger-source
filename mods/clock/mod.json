@@ -1,0 +1,18 @@
+{
+    "id": "clock",
+    "name": "Clock and breaks",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "The time of day in the corner, how long you have been playing, and a friendly word when it is time for a break.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "hours", "type": "choice", "label": "Time", "options": ["24 hours", "12 hours"], "default": "24 hours" },
+        { "key": "played", "type": "bool", "label": "Show how long I have played", "default": true },
+        { "key": "rest", "type": "choice", "label": "Remind me of a break", "options": ["Never", "Every 30 minutes", "Every hour", "Every 2 hours"], "default": "Every hour" }
+    ]
+}

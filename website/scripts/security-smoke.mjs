@@ -6,7 +6,7 @@ const ownerTerms=process.env.PUBLISHER_OWNER_TERMS?new RegExp(process.env.PUBLIS
 const origin='https://d1reimagined.com';
 const browserAgent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
 const attempts=[
- ...['/','/project','/about','/progress','/roadmap','/community','/collaborate','/press','/support','/security','/copyright','/privacy.html','/terms.html','/sitemap.xml','/.well-known/security.txt','/api/public/content'].map(path=>({path,expected:[200],public:true})),
+ ...['/','/project','/about','/progress','/roadmap','/community','/mods','/collaborate','/press','/support','/security','/copyright','/privacy.html','/terms.html','/sitemap.xml','/.well-known/security.txt','/api/public/content'].map(path=>({path,expected:[200],public:true})),
  ...['/.git/HEAD','/.env','/.dev.vars','/backup.sql','/database.sqlite3','/wrangler.jsonc','/README.md','/worker/index.mjs','/runtime/website-audit/development-readme.private.md','/assets/site.js.map','/assets/owner.js','/assets/account.js','/assets/%6fwner.js','//assets/owner.js','/api/debug','/api/requests','/api/requests/challenge','/api/auth/login','/members/api/content','/members/api/requests','/members/api/invitations','/members/media/'+'a'.repeat(64)+'.webp','/members/files/not-a-real-file','/missing-page-for-security-check'].map(path=>({path,expected:[404]})),
  // Every /api/internal/* path demands the publish token before anything else, so retired names answer 401 rather than 404.
  ...['/api/internal/devblogs','/api/internal/mail','/api/internal/invitations'].map(path=>({path,expected:[401]})),

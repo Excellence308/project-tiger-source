@@ -91,15 +91,13 @@ int main() {
         EXPECT(plain.line().find("-Activity") == std::string::npos);
     }
 
-    // This PC greys it out: an activity is allowed only on our servers, with the mission1 session, from the list.
-    EXPECT(activityProblem(list, Session::Mission1, true, 168).empty());
-    EXPECT(!activityProblem(list, Session::Mission1, false, 168).empty());
-    EXPECT(activityProblem(list, Session::Mission1, false, 168).find("only available on our servers") != std::string::npos);
-    EXPECT(!activityProblem(list, Session::Orbit, true, 168).empty());
-    EXPECT(!activityProblem(list, Session::Tower, true, 168).empty());
-    EXPECT(!activityProblem(list, Session::Mission1, true, 169).empty());
-    EXPECT(!activityProblem(list, Session::Mission1, true, -1).empty());
-    EXPECT(activityProblem(list, Session::Orbit, false, 0).empty());
+    // An activity needs the mission1 session and a row of the list.
+    EXPECT(activityProblem(list, Session::Mission1, 168).empty());
+    EXPECT(!activityProblem(list, Session::Orbit, 168).empty());
+    EXPECT(!activityProblem(list, Session::Tower, 168).empty());
+    EXPECT(!activityProblem(list, Session::Mission1, 169).empty());
+    EXPECT(!activityProblem(list, Session::Mission1, -1).empty());
+    EXPECT(activityProblem(list, Session::Orbit, 0).empty());
 
     // The picker's Play (button, Enter, double-click) needs a listed row: an empty list or an unlisted index starts nothing.
     EXPECT(canPlayActivity(list, 168));

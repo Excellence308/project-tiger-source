@@ -1,0 +1,17 @@
+{
+    "id": "rocket-boots",
+    "name": "Rocket boots",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Keep holding jump and rockets carry you up, until the tank is empty. It fills again while you stand.",
+    "group": "Movement",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "tank", "type": "number", "label": "Seconds of rocket", "min": 1, "max": 20, "step": 1, "default": 3 },
+        { "key": "power", "type": "number", "label": "Climb (metres a second)", "min": 4, "max": 15, "step": 1, "default": 7 }
+    ]
+}

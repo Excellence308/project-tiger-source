@@ -4,11 +4,13 @@
     "version": "1.0.0",
     "author": "Project Tiger contributors",
     "description": "A page of its own for the picture: what upscales it (FSR 4, FSR 3.1), and how much of it is really drawn. You see each choice at once.",
+    "group": "Camera and picture",
+    "note": "Which upscaling there is to choose depends on your graphics card, and on a Mac it is MetalFX.",
     "licence": "GPL-2.0-or-later",
     "game": "56578",
     "api": 1,
     "main": "main.js",
-    "servers": ["our", "test", "this-pc"],
+    "servers": ["our", "this-pc"],
     "settings": [
         { "key": "open", "type": "key", "label": "Open the page", "default": "f8" },
         { "key": "quality", "type": "choice", "label": "Quality", "options": ["As the game is set", "Native", "Quality", "Balanced", "Performance", "Ultra performance"], "default": "As the game is set" }

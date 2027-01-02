@@ -37,8 +37,8 @@
   that start with D1_LAUNCHER_ are the launcher's own and are not passed on. The knobs and where they are
   documented: tools/launcher/README.md.
   -Activity <index> plays one story mission, strike or raid from tools/launcher/activities.tsv (its 56578 index) instead of
-  A Guardian Rises: it is valid only with -Session mission1 on hosted servers (our servers), else this script stops with a message.
-  The relay is told with `-RelayActivity <index>` (Start-D1ContainedBoot.ps1; the relay client's `--activity`), and the Discord
+  A Guardian Rises: it is valid only with -Session mission1, else this script stops with a message. On This PC d1-this-pc-scripts.py
+  --activity sets it up; for hosted servers (dev keys only) the relay client is told with `--activity`. The Discord
   status is the activity's name. 0 (the default) is no activity.
   Every session also sets D1_DISCORD=1 (0 when the settings turn it off: D1_LAUNCHER_DISCORD=0) and D1_DISCORD_STATE (the session's name) unless the settings give them.
   -PlayTrace (the launcher passes it exactly while the tester terms are accepted) makes every session, on our servers and on This PC, set
@@ -55,7 +55,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('orbit', 'mission1', 'tower', 'together', 'test-together', 'modded')][string]$Session,
+    [Parameter(Mandatory)][ValidateSet('orbit', 'mission1', 'tower', 'together')][string]$Session,
     [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$Name = ('play-' + (Get-Date).ToString('yyyyMMdd-HHmmss')),
     # D1_KEY=VALUE lines written by the Settings window (empty or missing: the profile's own values).
     [string]$Settings = '',
@@ -167,12 +167,9 @@ if ($Settings -and (Test-Path -LiteralPath $Settings -PathType Leaf)) {
         if ($key.StartsWith('D1_LAUNCHER_')) { $own[$key] = $value } else { $knobs[$key] = $value }
     }
 }
-# Test features live on the Test server only: Our servers and This PC are the original game, so a test-only knob saved in launcher.env
-# (the F10 teleport) does not reach their emulator. The launcher says which place this is in D1_LAUNCHER_SERVERS.
-$testOnlyKnobs = @('D1_TELEPORT')
-$testServer = $env:D1_LAUNCHER_SERVERS -in 'test', 'test-this-pc'
+# The F10 teleport is for This PC only: Our servers are the original game. The launcher says which place this is in D1_LAUNCHER_SERVERS.
 # An empty value unsets: the knob is also removed from an emulator environment the launcher or the user's shell already carries.
-if (-not $testServer) { foreach ($k in $testOnlyKnobs) { $knobs[$k] = '' } }
+if ($env:D1_LAUNCHER_SERVERS -ne 'this-pc') { $knobs['D1_TELEPORT'] = '' }
 # Launcher sessions always have the D1 Video controls (the F10 panel), at 1920x1080 too, whatever launcher.env says: older Settings
 # saves wrote D1_VIDEO=0 at that size. The lab profiles (lab-base.env) keep them off; this script's sessions are the launcher's.
 # The emulator takes D1_FPS over a frame rate saved in config.json, and the launcher writes the render size for the session.
@@ -195,7 +192,7 @@ $env:D1_DIRECT = if ($own['D1_LAUNCHER_DIRECT'] -eq '0') { '0' } else { '1' }
 # Hosted servers: the relay client writes the live status into the emulator's D1_DISCORD_STATUS_FILE; it gets both knobs by
 # inheriting the boot's environment (Start-D1ContainedBoot.ps1), so nothing is passed to it here.
 if (-not $knobs.Contains('D1_DISCORD_STATE')) {
-    $knobs['D1_DISCORD_STATE'] = switch ($Session) { { $_ -in 'orbit', 'together', 'test-together', 'modded' } { 'In orbit' } 'mission1' { if ($activityName) { $activityName } else { 'A Guardian Rises' } } 'tower' { 'The Tower' } }
+    $knobs['D1_DISCORD_STATE'] = switch ($Session) { { $_ -in 'orbit', 'together' } { 'In orbit' } 'mission1' { if ($activityName) { $activityName } else { 'A Guardian Rises' } } 'tower' { 'The Tower' } }
 }
 
 # The profile's [emulator] knobs, resolved the way d1-full-game.ps1 reads them (includes, later wins).
@@ -242,13 +239,26 @@ if ($friends) {
     $Hosted = $friends -eq 'join'
     if ($Hosted) { $Session = 'together' }
 }
-# Test and modded play on This PC have Guardians of their own: its own store folder, beside the one Our servers and This PC share.
 $noIdleKick = -not $Hosted -and $friends -ne 'serve' -and $own['D1_LAUNCHER_NO_IDLE_KICK'] -and $own['D1_LAUNCHER_NO_IDLE_KICK'] -ne '0'
 $ascendToLight = -not $Hosted -and $friends -ne 'serve' -and $own['D1_LAUNCHER_ASCEND_TO_LIGHT'] -and $own['D1_LAUNCHER_ASCEND_TO_LIGHT'] -ne '0'
-$testStore = if ($env:D1_LAUNCHER_SERVERS -in 'test-this-pc', 'modded-this-pc' -and -not $Hosted) { Join-Path (Get-D1UserFolder $env:LOCALAPPDATA) "player-store-$($env:D1_LAUNCHER_SERVERS -replace '-this-pc$')" } else { '' }
+# This PC has one set of Guardians. A player who only has the one of the former Test choice goes on with a copy of it: their Test folder
+# stays as it is. Not after "Start over" (it leaves player-store.<time>): that player wants a new one.
+if (-not $Hosted -and -not $DryRun -and $friends -ne 'serve') {
+    $store = Join-Path (Get-D1UserFolder $env:LOCALAPPDATA) 'player-store'
+    if ((Test-Path "$store-test/account-*.json") -and -not (Test-Path "$store/account-*.json") -and -not (Test-Path "$store.*")) {
+        try {
+            New-Item -ItemType Directory -Force $store | Out-Null
+            Copy-Item "$store-test/*" $store -Recurse -Force
+            'Your Test Guardian on This PC is now your Guardian here.'
+        } catch {
+            Remove-Item "$store/account-*.json" -ErrorAction SilentlyContinue
+            "Your Test Guardian on This PC could not be copied; it is still in $store-test. $($_.Exception.Message)"
+        }
+    }
+}
 if ($Activity -ne 0 -and $Session -ne 'mission1') { throw "-Activity $Activity needs -Session mission1: a story mission, strike or raid plays on the Mission 1 session (this one is $Session)." }
-if ($Activity -ne 0 -and -not $Hosted) { throw "-Activity $Activity needs hosted servers (our servers): This PC cannot start a story mission, strike or raid." }
-$shared = $Session -in 'together', 'test-together', 'modded'   # a shared server set: Our servers' or the Test servers' own
+if ($Activity -ne 0 -and -not $Hosted) { $Session = 'orbit' }   # a picked mission on This PC starts as Orbit does, with its own scripts and Guardian
+$shared = $Session -eq 'together'   # Our servers' shared set
 if ($shared -and -not $Hosted) { throw "-Session $Session needs hosted servers (our servers): Play together is not on This PC." }
 if ($ItemsPort -ne 0 -and (-not $Hosted -or $ItemsPort -lt 1 -or $ItemsPort -gt 65535)) { throw "-ItemsPort $ItemsPort is not valid: the item manager's local port is 1-65535 and needs hosted servers (our servers)." }
 # #660 A tester release's Tower is Mission 1's own start on either servers: the player plays Mission 1, the post-game watch
@@ -354,7 +364,6 @@ function Set-D1TakeOver([string]$Dir) {
     $env:D1_TAKEOVER_DIR = $Dir   # the native game reads it too
     Remove-Item -LiteralPath (Join-Path $Dir 'moved') -ErrorAction SilentlyContinue
     $env:D1_TAKEOVER_SERVE = $null
-    if ($env:D1_TAKEOVER_WINDOWS -ne '1') { return }   # this PC joins but does not host until that was seen to work on Windows
     try {
         $bin = Get-D1ServerBin
         if ((Test-D1Wine) -or -not $bin -or @('shadnet-server', 'd1-responder', 'd1-activity-host', 'd1-pkg' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $bin "$_.exe")) }).Count) { return }
@@ -376,7 +385,7 @@ if ($Hosted) {
     $keyFile = if ($friends) { Join-Path $env:D1_LAUNCHER_FRIENDS_DIR 'key.txt' } else { Join-Path $appData 'tester-key.txt' }
     # The key is only checked for being there; it is never printed, logged or copied, and the relay gets the file's path.
     $keyLine = if (Test-Path -LiteralPath $keyFile -PathType Leaf) { @(Get-Content -LiteralPath $keyFile -TotalCount 1)[0] } else { '' }
-    if (-not $friends -and (-not $keyLine -or -not $keyLine.Trim())) { throw 'Hosted servers: no tester key. Get one with /tester-key in the Discord.' }
+    if (-not $friends -and (-not $keyLine -or -not $keyLine.Trim())) { throw 'Hosted servers: no Guardian on this PC yet. Press Play in Destiny.exe.' }
     $relay = [ordered]@{
         KeyFile = $keyFile; Session = $Session
         InstallId = (Get-D1InstallId (Join-Path $appData 'install-id.txt') -NoWrite:$DryRun)
@@ -471,6 +480,7 @@ function Wait-HostedOutcome([int]$Seconds) {
             return ((@(Get-Content -LiteralPath $statusFile -TotalCount 1 -ErrorAction SilentlyContinue)[0]) + '').Trim()
         }
         if ($Seconds -le 0) { break }
+        if ($statusFile -and (Test-Path -LiteralPath "$statusFile.waiting")) { $deadline = (Get-Date).AddSeconds($Seconds) }   # nobody answers yet: no end to that wait but Cancel
         Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
     ''
@@ -482,7 +492,7 @@ $D1OutcomeExit['unknown-key'] = 76
 function Exit-Session([int]$Code, [int]$WaitSeconds = 0) {
     if ($Hosted -and $statusFile) {
         $outcome = Wait-HostedOutcome $WaitSeconds
-        Remove-Item -LiteralPath $statusFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $statusFile, "$statusFile.waiting" -Force -ErrorAction SilentlyContinue
         if ($D1OutcomeExit.ContainsKey($outcome)) { exit $D1OutcomeExit[$outcome] }
         # The boot reported a failure (the relay or the emulator's contained network): an error code, whatever the script before returned.
         # So did a boot that said nothing in all that time: the launcher then stops what is still there.
@@ -538,7 +548,6 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
     # Only a settings override is passed on. The default is the profile's own ${RUN}/discord-status.json (an output the run folder
     # holds, which the readiness check does not demand to exist); an absolute default in a staging folder that is not made yet made
     # the check refuse the start: "MISSING D1_DISCORD_STATUS_FILE".
-    if ($testStore) { $set += "server:D1_STORE_DIR=$testStore" }
     if ($knobs.Contains('D1_DISCORD_STATUS_FILE') -and $statusFilePath -and -not $Hosted) { $set += "server:D1_DISCORD_STATUS_FILE=$statusFilePath" }   # hosted sessions start no local servers
     # Settings "Frame rate above 30": the 60 Hz engine clock patch ([launch] CLIENT_PATCH; ${REPO} is expanded by d1-full-game.ps1).
     # A native start ($nativeRun) always takes this patch, which
@@ -638,7 +647,8 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
         }
     }
 
-    if (New-D1TowerTable '--orbit-table' 'world-table-cine-live.txt') {
+    # a picked mission brings a world table of its own
+    if (-not ($Activity -and -not $Hosted) -and (New-D1TowerTable '--orbit-table' 'world-table-cine-live.txt')) {
         $set += @('server:D1_AH_WORLD_TABLE=${STAGING}/launcher/mission/world-table-cine-live.txt', 'server:D1_AH_SENSOR_AUTHORITY=3,1,0')
     }
 
@@ -650,7 +660,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
         $python = Join-Path $Repo 'bin\python\python.exe'
         if (-not (Test-Path -LiteralPath $python)) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }
         $out = Join-Path $stage 'mission-scripts.env'
-        if ($DryRun) { $planned += "would run: python -I $(Join-Path $Setup 'd1-this-pc-scripts.py') --node $node --run $stage --out $out (the mission scripts)" }
+        if ($DryRun) { $planned += "would run: python -I $(Join-Path $Setup 'd1-this-pc-scripts.py') --node $node --run $stage --activity $Activity --out $out (the mission scripts)" }
         elseif (-not $python) { 'Mission scripts: off for this session. No Python found.' }
         else {
             try {
@@ -659,7 +669,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
                 # d1-oracle and the plain ELF: for the patrols' beacons and chests
                 $oracle = Get-D1ServerBin
                 if ($oracle) { $oracle = Join-Path $oracle 'd1-oracle.exe' }
-                & $python -I (Join-Path $Setup 'd1-this-pc-scripts.py') --node $node --run $stage --out $out `
+                & $python -I (Join-Path $Setup 'd1-this-pc-scripts.py') --node $node --run $stage --activity $Activity --out $out `
                     "--oracle=$oracle" "--eboot=$(if ($oracle) { Get-D1Path Elf })" `
                     --game $(if ($dump.Base) { $dump.Base } else { $game }) "--update=$($dump.Update)" | Out-Host
                 if ($LASTEXITCODE -eq 0) { $scriptsProfile = [IO.File]::ReadAllText($out) }
@@ -667,6 +677,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
             }
             catch { "Mission scripts: off for this session. $($_.Exception.Message)" }
         }
+        if ($Activity -and -not $scriptsProfile -and -not $DryRun) { throw 'This mission cannot start: see the line above.' }
     }
 
     # The settings' emulator knobs, every one optional (`?`): an emulator build without it drops it and says so.
@@ -689,7 +700,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
         $fullArgs += @('-Set', ($set -join ','))
         if ($DryRun) {
             $planned
-            if ($Hosted) { "hosted servers: d1-relay.exe client --url (hidden) --key-file $($relay.KeyFile) --install-id $($relay.InstallId) --release `"$($relay.Release)`" --session $($relay.Session)$(if ($ItemsPort -gt 0) { " --items-port $ItemsPort" }) (no local server starts; the tester key is not printed)" }
+            if ($Hosted) { "hosted servers: d1-relay.exe client --url (hidden) --key-file $($relay.KeyFile) --install-id $($relay.InstallId) --release `"$($relay.Release)`" --session $($relay.Session)$(if ($ItemsPort -gt 0) { " --items-port $ItemsPort" }) (no local server starts; the secret is not printed)" }
             "would write: $gen, a profile of the settings' knobs (all optional) with '@include $includeName' (a relative name, so a repository path with blanks works)"
             if ($PlayTrace) { 'play trace: D1_PLAYTRACE=<run folder>\boot\playtrace.txt (the run folder the emulator log goes to; the lab launcher expands the run''s ${RUN})' }
             Show-Command $Session (@($pwsh) + $fullArgs + '-DryRun')
@@ -809,26 +820,12 @@ if ($ascendToLight) { $extra += 'D1_ASCEND_TO_LIGHT=1' }
 if ($statusFilePath) { $extra += "D1_DISCORD_STATUS_FILE=$statusFilePath" }
 # The cache pays through the responder's store control file. Keep a fresh
 # tutorial run independent of the player's Orbit inventory.
-if (!$Hosted -and $Session -eq 'mission1' -and !$Activity) {
+if (!$Hosted -and $Session -eq 'mission1') {
     $tutorialRun = Join-Path $S $Name
     $tutorialStore = Join-Path $tutorialRun 'tutorial-store'
     $extra += @('D1_STORE=1', 'D1_REWARDS=1', "D1_STORE_DIR=$tutorialStore", "D1_STORE_CONTROL=$tutorialRun\store-control.txt")
 }
 if ($missionTower) { $extra += 'D1_AH_HOLD_STEPS_IN_SLICE_LOAD=1' }   # as the hosted tower session (#625)
-# #966 D1_LAUNCHER_MISSION_GEAR=1 (off by default): a picked mission's shared Guardian wears a full set (special, heavy, artifact, the
-# Khvostov, armour, class item, Ghost) at the tutorial fixtures' Light (385), with the tutorial's own
-# progress flags. Our servers do the same by default (mission-gear.off there, ps4/hosting/d1-set-run). Here it applies to local servers
-# that play a pick (-Activity above 0), which this script refuses today (hosted servers only, above): the lines are ready for the
-# day This PC can start one. Fixtures: tools/ps4_setup/d1-mission-gear.py. A plain Mission 1 never takes it.
-if ($own['D1_LAUNCHER_MISSION_GEAR'] -and $own['D1_LAUNCHER_MISSION_GEAR'] -ne '0' -and $Activity -gt 0 -and -not $Hosted) {
-    $mg = Join-Path $Fix 'characters'
-    $mgGrant = Join-Path $mg 'grants\profile-mission-gear-th.bin'
-    $extra += @("D1_PROFILE_FILE=$mgGrant",
-        "D1_LOOT_GRANT=0x827dbaf0=0xd100000000000401:$(Join-Path $mg 'grants\khvostov-3598.bin')|$mgGrant",
-        "D1_INVENTORY=$(Join-Path $mg 'inventory-mission-gear')",
-        "D1_ROSTER_DIR=$(Join-Path $mg 'roster-mission-gear')",
-        "D1_LOOT_GRANT_ROSTER=$(Join-Path $mg 'roster-mission-gear')")
-}
 if (Test-Path -LiteralPath $oracle) {
     $extra += @("D1_ACCOUNT_FILE=$V\account-currencies.bin", "D1_ACCOUNT_PUSH_FILE=$S\account-push.bin",
         "D1_VENDOR_SALES=$V\vendor-sales.tsv", "D1_VENDOR_PROFILE_OBJ=$V\vendor-profile.obj",
@@ -851,7 +848,7 @@ if (-not $Hosted) { $agr += '-LocalContained' }   # This PC changes nothing in W
 if (Test-D1TesterMode) { $agr += '-NoAutoSkip' }   # tester sessions: cutscenes play and the player skips (the lab keeps auto-skipping)
 $watch = @($pwsh, '-NoProfile', '-File', (Join-Path $SetupRun 'd1-agr-postgame-watch.ps1'), '-Name', $Name)
 
-if (!$Hosted -and $Session -eq 'mission1' -and !$Activity) {
+if (!$Hosted -and $Session -eq 'mission1') {
     $watchPython = Join-Path $Repo 'bin\python\python.exe'
     if (!(Test-Path -LiteralPath $watchPython)) { $watchPython = (Get-Command python -CommandType Application -ErrorAction Stop).Source }
     $watch += @('-StorePython', $watchPython, '-StoreControl', (Join-Path $tutorialRun 'store-control.txt'))
@@ -863,7 +860,6 @@ foreach ($e in $profileKnobs.GetEnumerator()) { $env_[$e.Key] = $e.Value }
 # #474 Discord presence: the emulator and servers use the same default or settings override (an empty value disables the file).
 $env_['D1_DISCORD_STATUS_FILE'] = $statusFilePath
 foreach ($e in $knobs.GetEnumerator()) { $env_[$e.Key] = $e.Value }
-if ($testStore) { $env_['D1_STORE_DIR'] = $testStore }
 # The tester terms are accepted: the play trace, in the session's folder (d1-agr-run.ps1 makes it before the boot starts the emulator).
 if ($PlayTrace) { $env_['D1_PLAYTRACE'] = Join-Path (Get-Loc Staging) "$Name\playtrace.txt" }
 
@@ -874,7 +870,7 @@ if ($DryRun) {
     elseif ($missionTower) { 'the Tower on This PC: Mission 1''s start; the post-game watch publishes the rewards screens and CONTINUE goes to the Tower' }
     'emulator environment (profile ' + (Split-Path $profilePath -Leaf) + ', then the settings; empty = unset):'
     $env_.GetEnumerator() | ForEach-Object { '  {0,-26} {1}' -f $_.Key, $(if ($_.Value -eq '') { '(unset)' } else { $_.Value }) }
-    if ($Hosted) { "hosted servers: d1-relay.exe client --url (hidden) --key-file $($relay.KeyFile) --install-id $($relay.InstallId) --release `"$($relay.Release)`" --session $($relay.Session)$(if ($Activity -gt 0) { " --activity $Activity" })$(if ($ItemsPort -gt 0) { " --items-port $ItemsPort" }) (started by d1-lab-served.ps1 instead of the servers; the tester key is not printed)" }
+    if ($Hosted) { "hosted servers: d1-relay.exe client --url (hidden) --key-file $($relay.KeyFile) --install-id $($relay.InstallId) --release `"$($relay.Release)`" --session $($relay.Session)$(if ($Activity -gt 0) { " --activity $Activity" })$(if ($ItemsPort -gt 0) { " --items-port $ItemsPort" }) (started by d1-lab-served.ps1 instead of the servers; the secret is not printed)" }
     "would remove before the start: $S\profile-push.bin, .item, .soid, $S\ah-control.txt, $S\account-push.bin"
     if ($Hosted) { 'post-game screens: not started (the hosted servers run their own copy)' } else { Show-Command 'background, hidden: the post-game screens' $watch }
     Show-Command 'waits for "in gameplay (112)"' $agr

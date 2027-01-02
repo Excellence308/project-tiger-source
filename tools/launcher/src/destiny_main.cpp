@@ -24,9 +24,8 @@
 //   Destiny.exe --orbit              start at once: the geared Guardian at orbit, the Director open
 //   Destiny.exe --mission1           start at once: A Guardian Rises, hand-played
 //   Destiny.exe --tower              start at once: the Tower, by the story's own door
-//   Destiny.exe --activity <index>   the Mission 1 session with that story mission, strike or raid (our servers only; tools/launcher/activities.tsv);
+//   Destiny.exe --activity <index>   the Mission 1 session with that story mission, strike or raid (This PC only; tools/launcher/activities.tsv);
 //                                    alone it starts at once, with --mission1 it is the same
-//   Destiny.exe --test --orbit       with a session or --activity: start it on the Test server instead of our servers
 //   Destiny.exe --dry-run [session]  print the commands each session would run; start nothing
 #include <windows.h>
 #include <shellapi.h>
@@ -113,6 +112,7 @@ constexpr UINT kMsgRelay = WM_APP + 2;    // the request for the servers' addres
 constexpr UINT kMsgFriends = WM_APP + 4;  // a friends or clan request of the web home finished (siteReplies)
 constexpr UINT kMsgAccount = WM_APP + 3;  // the request for the account (GET, or the PUT of the Guardian dialog) finished (wParam: which, lParam: 1 for a PUT)
 constexpr UINT kMsgCleaning = WM_APP + 6;   // old session folders are being removed (wParam 1) or done (0)
+constexpr UINT kMsgSignIn = WM_APP + 9;     // the Discord sign-in went on (d1_hosted::signIn())
 constexpr UINT kMsgReset = WM_APP + 7;      // a "start over" on a hosted server was answered (resetReply)
 constexpr UINT kMsgLanguages = WM_APP + 5;  // the scan of the game's packages finished (languagesReply)
 
@@ -178,13 +178,8 @@ struct App {
     bool openCrashReport = false;  // that button was pressed: open the dialog after the frame
     // The hosted servers. The address lives in memory only: never shown, logged, stored, put in a report or in this process' environment.
     bool hosted = false;           // this start plays on the hosted servers
-    bool testRequested = false;    // the web home chose "Test server": the next start() is a test start
-    bool togetherRequested = false;  // and its "Play together": the next start() is the Test servers' shared set
-    bool testTogether = false;       // this start is that set (-Session test-together)
-    bool moddedRequested = false;  // the web home chose the Modded servers (or modded on This PC)
-    bool moddedPlay = false;       // this start is that
-    bool testPlay = false;         // this start plays on the test server (launcher.env D1_TEST_RELAY_URL), its own session choices, no shared set
     bool localPlay = false;        // ... on the player's own local relay (launcher.env D1_LOCAL_RELAY_URL): reports of it are marked and never uploaded
+    ULONGLONG homeRead = 0;        // when the home last read launcher.env; 0: read it at the next frame
     int itemsPort = 0;             // the local port chosen for the item manager of this hosted start (d1items::hostedBegin); 0: none
     std::string relayUrl;          // the address of this Play, kept for the 75 and 76 retries
     std::string testerId;          // the tester id of this Play's relay answer ("" when none); not cleared with the address, a report after the session needs it
@@ -200,14 +195,17 @@ struct App {
     bool accountForPlay = false;   // the Guardian dialog on screen belongs to a Play (Cancel: no Play); false: Settings' rename
     std::atomic<unsigned> accountGen{0};  // which account request counts
     d1l::AccountAnswer accountAnswer;     // the answer of request accountAnswerGen (relayLock)
+    d1l::RelayAnswer identityAnswer;      // ... not Ok: this PC could not get a key, and accountAnswer says nothing
     unsigned accountAnswerGen = 0;
     unsigned accountKeyChanges = 0;       // d1_hosted::keyChanges() when the request that counts was made
-    bool keyDialog = false;        // the dialog on screen has "Enter key" as button 2
+    bool whoDialog = false;        // the dialog on screen asks who is playing (button 6: sign in with Discord, 7: start new)
+    bool signInDialog = false;     // the dialog on screen is the sign-in's: any button ends it
+    bool signInForPlay = false;    // ... and the Play that asked goes on when it is done
+    bool startNewAsked = false, signInAsked = false;  // pressed: done after the frame
     bool pageRename = false;       // the PUT under way is the Servers page's: its answer goes there, not to the ImGui dialog
     std::string startOverAsked;    // the "Start over on ...?" confirm is on screen, for this Guardian (button 5 does it)
     bool accountRetryOffered = false;  // the first-run "Can't check your Guardian name" dialog is on screen (button 4: Retry)
     bool retryPlayAsked = false;       // Retry was pressed: Play again (run after the frame)
-    bool openKeyBox = false;       // that button was pressed: open Setup at the key box after the frame
     d1l::RetryKind retryKind = d1l::RetryKind::None;
     int retriesFull = 0, retriesKey = 0, waitSeconds = 0;
     ULONGLONG waitStart = 0;
@@ -242,9 +240,6 @@ struct App {
         bool set = false;
         d1l::Session session = d1l::Session::Orbit;
         int activity = 0;
-        bool test = false;  // the Play was for the Test server
-        bool together = false;  // and for its shared set
-        bool modded = false;
     } playAfterTerms;
     bool withdrawAsked = false;  // the Withdraw confirm is on screen (button 3 withdraws)
     d1ui::TermsAct termsAct = d1ui::TermsAct::None;  // what the last frame's terms screen asked for (run after the frame)
@@ -444,21 +439,15 @@ std::string nowName() {
     return d1l::runName(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
 }
 
-// Play together (Settings): on Our servers only, read when a start is built (Settings may have changed since the launcher opened).
-bool playTogetherNow() {
-    // Our servers are multiplayer only: every hosted Orbit start is the shared set. The test server keeps the solo sessions.
-    return app.hosted && !app.testPlay;
-}
-
 d1l::Command commandFor(d1l::Session s, bool dryRun) {
     const std::wstring settings = !app.remoteSettings.empty() && exists(app.remoteSettings) ? app.remoteSettings : settingsFile();
     return d1l::sessionCommand(s, narrow(app.pwsh.empty() ? L"pwsh.exe" : app.pwsh), narrow(app.root + kScriptRel), nowName(),
-                               exists(settings) ? narrow(settings) : std::string(), dryRun, app.activity, termsInForce(), app.itemsPort, playTogetherNow(), !app.hosted ? "" : app.testTogether ? "test-together" : app.moddedPlay ? "modded" : "");
+                               exists(settings) ? narrow(settings) : std::string(), dryRun, app.activity, termsInForce(), app.itemsPort, app.hosted);
 }
 
-// "Start over on This PC", after the player said yes: the player store of This PC's own Guardian (the responder's default folder; those of test
-// and modded play on This PC have their own) is renamed aside. Returns what to tell the player, or "" with `error` set and nothing changed.
-std::string startOverThisPc(const std::string& server, std::string& error);
+// "Start over on This PC", after the player said yes: the player store of This PC's own Guardian (the responder's default folder) is renamed
+// aside. Returns what to tell the player, or "" with `error` set and nothing changed.
+std::string startOverThisPc(std::string& error);
 
 struct ProcessEntry {
     DWORD id;
@@ -529,7 +518,7 @@ void showChoice(bool home) {
 void fail(const std::wstring& text, bool offerReport = false, const char* id = "start-failed", const char* title = "Destiny could not start") {
     d1_events::write(L"dialog shown: " + widen(title) + L", text id " + widen(id) + (offerReport ? L", offers a crash report" : L""));
     app.crashOffered = offerReport;
-    app.keyDialog = false;
+    app.whoDialog = app.signInDialog = false;
     std::vector<d1ui::ModalButton> buttons;
     if (offerReport) buttons.push_back({"Send a crash report…", 2, false});  // opens the dialog: nothing is sent before Send there
     buttons.push_back({"OK", 1, true});
@@ -650,7 +639,6 @@ bool fetchNoticeBounded(const std::string& url, std::string& body) {
 struct InfoBoard {
     std::mutex m;
     std::string players, rotation, status;
-    bool modded = false;  // the Modded servers take players
 };
 InfoBoard& infoBoard() {
     static InfoBoard* const board = new InfoBoard;  // never destroyed: the poll thread may outlive main
@@ -669,7 +657,6 @@ void startInfoPoll() {
             for (;;) {
                 try {
                     std::string players, rotation, status;
-                    bool modded = false;
                     if (localView().state != d1l::LocalRelay::State::Off) {  // not Our servers' data while the tester plays on their own relay
                         status.clear();
                     } else {
@@ -677,7 +664,6 @@ void startInfoPoll() {
                         status = "Unreachable";
                         if (fetchNoticeBounded(playersUrl, body)) {
                             players = d1l::playersOnlineText(body);
-                            modded = d1l::moddedOpen(body);
                             if (!players.empty()) status = "Online";
                         }
                         body.clear();
@@ -685,7 +671,6 @@ void startInfoPoll() {
                     }
                     std::lock_guard<std::mutex> g(infoBoard().m);
                     infoBoard().players = std::move(players);
-                    infoBoard().modded = modded;
                     infoBoard().rotation = std::move(rotation);
                     infoBoard().status = std::move(status);
                 } catch (...) {
@@ -847,10 +832,12 @@ std::wstring sessionEnvironment(bool hosted, const std::string& relayUrl, const 
     const std::wstring markFile = folder.empty() ? std::wstring() : folder + L"\\" + widen(d1l::markFileName(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond));
     const d1_ingame::Paths report = inGameReportPaths();
     const auto add = d1l::sessionEnvAdditions(hosted, noticeOff(), narrow(noticeFilePath()), narrow(markFile), hosted ? d1items::hostedUrl() : d1items::localUrl(), narrow(report.request),
-                                              narrow(report.result), app.testPlay ? "test" : app.moddedPlay ? "modded" : "");
+                                              narrow(report.result));
     if (hosted) {
         current = d1l::withEnvEntry(current, d1l::kPlayerNameEnv, d1l::accountNameOk(playerName) ? widen(playerName) : std::wstring());
         current = d1l::withEnvEntry(current, d1l::kRelayUrlEnv, widen(relayUrl));
+        // the relay client asks there again when the address is dead; never for an address set by hand
+        current = d1l::withEnvEntry(current, L"D1_LAUNCHER_RELAY_API", app.localPlay ? std::wstring() : widen(d1l::kRelayEndpoint));
     }
     if (!g_nativeDir.empty()) {
         current = d1l::withEnvEntry(current, L"D1_SHADPS4", g_nativeDir);
@@ -1266,7 +1253,7 @@ std::wstring dryRunChecks(d1l::Session s, std::wstring root, std::wstring pwsh) 
     // The session's own dry run lists every input it needs and says MISSING or NOT READY for the ones it lacks.
     logEvent(L"dry run started");
     const d1l::Command dry = d1l::sessionCommand(s, narrow(pwsh), narrow(root + kScriptRel), nowName(),
-                                                 exists(settingsFile()) ? narrow(settingsFile()) : std::string(), true, app.activity, termsInForce(), 0, playTogetherNow());
+                                                 exists(settingsFile()) ? narrow(settingsFile()) : std::string(), true, app.activity, termsInForce(), 0, app.hosted);
     // On the hosted servers the script's own dry run is given the address too (its environment alone), as the real start is.
     ScopedNativeEnv native;  // in the environment block below, and put back when this check ends
     std::wstring hostedEnv = app.hosted ? d1_hosted::childEnvironment(app.relayUrl, app.account.name) : std::wstring();
@@ -1507,10 +1494,10 @@ void launch() {
     prepareClientKnobs();  // a few seconds at most; never stops the start
     // Our servers: a free local port for the item manager (the relay client listens on it once the server offers items; the game is told the same
     // address). No port found: no item manager this session, nothing else changes.
-    app.itemsPort = app.hosted && !app.testTogether && !app.moddedPlay ? d1items::hostedBegin() : (d1items::hostedEnd(), 0);  // a shared set of testers has none
+    app.itemsPort = app.hosted ? d1items::hostedBegin() : (d1items::hostedEnd(), 0);
     // This PC: the item manager comes with the game, unless Settings say no.
     if (!app.hosted) {
-        const d1l::ItemsButton items = d1items::button(false, true);
+        const d1l::ItemsButton items = d1items::button(false);
         if (d1l::startItemsWithGame(d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile()))).startItems, items)) {
             logEvent(d1items::autoStart() ? L"item manager: started with the game" : L"item manager: could not start (the bundled Python did not run)");
         } else {
@@ -1605,8 +1592,20 @@ void launch() {
 
 void beginChecks(d1l::Session s);
 
+// Where the next Play goes: launcher.env D1_SERVERS, the one place both choices are kept. False, with a message, when it could not be saved.
+bool useServers(d1l::Servers where) {
+    std::string error;
+    const bool ok = d1_hosted::saveServers(where, error);
+    if (!ok) d1ui::modalShow("Destiny could not save your choice", error, {{"OK", 1, true}});
+    d1l_wizard::reloadServers();
+    app.homeRead = 0;
+    invalidate();
+    return ok;
+}
+
 void start(d1l::Session s, int activity = 0) {
     if (app.phase != Phase::Choose) return;
+    if (activity > 0 && !useServers(d1l::Servers::Local)) return;  // a picked mission plays on This PC
     if (app.checking.load()) {  // a cancelled check is still running (a big clean-up can take a while): say so
         d1ui::modalShow("One moment", "Destiny is still finishing the last check (removing old session folders can take a while). Press Play again shortly.",
                         {{"OK", 1, true}});
@@ -1614,10 +1613,7 @@ void start(d1l::Session s, int activity = 0) {
         return;
     }
     if (termsUndecided()) {  // no answer to the tester terms yet (also for a --orbit / --mission1 / --tower start): ask first, then this Play goes ahead
-        app.playAfterTerms = {true, s, activity, app.testRequested, app.togetherRequested, app.moddedRequested};
-        app.testRequested = false;
-        app.moddedRequested = false;
-        app.togetherRequested = false;
+        app.playAfterTerms = {true, s, activity};
         app.termsGate = true;
         app.termsView = {};
         logEvent(L"Play pressed: the tester terms are shown first");
@@ -1632,28 +1628,11 @@ void start(d1l::Session s, int activity = 0) {
     }
     app.hosted = d1l_wizard::testerMode() && d1_hosted::servers(true) == d1l::Servers::Hosted;
     app.localPlay = false;
-    app.testPlay = app.testRequested;
-    app.testRequested = false;
-    app.moddedPlay = app.moddedRequested;
-    app.moddedRequested = false;
-    app.testTogether = app.testPlay && app.togetherRequested;  // without hosted servers a test start is refused below, never played alone
-    app.togetherRequested = false;
-    if ((app.testPlay || app.moddedPlay) && !app.hosted && d1_hosted::servers(true) == d1l::Servers::Hosted) {  // the hosted Test and Modded servers are not available here: never a silent fall back to This PC
-        app.testPlay = false;
-        app.moddedPlay = false;
-        app.hosted = false;
-        logEvent(L"Play pressed: not started, these servers need the hosted servers");
-        d1ui::modalShow("These servers are not available", "The Test and Modded servers run where Our servers do: choose Our servers in Settings, then try again.",
-                        {{"OK", 1, true}});
-        invalidate();
-        return;
-    }
-    if (app.hosted && !app.testPlay) {  // Our servers are multiplayer only: every start there is the shared set (Orbit becomes -Session together), never a solo mission or Tower
-        if (s != d1l::Session::Orbit || activity != 0) logEvent(L"Play pressed: Our servers start the shared set (a solo session was asked for)");
+    if (app.hosted) {  // Our servers are multiplayer only: every start there is the shared set (Orbit becomes -Session together), never a solo mission or Tower
+        if (s != d1l::Session::Orbit) logEvent(L"Play pressed: Our servers start the shared set (a solo session was asked for)");
         s = d1l::Session::Orbit;
-        activity = 0;
     }
-    if (const std::string problem = d1l::activityProblem(app.activities, s, app.hosted, activity); !problem.empty()) {
+    if (const std::string problem = d1l::activityProblem(app.activities, s, activity); !problem.empty()) {
         logEvent(L"Play pressed: not started, activity " + std::to_wstring(activity) + L": " + widen(problem));
         d1ui::modalShow("This activity cannot start", problem + ".", {{"OK", 1, true}});
         app.hosted = false;
@@ -1668,7 +1647,7 @@ void start(d1l::Session s, int activity = 0) {
     GetSystemTimeAsFileTime(&playTime);
     facts.startedFileTime = (static_cast<ULONGLONG>(playTime.dwHighDateTime) << 32) | playTime.dwLowDateTime;
     facts.startedUtc = d1_events::nowUtcIso();
-    facts.mode = app.testPlay ? (app.hosted ? "test server" : "test server on This PC") : app.moddedPlay ? (app.hosted ? "modded servers" : "modded on This PC") : app.hosted ? "our servers" : "This PC";
+    facts.mode = app.hosted ? "our servers" : "This PC";
     facts.session = d1l::sessionWithActivity(s, app.activity);
     facts.lastOutcome = "the start was requested";
     app.startOverAsked.clear();
@@ -1677,10 +1656,10 @@ void start(d1l::Session s, int activity = 0) {
     app.testerId.clear();  // a new Play: the id of an earlier one does not carry over
     app.autoReportSent = false;
     d1_upload::setTesterId(std::string());  // nor into a report about this Play when it fails before launch (This PC, or a refused hosted start)
-    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.testPlay ? (app.hosted ? L", the Test server" : L", This PC (test)") : app.moddedPlay ? (app.hosted ? L", the Modded servers" : L", This PC (modded)") : app.hosted ? L", our servers" : L", This PC"));
+    logEvent(std::wstring(L"Play pressed: session ") + widen(d1l::sessionWithActivity(s, app.activity)) + (app.hosted ? L", our servers" : L", This PC"));
     d1l::LocalRelay local;  // D1_LOCAL_RELAY_URL: Play goes to the tester's own relay, no request to the website for an address
     if (app.hosted) {
-        if (!app.testPlay) local = d1_hosted::localRelay();
+        local = d1_hosted::localRelay();
         if (local.state == d1l::LocalRelay::State::Rejected) {  // never a silent fall back to the hosted relay
             app.hosted = false;
             logEvent(L"Play pressed: not started, D1_LOCAL_RELAY_URL is not a local address: " + widen(local.reason));
@@ -1690,16 +1669,6 @@ void start(d1l::Session s, int activity = 0) {
         }
     }
     if (app.hosted) {
-        // The tester key first: with none, the key box opens instead of a request.
-        std::string key = d1_hosted::loadKey();
-        if (key.empty()) {
-            app.hosted = false;
-            logEvent(L"no saved credential for our servers: Setup opened at its entry box");
-            d1l_wizard::open(app.window, app.root, app.pwsh, false, d1l::NextStep::EnterKey);
-            invalidate();
-            return;
-        }
-        d1_hosted::wipe(key);
         app.retriesFull = app.retriesKey = 0;
         app.retryKind = d1l::RetryKind::None;
         app.relayUrl.clear();
@@ -1715,52 +1684,19 @@ void start(d1l::Session s, int activity = 0) {
     beginChecks(s);
 }
 
-void startTest(d1l::Session s, int activity = 0) {
-    app.testRequested = true;
-    start(s, activity);
-    app.testRequested = false;
-}
-
 // Asks for the relay address, off the UI thread. A Cancel makes this request's answer count for nothing (the generation moves on).
 void requestAddress() {
-    // The test server: launcher.env D1_TEST_RELAY_URL when set (no request to the website; the answer is posted as if it had
-    // come); otherwise Our servers' relay, asked for as usual, with the test session's own Guardian (a solo session, never together).
-    if (app.testPlay && !d1_hosted::testRelay().empty()) {
-        const unsigned gen = ++app.relayGen;
-        d1l::RelayAnswer answer;
-        answer.result = d1l::RelayResult::Ok;
-        answer.url = d1_hosted::testRelay();
-        app.relayStage = true;
-        app.phase = Phase::Checking;
-        showChoice(false);
-        setStatus(L"Connecting to the test server\x2026", describe(app.session));
-        {
-            std::lock_guard<std::mutex> g(app.relayLock);
-            app.relayAnswer = std::move(answer);
-            app.relayAnswerGen = gen;
-        }
-        PostMessageW(app.window, kMsgRelay, gen, 0);
-        return;
-    }
-    std::string key = d1_hosted::loadKey();
-    if (key.empty()) {
-        app.hosted = false;
-        app.phase = Phase::Choose;
-        showChoice(true);
-        setStatus(kChoosePrompt);
-        d1l_wizard::open(app.window, app.root, app.pwsh, false, d1l::NextStep::EnterKey);
-        invalidate();
-        return;
-    }
     app.relayStage = true;
     app.phase = Phase::Checking;
-    logEvent(app.testPlay ? L"address request started (the Test server)" : L"address request started (our servers)");
+    logEvent(L"address request started (our servers)");
     showChoice(false);
     setStatus(L"Connecting to our servers\x2026", describe(app.session));
     const unsigned gen = ++app.relayGen;
     HWND window = app.window;
-    std::thread([gen, window, key = std::move(key)]() mutable {
-        d1l::RelayAnswer answer = d1_hosted::fetchRelay(key);
+    std::thread([gen, window] {
+        std::string key;
+        d1l::RelayAnswer answer = d1_hosted::ownKey(key);
+        if (answer.result == d1l::RelayResult::Ok) answer = d1_hosted::fetchRelay(key);
         d1_hosted::wipe(key);
         {
             // One answer slot: an answer is stored only while its request is still the current one (same lock as the read).
@@ -1775,7 +1711,7 @@ void requestAddress() {
 
 // --- the account (Guardian name) -----------------------------------------------------------------------------------------------
 
-void showKeyOrInfoDialog(const std::string& title, const std::string& text, bool openKeyBox);
+void showRelayDialog(const d1l::RelayDialog& d);
 void clearRelay();
 
 // The account of this Play is known: kept in memory and in account.json (display only), and the name is added to what a report hides.
@@ -1789,20 +1725,23 @@ void setAccount(const d1l::Account& a) {
 // One request about the account on a worker thread: GET (`put` false), or the PUT of the dialog's choice.
 void accountRequest(bool put, std::string name, std::string start) {
     std::string key = d1_hosted::loadKey();
-    if (key.empty()) {  // the key was removed meanwhile: the dialog says so; a Play goes on without a name
-        if (put) d1l_account::setError("Add your tester key first (Settings, Servers).");
+    if (put && key.empty()) {  // it was removed meanwhile
+        d1l_account::setError(d1l::kUnknownGuardianText);
         return;
     }
     const unsigned gen = ++app.accountGen;
     app.accountKeyChanges = d1_hosted::keyChanges();
     HWND window = app.window;
     std::thread([gen, window, put, name = std::move(name), start = std::move(start), key = std::move(key)]() mutable {
-        d1l::AccountAnswer answer = put ? d1_hosted::putAccount(key, name, start) : d1_hosted::fetchAccount(key);
+        const d1l::RelayAnswer own = d1_hosted::ownKey(key);  // the first Play of this PC: it gets its key here
+        d1l::AccountAnswer answer;
+        if (own.result == d1l::RelayResult::Ok) answer = put ? d1_hosted::putAccount(key, name, start) : d1_hosted::fetchAccount(key);
         d1_hosted::wipe(key);
         {
             std::lock_guard<std::mutex> g(app.relayLock);
             if (gen != app.accountGen.load()) return;
             app.accountAnswer = std::move(answer);
+            app.identityAnswer = own;
             app.accountAnswerGen = gen;
         }
         PostMessageW(window, kMsgAccount, gen, put ? 1 : 0);
@@ -1829,18 +1768,18 @@ void showReset(const d1l::ResetResult& r) {
     invalidate();
 }
 
-// Ask Our servers or the Test server to start the Guardian over, on a worker thread; the answer comes back as kMsgReset.
-void resetRequest(const std::string& server) {
+// Ask Our servers to start the Guardian over, on a worker thread; the answer comes back as kMsgReset.
+void resetRequest() {
     std::string key = d1_hosted::loadKey();
     if (app.phase != Phase::Choose || key.empty()) {
         d1_hosted::wipe(key);
-        showReset({false, app.phase != Phase::Choose ? "Close the game first." : "Save your tester key first."});
+        showReset({false, app.phase != Phase::Choose ? "Close the game first." : d1l::kUnknownGuardianText});
         return;
     }
     const HWND window = app.window;
     try {
-        std::thread([window, server, key = std::move(key)]() mutable {
-            d1l::ResetResult r = d1_hosted::resetGuardian(key, server);
+        std::thread([window, key = std::move(key)]() mutable {
+            d1l::ResetResult r = d1_hosted::resetGuardian(key);
             d1_hosted::wipe(key);
             {
                 std::lock_guard<std::mutex> g(resetLock);
@@ -1852,33 +1791,31 @@ void resetRequest(const std::string& server) {
     }
 }
 
-// Before the address: who is this? On the hosted servers (Our servers and the Test server) the Play first asks for the account; a failed answer never blocks the Play.
+// Before the address: who is this? On Our servers the Play first asks for the account; a failed answer never blocks the Play.
 void requestAccount() {
-    if (d1_hosted::loadKey().empty()) {  // requestAddress opens the key box
-        requestAddress();
-        return;
-    }
     app.pageRename = false;
     app.accountStage = true;
     app.phase = Phase::Checking;
     logEvent(L"account request started (our servers)");
     showChoice(false);
-    setStatus(L"Connecting to our servers\x2026", describe(app.session));
+    setStatus(L"Getting ready\x2026", describe(app.session));
     accountRequest(false, {}, {});
 }
 
 void accountDone(unsigned gen, bool put) {
     d1l::AccountAnswer answer;
+    d1l::RelayAnswer own;
     {
         std::lock_guard<std::mutex> g(app.relayLock);
         if (app.accountAnswerGen != gen) return;
         answer = std::move(app.accountAnswer);
         app.accountAnswer = {};
+        own = std::exchange(app.identityAnswer, {});
     }
     if (gen != app.accountGen.load()) return;  // cancelled or replaced meanwhile
-    if (put && app.pageRename && app.accountKeyChanges != d1_hosted::keyChanges()) {  // another key was saved meanwhile: not about its account
+    if (put && app.pageRename && app.accountKeyChanges != d1_hosted::keyChanges()) {  // another Guardian signed in meanwhile: not about its account
         app.pageRename = false;
-        logEvent(L"account change outcome: dropped, another tester key was saved meanwhile");
+        logEvent(L"account change outcome: dropped, another Guardian signed in meanwhile");
         return;
     }
     {
@@ -1895,7 +1832,7 @@ void accountDone(unsigned gen, bool put) {
         logEvent(std::wstring(put ? L"account change outcome: " : L"account request outcome: ") + word + L", HTTP " +
                  (answer.status > 0 ? std::to_wstring(answer.status / 100) + L"xx" : std::wstring(L"no answer")));
     }
-    d1l::RelayAnswer refused;  // the existing "Your key was not accepted" dialog
+    d1l::RelayAnswer refused;  // the "Who is playing?" dialog
     refused.result = d1l::RelayResult::KeyRefused;
     refused.status = 401;
 #ifdef D1L_WEBVIEW_UI
@@ -1907,7 +1844,7 @@ void accountDone(unsigned gen, bool put) {
             postServersPage("Name changed.", "");
             return;
         case d1l::AccountResult::Rejected: postServersPage("", answer.message); return;
-        case d1l::AccountResult::KeyRefused: postServersPage("", "The servers did not accept your tester key. Save the right one under Tester key."); return;
+        case d1l::AccountResult::KeyRefused: postServersPage("", d1l::kUnknownGuardianText); return;
         default: postServersPage("", d1l::accountFailedText(answer)); return;
         }
     }
@@ -1929,16 +1866,17 @@ void accountDone(unsigned gen, bool put) {
         case d1l::AccountResult::Rejected: d1l_account::setError(answer.message); return;  // the server's words; the dialog stays
         case d1l::AccountResult::KeyRefused: {
             d1l_account::close();
-            if (app.accountForPlay) {
-                app.accountForPlay = false;
-                app.accountStage = false;
-                app.phase = Phase::Choose;
-                showChoice(true);
-                setStatus(kChoosePrompt);
-                clearRelay();
+            if (!app.accountForPlay) {
+                d1ui::modalShow("Who is playing?", d1l::kUnknownGuardianText, {{"OK", 1, true}});
+                return;
             }
-            const d1l::RelayDialog d = d1l::relayDialog(refused);
-            showKeyOrInfoDialog(d.title, d.text, d.openKeyBox);
+            app.accountForPlay = false;
+            app.accountStage = false;
+            app.phase = Phase::Choose;
+            showChoice(true);
+            setStatus(kChoosePrompt);
+            clearRelay();
+            showRelayDialog(d1l::relayDialog(refused));
             return;
         }
         default: d1l_account::setError(d1l::accountFailedText(answer)); return;
@@ -1946,6 +1884,16 @@ void accountDone(unsigned gen, bool put) {
     }
     // The GET before a hosted Play.
     if (!app.accountStage || app.phase != Phase::Checking) return;
+    if (own.result != d1l::RelayResult::Ok) {
+        logEvent(L"this PC got no place on our servers: HTTP " + std::to_wstring(own.status));
+        app.accountStage = false;
+        app.phase = Phase::Choose;
+        showChoice(true);
+        setStatus(kChoosePrompt);
+        clearRelay();
+        showRelayDialog(d1l::relayDialog(own));
+        return;
+    }
     switch (answer.result) {
     case d1l::AccountResult::Ok:
         setAccount(answer.account);
@@ -1963,8 +1911,7 @@ void accountDone(unsigned gen, bool put) {
         showChoice(true);
         setStatus(kChoosePrompt);
         clearRelay();
-        const d1l::RelayDialog d = d1l::relayDialog(refused);
-        showKeyOrInfoDialog(d.title, d.text, d.openKeyBox);
+        showRelayDialog(d1l::relayDialog(refused));
         return;
     }
     default:  // too many requests, paused, no connection, an answer not understood
@@ -2042,16 +1989,53 @@ void cancelToHome() {
     setStatus(kChoosePrompt);
 }
 
-// A dialog for an answer or a refusal that has a button for the key box ("Enter key"), else only OK.
-void showKeyOrInfoDialog(const std::string& title, const std::string& text, bool openKeyBox) {
-    logEvent(L"dialog shown: " + widen(title));  // the title is fixed text; the body is not logged
+// The dialog for an answer that is a refusal. When the servers do not know this PC's Guardian the player chooses: sign in, or start new.
+void showRelayDialog(const d1l::RelayDialog& d) {
+    logEvent(L"dialog shown: " + widen(d.title));  // the title is fixed text; the body is not logged
     app.crashOffered = false;
-    app.keyDialog = openKeyBox;
+    app.whoDialog = d.whoAreYou;
     std::vector<d1ui::ModalButton> buttons;
-    if (openKeyBox) buttons.push_back({"Close", 1, false});
-    buttons.push_back(openKeyBox ? d1ui::ModalButton{"Enter key", 2, true} : d1ui::ModalButton{"OK", 1, true});
-    d1ui::modalShow(title, text, buttons, d1ui::ModalKind::Problem, false);
+    if (d.whoAreYou) buttons = {{"Close", 1, false}, {"Start new", 7, false}, {"Sign in with Discord", 6, true}};
+    else buttons = {{"OK", 1, true}};
+    d1ui::modalShow(d.title, d.text, buttons, d1ui::ModalKind::Problem, false);
     invalidate();
+}
+
+// The Discord sign-in, step by step (kMsgSignIn), on whichever screen is up.
+void showSignIn() {
+    const d1_hosted::SignIn now = d1_hosted::signIn();
+    using P = d1_hosted::SignIn::Phase;
+    if (now.phase == P::Idle) return;  // cancelled meanwhile
+    const bool over = now.phase == P::Stopped || now.phase == P::Done;
+    if (now.phase == P::Done) {
+        d1l_settings::refreshAccount();
+        logEvent(L"signed in with Discord");
+    }
+    if (over) d1_hosted::cancelSignIn();
+#ifdef D1L_WEBVIEW_UI
+    if (over && app.webUi) postServersPage(now.phase == P::Done ? "You are signed in." : "", now.text);
+#endif
+    if (now.phase == P::Done && std::exchange(app.signInForPlay, false)) {
+        d1ui::modalClose();
+        app.signInDialog = false;
+        start(app.session, app.activity);
+        invalidate();
+        return;
+    }
+    app.signInDialog = !over;
+    d1ui::modalShow("Sign in with Discord",
+                    now.phase == P::Starting  ? "Asking the website for a sign-in link\xE2\x80\xA6"
+                    : now.phase == P::Waiting ? "Your browser is open. Go on there only if it shows the same code:\n\n" + now.code
+                    : now.phase == P::Done    ? "You are signed in. The next Play is with your account's Guardian."
+                                              : now.text,
+                    {over ? d1ui::ModalButton{"OK", 1, true} : d1ui::ModalButton{"Cancel", 1, false}});
+    invalidate();
+}
+
+void signInNow(bool forPlay) {
+    app.signInForPlay = forPlay;
+    d1_hosted::startSignIn(app.window, kMsgSignIn);
+    showSignIn();
 }
 
 // The address request ended (kMsgRelay).
@@ -2088,8 +2072,7 @@ void relayDone(unsigned gen) {
     showChoice(true);
     setStatus(kChoosePrompt);
     clearRelay();
-    const d1l::RelayDialog d = d1l::relayDialog(answer);
-    showKeyOrInfoDialog(d.title, d.text, d.openKeyBox);
+    showRelayDialog(d1l::relayDialog(answer));
 }
 
 // The script ended with 75 or 76: nothing is left running; wait, then start it again with the same address.
@@ -2097,21 +2080,21 @@ void beginWait(d1l::RetryKind kind) {
     stopEverything();
     int& done = kind == d1l::RetryKind::Full ? app.retriesFull : app.retriesKey;
     const d1l::RetryStep step = d1l::nextRetry(kind, done);
-    if (!step.retry) {  // a new key still not known after three minutes
-        logEvent(L"gave up waiting: the servers still do not know the new key");
-        setOutcome(L"gave up waiting: the servers still do not know the new key");
+    if (!step.retry) {  // still not known after three minutes
+        logEvent(L"gave up waiting: the servers still do not know this PC");
+        setOutcome(L"gave up waiting: the servers still do not know this PC");
         KillTimer(app.window, kTimer);
         app.phase = Phase::Choose;
         showChoice(true);
         setStatus(kChoosePrompt);
         clearRelay();
-        showKeyOrInfoDialog("The servers do not know your key yet", d1l::keyNewGaveUpText(), true);
+        showRelayDialog(d1l::relayDialog({d1l::RelayResult::KeyRefused, 401}));
         return;
     }
     ++done;
-    logEvent(std::wstring(L"waiting before another try: ") + (kind == d1l::RetryKind::Full ? L"the servers are full or being updated" : L"the servers do not know the new key yet") +
+    logEvent(std::wstring(L"waiting before another try: ") + (kind == d1l::RetryKind::Full ? L"the servers are full or being updated" : L"the servers do not know this PC yet") +
              L", try " + std::to_wstring(done) + L", " + std::to_wstring(step.waitSeconds) + L" s");
-    setOutcome(kind == d1l::RetryKind::Full ? L"waiting: the servers were full or being updated" : L"waiting: the servers do not know the new key yet");
+    setOutcome(kind == d1l::RetryKind::Full ? L"waiting: the servers were full or being updated" : L"waiting: the servers do not know this PC yet");
     app.retryKind = kind;
     app.waitSeconds = step.waitSeconds;
     app.waitStart = GetTickCount64();
@@ -2173,7 +2156,7 @@ std::wstring lastLogLine() {
     return line;
 }
 
-std::string startOverThisPc(const std::string& server, std::string& error) {
+std::string startOverThisPc(std::string& error) {
     if (app.phase != Phase::Choose || d1items::isUp()) {
         error = "Close the game first. If you opened the item manager, close Destiny and open it again.";
         return {};
@@ -2193,7 +2176,7 @@ std::string startOverThisPc(const std::string& server, std::string& error) {
     }
     const std::filesystem::path folder = d1l::userFolder(local);
     std::filesystem::path aside;
-    switch (d1l::setFolderAside(folder / (server == "test-this-pc" ? L"player-store-test" : server == "modded-this-pc" ? L"player-store-modded" : L"player-store"), nowName().substr(5), aside)) {  // "play-<date>-<time>"
+    switch (d1l::setFolderAside(folder / L"player-store", nowName().substr(5), aside)) {  // "play-<date>-<time>"
     case d1l::SetAside::Nothing: error = "No Guardian has been saved there yet, so there is nothing to set aside."; return {};
     case d1l::SetAside::Failed: error = "The Guardian's folder could not be moved, so nothing was changed. Close every program that uses it and try again."; return {};
     case d1l::SetAside::Done: break;
@@ -2272,9 +2255,11 @@ void tick() {
         // The boot says in the run folder (or its boot\ folder) when the emulator takes long over its saved shaders. That
         // line goes before a notice: it is the one that explains the wait.
         std::string graphics;
-        if (!emulators.empty() && !app.runFolderLogged.empty()) {
+        if (!app.runFolderLogged.empty() && (app.hosted || !emulators.empty())) {
             for (const wchar_t* sub : {L"\\boot-progress.log", L"\\boot\\boot-progress.log"}) {
-                if (graphics.empty()) graphics = d1l::graphicsWaitDetail(readFile(widen(app.runFolderLogged) + sub));
+                if (!graphics.empty()) break;
+                const std::string log = readFile(widen(app.runFolderLogged) + sub);
+                graphics = emulators.empty() ? d1l::nobodyAnswersDetail(log) : d1l::graphicsWaitDetail(log);
             }
         }
         if (!app.hosted) {
@@ -2397,7 +2382,7 @@ void tick() {
             maybeAutoReport("log", "session ended by servers", false);
             clearRelay();  // the next Play asks for a fresh address
             backHome();  // as after a failed start: Play works at once; the exit code stays 0
-            showKeyOrInfoDialog("Your session ended", d1l::sessionEndedText(ended), false);
+            showRelayDialog({"Your session ended", d1l::sessionEndedText(ended)});
             return;
         }
     }
@@ -2420,7 +2405,7 @@ void tick() {
                 logEvent(L"the session reached its time limit and the script stopped the game");
                 setOutcome(L"the session reached its time limit");
                 backHome();
-                showKeyOrInfoDialog("Your session ended", "The session reached its time limit, so the game was closed.", false);
+                showRelayDialog({"Your session ended", "The session reached its time limit, so the game was closed."});
                 return;
             }
             // No specific line explains it. A non-zero exit code of the emulator (a normal close gives 0) still means it ended on its own.
@@ -2537,13 +2522,11 @@ d1l::InfoSnapshot webInfo() {
     {
         std::lock_guard<std::mutex> g(infoBoard().m);
         info.players = infoBoard().players;
-        if (!infoBoard().modded) info.moddedWhy = "Not open yet.";
         info.rotation = infoBoard().rotation;
         info.status = infoBoard().status;
     }
-    const auto knobs = d1l::parseKnobs(readFile(settingsFile()));
-    const d1l::LauncherSettings saved = d1l::settingsFromKnobs(knobs);
-    if (const auto last = knobs.find(d1l::kKnobPlay); last != knobs.end()) info.playMode = last->second;
+    const d1l::LauncherSettings saved = d1l::settingsFromKnobs(d1l::parseKnobs(readFile(settingsFile())));
+    info.playMode = d1_hosted::servers(true) == d1l::Servers::Hosted ? "ours" : "this-pc";
     info.teleport = saved.teleport;
     info.teleportKey = d1l::keyLabel(d1l_settings::loadKeys().at("teleport"));
     info.language = saved.language >= 0 ? saved.language : 1;
@@ -2613,7 +2596,7 @@ void postWebUiState() {
 // Why the Servers page cannot change the Guardian's name now ("" when it can).
 std::string renameBlocked() {
     if (localServersActive()) return "Not available while you play on your own local servers.";
-    return d1_hosted::keyState().present ? "" : "Save your tester key first.";
+    return d1l_settings::savedGuardianName().empty() ? "You choose a name the first time you play on our servers." : "";
 }
 
 void postServersPage(const std::string& notice, const std::string& error) {
@@ -2621,7 +2604,6 @@ void postServersPage(const std::string& notice, const std::string& error) {
     d1l::ServersSnapshot s;
     s.servers = d1_hosted::servers(d1l_wizard::testerMode());
     s.thisPcWhy = d1l::thisPcBlockedReason(d1_hosted::underWine());
-    s.keySaved = d1_hosted::keyState().present;
     s.guardian = d1l_settings::savedGuardianName();
     s.renameWhy = renameBlocked();
     s.resetWhy = app.phase != Phase::Choose ? "Close the game first." : "";
@@ -2754,25 +2736,17 @@ void webUiMessage(const std::string& json) {
         postServersPage(error.empty() ? "Saved." : "", error);
         break;
     }
-    case d1l::ActionType::SaveKey: {  // checked and kept as Setup's key box does; neither the page nor the log gets it back
-        std::string why;
-        const bool busy = app.phase != Phase::Choose || !webHomeShown();
-        const bool ok = !busy && d1l_wizard::keepKey(action.key, why);
-        d1_hosted::wipe(action.key);
-        if (busy) break;
-        logEvent(ok ? L"settings: tester key saved" : L"settings: the tester key was not saved");
-        postWebUiState();  // Setup's state follows
-        postServersPage(ok ? "Your key is saved." : "", why);
+    case d1l::ActionType::SignIn:
+        if (app.phase == Phase::Choose && webHomeShown()) signInNow(false);
         break;
-    }
     case d1l::ActionType::StartOver: {
         if (app.phase != Phase::Choose || !webHomeShown()) break;
         if (!action.server.ends_with("this-pc")) {
-            resetRequest(action.server);
+            resetRequest();
             break;
         }
         std::string error;
-        const std::string done = startOverThisPc(action.server, error);
+        const std::string done = startOverThisPc(error);
         postServersPage(done, error);
         break;
     }
@@ -2803,8 +2777,8 @@ void webUiMessage(const std::string& json) {
                 d1ui::modalShow("The mission sandbox did not start", narrow(why), {{"OK", 1, true}});
                 invalidate();
             }
-        } else if (const d1l::ItemsButton button = d1items::button(false, true); button.enabled) {
-            d1items::open();
+        } else if (const d1l::ItemsButton button = d1items::button(false); button.enabled) {
+            d1items::open(action.target == "tim");
         } else {
             d1ui::modalShow("Items is not available here", button.tip, {{"OK", 1, true}});
             invalidate();
@@ -2826,14 +2800,8 @@ void webUiMessage(const std::string& json) {
         else if (t == "setup") act.kind = d1ui::HomeKind::OpenSetup;
         else if (t == "report-send") act.kind = d1ui::HomeKind::SendReport;
         else if (t == "report-save") act.kind = d1ui::HomeKind::BugReport;
-        else if (t == "activities") {  // the Test servers' list, whatever the last Play was on
-            std::string error;
-            if (!d1_hosted::saveServers(d1l::Servers::Hosted, error)) {
-                d1ui::modalShow("Destiny could not save your choice", error, {{"OK", 1, true}});
-                invalidate();
-                break;
-            }
-            d1l_wizard::reloadServers();
+        else if (t == "activities") {  // it plays on This PC, whatever the last Play was on
+            if (!useServers(d1l::Servers::Local)) break;
             act.kind = d1ui::HomeKind::PickActivity;
         }
         app.pending = act;
@@ -2854,39 +2822,13 @@ void webUiMessage(const std::string& json) {
             invalidate();
             break;
         }
-        // Our servers and This PC are one Play button: Orbit (hosted, that is the shared set; the game's own menus route from there). The test
-        // server keeps the three sessions and an activity.
-        std::string error;
-        const bool local = action.target == "this-pc" || action.target == "test-this-pc" || action.target == "modded-this-pc";
-        if (!d1_hosted::saveServers(local ? d1l::Servers::Local : d1l::Servers::Hosted, error)) {
-            d1ui::modalShow("Destiny could not save your choice", error, {{"OK", 1, true}});
-            invalidate();
-            break;
-        }
-        d1l_wizard::reloadServers();
-        {
-            const std::wstring file = settingsFile();
-            auto knobs = d1l::parseKnobs(readFile(file));
-            knobs[d1l::kKnobPlay] = action.target;
-            if (file.empty() || !d1l::writeDurable(std::filesystem::path(file), d1l::writeKnobs(knobs))) logEvent(L"home: could not save which servers were chosen");
-        }
-        app.moddedRequested = action.target == "modded" || action.target == "modded-this-pc";
-        d1l::Session session = d1l::Session::Orbit;
-        const bool testTarget = action.target == "test" || action.target == "test-this-pc";
-        if (testTarget) {
-            app.testRequested = true;
-            if (action.session == "mission1") session = d1l::Session::Mission1;
-            if (action.session == "tower") session = d1l::Session::Tower;
-            app.togetherRequested = action.session == "test-together";  // an Orbit start of the Test servers' shared set
-        }
-        const int activity = testTarget && session == d1l::Session::Mission1 ? action.activity : 0;
+        // Orbit (hosted, that is the shared set; the game's own menus route from there), or the session This PC's tools name.
+        if (!useServers(action.target == "this-pc" ? d1l::Servers::Local : d1l::Servers::Hosted)) break;
+        const d1l::Session session = action.session == "mission1" ? d1l::Session::Mission1 : d1l::Session::Orbit;
         app.session = session;
-        app.activity = activity;
+        app.activity = 0;
         syncWebHome();  // hides the home: the Play's own screens are the ImGui ones
-        start(session, activity);
-        app.testRequested = false;
-        app.togetherRequested = false;
-        app.moddedRequested = false;
+        start(session);
         syncWebHome();
         break;
     }
@@ -3066,21 +3008,16 @@ void renderFrame() {
         d1ui::HomeModel model;
         model.tester = d1l_wizard::testerMode();
         {   // launcher.env is read at most once a second, not on every frame
-            static ULONGLONG lastRead = 0;
             static bool hosted = false;
             static d1ui::FirstRun firstRun = d1ui::FirstRun::None;
             const ULONGLONG now = GetTickCount64();
-            if (now - lastRead > 1000 || lastRead == 0) {
-                lastRead = now;
+            if (now - app.homeRead > 1000 || app.homeRead == 0) {
+                app.homeRead = now;
                 hosted = model.tester && d1_hosted::servers(true) == d1l::Servers::Hosted;
                 firstRun = firstRunStep(hosted);
             }
             model.hosted = model.tester && hosted;
             model.firstRun = firstRun;
-        }
-        {
-            std::lock_guard<std::mutex> g(infoBoard().m);
-            if (!infoBoard().modded) model.moddedWhy = "Not open yet.";
         }
         model.releaseLabel = app.releaseLabel;
         model.canUpdate = app.update.has_value();
@@ -3110,7 +3047,7 @@ void renderFrame() {
         offerEvents = endable && app.webUi && app.webUi->isReady() && !app.webUi->failed();
 #endif
         if (d1ui::drawProgress(narrow(app.statusLine), narrow(app.detailLine), size, offerReport ? &saveReport : nullptr, endable ? "End session" : "Cancel",
-                                noticeBannerNow(), app.phase == Phase::Playing && app.hosted && app.testPlay && !app.testTogether,
+                                noticeBannerNow(), app.phase == Phase::Playing && app.hosted && d1items::button(true).enabled,
                                 offerEvents ? &app.eventsAsked : nullptr)) {
             if (endable) {
                 app.endSessionAsked = true;  // done after the frame: it stops processes and changes the screen
@@ -3129,13 +3066,15 @@ void renderFrame() {
     if (d1l_account::isOpen()) animating = d1l_account::draw(size) || animating;  // over the screen, under any message
     if (const int pressed = d1ui::modalDraw(size); pressed != 0) {
         if (pressed == 2 && app.crashOffered) app.openCrashReport = true;
-        if (pressed == 2 && app.keyDialog) app.openKeyBox = true;
-        if (pressed == 5 && app.startOverAsked.ends_with("this-pc")) {  // "Start over on ...?" confirmed
+        if (app.whoDialog && (pressed == 6 || pressed == 7)) (pressed == 6 ? app.signInAsked : app.startNewAsked) = true;
+        if (app.signInDialog) d1_hosted::cancelSignIn();
+        app.whoDialog = app.signInDialog = false;
+        if (pressed == 5 && app.startOverAsked == "this-pc") {  // "Start over on ...?" confirmed
             std::string error;
-            const std::string done = startOverThisPc(app.startOverAsked, error);
+            const std::string done = startOverThisPc(error);
             d1ui::modalShow(error.empty() ? "Your Guardian is set aside" : "Start over", error.empty() ? done : error, {{"OK", 1, true}});
         } else if (pressed == 5 && !app.startOverAsked.empty()) {
-            resetRequest(app.startOverAsked);
+            resetRequest();
         }
         if (pressed == 3 && app.withdrawAsked) declineTerms(true);  // "Withdraw" confirmed: recording and automatic reports stop from the next Play
         if (pressed == 4 && app.accountRetryOffered) app.retryPlayAsked = true;
@@ -3143,7 +3082,6 @@ void renderFrame() {
         app.withdrawAsked = false;
         app.startOverAsked.clear();
         app.crashOffered = false;
-        app.keyDialog = false;
         invalidate();
     }
     ImGui::End();
@@ -3204,9 +3142,6 @@ void runPending() {
             if (app.playAfterTerms.set) {  // the Play that asked: either answer lets it go ahead
                 const App::PlayAfterTerms go = app.playAfterTerms;
                 app.playAfterTerms = {};
-                app.testRequested = go.test;
-                app.togetherRequested = go.together;
-                app.moddedRequested = go.modded;
                 start(go.session, go.activity);
             }
         }
@@ -3255,10 +3190,11 @@ void runPending() {
         if (app.phase == Phase::Choose) start(app.session, app.activity);
         invalidate();
     }
-    if (d1l_settings::takeKeyRequest()) app.openKeyBox = true;  // "Change key" on Settings' Servers tab
-    if (app.openKeyBox) {  // "Enter key" on the refused-key dialog: Setup, at the key box
-        app.openKeyBox = false;
-        d1l_wizard::open(app.window, app.root, app.pwsh, false, d1l::NextStep::EnterKey);
+    if (d1l_settings::takeSignInRequest()) signInNow(false);
+    if (std::exchange(app.signInAsked, false)) signInNow(true);
+    if (std::exchange(app.startNewAsked, false) && app.phase == Phase::Choose) {
+        logEvent(L"Start new pressed: the next Play gets a new Guardian");
+        if (d1_hosted::setKeyAside()) start(app.session, app.activity);
         invalidate();
     }
     if (app.openCrashReport) {  // "Send a crash report" on the failed-start dialog
@@ -3283,7 +3219,7 @@ void runPending() {
         app.pickerOpen = false;
         if (pick.kind == d1ui::PickerKind::Play) {
             logEvent(L"Missions & strikes: Play pressed, activity " + std::to_wstring(pick.index));
-            startTest(d1l::Session::Mission1, pick.index);  // Our servers' shared set has no activity choice (the list is offered there only)
+            start(d1l::Session::Mission1, pick.index);
         }
         invalidate();
         return;
@@ -3296,10 +3232,10 @@ void runPending() {
         app.picker.reveal = true;
         break;
     case d1ui::HomeKind::Play:
-        app.togetherRequested = act.test;  // with everybody, as the web home starts there
-        app.moddedRequested = act.modded;
-        act.test ? startTest(act.session) : start(act.session);
+        start(act.session);
         break;
+    case d1ui::HomeKind::UseOurs: useServers(d1l::Servers::Hosted); break;
+    case d1ui::HomeKind::UseThisPc: useServers(d1l::Servers::Local); break;
     case d1ui::HomeKind::OpenSetup: d1l_wizard::open(app.window, app.root, app.pwsh, false, act.step); break;
     case d1ui::HomeKind::BugReport: d1l_wizard::bugReport(app.window, app.root); break;
     case d1ui::HomeKind::SendReport: d1l_wizard::sendReport(app.window, app.root, "bug"); break;
@@ -3352,6 +3288,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         relayDone(static_cast<unsigned>(wp));
         invalidate();
         return 0;
+    case kMsgSignIn: showSignIn(); return 0;
     case kMsgReset: {
         d1l::ResetResult r;
         {
@@ -3426,7 +3363,6 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case d1l_wizard::kMsgSummary:
         // The first start, with no usable game dump: open Setup and look for it, so the tester has one obvious next step.
-        // Also when the game is fine but the hosted servers have no tester key yet. With game and key fine, Setup is not shown.
         if (app.phase == Phase::Choose && !d1l_wizard::isOpen() && d1l_wizard::testerMode()) {
             if (const d1l::NextStep step = d1l_wizard::takeFirstRunStep(); step != d1l::NextStep::None) {
                 d1l_wizard::open(app.window, app.root, app.pwsh, false, step);
@@ -3646,7 +3582,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (_wcsicmp(argv[i], L"--orbit") == 0) { picked.push_back(d1l::Session::Orbit); autostart = kIdOrbit; }
             if (_wcsicmp(argv[i], L"--mission1") == 0) { picked.push_back(d1l::Session::Mission1); autostart = kIdMission; }
             if (_wcsicmp(argv[i], L"--tower") == 0) { picked.push_back(d1l::Session::Tower); autostart = kIdTower; }
-            if (_wcsicmp(argv[i], L"--test") == 0) app.testRequested = true;  // the --orbit/--mission1/--tower/--activity start goes to the Test server
             if (_wcsicmp(argv[i], L"--activity") == 0) {  // digits only: "168abc" and a missing value are usage errors
                 int n = 0;
                 if (i + 1 < argc && d1l::parseActivityIndex(narrow(argv[i + 1]), n)) cliActivity = n;
@@ -3659,10 +3594,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (cliActivity > 0 && picked.empty()) { picked.push_back(d1l::Session::Mission1); autostart = kIdMission; }  // --activity alone: Mission 1 with it
     if (badActivityArg) {
         emit("usage: Destiny.exe --activity <index> [--mission1]   (the index is a positive number from tools/launcher/activities.tsv)\n");
-        return 2;
-    }
-    if (app.testRequested && !autostart) {
-        emit("usage: Destiny.exe --test --orbit|--mission1|--tower|--activity <index>   (starts that session on the Test server)\n");
         return 2;
     }
     app.activity = cliActivity;  // a --dry-run shows the start with it; a real start sets it again in start()
@@ -3846,7 +3777,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (app.wasSettingsOpen && !settingsOpen) {
             syncAutoReportsSwitch();
             loadDiscordState();  // the Settings window may have changed D1_DISCORD
-            // ... or D1_SERVERS or the tester key: the list of checks differs between the two, so check again when it changed.
+            // ... or D1_SERVERS: the list of checks differs between the two, so check again when it changed.
             const bool wasHosted = d1l_wizard::hostedServers();
             d1l_wizard::reloadServers();
             if (d1l_wizard::testerMode() && wasHosted != d1l_wizard::hostedServers()) d1l_wizard::startBackgroundCheck(app.window, app.root, app.pwsh);

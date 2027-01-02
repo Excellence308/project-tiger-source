@@ -4,9 +4,10 @@
     "version": "1.0.0",
     "author": "Project Tiger contributors",
     "description": "In Nav Mode, press the button that calls your Sparrow and it comes. You don't hold it for a second any more.",
+    "group": "Movement",
     "licence": "GPL-2.0-or-later",
     "game": "56578",
     "api": 1,
     "main": "main.js",
-    "servers": ["test", "this-pc"]
+    "servers": ["this-pc"]
 }

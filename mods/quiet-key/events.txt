@@ -1,0 +1,15 @@
+# What it does without a game: modrun mods/quiet-key mods/quiet-key/events.txt
+where world
+frame
+absent volume
+key b
+expect volume 15
+frame
+expect Quiet (B)
+key b
+expect volume 100
+set orbit true
+where orbit
+expect volume 50
+off
+expect volume 100

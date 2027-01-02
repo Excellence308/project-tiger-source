@@ -14,6 +14,7 @@
 
 #include "d1.h"
 #include "settings.h"
+#include "d1play.h"
 
 // ==========================================================================================
 // audio out
@@ -211,6 +212,7 @@ static void output(int h, const void* data, bool pace) {
             }
         float master = g_set.volume / 100.0f;  // the F10 panel's volume
         for (u32 i = 0; i < n; i++) p->buf[i] *= p->vol[i % p->ch] * master;
+        d1_play_sound(p->buf, p->len, p->ch, p->freq, h);
         hold_level(p, (int)(n * sizeof(float)));
         aSDL_PutAudioStreamData(p->stream, p->buf, (int)(n * sizeof(float)));
     } else if (!data) pace = false;

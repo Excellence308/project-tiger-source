@@ -9,7 +9,7 @@
 //   they accept: the launcher shows only what looks like a Guardian's name, and none begins with a hyphen. {"name"} takes it back.
 //   GET  /api/internal/friends (Bearer TESTER_KEYS_TOKEN) -> {"pairs":[["NameA","NameB"],..]} accepted pairs, for the VPS's friends.tsv.
 //   PUT  /api/internal/presence (same token) {"accounts":["a…"]} -> the accounts with a live set right now (replaces the last list).
-//   GET  /api/players-online -> {"online":N,"in_activity":null,"modded":bool}; GET /api/rotation -> {"week_start","items":[]} (public, cached).
+//   GET  /api/players-online -> {"online":N,"in_activity":null}; GET /api/rotation -> {"week_start","items":[]} (public, cached).
 import {authorizeTester} from './tester-relay.mjs';
 import {accountOfMember} from './tester-account.mjs';
 
@@ -105,7 +105,7 @@ export async function friendsInteraction(interaction,env,{now=Date.now()}={}){
  const say=content=>({type:4,data:{content:content.slice(0,1990),flags:EPHEMERAL,allowed_mentions:{parse:[]}}});
  const user=String(interaction.member?.user?.id||interaction.user?.id||''),sub=interaction.data?.options?.[0];
  const me=(await accountOfMember(env,user))?.account;
- if(!me)return say('You need a Guardian on our servers first. Get a key with `/tester-key` and sign in with the launcher.');
+ if(!me)return say('You need a Guardian on our servers first: play there once, then press Sign in with Discord in the launcher.');
  const action=sub?.name==='add'?'request':sub?.name,opt=k=>String(sub?.options?.find(o=>o.name===k)?.value||'');
  let target;
  if(action==='request'||DONE[action]){
@@ -147,7 +147,7 @@ export async function writePresence(request,env,now=Date.now()){
 export async function playersOnline(env,now=Date.now()){
  const r=await env.DB.prepare('SELECT COUNT(*) c FROM presence WHERE seen_at>?').bind(new Date(now-FRESH_MS).toISOString()).first();
  // in_activity: the servers do not report it yet, so null (never a guess).
- return answer(200,{online:r?.c||0,in_activity:null,modded:env.MODDED_SERVERS==='1'},{'Cache-Control':'public, max-age=30'});
+ return answer(200,{online:r?.c||0,in_activity:null},{'Cache-Control':'public, max-age=30'});
 }
 
 // The weekly reset is Tuesday 09:00 UTC. Items stay empty until our servers report what they serve this week.

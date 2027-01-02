@@ -1,0 +1,23 @@
+# What it does without a game: modrun mods/climbing mods/climbing/events.txt
+where world
+held forward jump
+body 0 0 0 0 0 0 0
+at 2
+frame
+absent push
+at 2.1
+frame
+expect push 0.0 0.0 3.0
+body 0 0 0 5 0 0 0
+at 2.2
+frame
+absent push
+# sliding along the wall is still climbing
+body 0 0 0 0 3 0 0
+at 2.3
+frame
+at 2.4
+frame
+at 2.5
+frame
+expect push 0.0 0.0 3.0

@@ -4,11 +4,12 @@
     "version": "1.0.0",
     "author": "Project Tiger contributors",
     "description": "In the Tower or on patrol, pick a destination and go straight there, without stopping in orbit first.",
+    "group": "Tower and patrol",
     "licence": "GPL-2.0-or-later",
     "game": "56578",
     "api": 1,
     "main": "main.js",
-    "servers": ["test", "this-pc"],
+    "servers": ["this-pc"],
     "settings": [
         { "key": "open", "type": "key", "label": "Pick a destination", "default": "m" },
         { "key": "director", "type": "bool", "label": "In the game's own Director (new), not a list", "default": false },

@@ -19,6 +19,7 @@ typedef u32 (PS4_SYSV_ABI *weapon_fn)(void* holder, u32 kind);
 typedef float (PS4_SYSV_ABI *add_fn)(u32 weapon, u32 in_rounds, float amount, u32 in_clips, u32 source);
 
 static atomic_uint g_pending;  // one bit per ammunition kind
+void d1_ammo_fill(void) { atomic_store(&g_pending, 7); }
 
 static u64 at64(u64 a) { u64 v; memcpy(&v, (void*)a, 8); return v; }
 static u32 at32(u64 a) { u32 v; memcpy(&v, (void*)a, 4); return v; }

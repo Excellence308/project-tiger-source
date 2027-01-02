@@ -251,6 +251,8 @@ def begin_road():
 # The checkpoint's groups as a lane of beats (see beats.mjs; the 56578 reference notes' tasks, triggers and gaps).
 script lane_road():
     pt_road.reset()
+    pt_front.reset()
+    pt_bunker.reset()
     sleep_until(pt_road.is_triggered())
     sq_road_front_legionary.set_task("road_phalanx_retreat")
     sq_road_front_legionary.place()
@@ -270,10 +272,8 @@ script lane_road():
     sq_bunker_legionary_b.set_task("road_overlook_legionary")
     sq_bunker_legionary_b.place()
     placed_sq_bunker_legionary_b = true
-    pt_front.reset()
     sleep_until(pt_front.is_triggered())
     sq_road_overlook_phalanx.set_task("road_overlook_phalanx")
-    pt_bunker.reset()
     sleep_until(pt_bunker.is_triggered())
     sq_bunker_legionary_c.set_task("road_main")
     sq_bunker_legionary_c.place()

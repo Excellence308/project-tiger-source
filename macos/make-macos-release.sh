@@ -14,7 +14,7 @@
 #               so an older base still gets the current runner.
 #   --ui-dist   the built launcher screen (tools/launcher/ui: npm ci && npm run build, its dist folder): the same React UI the Windows
 #               launcher shows. Required unless --allow-missing; it goes to macos/ui/.
-#   --launcher-src folder with d1-launcher.py and d1_ui_bridge.py, the one launcher Linux and macOS share (default: ../linux of this script).
+#   --launcher-src folder with d1-launcher.py, d1_identity.py and d1_ui_bridge.py, the one launcher Linux and macOS share (default: ../linux of this script).
 #               They go to macos/.
 #   --emulator-commit the commit the emulator was built from; it must be the one the base's RELEASE.txt names
 #                     ("Emulator commit ...: <sha>"), and it goes into the "macOS build" line
@@ -47,7 +47,7 @@ done
 die() { echo "make-macos-release: $*" >&2; exit 1; }
 [[ -n "$base" ]] || die "--base is required"
 for f in d1-mac.sh d1-profile.py d1-self-to-elf.py mission1.env Play-macOS.command; do [[ -f "$msrc/$f" ]] || die "missing $msrc/$f"; done
-for f in d1-launcher.py d1_ui_bridge.py d1-folders.sh; do [[ -f "$lsrc/$f" ]] || die "missing $lsrc/$f"; done
+for f in d1-launcher.py d1_identity.py d1_ui_bridge.py d1-folders.sh; do [[ -f "$lsrc/$f" ]] || die "missing $lsrc/$f"; done
 [[ $allow -eq 1 || -f "$ui/index.html" ]] || die "--ui-dist <the built tools/launcher/ui dist folder> is required"
 need_bins=(d1-activity-host d1-link d1-oracle d1-pkg d1-relay d1-responder shadnet-server)
 [[ -z "$node_x64$node_arm64" ]] || need_bins+=(d1-world-geometry)
@@ -98,6 +98,7 @@ done
 # the launcher is the Linux one: one program, one UI (it picks d1-mac.sh itself)
 install -m 755 "$lsrc/d1-launcher.py" "$dst/macos/d1-launcher.py"
 install -m 644 "$lsrc/d1_ui_bridge.py" "$dst/macos/d1_ui_bridge.py"
+install -m 644 "$lsrc/d1_identity.py" "$dst/macos/d1_identity.py"
 install -m 755 "$lsrc/d1-bootstrap.sh" "$dst/macos/d1-bootstrap.sh"
 install -m 755 "$lsrc/d1-folders.sh" "$dst/macos/d1-folders.sh"
 if [[ -f "$ui/index.html" ]]; then mkdir -p "$dst/macos/ui" && cp -R "$ui/." "$dst/macos/ui/"; fi

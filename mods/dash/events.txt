@@ -1,0 +1,16 @@
+# What it does without a game: modrun mods/dash mods/dash/events.txt
+where world
+body 0 0 0 0 0 0 90
+at 5
+key left_alt
+expect push 0.0 16.0 3.0
+key left_alt
+absent push
+at 8
+held right
+key left_alt
+expect push 16.0 0.0 3.0
+where orbit
+at 20
+key left_alt
+absent push

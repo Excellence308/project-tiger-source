@@ -18,6 +18,10 @@
 //   stale map      0x324893: a map that is gone: the function's own "not found".
 //   missing callback 0x1CFCA0: a callback that isn't there: a function that returns 0.
 //   blank update   0xB54D3F: an update with no field marked is called off, or the game halts.
+//   left view      0xB621B0: a view leaves a peer's list by the number it joined with, or the list
+//                  (room for three, never checked) fills up with views that are gone.
+//   no own player  0x65FD84: a label over a player while there is no own player to compare with:
+//                  the player is compared with itself.
 //   physics memory 0x2114A0, 0x2114BD: 8 MB, not 3, or the game halts when an area is built again.
 // D1_CRASH_GUARDS=0 leaves them all out.
 
@@ -59,11 +63,14 @@ enum Guard {
     NoDefinition,
     StaleMap,
     BlankUpdate,
+    LeftView,
+    NoOwnPlayer,
     GuardCount,
 };
 constexpr std::array<const char*, GuardCount> Names = {
     "render object", "absent entity", "physics pair", "session result", "list count",
-    "copied count",  "no definition", "stale map",    "blank update"};
+    "copied count",  "no definition", "stale map",    "blank update",   "left view",
+    "no own player"};
 std::array<std::atomic<u64>, GuardCount> g_caught{};
 
 /// Counts a catch and logs the first and every 100th. Returns true, for the skips.
@@ -173,6 +180,28 @@ void PS4_SYSV_ABI OnUpdate(Regs* r, u64) {
     }
     waits &= static_cast<u8>(~2);
     Caught(BlankUpdate);
+}
+
+// rdi: the list, how many at +0xA0, 0x58 bytes each from +0xA8: the number, then the address of
+// +0x100 in the view. rsi: the number of the one to remove. rbx: its view, in both callers.
+void PS4_SYSV_ABI OnViewLeaves(Regs* r, u64) {
+    for (s32 i = 0; i < At<s32>(r->rdi + 0xA0) && i < 3; ++i) {
+        const u64 entry = r->rdi + 0xA8 + 0x58 * static_cast<u64>(i);
+        if (At<u64>(entry + 8) == r->rbx + 0x100 && At<u64>(entry) != r->rsi) {
+            r->rsi = At<u64>(entry);
+            Caught(LeftView);
+            return;
+        }
+    }
+}
+
+// ax: the own player's number; [rbp-0x11C]: that of the player the label is for.
+void PS4_SYSV_ABI OnLabel(Regs* r, u64) {
+    if (static_cast<u16>(r->rax) == 0xFFFF) {
+        const u16 other = At<u16>(r->rbp - 0x11C);
+        r->rax = other == 0xFFFF ? 0 : other;
+        Caught(NoOwnPlayer);
+    }
 }
 
 /// Bytes that must be at a place, so a site is only touched in the code it was found in.
@@ -305,6 +334,12 @@ void InstallCrashGuards() {
                    true}});
     InstallGuard(Names[BlankUpdate], {{0xB54D44, {0xF6, 0x00, 0x02, 0x74, 0x57}, 5}}, {},
                  {{{0xB54D3F, {0x48, 0x8B, 0x44, 0x24, 0x70}, 5}, OnUpdate}});
+    // around: where an entry gets the address of its view
+    InstallGuard(Names[LeftView], {{0xB62067, {0x4E, 0x89, 0x8C, 0x33, 0xB0, 0x00, 0x00, 0x00}, 8}},
+                 {}, {{{0xB621B0, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, 6}, OnViewLeaves}});
+    InstallGuard(
+        Names[NoOwnPlayer], {{0x65FD8E, {0x83, 0xF9, 0xFF}, 3}}, {},
+        {{{0x65FD84, {0x44, 0x0F, 0xB7, 0xE0, 0x8B, 0x8D, 0xE4, 0xFE, 0xFF, 0xFF}, 10}, OnLabel}});
     InstallGuard(
         Names[ListCount],
         {{0x10231A6, {0x49, 0x63, 0x04, 0x03}, 4}, {0x102332E, {0x49, 0x63, 0x04, 0x03}, 4}}, {},

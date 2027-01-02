@@ -1,0 +1,17 @@
+# What it does without a game: modrun mods/notepad mods/notepad/events.txt
+where world
+frame
+absent text
+key j
+expect capture on
+text Ghost shaders
+frame
+expect "Ghost shaders"
+key enter
+text Call mum
+key escape
+expect capture off
+frame
+expect "Call mum"
+expect "Ghost shaders"
+absent Esc: done

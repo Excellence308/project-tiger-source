@@ -1,0 +1,13 @@
+# What it does without a game: modrun mods/frame-graph mods/frame-graph/events.txt
+at 1
+frame
+at 1.01
+frame
+at 1.02
+frame
+expect "100 fps   slowest 1%: 100   longest 10 ms"
+expect 70d070ff
+at 1.52
+frame
+expect ff5c5cff
+expect longest 500 ms

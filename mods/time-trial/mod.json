@@ -1,0 +1,18 @@
+{
+    "id": "time-trial",
+    "name": "Time trial",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Build your own race: set gates where you stand, then ride through them. It times you, beeps at each gate and keeps your best.",
+    "group": "Tower and patrol",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "gate", "type": "key", "label": "Set a gate here", "default": "t" },
+        { "key": "clear", "type": "key", "label": "Clear the course", "default": "delete" },
+        { "key": "wide", "type": "number", "label": "How near counts (metres)", "min": 3, "max": 20, "step": 1, "default": 8 }
+    ]
+}

@@ -60,6 +60,7 @@
 #include "d1.h"
 #include "d1abilities.h"
 #include "d1camera.h"
+#include "d1play.h"
 #include "d1sparrow.h"
 #include "d1sprint.h"
 #include "d1travel.h"
@@ -1586,8 +1587,7 @@ static void on_kbm_save_latch(u64* r, float* x) {
 // When KBM is the active device in gameplay, writes D1KbmGameplayState directly into player 0's
 // canonical action[0..16] slots and movement axes, completely bypassing PadState and controller
 // presets. When Gamepad is active or UI owns input, leaves player 0's pad state untouched.
-static void on_kbm_gameplay_update(u64* r, float* x) {
-    (void)r; (void)x;
+static void kbm_gameplay_update(void) {
     int flags_valid = g_kbm_flags_valid;
     g_kbm_flags_valid = 0;
 
@@ -1681,6 +1681,11 @@ static void on_kbm_gameplay_update(u64* r, float* x) {
         pitch += kbm.look_ky;
         memcpy((void*)(base + 0x2D4), &pitch, 4);
     }
+}
+static void on_kbm_gameplay_update(u64* r, float* x) {
+    (void)r; (void)x;
+    kbm_gameplay_update();
+    if (d1_mouse_ui_mode() == D1_UI_MODE_NONE) d1_play_input(EB + VA_PLAYER0_INPUT);  // a controller's buttons too
 }
 
 // A Super's own weapon is the fourth of the Guardian's weapon holder (0 to 2: primary, special, heavy, so a sword is the third):
@@ -2096,11 +2101,31 @@ static void on_view(u64* r, float* x) {
     if (d1_camera_away()) *(u32*)(uintptr_t)(r[9] + 0x100) = 1;
 }
 
+// The field of view seen through a mod's zoom, from the one the view would have without.
+static void zoom_fov(u64 r13, float* fov) {
+    static float base, written;  // degrees across
+    float zoom = d1_play_zoom(), own = *(float*)(EB + 0x18DCA70);
+    u64 view;
+    if (zoom == 1) { written = 0; return; }
+    if (*fov > 0) base = *fov;
+    else if (own > 0) base = own;
+    else {  // the game's own: the view has it, or what this wrote there last frame
+        memcpy(&view, (void*)(r13 + 8), 8);
+        if (!view || !d1_mem_valid(view, 0x34)) return;
+        float v = *(float*)(view + 0x30) * 57.29578f;
+        if (!(v > 1 && v < 170)) return;
+        if (fabsf(v - written) > 0.01f) base = v;
+    }
+    written = *fov = 2 * atanf(tanf(base * 0.5f * 0.017453292f) / zoom) * 57.29578f;
+}
+
 static void on_fov(u64* r, float* x) {
     (void)x;
     float fov = 0;
     on_fov_own(r);
     d1_camera_apply(r[3], d1_detour_stack(r), &fov);
+    d1_play_tilt(r[3]);
+    zoom_fov(r[3], &fov);
     if (!(fov > 0)) return;
     fov_jne(1);
     *(float*)(EB + 0x18DCA70) = fov;

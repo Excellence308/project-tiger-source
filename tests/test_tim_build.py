@@ -13,6 +13,14 @@ spec.loader.exec_module(build)
 
 
 class TimBuild(unittest.TestCase):
+    def test_no_text_names_the_publishers_site(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp, "ja.json")
+            file.write_text('{"UnknownError": "Bungie.netからのメッセージ: {{message}}", "Slow": "これはDIMではなくBungie.NET", "BungieService": "x"}', encoding="utf-8")
+            build.rename(tmp)
+            self.assertEqual(file.read_text(encoding="utf-8"),
+                             '{"UnknownError": "{{message}}", "Slow": "これはTIMではなくProject Tiger", "BungieService": "x"}')
+
     def test_no_picture_is_published(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist, out = Path(tmp, "dist"), Path(tmp, "out")

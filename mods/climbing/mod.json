@@ -1,0 +1,16 @@
+{
+    "id": "climbing",
+    "name": "Climbing",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Walk against a wall and keep jump held: your Guardian climbs it. From the players' ideas.",
+    "group": "Movement",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "speed", "type": "number", "label": "Metres a second", "min": 1, "max": 8, "step": 1, "default": 3 }
+    ]
+}

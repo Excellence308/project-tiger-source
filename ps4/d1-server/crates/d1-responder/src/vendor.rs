@@ -668,6 +668,11 @@ fn publish(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Opt
 
 /// [`publish`], marking `mission_items` given in the same save.
 fn publish_marking(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>, mission_items: Vec<u32>) -> anyhow::Result<()> {
+    publish_with(st, sidecar, what, removed, mission_items, None)
+}
+
+/// [`publish_marking`], with another Guardian's change in the same save.
+fn publish_with(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, removed: Option<u64>, mission_items: Vec<u32>, other: Option<crate::player_store::OtherGuardian>) -> anyhow::Result<()> {
     let sent = sidecar.as_ref().map(|s| s.0);
     let bare = crate::player_store::view(|s| {
         let has = |soid| Some(soid) == sent || s.chr().items.iter().any(|i| i.soid == soid);
@@ -701,6 +706,7 @@ fn publish_marking(st: &State, sidecar: Option<(u64, Vec<u8>)>, what: &str, remo
         added: sidecar,
         removed,
         mission_items,
+        other,
         what: what.to_string(),
     });
     Ok(())
@@ -1575,8 +1581,12 @@ pub fn give_item(hash: u32, quantity: u32) -> anyhow::Result<String> {
 
 /// The store's `transfer` command: what the game's own 405 does for one item, its direction named.
 pub fn transfer_item(instance: u64, content: u16, dir: crate::inventory_ops::Direction, quantity: u32) -> anyhow::Result<String> {
+    transfer_item_on(state(), instance, content, dir, quantity)
+}
+
+fn transfer_item_on(state: &Mutex<Option<State>>, instance: u64, content: u16, dir: crate::inventory_ops::Direction, quantity: u32) -> anyhow::Result<String> {
     let _own = between_ops();
-    let mut guard = state().lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let mut guard = state.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
     let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("the purchase state is off (D1_VENDOR_SALES): transfer is delivered the way a purchase is"))?;
     sync_from_store(st)?;
     let before = Snapshot::of(st);
@@ -1589,6 +1599,96 @@ pub fn transfer_item(instance: u64, content: u16, dir: crate::inventory_ops::Dir
         return Err(e);
     }
     Ok(what)
+}
+
+/// What TIM (`tim.rs`) may do with something a player already has. Nothing here makes or ends an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// `quantity` counts for a stack (`instance` 0): all of it moves, or nothing.
+    Transfer { instance: u64, content: u16, dir: crate::inventory_ops::Direction, quantity: u32 },
+    Equip(u64),
+    Lock(u64, bool),
+}
+
+/// Do `what` for the Guardian `chr` of the current player, by the game's own rules (405, 403, 406).
+pub fn tim_move(chr: u64, what: Move) -> anyhow::Result<String> {
+    tim_move_on(state(), chr, what)
+}
+
+fn tim_move_on(state: &Mutex<Option<State>>, chr: u64, what: Move) -> anyhow::Result<String> {
+    // A grant on its way to the game is in the store only once the game took it.
+    anyhow::ensure!(crate::player_store::push_taken_within(std::time::Duration::from_secs(15)), "the last change is still waiting for the game. Try again in a moment");
+    let _own = between_ops();
+    let mut guard = state.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let st = guard.as_mut().ok_or_else(|| anyhow::anyhow!("this server keeps no items"))?;
+    sync_from_store(st)?;
+    let plays = st.guardian.ok_or_else(|| anyhow::anyhow!("this server keeps no Guardians"))?;
+    let (object, level) = crate::player_store::guardian_profile(chr)?;
+    // The work is done on a copy: what fails on the way changes nothing.
+    let mut work = State { profile: object, ..st.clone() };
+    let said = match what {
+        Move::Lock(instance, on) => lock_item(&mut work.profile, instance, on)?,
+        Move::Transfer { .. } | Move::Equip(_) => with_wire_store(&mut work, |w, _| {
+            w.character.level = level.unwrap_or(w.character.level);
+            move_items(w, what)
+        })?,
+    };
+    if chr == plays {
+        publish(&work, None, &said, None)?;
+    } else {
+        let moved = match what {
+            Move::Transfer { instance, .. } if instance != 0 => Some(instance),
+            _ => None,
+        };
+        let (payload, _) = encode(&work.oracle, "0x80801743", &work.profile, "profile")?;
+        let to_vault = matches!(what, Move::Transfer { dir: crate::inventory_ops::Direction::ToVault, .. });
+        // What comes into the vault is new to the game: it is sent with the vault's list.
+        let element = match moved {
+            Some(soid) => Some((soid, crate::player_store::element_of(if to_vault { chr } else { plays }, soid)?)),
+            None => None,
+        };
+        let object = std::mem::replace(&mut work.profile, st.profile.clone());
+        let other = crate::player_store::OtherGuardian { character: chr, payload, object, moved: moved.map(|soid| (soid, to_vault)) };
+        publish_with(&work, element.filter(|_| to_vault), &said, None, Vec::new(), Some(other))?;
+    }
+    if let (Move::Equip(instance), true) = (what, chr == plays) {
+        if let Some((content, index)) = equipped_entry(&work.profile, instance) {
+            follow(vec![(instance, content, index)]);
+        }
+        *st = work;
+        drop(guard);
+        crate::investment::starter_quest::on_equipped(instance);
+    } else {
+        *st = work;
+    }
+    Ok(said)
+}
+
+fn move_items(w: &mut crate::store::WireStore, what: Move) -> Result<String, String> {
+    let (t, chr) = (crate::tables::tables(), w.character.id);
+    match what {
+        Move::Equip(instance) => crate::inventory_ops::equip(w, t, chr, instance).map_err(|e| e.to_string()),
+        Move::Transfer { instance, content, dir, quantity } => {
+            let mut left = if instance != 0 { 1 } else { quantity };
+            let mut said = String::new();
+            while left > 0 {
+                let (q, line) = crate::inventory_ops::transfer_counted(w, t, chr, dir, instance, content, left).map_err(|e| e.to_string())?;
+                left = left.saturating_sub(q.max(1));
+                said = line;
+            }
+            Ok(said)
+        }
+        Move::Lock(..) => Err("not a move".into()),
+    }
+}
+
+/// 406 by instance: bit 0 of the profile slot's flags word. The vault keeps none (`investment::item_lock`).
+fn lock_item(profile: &mut [u8], instance: u64, on: bool) -> anyhow::Result<String> {
+    anyhow::ensure!(instance != 0, "a stack cannot be locked");
+    let slot = (0..340usize).map(|s| PROFILE_SLOTS + 32 * s).find(|e| profile.get(e + 8..e + 16).is_some_and(|b| b == instance.to_le_bytes()))
+        .ok_or_else(|| anyhow::anyhow!("that item is not on this Guardian (an item in the vault: take it out first)"))?;
+    profile[slot + 0x18] = (profile[slot + 0x18] & !1) | u8::from(on);
+    Ok(format!("{instance:#x} {}", if on { "locked" } else { "unlocked" }))
 }
 
 /// `D1_SIGNON_LOADOUT_REPAIR`: unset, empty or anything but "0" is on.
@@ -3075,5 +3175,236 @@ mod tests {
     fn an_unknown_sale_is_refused() {
         let mut s = st(25_000);
         assert!(apply(&mut s, 6, 99).is_err());
+    }
+}
+
+/// TIM's moves, on a store and with the client's codec: what a player has is the same before and after, whoever asks when.
+#[cfg(test)]
+mod tim_tests {
+    use super::*;
+    use crate::inventory_ops::Direction::{FromVault, ToVault};
+    use crate::player_store::{Identity, Sources, Store, TEST_STORE};
+
+    const ID: Identity = Identity { account: 0xD101_0000_0009_9001, character: 0xD101_0000_0009_9101, profile: 0xD101_0000_0009_9201 };
+    const GUN: u64 = 0xD101_0000_0099_0001;
+    const WORN: u64 = 0xD101_0000_0099_0002;
+    const AMMO: u16 = 718;
+
+    type Held = (&'static Mutex<Store>, &'static Mutex<Option<State>>);
+
+    struct Folder(std::path::PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            TEST_STORE.with(|t| t.set(None));
+            std::env::remove_var("D1_PROFILE_PUSH_FILE");
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn open(dir: &std::path::Path) -> Store {
+        Store::open_importing(dir, ID.account, ID.character, ID.profile, &Sources::default(), None).unwrap()
+    }
+
+    fn gun() -> u16 {
+        let t = crate::tables::tables();
+        *t.items.iter().filter(|(c, r)| r.bucket == 2 && r.tier == 5 && r.class == 3 && r.transferrable() && r.equippable() && crate::content::level_to_wear(**c) <= 1)
+            .map(|(c, _)| c).min().unwrap()
+    }
+
+    fn second() -> u64 {
+        ID.character + crate::player_store::GUARDIAN_STEP
+    }
+
+    /// Two Guardians: the first plays, wears one gun, carries another and 50 of a stack.
+    fn start(tag: &str) -> Option<(Held, Folder)> {
+        if !std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).exists()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned build 56578 executable (the codec's schemas)");
+            return None;
+        }
+        let dir = std::env::temp_dir().join(format!("d1-tim-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut empty = vec![0u8; 29_560];
+        for s in 0..340 {
+            empty[PROFILE_SLOTS + 32 * s..PROFILE_SLOTS + 32 * s + 2].copy_from_slice(&[0xFF, 0xFF]);
+        }
+        let mut full = empty.clone();
+        write_slot(&mut full, 93, gun(), WORN, 0);
+        write_slot(&mut full, 94, gun(), GUN, 0);
+        write_slot(&mut full, 20, AMMO, 0, 50);
+        full[EQUIPPED + 48..EQUIPPED + 56].copy_from_slice(&WORN.to_le_bytes());
+        let mut s = open(&dir);
+        for (soid, object) in [(ID.character, full), (second(), empty)] {
+            let c = s.record.characters.entry(format!("{soid:#018x}")).or_default();
+            c.created = true;
+            c.profile = Some(encode("", "0x80801743", &object, "start").unwrap().0);
+            c.profile_object = Some(object);
+        }
+        s.put_item(WORN, b"worn");
+        s.put_item(GUN, b"gun");
+        s.save("start").unwrap();
+        let m: &'static Mutex<Store> = Box::leak(Box::new(Mutex::new(s)));
+        let st = State {
+            sales: HashMap::new(), account: BTreeMap::new(), profile: vec![0; 29_560], template: vec![0; 184], next_soid: 1, oracle: String::new(),
+            refunds: Vec::new(), account_instances: BTreeMap::new(), guardian: None,
+        };
+        TEST_STORE.with(|t| t.set(Some(m)));
+        Some(((m, Box::leak(Box::new(Mutex::new(Some(st))))), Folder(dir)))
+    }
+
+    /// (every place the gun is in, its stored elements, how many of the stack there are, Guardians and vault together)
+    fn count(s: &Store) -> (usize, usize, u32) {
+        let (mut guns, mut ammo) = (s.record.account.slot_instances.values().filter(|i| **i == GUN).count(), 0);
+        ammo += s.record.account.slots.values().filter(|x| x.0 == AMMO).map(|x| x.1).sum::<u32>();
+        for c in s.record.characters.values() {
+            let p = c.profile_object.as_ref().unwrap();
+            for slot in 0..340 {
+                let e = PROFILE_SLOTS + 32 * slot;
+                guns += usize::from(p[e..e + 2] != [0xFF, 0xFF] && p[e + 8..e + 16] == GUN.to_le_bytes());
+                let (content, n) = profile_entry(p, slot as u16);
+                ammo += if content == AMMO { n } else { 0 };
+            }
+        }
+        (guns, s.record.characters.values().flat_map(|c| &c.items).filter(|i| i.soid == GUN).count(), ammo)
+    }
+
+    fn gun_to(dir: crate::inventory_ops::Direction) -> Move {
+        Move::Transfer { instance: GUN, content: 0, dir, quantity: 1 }
+    }
+
+    #[test]
+    fn two_requests_and_the_game_at_once_neither_double_nor_lose_anything() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(((m, st), dir)) = start("race") else { return };
+        let push = dir.0.join("push.bin");
+        std::env::set_var("D1_PROFILE_PUSH_FILE", &push);
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let moved = std::sync::atomic::AtomicUsize::new(0);
+        let mut last = Vec::new();
+        std::thread::scope(|all| {
+            // The game: it takes each push a little later.
+            let game = all.spawn(|| {
+                let mut last = Vec::new();
+                while !over.load(std::sync::atomic::Ordering::SeqCst) || push.exists() {
+                    if let Ok(p) = std::fs::read(&push) {
+                        last = p;
+                        let _ = std::fs::remove_file(push.with_extension("item"));
+                        let _ = std::fs::remove_file(&push);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                }
+                last
+            });
+            let workers: Vec<_> = (0..6).map(|n| {
+                let moved = &moved;
+                all.spawn(move || {
+                    TEST_STORE.with(|t| t.set(Some(m)));
+                    for turn in 0..12 {
+                        let dir = if (turn + n) % 2 == 0 { ToVault } else { FromVault };
+                        let did = match n {
+                            0 | 1 => tim_move_on(st, ID.character, gun_to(dir)),            // two browser tabs
+                            2 => tim_move_on(st, second(), gun_to(dir)),                    // the same item, for the other Guardian
+                            3 => transfer_item_on(st, GUN, 0, dir, 1),                      // the game's own 405
+                            4 => tim_move_on(st, ID.character, Move::Equip(if turn % 2 == 0 { GUN } else { WORN })),
+                            _ => tim_move_on(st, ID.character, Move::Transfer { instance: 0, content: AMMO, dir, quantity: 30 }),
+                        };
+                        moved.fetch_add(usize::from(did.is_ok()), std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(count(&m.lock().unwrap()), (1, 1, 50), "worker {n}, turn {turn}: {did:?}");
+                    }
+                })
+            }).collect();
+            for w in workers {
+                w.join().unwrap();
+            }
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
+            last = game.join().unwrap();
+        });
+        assert!(moved.load(std::sync::atomic::Ordering::SeqCst) > 6, "most of them were refused: {moved:?}");
+        assert_eq!(m.lock().unwrap().chr().profile.as_deref(), Some(last.as_slice()), "the game has what the store has");
+        assert_eq!(count(&open(&dir.0)), (1, 1, 50), "and so has the file");
+    }
+
+    #[test]
+    fn of_two_moves_of_one_stack_or_item_only_one_is_done() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(((m, st), _dir)) = start("twice") else { return };
+        for what in [gun_to(ToVault), Move::Transfer { instance: 0, content: AMMO, dir: ToVault, quantity: 30 }] {
+            let both = std::thread::scope(|all| {
+                let go = || all.spawn(|| {
+                    TEST_STORE.with(|t| t.set(Some(m)));
+                    tim_move_on(st, ID.character, what).is_ok()
+                });
+                let (a, b) = (go(), go());
+                usize::from(a.join().unwrap()) + usize::from(b.join().unwrap())
+            });
+            assert_eq!(both, 1, "{what:?}");
+        }
+        // The second 30 of 20 left: all or nothing.
+        let s = m.lock().unwrap();
+        assert_eq!(count(&s), (1, 1, 50));
+        assert_eq!(s.record.account.slots.values().find(|x| x.0 == AMMO), Some(&(AMMO, 30)));
+    }
+
+    #[test]
+    fn an_item_goes_to_another_guardian_through_the_vault_and_stays_after_a_restart() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(((m, st), dir)) = start("other") else { return };
+        let holder = |s: &Store, who: u64| s.record.characters[&format!("{who:#018x}")].items.iter().any(|i| i.soid == GUN && i.element == b"gun");
+        tim_move_on(st, ID.character, gun_to(ToVault)).unwrap();
+        tim_move_on(st, second(), gun_to(FromVault)).unwrap();
+        let s = open(&dir.0);
+        assert_eq!((count(&s), holder(&s, second()), holder(&s, ID.character)), ((1, 1, 50), true, false));
+        tim_move_on(st, second(), Move::Lock(GUN, true)).unwrap();
+        tim_move_on(st, second(), Move::Equip(GUN)).unwrap();
+        assert!(tim_move_on(st, second(), gun_to(ToVault)).unwrap_err().to_string().starts_with("ItemIsEquipped"));
+        assert_eq!(m.lock().unwrap().character_soid(), ID.character, "who plays still does");
+        // Back: what comes into the vault is the one who plays's to send.
+        {
+            let mut s = m.lock().unwrap();
+            let c = s.record.characters.get_mut(&format!("{:#018x}", second())).unwrap();
+            c.profile_object.as_mut().unwrap()[EQUIPPED + 48..EQUIPPED + 56].fill(0);
+        }
+        tim_move_on(st, second(), gun_to(ToVault)).unwrap();
+        let s = m.lock().unwrap();
+        assert_eq!((count(&s), holder(&s, ID.character)), ((1, 1, 50), true));
+        assert!(s.unsent_items().iter().any(|(soid, _)| *soid == GUN), "the game is sent the item with the vault's list");
+        drop(s);
+        assert_eq!(count(&open(&dir.0)), (1, 1, 50));
+    }
+
+    #[test]
+    fn what_is_refused_changes_nothing() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(((m, st), _dir)) = start("refused") else { return };
+        let all = || {
+            let s = m.lock().unwrap();
+            (s.record.characters.clone(), s.record.account.clone())
+        };
+        let before = all();
+        for (who, what) in [
+            (ID.character, Move::Transfer { instance: WORN, content: 0, dir: ToVault, quantity: 1 }), // worn
+            (ID.character, gun_to(FromVault)),                                                       // not there
+            (ID.character, Move::Transfer { instance: 0, content: AMMO, dir: ToVault, quantity: 51 }), // more than there are
+            (ID.character, Move::Transfer { instance: 0, content: 869, dir: FromVault, quantity: 1 }), // a currency is in no vault
+            (second(), Move::Equip(GUN)),                                                            // another Guardian has it
+            (second(), Move::Lock(GUN, true)),
+            (ID.character + 0x1000, gun_to(ToVault)),                                                // another player's Guardian
+            (ID.character, Move::Equip(0)),
+            (ID.character, Move::Lock(0, true)),
+        ] {
+            assert!(tim_move_on(st, who, what).is_err(), "{who:#x} {what:?}");
+            assert!(all() == before, "{who:#x} {what:?}");
+        }
+        // No room: the place for it is full.
+        {
+            let mut s = m.lock().unwrap();
+            for slot in 200..308 {
+                s.record.account.slots.insert(slot, (gun(), 0));
+                s.record.account.slot_instances.insert(slot, 0xD101_0000_00AA_0000 + u64::from(slot));
+            }
+        }
+        let before = all();
+        assert!(tim_move_on(st, ID.character, gun_to(ToVault)).unwrap_err().to_string().starts_with("NoRoomInDestination"));
+        assert!(all() == before);
     }
 }

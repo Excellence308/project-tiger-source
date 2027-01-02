@@ -78,7 +78,7 @@ describe("Options on the home", () => {
 
   it("the tabs ask for their values, wait while something is unsaved, and Cancel puts the saved values back", () => {
     render(<App />);
-    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, teleportKey: "F1", language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", playMode: "", moddedWhy: "" } });
+    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, teleportKey: "F1", language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", playMode: "" } });
     fireEvent.click(button("Options"));
     toPage({ type: "state/display", payload: saved });
     fireEvent.click(screen.getByLabelText("Windowed"));
@@ -95,7 +95,7 @@ describe("Options on the home", () => {
 
   it("opens the Display page, and Other settings opens the launcher's own screen", () => {
     render(<App />);
-    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, teleportKey: "F1", language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", playMode: "", moddedWhy: "" } });
+    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, teleportKey: "F1", language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", playMode: "" } });
     fireEvent.click(button("Options"));
     expect(post).toHaveBeenLastCalledWith({ type: "settings/get-display" });
     expect(screen.getByRole("status").textContent).toBe("Reading your settings...");

@@ -8,26 +8,23 @@ docs use these names and say the same thing. Change it here first, then there.
 | Name | In one sentence |
 |---|---|
 | **Our servers** | Everybody plays together in one world, by the original game's rules. |
-| **Test servers** | Hosted by us for trying things: start any mission and give yourself items. |
-| **Modded servers** | Hosted by us for playing with mods that change the game. |
-| **This PC** | The servers run on your own computer, for you alone. |
+| **This PC** | The servers run on your own computer, for you alone, with every mod and tool: start any mission and give yourself items. |
 
-- Always these four names: not "hosted servers", "project's test servers", "the VPS" or "local servers".
-- **Our servers** are not Test servers. In a sentence about all hosted ones, name them.
+- Always these two names: not "hosted servers", "the VPS" or "local servers". There are no Test or Modded servers.
 - The same on Windows, Linux and Mac.
 
 ## Guardians and items
 
-- **Guardians:** three per player, and a set of their own on each kind of server. Nothing moves from one kind to another.
-- **TIM:** moves your own items between your Guardians and the vault. Works on every kind of server.
-- **Item manager:** gives you items. Only on Test servers and This PC.
+- **Guardians:** three per player, and a set of their own on Our servers and on This PC. Nothing moves from one to the other.
+- **TIM:** moves your own items between your Guardians and the vault. Works on both.
+- **Item manager:** gives you items. Only on This PC.
 
 ## Playing
 
 - **Press Play.** Nothing to set up, no key, no code, no network setting. Playing together happens by itself.
 - **Your own copy:** you need your own PS4 dump of Destiny, update 01.33. We never provide game files.
 - **Native** runs the game without an emulator; **emulator** runs it in our shadPS4 fork. The same game and the same servers.
-- **Mods** are extras, all off until you switch them on (F10 > Mods, native version).
+- **Mods** are extras, all off until you switch them on (F10 > Mods, native version). All of them on This PC; those that give nobody an advantage on Our servers too.
 
 ## When something goes wrong
 
@@ -39,5 +36,5 @@ docs use these names and say the same thing. Change it here first, then there.
 - "Should be fixed, tell us if not", until a tester has seen it work. No dates.
 - "Tester build", not "release" or "beta", in texts for players. The complete game is not playable yet.
 
-Not out yet: **Modded servers**, TIM on every kind of server, playing without a key and "Send report" as the only
+Not out yet: the choice of two, TIM on Our servers, playing without a key and "Send report" as the only
 name of that button. Don't announce one before it is out, and take it off this line when it is.

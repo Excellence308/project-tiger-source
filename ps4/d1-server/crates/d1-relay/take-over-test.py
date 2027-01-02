@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Real d1-relay processes over the internet: three players with a game running, Our servers killed under them, then the host.
+"""Real d1-relay processes over the internet: three players with a game running, Our servers killed under them, then the host. Before that Our servers move to another machine, which the website names.
 
     take-over-test.py path/to/d1-relay
 
+Then a cold start: nobody runs, Our servers are down, and the players come one after the other. On Windows the host's servers are started by the
+release's own start script (Start-D1Session.ps1), with stand-ins for the game and for the three server programs.
+
 The games here are programs that hold a connection to the client's local port for as long as they run and sign in again on it after a loss, and
 the servers answer with who they are and who they were asked by. Needs the internet (the players find each other through iroh's relays).
-Linux only, as root (port 443 of a loopback address). Run by hand, not by CI. docs/players-pcs-take-over.md"""
-import hashlib, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time
+Linux (port 443 of a loopback address: as root, or with net.ipv4.ip_unprivileged_port_start=0) and Windows. docs/players-pcs-take-over.md"""
+import hashlib, http.server, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 PACE, T0 = 1.0, time.time()
+WINDOWS, REPO = os.name == "nt", Path(__file__).resolve().parents[4]
 PORTS = (443, 4110)
 
 
@@ -55,12 +59,50 @@ if sys.argv[1] == "servers":                              # a host's own, starte
     sys.stdin.read()                                      # the client is gone, or hosts no longer
     sys.exit()
 
-if sys.argv[1] == "set":                                  # Our servers', started by the relay server
-    serve("ours", [os.environ["D1R_LAB_ADDR"], os.environ["D1R_LOOP_ADDR"]], 0)
-    Path(sys.argv[2]).write_text(str(os.getpid()))
-    signal.pause()
+if sys.argv[1] == "set":                                  # Our servers'
+    serve("ours", ["127.99.1.2", "127.99.1.1"], 0)
+    while True:
+        time.sleep(60)
 
 RELAY, DIR = os.path.abspath(sys.argv[1]), Path(tempfile.mkdtemp(prefix="take-over-"))
+
+
+STAND_IN = r'''
+using System; using System.IO; using System.Net; using System.Net.Sockets; using System.Text; using System.Threading;
+static class StandIn {   // shadnet-server, d1-responder and d1-activity-host: listen where the real ones are told to, and answer with who they are
+    static string After(string[] a, string k) { int i = Array.IndexOf(a, k); return i < 0 ? "" : a[i + 1]; }
+    static void Listen(IPEndPoint at) {
+        var l = new TcpListener(at); l.ExclusiveAddressUse = true; l.Start();
+        new Thread(() => { while (true) { var c = l.AcceptTcpClient(); new Thread(() => { try { using (c) { var s = c.GetStream(); var b = new byte[100]; int n;
+            while ((n = s.Read(b, 0, 100)) > 0) { var w = Encoding.ASCII.GetBytes(Environment.GetEnvironmentVariable("TAKE_OVER_NAME") + ":" + Encoding.ASCII.GetString(b, 0, n)); s.Write(w, 0, w.Length); } } } catch { } }).Start(); } }).Start();
+    }
+    static void Main(string[] a) {
+        var at = After(a, "--bind");
+        if (at.Contains(":")) { var w = at.Split(':'); Listen(new IPEndPoint(IPAddress.Parse(w[0]), int.Parse(w[1]))); }
+        else foreach (var p in (After(a, "--http-ports") + "," + After(a, "--tls-ports")).Split(',')) Listen(new IPEndPoint(IPAddress.Parse(at), int.Parse(p)));
+        if (a[0] != "serve") Thread.Sleep(-1);
+        var e = new IPEndPoint(IPAddress.Parse(at.Split(':')[0]), int.Parse(at.Split(':')[1])); var u = new UdpClient(e);
+        while (true) { try { var from = new IPEndPoint(IPAddress.Any, 0); u.Receive(ref from);
+            var w = Encoding.UTF8.GetBytes("{\"status\":{\"details\":\"" + File.ReadAllText(Environment.GetEnvironmentVariable("TAKE_OVER_DOING")) + "\"}}"); u.Send(w, w.Length, from); } catch (SocketException) { } }
+    }
+}
+'''
+
+
+def windows_install():
+    """A PC with the release on it, as tests/test_tester_mode.py makes one: the words its session gives d1-relay, and its environment."""
+    sys.path.insert(0, str(REPO / "tests"))
+    from test_tester_mode import Layout, knob_names
+    pc = Layout(DIR / "pc")
+    (DIR / "s.cs").write_text(STAND_IN)
+    csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([csc, "/nologo", f"/out:{DIR / 's.exe'}", DIR / "s.cs"], check=True)
+    for name in ("shadnet-server", "d1-responder", "d1-activity-host"):
+        (pc.bin / f"{name}.exe").write_bytes((DIR / "s.exe").read_bytes() + knob_names() + b" D1_STORE_IMPORT ")
+    with open(pc.emu / "shadPS4.exe", "ab") as f:
+        f.write(b" D1_NET_CONTAINED D1_NET_HOSTS D1_NET_MOVED_PORTS D1_NET_SELF ")
+    words = [shutil.which("pwsh"), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(REPO / "tools/launcher/Start-D1Session.ps1"), "-Session", "orbit", "-Name", "take-over"]
+    return words, pc.env(LOCALAPPDATA=str(DIR / "pc/local"), TAKE_OVER_DOING=str(DIR / "doing"))
 
 
 class Ours:
@@ -81,31 +123,31 @@ class Ours:
         self.players = players
 
     def start(self):
+        self.set = subprocess.Popen([sys.executable, os.path.abspath(__file__), "set"])
         self.proc = subprocess.Popen(
-            [RELAY, "server", "--listen", f"127.0.0.1:{self.port}", "--keys", DIR / "keys.json", "--launch-cmd", f"{sys.executable} {os.path.abspath(__file__)} set {DIR}/set.pid >/dev/null 2>&1 &", "--store-root", DIR / "store",
-             "--log-root", DIR / "logs", "--addr-template", "127.99.{slot}.2", "--loop-template", "127.99.{slot}.1"],
+            [RELAY, "server", "--listen", f"127.0.0.1:{self.port}", "--keys", DIR / "keys.json", "--launch-cmd", "exit 0", "--store-root", DIR / "store",
+             "--log-root", DIR / "logs", "--addr-template", "127.99.{slot}.2", "--loop-template", "127.99.{slot}.1", "--sentinel-addr", "192.0.2.1"],     # not checked: CI's Windows has a web server on every address of its own
             env={**os.environ, "D1R_TAKEOVER_FILE": str(DIR / "on")}, stdout=open(DIR / "ours.log", "a"), stderr=subprocess.STDOUT)
 
-
     def kill(self):
-        self.proc.kill()
-        self.proc.wait()
-        os.kill(int((DIR / "set.pid").read_text()), signal.SIGKILL)
+        for p in (self.proc, self.set):
+            p.kill()
+            p.wait()
 
 
 class Player:
     def __init__(self, n, name, score, url, me=None):
         self.name, self.dir, self.port, self.gone = name, DIR / name, 30000 + n * 1000, False
-        self.dir.mkdir()
+        self.dir.mkdir(exist_ok=True)
         (self.dir / "key").write_text(f"key-of-{name}")
-        me = me or [sys.executable, os.path.abspath(__file__), "servers", name, f"127.99.{100 + n}.2", "22000", str(DIR / "doing")]
-        env = {**os.environ, "D1_DIRECT": "1", "D1_TAKEOVER_DIR": str(self.dir / "take"), "D1_TAKEOVER_SERVE": json.dumps(me if score else []),
+        me = me or INSTALL[0] or [sys.executable, os.path.abspath(__file__), "servers", name, f"127.99.{100 + n}.2", "22000", str(DIR / "doing")]
+        env = {**INSTALL[1], "TAKE_OVER_NAME": name, "D1_LAUNCHER_RELAY_API": f"http://127.0.0.1:{site.server_port}/", "D1_DIRECT": "1", "D1_TAKEOVER_DIR": str(self.dir / "take"), "D1_TAKEOVER_SERVE": json.dumps(me if score else []),
                "D1_TAKEOVER_PACE": str(int(PACE * 1000)), "D1_TAKEOVER_SCORE": str(score)}
         self.log = self.dir / "client.log"
         self.proc = subprocess.Popen(
             [RELAY, "client", "--url", url, "--key-file", self.dir / "key", "--install-id", name, "--release", "1", "--session", "together",
              "--lab-addr", f"127.98.{n}.2", "--loop-addr", f"127.98.{n}.1", "--port-offset", str(self.port), "--peer-net", f"127.{80 + n}"],
-            env=env, stdout=open(self.log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+            env=env, stdout=open(self.log, "w"), stderr=subprocess.STDOUT)
         self.at, self.on, self.sign_ins = (f"127.98.{n}.2", 443 + self.port), None, 0
         threading.Thread(target=self.game, daemon=True).start()
 
@@ -130,27 +172,50 @@ class Player:
             time.sleep(0.3)
 
     def kill(self):
-        self.gone = True
-        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.gone = True                                  # its servers end with it: their input closes
+        self.proc.kill()
+        self.proc.wait()
 
     def numbers(self):
         return set(re.findall(r"10\.78\.0\.\d+", self.log.read_text()))
 
 
-def until(what, ok, most=90):
+def until(what, ok, most=240 if WINDOWS else 90):
     end = time.time() + most
     while not ok():
         if time.time() > end:
+            print("--- Our servers\n" + "\n".join((DIR / "ours.log").read_text(errors="replace").splitlines()[-15:]))
             for p in players:
-                print(f"--- {p.name}: on {p.on}\n" + "\n".join(p.log.read_text().splitlines()[-25:]))
+                print(f"--- {p.name}: on {p.on}\n" + "\n".join(p.log.read_text(errors="replace").splitlines()[-25:]))
+            for f in sorted(DIR.glob("*/take/servers.log")) + sorted((DIR / "pc").glob("**/full-game/*/**/*.log")) + sorted((DIR / "pc").glob("**/receipt.json")):
+                print(f"--- {f.name}\n" + f.read_text(errors="replace")[-6000:])
             sys.exit(f"FAILED: {what}")
         time.sleep(0.1)
     say("OK " + what)
 
 
-with socket.socket() as s:
+class Site(http.server.BaseHTTPRequestHandler):
+    """The website's /api/tester/relay: where Our servers are, for whoever has a key."""
+    url, asked = "", 0
+
+    def do_GET(self):
+        ok = self.headers["Authorization"].startswith("Bearer key-of-") and self.headers["X-Again"] == "1"
+        Site.asked += 1
+        self.send_response(200 if ok else 401)
+        self.end_headers()
+        self.wfile.write(json.dumps({"relay_url": Site.url} if ok else {}).encode())
+
+    def log_message(self, *_):
+        pass
+
+
+site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+threading.Thread(target=site.serve_forever, daemon=True).start()
+INSTALL = windows_install() if WINDOWS else (None, dict(os.environ))
+with socket.socket() as s, socket.socket() as s2:
     s.bind(("127.0.0.1", 0))
-    free = s.getsockname()[1]
+    s2.bind(("127.0.0.1", 0))
+    free, second = s.getsockname()[1], s2.getsockname()[1]
 ours = Ours(free)
 ours.start()
 time.sleep(1)
@@ -163,6 +228,13 @@ try:
     until("each knows the others, and has their own Guardian", lambda: all(
         len(company(p)) == 3 and json.loads((p.dir / "take/guardian.json").read_text())["player"] == p.name if (p.dir / "take/guardian.json").exists() else False for p in players))
     before = {p.name: p.numbers() for p in players}
+
+    ours.kill()
+    Site.url, ours.port, free = f"ws://127.0.0.1:{second}/relay/v1", second, second
+    ours.start()
+    say("Our servers move to another machine")
+    until("all three play there", lambda: all("another machine" in p.log.read_text() and p.on == "ours" for p in players))
+    assert not any("player's PC" in p.log.read_text() for p in players), "a player's PC took over"
 
     ours.kill()
     say("Our servers are killed under the running games")
@@ -195,7 +267,31 @@ try:
     time.sleep(40 * PACE)
     ours.start()
     until("Dan is back on Our servers", lambda: players[0].on == "ours", 30)
-    say(f"PASSED: no game and no client was restarted; sign-ins: Ana {ana.sign_ins}, Cyd {cyd.sign_ins}")
+    players.pop().kill()
+    ours.kill()
+    say(f"OK no game and no client was restarted; sign-ins: Ana {ana.sign_ins}, Cyd {cyd.sign_ins}")
+
+    say("Everybody has gone, and Our servers are down. Ana starts first; her PC can't host")
+    url = f"ws://127.0.0.1:{free}/relay/v1"
+    waits = lambda p: "d1-relay: waiting" in p.log.read_text().splitlines()
+    players.append(Player(1, "Ana", 0, url))
+    until("Ana waits", lambda: waits(players[0]))
+    players.append(Player(4, "Dan", 0, url))              # was never there with anybody
+    until("Dan waits", lambda: waits(players[1]))
+    time.sleep(20 * PACE)
+    assert all(p.proc.poll() is None and p.on is None for p in players), "gave up, or plays somewhere"
+    say("Bob starts. He had gone before the others last played on Our servers")
+    players.append(Player(2, "Bob", 90, url))
+    ana, dan, bob = players
+    until("Ana and Bob play on Bob's PC", lambda: ana.on == bob.on == "Bob")
+    assert dan.on is None, "a stranger got in"
+    ours.start()
+    until("all three play on Our servers", lambda: all(p.on == "ours" for p in players))
+    for p in players:
+        lines = [x for x in p.log.read_text().splitlines() if x.startswith("d1-relay: ")]
+        assert lines.count("d1-relay: waiting") == 1 and sum(x.startswith("d1-relay: ready") for x in lines) == 1, lines
+    assert all("key-of-" not in f.read_text(errors="replace") for f in DIR.rglob("*.log")), "a key in a log"
+    say("PASSED")
 finally:
     for p in players:
         if not p.gone:

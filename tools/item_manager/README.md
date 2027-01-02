@@ -105,8 +105,7 @@ the rest of the tool.
 - **Does not work:** changes to a Guardian that is not signed in, giving and deleting (not offered), vendors, activities and
   record books. Armour's Intellect, Discipline and Strength are not shown (they are rolled per copy and not derived here), and weapon stats are the item's base stats.
   A random perk whose roll cannot be told is left out.
-- On Our servers (hosted mode) there are no icons, as on the item manager's own page, and the operator has to build the
-  page and point `D1_TIM_DIR` at it.
+- Our servers don't run this tool: there the game server itself answers TIM (`ps4/hosting/README.md`, TIM), moves only.
 
 ## The helper scripts
 

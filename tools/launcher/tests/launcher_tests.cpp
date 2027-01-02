@@ -142,12 +142,6 @@ int main() {
            "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File s.ps1 -Session together -Name n");
     EXPECT(sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, true).line() == sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false).line());
     EXPECT(sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, false).line() == sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false).line());
-    // The Test servers' shared set, likewise only the Orbit session.
-    EXPECT(sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, false, "test-together").line() ==
-           "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File s.ps1 -Session test-together -Name n");
-    EXPECT(sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, false, "test-together").line() == sessionCommand(Session::Tower, "pwsh.exe", "s.ps1", "n", "", false).line());
-    EXPECT(sessionCommand(Session::Orbit, "pwsh.exe", "s.ps1", "n", "", false, 0, false, 0, true, "modded").line() ==
-           "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File s.ps1 -Session modded -Name n");
     EXPECT(runName(2026, 12, 3, 4, 5, 6) == "play-20261203-040506");
 
     // The settings file.
@@ -485,12 +479,12 @@ int main() {
         return 1;
     }
     std::puts("launcher_tests: all passed");
-    // The Playing screen text: every route says to Alt+Tab to End session; Items is named only on Our servers (not on the mission text).
+    // The Playing screen text: every route says to Alt+Tab to End session; TIM is named only on Our servers (not on the mission text).
     for (const bool mission : {false, true}) {
         for (const bool hostedStart : {false, true}) {
             const std::string d = playingDetail(mission, hostedStart);
             EXPECT(d.find("Alt+Tab") != std::string::npos && d.find("End session") != std::string::npos);
-            EXPECT((d.find("Items") != std::string::npos) == (hostedStart && !mission));
+            EXPECT((d.find("TIM") != std::string::npos) == (hostedStart && !mission));
         }
     }
     EXPECT(std::string(playingTitle(true)) == "Your mission is running" && std::string(playingTitle(false)) == "The game is running");

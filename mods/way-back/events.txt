@@ -1,0 +1,18 @@
+# What it does without a game: modrun mods/way-back mods/way-back/events.txt
+where world
+body 10 20 30 0 0 0 0
+at 5
+key l
+frame
+absent place
+expect Nothing marked yet: K
+key k
+frame
+expect "Marked"
+body 99 99 99 0 0 0 0
+key l
+expect place 10.0 20.0 30.0
+where orbit
+where world
+key l
+absent place

@@ -1,0 +1,18 @@
+{
+    "id": "challenge-wheel",
+    "name": "Challenge wheel",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Spin the wheel and live with what comes up for a while: no grenades, upside down, enemies that hit twice as hard, and more.",
+    "group": "Fun",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "spin", "type": "key", "label": "Spin", "default": "u" },
+        { "key": "lasts", "type": "number", "label": "Minutes each one lasts", "min": 1, "max": 15, "step": 1, "default": 3 },
+        { "key": "again", "type": "bool", "label": "Spin again by itself", "default": true }
+    ]
+}

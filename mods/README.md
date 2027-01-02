@@ -4,16 +4,21 @@ The game stays as it was. Anything extra is a **mod**, and every mod is **off un
 
 ## For players
 
+- **All of them, with what each does, its keys and where it runs: [docs/MODS.md](../docs/MODS.md)**, or the website's page Mods.
 - The native game shows a switch for each mod on its F10 page (**Mods**). That page is the only place to
   switch them; mod support in the emulator comes later.
+- They work the same on Windows, Linux and Mac. Every mod runs on **This PC**. On **Our servers**, where
+  everybody plays together, only those run that give nobody an advantage.
 - **Only the mods that come with a release run.** They are in its `mods` folder. Player-made mods come later:
   they need to be shut in a process of their own first, so that a bad one can't harm your game or PC.
 - **The files in `mods` are not checked for changes.** Whatever is in that folder runs when you switch it on, so
   don't put files from anyone else there. An update of the game puts its own versions back.
-- A mod only draws on the screen, colours your own ability boxes, picks the button icons, takes the cooldown off your own sprint and the wait off your own Sparrow, changes on your own PC how hard hits are, moves the camera, takes pictures, chooses how your own picture is drawn, reads the keys you
-  press, talks to the server you play on, and in the Tower or on patrol can ask the game to take you to an activity it would let you
-  into. It cannot read or write your files, start programs or reach the internet on its own. Of your Guardian it is told the
-  name and the element of your subclass, and nothing about enemies or positions.
+- A mod can only do what the game gives it, and all of that ends with the mod: draw on the screen, hear the keys you gave it, move, tilt or
+  zoom the camera, hide the HUD, turn the sound down and play a note, choose how your picture is drawn, and talk to the server you play on.
+  Where it is allowed it can also move your own Guardian, hold or block your buttons, fill your ammunition, change how hard hits are, and ask
+  the game for a destination it would let you into. It cannot read or write your files, start programs or reach the internet on its own.
+- It is told your own Guardian's name, subclass, place and speed, which of the game's buttons you hold, and the time of day. Nothing about other players
+  or enemies.
 - If a mod keeps failing it is switched off until you restart the game, and the game tells you.
 
 ### Chat
@@ -45,12 +50,11 @@ artifact gives it and nothing else of the artifact. Switch it off and the game's
 
 - Only your own sprint changes, on your own PC. It isn't any faster.
 - A slide still costs a third of your breath, as it does with the artifact: after three without a pause you have to wait.
-- It runs on **This PC** and the **Test server**. Not on Our servers: there it would change the game for one player in a world shared
+- It runs on **This PC**. Not on Our servers: there it would change the game for one player in a world shared
   with others. To work online it needs something on the server's side first, which allows it for everybody in that world or for nobody.
 
 Seen in the game on This PC (build 56578, native): after eight seconds of sprinting the next sprint began 0.2 seconds after the last one
-with the mod, and 1.9 seconds after it without. Not tried yet: beside a real Memory of Jolder, after a death or a change of gear, and on
-the Test server.
+with the mod, and 1.9 seconds after it without. Not tried yet: beside a real Memory of Jolder, and after a death or a change of gear.
 
 ### Instant Sparrow
 
@@ -62,7 +66,7 @@ key on the keyboard. The Sparrow is there, your Guardian gets on, and Nav Mode c
 - Where a Sparrow may come, the game decides, as ever.
 - Only in missions, on patrol, in strikes and raids. In the Crucible and in the Tower nothing changes.
 - Only your own calls. Switch the mod off and the second is back.
-- It runs on **This PC** and the **Test server**.
+- It runs on **This PC**.
 
 Seen in the game on patrol in the Cosmodrome, with presses of 0.18 seconds and longer. That a quicker tap is enough too hasn't been seen in the game yet.
 
@@ -89,7 +93,7 @@ card, a smaller size won't make the game faster.
 
 ### Easier enemies
 
-For playing alone. Below the mod's switch you choose how much more your hits do to enemies (up to three times as much) and how much
+Below the mod's switch you choose how much more your hits do to enemies (up to three times as much) and how much
 less theirs do to you (down to a quarter). Enemies, their numbers and their tricks stay the game's own.
 
 - The Crucible stays as it is: hits between players don't change.
@@ -103,12 +107,12 @@ four times as fast. The HUD is away meanwhile, and your Guardian stands still an
 
 - Your Guardian can be hurt while you are away.
 - The game loads what is near your Guardian. Far from there you see less.
-- It runs on **This PC** and the **Test server**. On Our servers it would let one player look behind walls.
+- It runs on **This PC**. On Our servers it would let one player look behind walls.
 
 Press **F6** (you can change it) and the game takes six square pictures from where the camera is, without the HUD: ahead, right, behind, left,
 up and down. They are in the screenshots folder, in that order, and fit together as a cube: the usual input for a picture you can
 look around in. It works while the camera flies too, so you choose the
-place. It takes about five seconds; stand somewhere quiet. This PC and the Test server.
+place. It takes about five seconds; stand somewhere quiet. This PC only.
 
 ### Third person
 
@@ -118,7 +122,7 @@ the first person back.
 
 - How far behind and how far above, below the mod's switch.
 - The free camera and the pictures take the camera while they are on, and third person comes back when they are off.
-- It runs on **This PC** and the **Test server**. On Our servers it would let one player look around corners.
+- It runs on **This PC**. On Our servers it would let one player look around corners.
 
 ### Tower travel
 
@@ -134,7 +138,7 @@ Enter. The game goes there by itself: orbit is only passed on the loading screen
 - Your fireteam comes along, as when the leader launches from orbit, but there is no countdown to warn them. Only the
   fireteam's leader has the list.
 - With a controller only, there is no list: it needs a keyboard.
-- It runs on **This PC** and the **Test server**. On Our servers once somebody has tried it on a shared server and with a fireteam.
+- It runs on **This PC**. On Our servers once somebody has tried it on a shared server and with a fireteam.
 
 Seen in the game on This PC (build 56578, native): patrol in the Cosmodrome, a story mission and two strikes, each straight from the
 Tower. Not tried yet: the Director, leaving a patrol, raids, with a fireteam, and on a shared server. There the matchmaking stays the server's: a strike still waits as
@@ -191,10 +195,14 @@ mod.on('draw', () => {
 });
 ```
 
-`servers` in `mod.json` says where a mod may run: `our`, `test`, `this-pc`. One that changes how the game plays leaves out `our`,
-as [No sprint cooldown](no-sprint-cooldown/mod.json) does.
+`servers` in `mod.json` says where a mod may run: `our` and `this-pc`. On This PC every mod runs. One that could give a player an advantage
+(it helps to aim, moves them faster, presses buttons for them) has only `this-pc`, as [Dash](dash/mod.json) does; what is marked ▲ below throws an error on Our servers.
+`group` says where F10 and the catalogue show it, `note` what is different on some systems or cards. After adding or changing a mod run
+`python3 mods/catalogue.py`, which makes [catalogue.json](catalogue.json) and [docs/MODS.md](../docs/MODS.md).
 
 ### The `mod` object (API 1)
+
+What lasts ends with the mod by itself. One mod at a time has each of these things: the last to ask.
 
 | | |
 |---|---|
@@ -206,9 +214,20 @@ as [No sprint cooldown](no-sprint-cooldown/mod.json) does.
 | `mod.draw.width(size, text)`, `.clip(x, y, w, h)`, `.size()` | `clip()` with nothing ends it; `size()` is `{w, h, scale}` |
 | `mod.keyName(key)` | the name to show for a setting of type `key`, or for a key such as `page_up` |
 | `mod.input.capture(on)` | the keyboard is yours: the game gets no keys. `false` when another mod has it |
+| `mod.input.held(button)` | whether the player holds that button of the game, on the keyboard or a controller: `aim`, `fire`, `sprint`, `jump`, `crouch`, `reload`, `switch`, `grenade`, `melee`, `forward`, `back`, `left`, `right` |
+| `mod.input.hold(...buttons)`, `.block(...buttons)` ▲ | holds those for the player, or keeps them from doing anything; with nothing, no more. What several mods hold and block adds up |
+| `mod.clock()` | `{hour, minute, second}` of the PC's clock |
+| `mod.sound.volume(percent)` | how loud the game is, in percent of what the player has set; with nothing, all of it |
+| `mod.sound.tone(hertz, ms, percent)` | plays one note; a new one ends the last |
 | `mod.net.send(object)` | to the server, as `{"mod": your id, ...}`; at most 4 KB, 10 a second |
 | `mod.game` | `{where, activity, player, inMenu, element}`; `where` is `title`, `select`, `orbit`, `loading` or `world`; `element` is your own subclass's, to read only: `arc`, `solar`, `void`, or empty while it isn't known. The event `game` tells of every change |
 | `mod.hud.abilityColour(colour)` | the colour of your own grenade and melee boxes, `0xRRGGBB`; with nothing, the game's own. It is the game's own again when the mod is switched off or stops |
+| `mod.hud.show(on)` | `false`: the game's HUD is away; `true` or nothing: it is back |
+| `mod.player.body()` | the player's own Guardian: `{x, y, z, vx, vy, vz, heading, speed}`, in metres, metres a second and degrees against the clock from the x axis; `z` is up, `speed` the one over the ground. Undefined while there is none |
+| `mod.player.push(x, y, z)` ▲ | that much speed more, at once, in metres a second |
+| `mod.player.place(x, y, z)` ▲ | puts them there, in the world they are in |
+| `mod.player.gravity(percent)` ▲ | how much they weigh, 0 to 300; with nothing, the game's own |
+| `mod.player.ammo()` ▲ | fills all their ammunition |
 | `mod.player.sprintCooldown(on)` | `false`: the player's own sprint has no cooldown, as with the artifact Memory of Jolder; `true` or nothing: the game's own rule. That is back once no running mod wants the cooldown away |
 | `mod.player.damage(dealt, taken)` | what the player's hits on enemies and enemies' hits on the player are worth, in percent of the game's own (10 to 1000). The last mod to ask decides; `100, 100` is back once it is off |
 | `mod.player.sparrowWait(on)` | `false`: the player's Sparrow comes as soon as its button is pressed in Nav Mode; `true` or nothing: the button is held for the game's own second. That is back once no running mod wants it away |
@@ -220,6 +239,8 @@ as [No sprint cooldown](no-sprint-cooldown/mod.json) does.
 | `mod.camera.fly(ahead, right, up)` | moves it, in metres, as it looks |
 | `mod.camera.panorama()` | six square pictures all the way round from where the camera is; false when some are being taken |
 | `mod.camera.behind(distance, up)` | the camera `distance` metres behind and `up` metres above the player, as it looks, who still moves, aims and shoots and keeps the HUD. `false` or nothing: the game's own again, as at the end of the mod |
+| `mod.camera.zoom(times)` ▲ | everything that much nearer, 1 to 12; with nothing, the game's own |
+| `mod.camera.tilt(degrees)` | the picture turned clockwise, -180 to 180; `0` or nothing: level |
 | `mod.travel.here()` | true in a social space or on patrol, while the player is the one who takes the fireteam somewhere |
 | `mod.travel.may(activity)` | whether the game would let them into the activity with that index (56578): true, false, or undefined while it isn't known; ask again |
 | `mod.travel.go(activity)` | the game goes there, through orbit without a stop. True when it was asked; `state()` and the game's log (`[travel]`) say what came of it |
@@ -253,12 +274,13 @@ not complete refuses the mod, with the reason in the log and on the F10 page. At
 Build the host once (`make mods` in `native/`), then:
 
 ```sh
-./build/mods/modrun ../mods/chat ../mods/chat/events.txt
+./build/mods/modrun ../mods/dash ../mods/dash/events.txt
 ```
 
 It prints what the mod draws and sends. An events file has one event per line: `connect`, `disconnect`,
 `net <json>`, `key <name> [down|up|shift|ctrl|alt]`, `text <characters>`, `wheel <number>`,
-`where <place> [menu]`, `element <arc|solar|void>`, `travel [<activity> ...] [!<activity> ...]` (in a social space or on patrol, let into
+`where <place> [menu]`, `body [<x> <y> <z> <vx> <vy> <vz> <heading>]` (nothing: there is no Guardian), `held [<button> ...]`, `set <setting> <json>`,
+`off` (the player switches the mod off), `expect <text>` and `absent <text>` (in what was printed since the last of these; the run fails otherwise, and `make run-mods` runs every mod's), `element <arc|solar|void>`, `travel [<activity> ...] [!<activity> ...]` (in a social space or on patrol, let into
 the first and not into those with `!`; nothing: somewhere else), `travelled <what mod.travel.state() says>`, `at <seconds>`, `frame [width height]`; `#` starts a comment. See
 [chat/events.txt](chat/events.txt).
 

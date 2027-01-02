@@ -4,11 +4,12 @@
     "version": "1.0.0",
     "author": "Project Tiger contributors",
     "description": "A key lets the camera fly on its own while your Guardian stays where it is. Another takes six square pictures all the way round.",
+    "group": "Camera and picture",
     "licence": "GPL-2.0-or-later",
     "game": "56578",
     "api": 1,
     "main": "main.js",
-    "servers": ["test", "this-pc"],
+    "servers": ["this-pc"],
     "settings": [
         { "key": "toggle", "type": "key", "label": "Camera on and off", "default": "f7" },
         { "key": "panorama", "type": "key", "label": "Pictures all the way round", "default": "f6" },

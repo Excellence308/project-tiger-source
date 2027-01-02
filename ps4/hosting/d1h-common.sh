@@ -132,8 +132,6 @@ d1h_is_dev() {
 }
 # d1h_flag NAME: does the rollout flag file exist?
 d1h_flag() { [[ -e $D1H_FLAGS_DIR/$1 ]]; }
-# d1h_chat_on TESTSET: chat.on is chat in both shared sets, chat-test.on in the Test servers' alone (TESTSET 1).
-d1h_chat_on() { d1h_flag chat.on || { [[ $1 == 1 ]] && d1h_flag chat-test.on; }; }
 # d1h_mkdir MODE OWNER-GROUP DIR: make a folder; set its owner only when the settings name one and we are root.
 d1h_mkdir() {
   local mode=$1 grp=$2 dir=$3

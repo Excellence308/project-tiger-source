@@ -51,6 +51,7 @@ typedef struct {
     int overruns, unhandled, draws;
     int no_sprint_cooldown; /* it wants none */
     int no_sparrow_wait;    /* the same */
+    unsigned buttons[2];    /* those it holds for the player, and those it blocks */
     double send_left, send_at, log_left, log_at;
     struct { char key[33]; char* json; } save[MAX_SAVES]; /* settings it changed itself: taken over with the next frame */
     int saves;
@@ -80,6 +81,7 @@ static struct {
     Mod* camera; /* who has the player's view */
     Mod* behind; /* who has it in third person */
     Mod* damage; /* who says how hard hits are */
+    Mod* play[D1MOD_PLAY_KINDS]; /* who has each thing that lasts */
     Mod* capture;
     Mod* abilities; /* whose colour the ability boxes have */
     int drawing;
@@ -476,6 +478,53 @@ static JSValue h_sparrow_wait(JSContext* c, JSValueConst self, int argc, JSValue
     return JS_UNDEFINED;
 }
 
+/* what may be asked of the host's play(): its range, and for what lasts the game's own value */
+static const struct { float min, max, own; int plays; /* changes how the game plays: not on Our servers */ } k_play[D1MOD_PLAY_KINDS] = {
+    [D1MOD_PUSH] = {-60, 60, 0, 1},      [D1MOD_PLACE] = {-100000, 100000, 0, 1}, [D1MOD_AMMO] = {0, 0, 0, 1},
+    [D1MOD_TONE] = {0, 10000, 0, 0},     [D1MOD_GRAVITY] = {0, 300, 100, 1},      [D1MOD_ZOOM] = {1, 12, 1, 1},
+    [D1MOD_TILT] = {-180, 180, 0, 0},    [D1MOD_HUD] = {0, 1, 1, 0},              [D1MOD_HOLD] = {0, (1 << 21) - 1, 0, 1},
+    [D1MOD_BLOCK] = {0, (1 << 21) - 1, 0, 1}, [D1MOD_VOLUME] = {0, 100, 100, 0},
+};
+
+/* one mod at a time has each thing that lasts: the last one to ask. Held and blocked buttons add up */
+static int play_lasting(Mod* m, int ask, float value) {
+    float v[8] = {value};
+    if (ask == D1MOD_HOLD || ask == D1MOD_BLOCK) {
+        unsigned all = 0;
+        m->buttons[ask == D1MOD_BLOCK] = (unsigned)value;
+        for (int i = 0; i < G.count; i++) all |= G.mods[i].buttons[ask == D1MOD_BLOCK];
+        v[0] = (float)all;
+    } else {
+        G.play[ask] = value == k_play[ask].own ? NULL : m;
+    }
+    return G.host.play(G.host.user, ask, v);
+}
+
+static void play_over(Mod* m) {
+    for (int ask = D1MOD_GRAVITY; ask < D1MOD_PLAY_KINDS; ask++)
+        if (G.play[ask] == m || (ask == D1MOD_HOLD && m->buttons[0]) || (ask == D1MOD_BLOCK && m->buttons[1])) play_lasting(m, ask, k_play[ask].own);
+}
+
+/* what came back: eight numbers, or undefined when it can't be done now */
+static JSValue h_play(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    int32_t ask;
+    double a[3];
+    float v[8] = {0};
+    if (JS_ToInt32(c, &ask, argv[0])) return JS_EXCEPTION;
+    if (ask < 0 || ask >= D1MOD_PLAY_KINDS) return JS_ThrowRangeError(c, "there is no such thing to ask");
+    for (int i = 0; i < 3; i++) {
+        if (JS_ToFloat64(c, &a[i], argv[i + 1])) return JS_EXCEPTION;
+        if (!(a[i] >= k_play[ask].min && a[i] <= k_play[ask].max) && (i == 0 || ask < D1MOD_GRAVITY)) return JS_ThrowRangeError(c, "a number is outside what this takes");
+        v[i] = (float)a[i];
+    }
+    if (k_play[ask].plays && strcmp(G.server, "test") && strcmp(G.server, "this-pc")) return JS_ThrowTypeError(c, "this changes how the game plays: not on Our servers");
+    if (G.interrupted || !G.host.play) return JS_UNDEFINED;
+    if (!(ask >= D1MOD_GRAVITY ? play_lasting(mod_of(c), ask, v[0]) : G.host.play(G.host.user, ask, v))) return JS_UNDEFINED;
+    JSValue r = JS_NewArray(c);
+    for (uint32_t i = 0; i < 8; i++) JS_SetPropertyUint32(c, r, i, JS_NewFloat64(c, v[i]));
+    return r;
+}
+
 /* one mod at a time has a camera of its own */
 static JSValue h_camera(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
     Mod* m = mod_of(c);
@@ -641,6 +690,7 @@ static void unload(Mod* m) {
     if (G.abilities == m) ability_colour(NULL, -1);
     set_sprint_cooldown(m, 1);
     set_sparrow_wait(m, 1);
+    play_over(m);
     if (G.damage == m) damage(NULL, 100, 100);
     if (G.camera == m) {
         G.camera = NULL;
@@ -826,6 +876,7 @@ static void load(Mod* m) {
     function(c, host, "damage", h_damage, 2);
     function(c, host, "camera", h_camera, 4);
     function(c, host, "travel", h_travel, 2);
+    function(c, host, "play", h_play, 4);
     function(c, host, "picture", h_picture, 2);
     function(c, host, "save", h_save, 2);
     JSValue make = JS_Eval(c, k_prelude_js, sizeof k_prelude_js - 1, "prelude.js", JS_EVAL_TYPE_GLOBAL);
@@ -927,6 +978,7 @@ static void add_mod(const char* dir, const char* folder, int own) {
     property(o, "version", m->info.version, sizeof m->info.version);
     property(o, "author", m->info.author, sizeof m->info.author);
     property(o, "description", m->info.description, sizeof m->info.description);
+    property(o, "group", m->info.group, sizeof m->info.group);
     property(o, "main", m->main, sizeof m->main);
     JSValue here = JS_GetPropertyStr(G.tool, o, "here");
     JSValue defs = JS_GetPropertyStr(G.tool, o, "settings");
@@ -1147,7 +1199,7 @@ int d1mod_start(const D1ModHost* host, const char* mods, const char* user_mods, 
     } else if (state_file && *state_file) {
         G.host = *host;
         copy(G.state_path, sizeof G.state_path, state_file);
-        copy(G.server, sizeof G.server, server && (!strcmp(server, "test") || !strcmp(server, "this-pc")) ? server : "our");
+        copy(G.server, sizeof G.server, server && !strcmp(server, "this-pc") ? server : "our");
         copy(G.where, sizeof G.where, "title");
         if (tool_start()) {
             G.started = 1;

@@ -226,7 +226,9 @@ impl PeerHub {
         if running.is_some() {
             g.iter_mut().filter(|s| s.who == me && s.held.is_none()).for_each(|s| s.who = None);
         }
-        let i = running.or_else(|| g.iter().take(most.into()).position(|s| s.who == me)).or_else(|| g.iter().take(most.into()).position(|s| s.held.is_none()))?;
+        let free = |g: &[Slot], kept: bool| g.iter().take(most.into()).position(|s| s.held.is_none() && (kept || s.who.as_ref().is_none_or(|w| !w.1.is_empty())));
+        // on a player's PC (`seated`, no install) the numbers of those still to come are taken last
+        let i = running.or_else(|| g.iter().take(most.into()).position(|s| s.who == me)).or_else(|| free(&g, false)).or_else(|| free(&g, true))?;
         let token = self.next.fetch_add(1, Ordering::Relaxed);
         g[i].who = me;
         g[i].held = Some((token, out));

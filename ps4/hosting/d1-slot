@@ -66,28 +66,23 @@ if [[ $action == stop ]]; then
     [[ $(d1h_proc_start "$p" 2>/dev/null) == "$st" ]] && kill -KILL -- "-$p" 2>/dev/null || true
     rm -f "$ENV_DIR/$slot.pid"
   fi
-  rm -f "$ENV_DIR/$slot.env" "$ENV_DIR/$slot.players.tsv"
+  rm -f "$ENV_DIR/$slot.env"
   exit 0
 fi
 
 [[ ${D1R_TESTER:-} =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] || die "D1R_TESTER missing or invalid"
-[[ ${D1R_SESSION:-} =~ ^([a-z0-9]{1,16}|test-together)$ ]] || die "D1R_SESSION missing or invalid"
+[[ ${D1R_SESSION:-} =~ ^[a-z0-9]{1,16}$ ]] || die "D1R_SESSION missing or invalid"
 [[ $D1R_SESSION != base && -f $SESSIONS_DIR/$D1R_SESSION.env ]] || die "session '$D1R_SESSION' is not offered on this host"   # base.env is the shared template, not a session
-# A session still in its check carries a <name>.lab-only marker: only dev keys (D1H_DEV_TESTERS) may start it (exit 3,
-# the relay reports "launch command exited with exit status: 3"). Removing the marker opens it to every tester.
-if [[ -e $SESSIONS_DIR/$D1R_SESSION.lab-only ]] && ! d1h_is_dev "$D1R_TESTER"; then
-  echo "d1-slot: The $D1R_SESSION isn't open yet on our servers (dev keys only); refused tester $D1R_TESTER" >&2
+# Everybody plays in the shared set; where there are dev keys (D1H_DEV_TESTERS) only those get a set of their own, for checks.
+# A <name>.lab-only marker keeps any session to them. Exit 3: the relay tells the player that these servers have closed.
+if { [[ -e $SESSIONS_DIR/$D1R_SESSION.lab-only ]] || [[ -n $D1H_DEV_TESTERS && $D1R_SESSION != together ]]; } && ! d1h_is_dev "$D1R_TESTER"; then
+  echo "d1-slot: $D1R_SESSION is for dev keys only; refused tester $D1R_TESTER" >&2
   exit 3
 fi
-# A tier=public key (a keyless Our servers player) may start orbit or together only, and no chosen activity. Missing = tester.
-# test-together and modded are for tester keys only: nothing but D1R_TIER=tester starts it, a missing tier included.
-if [[ $D1R_SESSION == @(test-together|modded) && ${D1R_TIER:-} != tester ]]; then
-  echo "d1-slot: $D1R_SESSION is for testers only; refused ${D1R_TESTER}" >&2
-  exit 3
-fi
+# A tier=public key (a keyless Our servers player) may start together only, and no chosen activity. Missing = tester.
 D1R_TIER=${D1R_TIER:-tester}
 [[ $D1R_TIER == tester || $D1R_TIER == public ]] || die "D1R_TIER must be tester or public"
-if [[ $D1R_TIER == public ]] && { [[ $D1R_SESSION != orbit && $D1R_SESSION != together ]] || [[ -n ${D1R_ACTIVITY:-} ]]; }; then
+if [[ $D1R_TIER == public ]] && { [[ $D1R_SESSION != together ]] || [[ -n ${D1R_ACTIVITY:-} ]]; }; then
   echo "d1-slot: not available on Our servers; refused public tester $D1R_TESTER" >&2
   exit 3
 fi
@@ -157,32 +152,26 @@ touch "$D1R_STORE_DIR/.last-play"
 } > "$ENV_DIR/$slot.env.tmp"
 mv "$ENV_DIR/$slot.env.tmp" "$ENV_DIR/$slot.env"
 
-# Playing together: who each player is and where their own Guardian is kept (names are the relay's: account name, else tester id).
-# Read only by this set; their own stores are only read. Accounts made while it runs get theirs at its next start.
-if [[ $D1R_SESSION == @(together|test-together|modded) ]]; then
-  python3 -I "$D1H_SLOTS_DIR/d1-together-players" "$STORE_ROOT" "${D1H_KEYS_FILE:-$STORE_ROOT/../keys.json}" > "$ENV_DIR/$slot.players.tmp"
-  [[ $EUID -eq 0 ]] && chgrp "$D1H_SRV_GROUP" "$ENV_DIR/$slot.players.tmp"
-  chmod 640 "$ENV_DIR/$slot.players.tmp"
-  mv "$ENV_DIR/$slot.players.tmp" "$ENV_DIR/$slot.players.tsv"
-  # chat.on, chat-test.on: the secret this set and the relay share (a loopback port alone says nothing about who is
+rm -f "$ENV_DIR/$slot.players.tsv"   # from before: no set takes a Guardian from another store
+if [[ $D1R_SESSION == together ]]; then
+  # chat.on, items.on (TIM): the secret this set and the relay share (a loopback port alone says nothing about who is
   # on it). One file
   # in the env folder, which only root writes: the relay owns it (D1H_RELAY_USER), the set's group reads it. Without
-  # it the set still runs; only its chat stays off.
+  # it the set still runs; only its chat and TIM stay off.
   rm -f "$ENV_DIR/$slot.seat"
-  testset=0; [[ $D1R_SESSION == @(test-together|modded) ]] && testset=1
-  if d1h_chat_on "$testset"; then
+  if d1h_flag chat.on || d1h_flag items.on; then
     seat=
     { seat=$(mktemp "$ENV_DIR/.seat.XXXXXX") &&
       head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$seat" &&
       { [[ $EUID -ne 0 ]] || chown "${D1H_RELAY_USER:-$(stat -c %u "$STORE_ROOT")}:${D1H_SRV_GROUP:-0}" "$seat"; } &&
       chmod 640 "$seat" && mv "$seat" "$ENV_DIR/$slot.seat"; } ||
-      { rm -f "$seat"; echo "d1-slot: chat: no secret for slot $slot, its chat stays off" >&2; }
+      { rm -f "$seat"; echo "d1-slot: chat: no secret for slot $slot, its chat and TIM stay off" >&2; }
   fi
 fi
 if [[ $sup == systemd ]]; then
   # Activity sets (strikes, raids: a script sidecar beside the activity host) get 6G; the rest keep the unit's 4G/5G.
   # --runtime: set on every start, gone at reboot, so a slot never keeps the last set's limit.
-  if [[ $D1R_SESSION == @(together|test-together|modded) ]]; then   # every player of the shared set is in this one
+  if [[ $D1R_SESSION == together ]]; then   # every player of the shared set is in this one
     systemctl set-property --runtime "d1set@$slot.service" MemoryHigh=6G MemoryMax=7G
   elif [[ -n $D1R_ACTIVITY ]]; then
     systemctl set-property --runtime "d1set@$slot.service" MemoryHigh=5G MemoryMax=6G

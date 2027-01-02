@@ -1,0 +1,17 @@
+{
+    "id": "auto-run",
+    "name": "Auto run",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Press a key once and your Guardian keeps running; press it again, or step back, to stop. Your hands rest on long ways.",
+    "group": "Controls and comfort",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "run", "type": "key", "label": "Run", "default": "g" },
+        { "key": "sprint", "type": "bool", "label": "Sprint", "default": true }
+    ]
+}

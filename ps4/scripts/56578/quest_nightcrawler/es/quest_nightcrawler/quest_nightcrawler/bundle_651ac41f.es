@@ -347,6 +347,8 @@ def begin_halls():
 
 script sc_wisdom():
     pt_wisdom_hall.reset()
+    pt_wisdom_wave.reset()
+    pt_dropship_wisdom.reset()
     sleep_until(pt_wisdom_hall.is_triggered())
     place_squads([sq_hall_wisdom], [])
     sleep(2)  # read from recordings of the original: the spacing of one recording
@@ -356,14 +358,12 @@ script sc_wisdom():
     sq_wisdom_trans.place()
     sleep_until(squads_dead([sq_hall_wisdom], []))
     sleep_until(squads_dead([sq_wisdom_trans], []))
-    pt_wisdom_wave.reset()
     sleep_until(pt_wisdom_wave.is_triggered())
     place_squads([sq_wisdom_wave1], [])
     sleep_until_timeout(group_dead([sq_wisdom_wave1]), 30)  # read from recordings of the original, one observation
     place_group([sq_wisdom_wave2])
     sleep_until(squads_dead([sq_wisdom_wave1], []))
     sleep_until(squads_dead([sq_wisdom_wave2], []))
-    pt_dropship_wisdom.reset()
     sleep_until(pt_dropship_wisdom.is_triggered())
     sc_fly_sq_drop_wisdom_cutter.wake()
     sleep_until(squads_dead([sq_drop_wisdom, sq_drop_wisdom_cutter], []))
@@ -376,6 +376,7 @@ script sc_strength():
     sq_wormway.place()
     sleep_until(squads_dead([sq_wormway], []))
     pt_strength_hall.reset()
+    pt_dropship_strength.reset()
     sleep_until(pt_strength_hall.is_triggered())
     place_squads([sq_hall_strength], [])
     sleep_until(squads_dead([sq_hall_strength], []))
@@ -388,7 +389,6 @@ script sc_strength():
     sleep_until(squads_dead([sq_strength_wave1], []))
     place_squads([sq_strength_wave2], [])
     sleep_until(squads_dead([sq_strength_wave2], []))
-    pt_dropship_strength.reset()
     sleep_until(pt_dropship_strength.is_triggered())
     sc_fly_sq_drop_strength_cutter.wake()
     sleep_until(squads_dead([sq_drop_strength, sq_drop_strength_cutter], []))

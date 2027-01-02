@@ -1,0 +1,17 @@
+{
+    "id": "speedometer",
+    "name": "Speedometer",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Shows how fast you are going, and the fastest of this trip. Find out what your Sparrow really does.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "unit", "type": "choice", "label": "Unit", "options": ["km/h", "mph", "m/s"], "default": "km/h" },
+        { "key": "top", "type": "bool", "label": "Show the fastest", "default": true }
+    ]
+}

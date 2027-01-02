@@ -115,29 +115,21 @@ class HostedTogether(unittest.TestCase):
         cls.hosted = cls.sh[cls.sh.index("\ncmd_hosted() {"):]
 
     def test_together_is_a_hosted_session_with_the_relays_own_session_name(self):
-        self.assertIn("orbit|mission1|tower|together|test-together|modded) ;;", self.hosted)
+        self.assertIn("orbit|mission1|tower|together) ;;", self.hosted)
         self.assertIn('--session "$session"', self.hosted)
-        self.assertIn("d1-linux.sh hosted [orbit|mission1 [ACTIVITY]|tower|together|test-together|modded]", self.sh)
+        self.assertIn("d1-linux.sh hosted [orbit|mission1 [ACTIVITY]|tower|together]", self.sh)
 
     def test_an_ambient_address_never_reaches_the_emulator(self):
         self.assertIn("D1_RELAY_KEY D1_SERVERS D1_NET_SELF", self.hosted)
         # set from the relay's line only, and only for together
         self.assertEqual(self.hosted.count("D1_NET_SELF="), 1)
-        block = self.hosted[self.hosted.index('if shared_session "$session"; then'):]
+        block = self.hosted[self.hosted.index('if [[ "$session" == together ]]; then'):]
         self.assertIn('export D1_NET_SELF="${peer%% *}" D1_PLAYER_NAME="${peer#* }"', block.split("fi\n", 1)[0])
 
     def test_no_peer_line_or_an_unknown_session_stops_the_start_with_the_plain_message(self):
         self.assertIn("Our servers can't do Play together yet. Try again later.", self.sh)
         self.assertIn('[[ -n "$peer" ]] || die "$TOGETHER_UNSUPPORTED"', self.hosted)
-        self.assertIn('*"refused: unknown session"*) ! shared_session "$session" || die "$TOGETHER_UNSUPPORTED"', self.hosted)
-
-    @unittest.skipUnless(BASH, "needs bash")
-    def test_one_check_names_both_shared_sets_on_linux_and_macos(self):
-        for path in (LINUX_SH, MAC_SH):
-            fn = next(l for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("shared_session() {"))
-            script = fn + '\nfor s in together test-together modded orbit tower test; do ! shared_session "$s" || printf "%s " "$s"; done'
-            r = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
-            self.assertEqual(r.stdout.split(), ["together", "test-together", "modded"], path.name + r.stderr)
+        self.assertIn('*"refused: unknown session"*) [[ "$session" != together ]] || die "$TOGETHER_UNSUPPORTED"', self.hosted)
 
     def test_the_address_is_not_printed(self):
         for line in self.hosted.splitlines():
@@ -145,42 +137,18 @@ class HostedTogether(unittest.TestCase):
                 self.fail(line)
 
 
-def launcher_function(name):
-    tree = ast.parse(LAUNCHER.read_text(encoding="utf-8"))
-    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
-    ns = {}
-    exec(compile(ast.Module([node], []), str(LAUNCHER), "exec"), ns)
-    return ns[name]
-
-
 class LauncherPlay(unittest.TestCase):
-    def test_every_play_on_our_servers_is_the_shared_set_with_default_settings(self):
-        play = launcher_function("play_session")
-        for session in ("orbit", "mission1", "tower"):
-            self.assertEqual(play(session, True), "together", session)
-
-    def test_the_test_server_and_this_pc_keep_the_session(self):
-        play = launcher_function("play_session")
-        for session in ("orbit", "mission1", "tower"):
-            self.assertEqual(play(session, True, True), session)
-            self.assertEqual(play(session, False), session)
-
-    def test_the_start_uses_it_before_an_activity_and_there_is_no_switch(self):
-        text = LAUNCHER.read_text(encoding="utf-8")
-        start = text[text.index("    def start_play("):text.index("    def on_stop(")]
-        choose = start.index("session = play_session(session, hosted, self.ui_mode in bridge.TEST_MODES)")
-        self.assertLess(choose, start.index("activity = self.activity"))
-        self.assertNotIn("PLAY_TOGETHER", text)      # a settings file that still holds the old key is simply not read
-        self.assertNotIn("Play together (beta)", text)
+    def test_every_play_on_our_servers_is_the_shared_set_and_a_mission_starts_on_this_pc(self):
+        for path in (LAUNCHER, REPO / "native" / "launcher" / "d1-native-launcher.py"):
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(text.count('self.start_play("together")'), 3, path.name)      # the three good answers about the account
+            self.assertIn('hosted = session == "together"', text)
+            self.assertIn('self.start_play("mission1", index)', text)
+            self.assertNotIn("PLAY_TOGETHER", text)      # a settings file that still holds the old key is simply not read
+            self.assertNotIn("Play together (beta)", text)
 
 
 class NativeAndFallbackWindow(unittest.TestCase):
-    def test_the_native_launcher_joins_the_shared_set_and_has_no_switch(self):
-        text = (REPO / "native" / "launcher" / "d1-native-launcher.py").read_text(encoding="utf-8")
-        start = text[text.index("    def start_play("):text.index("    def on_stop(")]
-        self.assertLess(start.index('session = "together"'), start.index("self.plan(hosted)"))
-        self.assertNotIn("PLAY_TOGETHER", text)
-
     def test_no_button_offers_an_activity_that_would_start_plain_orbit(self):
         for path in (LAUNCHER, REPO / "native" / "launcher" / "d1-native-launcher.py"):
             self.assertNotIn("act_btn", path.read_text(encoding="utf-8"), path.name)
@@ -218,7 +186,7 @@ class MacTogether(unittest.TestCase):
         mac, linux = MAC_SH.read_text(encoding="utf-8"), LINUX_SH.read_text(encoding="utf-8")
         self.assertEqual(_func(mac, "relay_peer_now"), _func(linux, "relay_peer_now"))
         hosted = _func(mac, "cmd_hosted")
-        self.assertIn("orbit|mission1|tower|together|test-together|modded) ;;", hosted)
+        self.assertIn("orbit|mission1|tower|together) ;;", hosted)
         self.assertIn('export D1_NET_SELF="${peer%% *}" D1_PLAYER_NAME="${peer#* }"', hosted)
         self.assertIn("D1_RELAY_KEY D1_SERVERS D1_NET_SELF", hosted)
         self.assertIn('die "$TOGETHER_UNSUPPORTED"', hosted)

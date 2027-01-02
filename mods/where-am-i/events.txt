@@ -1,0 +1,12 @@
+# What it does without a game: modrun mods/where-am-i mods/where-am-i/events.txt
+where world
+frame
+absent facing
+body 12.34 -5 100 0 0 0 -90
+at 5
+frame
+expect 12.3  -5.0  100.0   facing 270
+key i
+expect log where-am-i: here: 12.3  -5.0  100.0
+frame
+expect Written into the log

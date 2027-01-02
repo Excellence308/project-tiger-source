@@ -56,10 +56,31 @@ index d9de038..fdec455 100644
  
  setupRateLimiter();
 diff --git a/src/app/App.tsx b/src/app/App.tsx
-index 22b02ee..2e83edc 100644
+index 22b02ee..9fa98a2 100644
 --- a/src/app/App.tsx
 +++ b/src/app/App.tsx
-@@ -146,4 +146,15 @@ export default function App() {
+@@ -33,7 +33,4 @@ const Debug = lazy(
+   () => import(/* webpackChunkName: "about-whatsnew-privacy-debug" */ './debug/Debug'),
+ );
+-const Privacy = lazy(
+-  () => import(/* webpackChunkName: "about-whatsnew-privacy-debug" */ './shell/Privacy'),
+-);
+ const About = lazy(
+   () => import(/* webpackChunkName: "about-whatsnew-privacy-debug" */ './shell/About'),
+@@ -72,12 +69,4 @@ export default function App() {
+                 }
+               />
+-              <Route
+-                path="privacy"
+-                element={
+-                  <ErrorBoundary name="privacy" key="privacy">
+-                    <Privacy />
+-                  </ErrorBoundary>
+-                }
+-              />
+               <Route
+                 path="whats-new"
+@@ -146,4 +135,15 @@ export default function App() {
          <AutoRefresh />
          <HotkeysCheatSheet />
 +        <footer style={{ textAlign: 'center', fontSize: 12, opacity: 0.7, padding: 8 }}>

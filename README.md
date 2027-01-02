@@ -19,8 +19,7 @@
 Download the [newest tester build](https://github.com/p3n1cillin/project-tiger-source/releases/latest), point it at your own PS4 copy (update 01.33) and press **Play**. In the launcher you pick where:
 
 - **Our servers:** everybody plays together in one world.
-- **Test servers:** start any mission and give yourself items.
-- **This PC:** the servers run on your own computer.
+- **This PC:** the servers run on your own computer, with every mod and tool: start any mission and give yourself items.
 
 The guide is [docs/TESTING.md](docs/TESTING.md). We never provide game files. Extras are [mods](mods/README.md), all off until you switch them on.
 

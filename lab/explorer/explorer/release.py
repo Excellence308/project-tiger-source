@@ -17,11 +17,6 @@ NEEDED = {
 }
 
 
-# The launcher's ways to play whose servers run on this PC. Each has a Guardian of its own, in a folder of its own.
-# short name: (what the launcher calls it, the word its start script gets for it in D1_LAUNCHER_SERVERS, the ending of its folder)
-WAYS = {'test': ('This PC, Test', 'test-this-pc', '-test'), 'this-pc': ('This PC', 'this-pc', '')}
-
-
 class ReleaseError(Exception):
     pass
 
@@ -54,7 +49,6 @@ def _find(app, rel):
 
 class Release:
     STARTER = 'Destiny.exe'
-    TEST_WORD = 'test-this-pc'                  # what the start script says when it knows the test server on this PC
 
     def __init__(self, app):
         self.app = os.path.abspath(app)
@@ -183,18 +177,13 @@ class Release:
             return None
         return [(q['check'], self.PROBLEMS[q['check']], str(q.get('detail', ''))) for q in rows if not q.get('ok') and q['check'] in self.PROBLEMS]
 
-    def knows(self, way):
-        """Has this release that way to play? (The test server on this PC came with 0.1.34.)"""
-        with open(self.start_script, encoding='utf-8', errors='replace') as f:
-            return way == 'this-pc' or self.TEST_WORD in f.read()
+    def store(self):
+        """The folder of your Guardian on This PC."""
+        return os.path.join(user_folder(os.environ.get('LOCALAPPDATA', '')), 'player-store')
 
-    def store(self, way):
-        """The folder a way to play keeps its Guardian in."""
-        return os.path.join(user_folder(os.environ.get('LOCALAPPDATA', '')), 'player-store' + WAYS[way][2])
-
-    def has_guardian(self, way):
+    def has_guardian(self):
         """Is there a Guardian? The servers write a file per account; a character in it is one once it was made or has done something."""
-        store = self.store(way)
+        store = self.store()
         for n in os.listdir(store) if os.path.isdir(store) else ():
             if re.fullmatch(r'account-\w+\.json', n):
                 try:
@@ -204,18 +193,6 @@ class Release:
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     return True                # written some other way: not for us to say that there is none
         return False
-
-    def copy_guardian(self):
-        """The Guardian of "This PC" once more, for the test server on this PC. The original is only read."""
-        old, new = self.store('this-pc'), self.store('test')
-        os.makedirs(new, exist_ok=True)
-        for n in os.listdir(old):
-            if re.fullmatch(r'(account-\w+|identities)\.json', n):
-                with open(os.path.join(old, n), 'rb') as f:
-                    data = f.read()
-                with open(os.path.join(new, n + '.new'), 'wb') as f:
-                    f.write(data)
-                os.replace(os.path.join(new, n + '.new'), os.path.join(new, n))
 
     def _reader(self):
         """The release's reader and what it needs to be told besides the folder of the packages."""

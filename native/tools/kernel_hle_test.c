@@ -7,6 +7,7 @@
 //      and multi-pass SysV TLS key destructors running while cur_thread is still valid
 //   5. The game's threads compute as on the PS4 (d1_guest_fp). With D1_EBOOT, the executable's own cloth solver too:
 //      two points that all but touch stay where they are, and don't become NaN
+//   6. A package file the game would refuse is kept by name
 #define _GNU_SOURCE
 #ifdef NDEBUG
 #error This standalone regression requires assertions; compile with -UNDEBUG.
@@ -384,6 +385,24 @@ static void test_guest_fp(void) {
     assert(g_points[0][1] != g_points[0][1]);
 }
 
+// A package the game would refuse is kept by name, the first one; a good one and another file are not.
+static void test_damaged_package(void) {
+    _Alignas(8) u8 h[0x140] = {0x18, 0, 7, 0, 0x2C, 1, [0x20] = 3, [0xB4] = 1};
+    FILE* f = tmpfile();
+    assert(f && fwrite(h, sizeof h, 1, f) == 1 && !fflush(f));
+    check_package("/app0/packages/good.pkg", fileno(f));
+    assert(!*d1_bad_package());
+    h[0xB6] = 1;  // more entries than a package can have
+    rewind(f);
+    assert(fwrite(h, sizeof h, 1, f) == 1 && !fflush(f));
+    check_package("/app0/sku_config.txt", fileno(f));
+    assert(!*d1_bad_package());
+    check_package("/app0/packages/bad.pkg", fileno(f));
+    check_package("/app0/packages/later.pkg", fileno(f));
+    assert(!strcmp(d1_bad_package(), "bad.pkg"));
+    fclose(f);
+}
+
 int main(void) {
 #ifndef _WIN32
     alarm(15);
@@ -393,6 +412,7 @@ int main(void) {
     test_event_flag_delete();
     test_guest_thread_handles();
     test_guest_fp();
+    test_damaged_package();
     puts("kernel_hle_test: PASS");
     return 0;
 }

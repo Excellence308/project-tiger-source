@@ -51,7 +51,7 @@ class Contract(unittest.TestCase):
         got = {
             "InitState": json.loads(B.init_message("1.2.3", "Tester release 1.2.3", True, "hosted"))["payload"],
             "UpdateState": json.loads(B.update_message("updating", "download", 5, 10, "1.2.4"))["payload"],
-            "InfoState": json.loads(B.info_message("a", "b", "c", "d", True, 1, "Setup", "Setup needed", "Find the game", "hint", "test", "why", [1]))["payload"],
+            "InfoState": json.loads(B.info_message("a", "b", "c", "d", True, 1, "Setup", "Setup needed", "Find the game", "hint", "this-pc", [1]))["payload"],
         }
         for name, payload in got.items():
             self.assertEqual(set(payload), ts_fields(name), name)
@@ -76,8 +76,8 @@ class Contract(unittest.TestCase):
         self.assertEqual(set(friends), ts_fields("FriendsUpdate"))
 
     def test_the_ts_enums_are_the_ones_the_host_accepts(self):
-        self.assertEqual(tuple(re.findall(r'"([^"]+)"', re.search(r"PLAY_MODES = \[(.*?)\]", TS).group(1))), B.MODES)
-        for ts, py in (("TestSession", B.SESSIONS), ("FriendsOp", B.FRIEND_OPS), ("ClanOp", B.CLAN_OPS)):
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', re.search(r"export type PlayMode = (.*?);", TS).group(1))), B.MODES)
+        for ts, py in (("StartSession", B.SESSIONS), ("FriendsOp", B.FRIEND_OPS), ("ClanOp", B.CLAN_OPS)):
             self.assertEqual(set(re.findall(r'"([^"]+)"', re.search(rf"export type {ts} = (.*);", TS).group(1))), set(py), ts)
         self.assertEqual(set(re.findall(r'"([^"]+)"', re.search(r'target: ("discord".*?)\}', TS).group(1))), set(B.EXTERNAL))
 
@@ -95,12 +95,9 @@ class Actions(unittest.TestCase):
 
     def test_play(self):
         self.assertEqual(self.ok(type="home/play", payload={"mode": "ours"})["mode"], "ours")
-        self.assertEqual(self.ok(type="home/play", payload={"mode": "test", "session": "mission1", "activity": 12})["activity"], 12)
-        self.bad(type="home/play", payload={"mode": "other"})
-        self.bad(type="home/play", payload={"mode": "friends-host"})
-        self.bad(type="home/play", payload={"mode": "test", "session": "orbit", "activity": 3})
-        self.bad(type="home/play", payload={"mode": "test", "session": "mission1", "activity": 70000})
-        self.bad(type="home/play", payload={"mode": "test", "session": "nope"})
+        self.assertEqual(self.ok(type="home/play", payload={"mode": "this-pc", "session": "mission1"})["session"], "mission1")
+        for bad in ({"mode": "test"}, {"mode": "modded-this-pc"}, {"mode": "this-pc", "session": "nope"}, {"mode": "ours", "session": "orbit"}):
+            self.bad(type="home/play", payload=bad)
 
     def test_tools_friends_external_and_the_rest(self):
         self.ok(type="tools/teleport", payload={"enabled": False})
@@ -116,7 +113,7 @@ class Actions(unittest.TestCase):
         self.bad(type="clan/action", payload={"op": "create", "name": "Night Owls", "tag": "OWLSX"})
         self.ok(type="open/external", payload={"target": "logs-folder"})
         self.bad(type="open/external", payload={"target": "https://example.invalid"})
-        for t in ("ui/ready", "update/retry", "window/close", "tools/open-items"):
+        for t in ("ui/ready", "update/retry", "window/close", "tools/open-items", "tools/open-tim"):
             self.ok(type=t)
         self.assertIn("unknown action", self.bad(type="evil/run"))
         self.assertIsNone(B.parse_action("not json")[0])
@@ -255,48 +252,18 @@ class Host(unittest.TestCase):
         self.assertEqual((init["type"], init["payload"]["serversMode"], init["payload"]["version"]), ("init", "local", "1.2.3"))
         w.ui_push.assert_called_once()
 
-    def test_play_ours_this_pc_and_test(self):
-        for mode, local in (("ours", False), ("this-pc", True)):
+    def test_play_on_our_servers_and_this_pc(self):
+        for act, local, session in (({"mode": "ours"}, False, None), ({"mode": "this-pc"}, True, "orbit"), ({"mode": "this-pc", "session": "mission1"}, True, "mission1")):
             w = self.fake()
-            w.session.count.return_value = 0
-            L.Launcher.ui_home_play(w, {"type": "home/play", "mode": mode})
+            w.set_servers = lambda mode, w=w: L.Launcher.set_servers(w, mode)
+            with patch.dict(os.environ):
+                w.set_ui_mode = lambda mode, w=w: L.Launcher.set_ui_mode(w, mode)
+                L.Launcher.ui_home_play(w, {"type": "home/play", **act})
+                self.assertEqual(os.environ["D1_LAUNCHER_SERVERS"], act["mode"])      # the start script and the game go by it
             (w.rb_local if local else w.rb_hosted).setChecked.assert_called_once_with(True)
-            w.on_play.assert_called_once()
-        w = self.fake()
-        w.session.count.return_value = 0
-        with patch.object(L, "read_test_relay", return_value="wss://test.example/r"):
-            L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "test", "session": "mission1", "activity": 9})
-        self.assertEqual(w.test_relay, "wss://test.example/r")
-        w.play_activity.assert_called_once_with(9)
-        w.on_play.assert_not_called()
-
-    def test_play_together_is_the_hosted_test_servers_only(self):
-        ask = lambda mode, **more: B.parse_action(json.dumps({"type": "home/play", "payload": {"mode": mode, "session": "test-together", **more}}))
-        self.assertEqual(ask("test")[1], "")
-        self.assertEqual(ask("test-this-pc")[1], "unknown session")
-        self.assertNotEqual(ask("test", activity=9)[1], "")
-        w = self.fake()
-        w.session.count.return_value = 0
-        with patch.object(L, "read_test_relay", return_value=""):
-            L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "test", "session": "test-together"})
-        w.rb_hosted.setChecked.assert_called_once_with(True)
-        w.on_play.assert_called_once_with(shared="test-together")
-        self.assertEqual(L.play_session("test-together", True, True), "test-together")   # the test server keeps it
-
-    def test_test_this_pc_is_local_with_its_own_guardian_and_the_play_modes_are_not(self):
-        w = self.fake()
-        w.session.count.return_value = 0
-        L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "test-this-pc", "session": "tower"})
-        w.rb_local.setChecked.assert_called_once_with(True)
-        w.set_ui_mode.assert_called_once_with("test-this-pc")
-        self.assertEqual(B.parse_action(json.dumps({"type": "home/play", "payload": {"mode": "test-this-pc", "session": "tower"}}))[1], "")
-        for mode, suffix in (("test-this-pc", "-test"), ("ours", None), ("this-pc", None), ("test", None), ("modded", None), ("modded-this-pc", "-modded")):
-            w = self.fake()
-            with patch.object(L, "write_env") as we:
-                L.Launcher.set_ui_mode(w, mode)
-            we.assert_called_once_with({"D1_LAUNCHER_PLAY": mode})      # the home opens with it next time
-            self.assertEqual(os.environ.get("D1_STORE_SUFFIX"), suffix)
-        os.environ.pop("D1_STORE_SUFFIX", None)
+            w.qs.setValue.assert_called_once_with("servers", "local" if local else "hosted")
+            self.assertEqual([c.args for c in w.session.findData.call_args_list], [(session,)] if session else [])
+            w.on_play.assert_called_once_with()
 
     def test_mission_sandbox_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -311,58 +278,40 @@ class Host(unittest.TestCase):
                 self.assertEqual(got[0], str(root / "bin/linux/node/node"))
                 self.assertEqual(L.sandbox_command(root, {}, 7, mac=True, machine="arm64")[0], str(root / "bin/macos/node/arm64/node"))
 
-    def test_the_modded_servers_are_one_shared_set_and_this_pc_has_its_own(self):
-        for mode, hosted, want in (("modded", True, {"shared": "modded"}), ("modded-this-pc", False, {})):
-            self.assertEqual(B.parse_action(json.dumps({"type": "home/play", "payload": {"mode": mode}}))[1], "")
-            w = self.fake()
-            w.session.count.return_value = 0
-            L.Launcher.ui_home_play(w, {"type": "home/play", "mode": mode, "session": "tower"})
-            (w.rb_hosted if hosted else w.rb_local).setChecked.assert_called_once_with(True)
-            w.on_play.assert_called_once_with(**want)
-        self.assertEqual(L.play_session("modded", True), "modded")
-        self.assertEqual([B.modded_open(b) for b in ('{"online":1,"modded":true}', '{"online":1}', '{"modded":"yes"}', "nope")], [True, False, False, False])
-
-    def test_the_tools_work_whatever_the_last_play_was_on_and_a_normal_play_has_no_session(self):
+    def test_the_tools_work_whatever_the_last_play_was_on(self):
         for mode in B.MODES:
             w = self.fake(f={}, ui_mode=mode)
             with patch.object(L, "write_env") as we:
                 L.Launcher.ui_tools_teleport(w, {"enabled": True})
                 L.Launcher.ui_tools_open_items(w, {})
+                L.Launcher.ui_tools_open_tim(w, {})
                 L.Launcher.ui_tools_open_sandbox(w, {})
                 L.Launcher.ui_home_open(w, {"target": "activities"})
-            self.assertTrue(we.called and w.on_items.called and w.open_sandbox.called and w.open_activities.called, mode)
+            self.assertTrue(we.called and w.on_items.called and w.on_tim.called and w.open_sandbox.called and w.open_activities.called, mode)
+
+    def test_a_picked_mission_starts_on_this_pc_whatever_was_chosen(self):
         w = self.fake()
-        w.session.count.return_value = 0
-        L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "ours", "session": "mission1", "activity": 9})
-        w.play_activity.assert_not_called()
+        w.blockers.return_value = []
+        L.Launcher.play_activity(w, 9)
+        w.set_servers.assert_called_once_with("this-pc")
+        w.start_play.assert_called_once_with("mission1", 9)
+        w.plan.side_effect = lambda _hosted: []
+        L.Launcher.start_play(w, "mission1", 9)
+        w.script_cmd.assert_called_with("run", "mission1", "9")
+        L.Launcher.start_play(w, "together")
+        w.script_cmd.assert_called_with("hosted", "together")
+        self.assertGreater(w.hosted_items_port, 0)      # TIM comes along at every start on Our servers
 
-    def test_a_numbered_activity_on_test_this_pc_is_refused_with_the_windows_message(self):
-        w = self.fake()
-        w.activities = []
-        w.session.count.return_value = 0
-        with patch.object(L, "QMessageBox") as box:
-            L.Launcher.ui_home_play(w, {"type": "home/play", "mode": "test-this-pc", "session": "mission1", "activity": 9})
-        self.assertIn("This PC cannot start them", box.information.call_args.args[2])
-        w.on_play.assert_not_called()
-        w.play_activity.assert_not_called()
-
-    def test_an_activity_pick_starts_on_the_test_server_before_any_play_too(self):
-        for mode in (None, "test"):
-            w = self.fake(proc=None, activities=[(9,)])
-            w.ui_mode = mode
-            w.blockers.return_value = []
-            w.set_ui_mode = lambda m, w=w: setattr(w, "ui_mode", m)
-            with patch.object(L, "read_test_relay", return_value="wss://test.example/r"), patch.object(L, "read_key", return_value=""):
-                L.Launcher.play_activity(w, 9)
-            self.assertEqual((w.ui_mode, w.test_relay, w.activity), ("test", "wss://test.example/r", 9), mode)
-            w.start_play.assert_called_once_with(True, "mission1")
-            self.assertEqual(L.play_session("mission1", True, w.ui_mode in B.TEST_MODES), "mission1")   # so the activity is kept
-
-    def test_a_server_full_retry_goes_to_the_same_server(self):
-        w = self.fake(stopping=False, full_retries=1, queue=[], play_relay="wss://test.example/r", test_relay="")
-        L.Launcher.retry_play(w, ("Play: project's servers, mission1", []))
-        self.assertEqual(w.test_relay, "wss://test.example/r")
-        w.enqueue.assert_called_once()
+    def test_tim_is_on_both_and_giving_items_is_this_pcs(self):
+        for local, tim, page in ((False, True, "tim/"), (True, True, "tim/"), (True, False, "")):
+            w = self.fake(items_url="http://127.0.0.1:5/")
+            w.rb_local.isChecked.return_value = local
+            w.hosted_items_state.return_value = ("ok", "http://127.0.0.1:5/")
+            with patch.object(L, "QDesktopServices") as browser, patch.object(L, "QUrl", side_effect=str):
+                L.Launcher.on_items(w, tim=tim)
+            browser.openUrl.assert_called_once_with("http://127.0.0.1:5/" + page)
+            L.Launcher.refresh_items_button(w)
+            w.items_btn.setVisible.assert_called_with(local)
 
     def test_on_macos_the_network_step_is_planned_while_the_players_addresses_are_missing(self):
         every = "".join(f"\tinet 127.78.0.{n} netmask 0xffffffff\n" for n in range(1, 13))
@@ -372,8 +321,7 @@ class Host(unittest.TestCase):
             with patch.object(L, "MAC", True), patch.object(L, "emu_contained", return_value=(True, True)), \
                     patch.object(L.subprocess, "run", return_value=MagicMock(stdout=listed)), patch.object(L, "read_env", return_value={}), \
                     patch.object(L, "missing_tools", return_value=[]), patch.object(L, "servers_built", return_value=True), \
-                    patch.object(L, "prepared", return_value=True), patch.object(L, "config_done", return_value=True), \
-                    patch.object(L, "key_saved", return_value=True):
+                    patch.object(L, "prepared", return_value=True), patch.object(L, "config_done", return_value=True):
                 self.assertEqual(L.Launcher.step_state(w)["network"][0], want)
 
     def test_play_is_ignored_while_something_runs(self):
@@ -458,7 +406,7 @@ class Host(unittest.TestCase):
                 ({"result": "ok", "account": {**ada, "name": "Bob"}}, "notice", "Name changed."),
                 ({"result": "rejected", "message": "That name is taken."}, "error", "That name is taken."),
                 ({"result": "rejected", "message": "no " + self.KEY}, "error", "[redacted]"),
-                ({"result": "key_refused"}, "error", "The servers did not accept your tester key. Save the right one under Tester key."),
+                ({"result": "key_refused"}, "error", L.UNKNOWN_GUARDIAN),
                 ({"result": "too_many", "retry": 2, "status": 429}, "error", "You have asked too many times in a row. Try again in 2 minutes."),
                 (None, "error", "Can't reach d1reimagined.com. Check your internet connection and try again.")):
             w = self.servers_window(ada)
@@ -479,38 +427,29 @@ class Host(unittest.TestCase):
         self.assertEqual(self.shown(w)["error"], L.RENAME_BLOCKED)
         cpp = (ROOT / "tools" / "launcher" / "src" / "destiny_main.cpp").read_text(encoding="utf-8")
         self.assertIn("app.accountKeyChanges != d1_hosted::keyChanges()", cpp[cpp.index("void accountDone(unsigned gen, bool put) {"):cpp.index("// The GET before a hosted Play.")])
-        for words in (L.RENAME_BLOCKED, "The servers did not accept your tester key. Save the right one under Tester key."):          # the same words on Windows
-            self.assertIn(f'"{words}"', cpp)
-        self.assertEqual([f for f in ts_fields("ServersState") if "key" in f.lower() or "mask" in f.lower()], ["keySaved"])       # yes or no, nothing of the key
+        self.assertIn(f'"{L.RENAME_BLOCKED}"', cpp)                                # the same words on Windows
+        self.assertIn(f'"{L.UNKNOWN_GUARDIAN}"', (ROOT / "tools" / "launcher" / "include" / "d1l" / "hosted.h").read_text(encoding="utf-8"))
+        self.assertEqual([f for f in ts_fields("ServersState") if "key" in f.lower()], [])
 
-    def test_a_new_key_goes_to_the_key_file_and_nowhere_else(self):
-        for bad in ({}, {"key": 5}, {"key": None}):
-            act, why = B.parse_action(json.dumps({"type": "settings/save-key", "payload": bad}))
-            self.assertEqual((act, why), (None, "settings/save-key requires payload.key"))
-        with tempfile.TemporaryDirectory() as tmp:
-            file = Path(tmp) / "conf" / "tester-key.txt"
-            with patch.object(L, "CONF_DIR", file.parent), patch.object(L, "KEYFILE", file), patch.object(L, "ACCOUNT_FILE", file.with_name("none")):
-                other = self.KEY[:-1] + "8"
-                for pasted, kept in ((f"`{self.KEY.lower()}`\n", self.KEY), (f"\u201c{other}\u201d", other), (other[:-1], other), ("", other)):
-                    w = self.fake(queue=[])
-                    w.rb_local.isChecked.return_value = False
-                    w.ui_get_servers = lambda *a, w=w, **kw: L.Launcher.ui_get_servers(w, *a, **kw)
-                    act, why = B.parse_action(json.dumps({"type": "settings/save-key", "payload": {"key": pasted}}))
-                    self.assertEqual(why, "")
-                    with patch.object(L, "read_account_cache", return_value=None):
-                        L.Launcher.ui_save_key(w, act)
-                    self.assertEqual(file.read_text(), kept + "\n")                     # a refused one leaves the old key
-                    if os.name == "posix":
-                        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
-                    self.assertEqual([p.name for p in file.parent.iterdir()], [file.name])
-                    ok = L.key_problem(pasted) == ""
-                    self.assertEqual((self.shown(w)["keySaved"], self.shown(w)["notice"], self.shown(w)["error"], w.key_changed.called),
-                                     (True, "Your key is saved." if ok else "", L.key_problem(pasted), ok))
-                    for call in w.ui_send.call_args_list + w.say.call_args_list:
-                        self.assertNotIn(self.KEY[4:30], str(call).upper())
-                with patch.object(L.os, "replace", side_effect=OSError(28, "full")):
-                    self.assertEqual(L.store_key(self.KEY), "Destiny could not keep your key on this PC.")
-                self.assertEqual((file.read_text(), [p.name for p in file.parent.iterdir()]), (other + "\n", [file.name]))
+    def test_the_first_play_gets_its_own_identity_and_a_refused_one_asks_who_is_playing(self):
+        with patch.object(L.d1_identity, "own", return_value=(self.KEY, 200, "")), patch.object(L, "account_request", return_value={"result": "no_account"}) as asked:
+            self.assertEqual(self.thread_answer()["result"], "no_account")
+            asked.assert_called_once_with("GET", self.KEY, "", "")
+        for status, result in ((0, "unreachable"), (403, "key_refused"), (429, "too_many"), (503, "paused"), (-1, "unreachable")):
+            with patch.object(L.d1_identity, "own", return_value=("", status, "Why not.")), patch.object(L, "account_request") as asked:
+                ans = self.thread_answer()
+            self.assertEqual((ans["result"], L.failed_text(ans)), (result, "Why not."))
+            asked.assert_not_called()
+        w = self.fake(queue=[])
+        L.Launcher.on_account(w, {"result": "key_refused", "message": "Ask us."})
+        self.assertEqual(w.who_is_playing.call_args.args[0], "Ask us.")
+        w.who_is_playing.call_args.args[1]()
+        w.check_account.assert_called_once_with()
+
+    def thread_answer(self):
+        th = MagicMock(args=("GET", "", "", ""))
+        L.AccountThread.run(th)
+        return th.done.emit.call_args.args[0]
 
     def test_another_key_forgets_the_account_and_drops_an_answer_that_is_on_its_way(self):
         other = self.KEY[:-1] + "8"
@@ -521,19 +460,20 @@ class Host(unittest.TestCase):
                 p = patch.object(L, name, value)
                 p.start()
                 self.addCleanup(p.stop)
-            self.assertEqual(L.store_key(self.KEY), "")
+            keep = lambda key: L.d1_identity.store(L.KEYFILE, key)
+            keep(self.KEY)
             L.write_account_cache(ada)
-            self.assertEqual(L.store_key(self.KEY.lower()), "")                    # the same key again: the name stays
-            self.assertEqual(L.read_account_cache()["name"], "Ada_1")
             w = self.fake(queue=[])
+            w.identity_changed = lambda: L.Launcher.identity_changed(w)
             w.rb_local.isChecked.return_value = False
             w.ui_get_servers = lambda *a, **kw: L.Launcher.ui_get_servers(w, *a, **kw)
             w.set_account = lambda acct: L.write_account_cache(acct)
             answers = []
             w.ui_call = lambda fn, args, then: answers.append(then)
             L.Launcher.ui_rename_guardian(w, {"name": "Bob_2"})                    # asked with the first key
-            L.Launcher.ui_save_key(w, {"key": other})
-            self.assertEqual((self.shown(w)["guardian"], self.shown(w)["notice"]), ("", "Your key is saved."))
+            w.sign_in = lambda: (keep(other), w.identity_changed(), "")[2]
+            L.Launcher.ui_sign_in(w, {})
+            self.assertEqual((self.shown(w)["guardian"], self.shown(w)["notice"]), ("", "You are signed in."))
             sent = w.ui_send.call_count
             answers[0]({"result": "ok", "account": bob})
             self.assertEqual((w.ui_send.call_count, L.read_account_cache()), (sent, None))
@@ -545,33 +485,18 @@ class Host(unittest.TestCase):
             # the account asked for by a Play is dropped in the same way
             with patch.object(L, "AccountThread") as thread:
                 for key, goes_on in ((other, True), (self.KEY, False)):
-                    L.Launcher.check_account(w, "orbit")
-                    self.assertEqual(L.store_key(key), "")
+                    L.Launcher.check_account(w)
+                    keep(key)
                     w.on_account.reset_mock()
                     thread.return_value.done.connect.call_args.args[0]({"result": "ok", "account": bob})
                     self.assertEqual(w.on_account.called, goes_on)
 
-    def test_what_is_wrong_with_a_key_is_said_in_the_same_words_on_windows(self):
-        cpp = (ROOT / "tools" / "launcher" / "src" / "hosted.cpp").read_text(encoding="utf-8")
-        words = cpp[cpp.index("std::string keyProblemText("):]
-        words = re.findall(r'KeyProblem::(\w+): return "([^"]+)"', words[:words.index("\n}")])
-        body = self.KEY[4:]
-        cases = {"Empty": " `` ", "WrongStart": "hello", "TooShort": "d1t", "TooLong": self.KEY + "0", "BadCharacter": "d1t_U" + body[1:]}
-        self.assertEqual({k: L.key_problem(v) for k, v in cases.items()}, dict(words))
-        self.assertEqual(L.key_problem(self.KEY.lower()), "")
-
-    def test_automatic_play_is_orbit_and_only_a_missing_name_stops_a_play_the_servers_cannot_check(self):
-        w = self.fake(ui_mode="this-pc")
-        w.rb_hosted.isChecked.return_value = False
-        w.session.currentData.return_value = "auto"
-        w.blockers.return_value = []
-        L.Launcher.on_play(w)
-        w.start_play.assert_called_once_with(False, "orbit")
+    def test_only_a_missing_name_stops_a_play_the_servers_cannot_check(self):
         ans = {"result": "unreachable", "status": 0}
         for saved, starts in (({"name": "Ada_1", "account": "a0123456789ab"}, True), (None, False)):
             w = self.fake()
             with patch.object(L, "read_account_cache", return_value=saved), patch.object(L, "QMessageBox") as box:
-                L.Launcher.on_account(w, ans, "orbit")
+                L.Launcher.on_account(w, ans)
             self.assertEqual((w.start_play.called, box.called), (starts, not starts))
 
     def test_start_over_sets_this_pcs_guardian_aside_after_the_page_asked(self):
@@ -583,7 +508,7 @@ class Host(unittest.TestCase):
         self.assertEqual(why, "")
         with tempfile.TemporaryDirectory() as tmp, patch.object(L.Path, "home", return_value=Path(tmp)):
             store = Path(tmp) / ".project-tiger" / "player-store"
-            other = Path(tmp) / ".project-tiger" / "player-store-test"          # the Test server's own on This PC stays
+            other = Path(tmp) / ".project-tiger" / "player-store-test"          # the old Test one stays
             for d in (store, other):
                 d.mkdir(parents=True)
                 (d / "account-1.json").write_text("{}")
@@ -594,12 +519,7 @@ class Host(unittest.TestCase):
                     L.Launcher.ui_start_over(w, act)
                 self.assertEqual(store.exists(), not moved)
                 self.assertEqual(bool(self.shown(w)["error"]), not moved)
-            where.assert_called_once_with(w.script, "orbit", "")
-            with patch.object(L, "local_session_running", return_value=False), patch.object(L, "local_store_dir", return_value=None) as where:
-                other = self.servers_window()
-                other.items_proc = None
-                L.Launcher.ui_start_over(other, {"server": "modded-this-pc"})
-            self.assertEqual(where.call_args.args[1:], ("orbit", "-modded"))
+            where.assert_called_once_with(w.script, "orbit")
             (aside,) = store.parent.glob("player-store.*")
             self.assertTrue((aside / "account-1.json").is_file() and (other / "account-1.json").is_file())
             self.assertEqual(self.shown(w)["notice"], f"Done. Your Guardian is kept in ~/.project-tiger/{aside.name}. The next Play there opens character creation.")
@@ -610,41 +530,39 @@ class Host(unittest.TestCase):
         for words in (L.RESET_OLD_SERVER, L.RESET_FAILED, "Your name and friends stay. An operator can undo this.",
                       "Check your internet connection and try again.", "Close it, wait a minute and try again.", "in the last 24 hours. Try again in "):
             self.assertIn(words, cpp)
-        for server in ("ours", "test", "modded"):
-            page = " ".join((ROOT / "tools/launcher/ui/src/screens/ServersScreen.tsx").read_text(encoding="utf-8").split())
-            self.assertIn(" ".join(L.hosted_start_over_ask(server).replace(L.GUARDIAN_SERVERS[server], "{where}").split()), page)
-        self.assertIn(L.START_OVER_ASK.format("{where}"), page)
-        self.assertIn(L.START_OVER_ASK.format('" + where + "'), cpp)
+        page = " ".join((ROOT / "tools/launcher/ui/src/screens/ServersScreen.tsx").read_text(encoding="utf-8").split())
+        self.assertIn(" ".join(L.hosted_start_over_ask().replace("on Our servers", "on {where}").split()), page)
+        self.assertIn(L.START_OVER_ASK.replace("on This PC", "on {where}"), page)
+        self.assertIn(L.START_OVER_ASK, cpp)
 
     def test_start_over_on_a_hosted_server_asks_that_server_and_shows_its_answer(self):
-        for server in ("ours", "test", "modded"):
-            w = self.servers_window()
-            w.proc, w.queue = None, []
-            w.reset_blocked = lambda: L.Launcher.reset_blocked(w)
-            w.start_over_hosted = lambda *a: L.Launcher.start_over_hosted(w, *a)
-            w.ui_call = lambda fn, args, then: then(fn(*args))
-            with patch.object(L, "read_key", return_value="d1t_x"), patch.object(L, "read_env", return_value={}), \
-                    patch.object(L, "reset_hosted_guardian", return_value=("", "Already today.")) as asked:
-                L.Launcher.ui_start_over(w, {"server": server})
-            asked.assert_called_once_with("d1t_x", server, "")
-            self.assertEqual(self.shown(w)["error"], "Already today.")
-            w.proc = object()                                     # a game this launcher started is running
-            with patch.object(L, "read_key", return_value="d1t_x"), patch.object(L, "reset_hosted_guardian") as asked:
-                L.Launcher.ui_start_over(w, {"server": server})
-            asked.assert_not_called()
-            self.assertEqual((self.shown(w)["error"], self.shown(w)["resetWhy"]), ("Close the game first.", "Close the game first."))
+        w = self.servers_window()
+        w.proc, w.queue = None, []
+        w.reset_blocked = lambda: L.Launcher.reset_blocked(w)
+        w.start_over_hosted = lambda *a: L.Launcher.start_over_hosted(w, *a)
+        w.ui_call = lambda fn, args, then: then(fn(*args))
+        with patch.object(L, "read_key", return_value="d1t_x"), patch.object(L, "read_env", return_value={}), \
+                patch.object(L, "reset_hosted_guardian", return_value=("", "Already today.")) as asked:
+            L.Launcher.ui_start_over(w, {"server": "ours"})
+        asked.assert_called_once_with("d1t_x", "")
+        self.assertEqual(self.shown(w)["error"], "Already today.")
+        w.proc = object()                                     # a game this launcher started is running
+        with patch.object(L, "read_key", return_value="d1t_x"), patch.object(L, "reset_hosted_guardian") as asked:
+            L.Launcher.ui_start_over(w, {"server": "ours"})
+        asked.assert_not_called()
+        self.assertEqual((self.shown(w)["error"], self.shown(w)["resetWhy"]), ("Close the game first.", "Close the game first."))
 
     def test_every_refusal_of_a_hosted_start_over_is_in_plain_words(self):
-        say = lambda status, body=b"": L.reset_text("ours", status, body)
+        say = lambda status, body=b"": L.reset_text(status, body)
         self.assertEqual(say(200, b'{"result":"ok"}')[1], "")
         for status in (200, 403, 404, 405, 426):                  # a server that does not know the call says nothing else
             self.assertEqual(say(status, b"Method Not Allowed"), ("", "Starting over is not available on this server yet."), status)
-        for status, body, words in ((0, b"", "Can't reach Our servers"), (401, b"", "tester key"), (409, b'{"result":"session_open"}', "still connected"),
+        for status, body, words in ((0, b"", "Can't reach Our servers"), (401, b"", "do not know the Guardian"), (409, b'{"result":"session_open"}', "still connected"),
                                     (429, b'{"result":"already_reset","retry":3601}', "Try again in 2 hours."),
                                     (500, b'{"result":"failed"}', "unchanged"), (502, b"", "status 502")):
             self.assertIn(words, say(status, body)[1], status)
 
-    def test_start_over_asks_the_relay_of_the_chosen_server(self):
+    def test_start_over_asks_our_servers_relay(self):
         calls = []
 
         def answer(url, key, body=None):
@@ -652,12 +570,8 @@ class Host(unittest.TestCase):
             return (200, b'{"relay_url":"wss://ours.example/relay/v1"}') if body is None else (200, b'{"result":"ok"}')
         with tempfile.TemporaryDirectory() as tmp, patch.object(L, "CONF_DIR", Path(tmp)), patch.object(L, "HERE", Path(tmp) / "x"), \
                 patch.object(L, "key_request", side_effect=answer), patch.dict(L.os.environ, {}, clear=True):
-            (Path(tmp) / "launcher.env").write_text("D1_TEST_RELAY_URL=wss://test.example/relay/v1\n", encoding="utf-8")
-            for server in ("ours", "test", "modded"):
-                self.assertTrue(L.reset_hosted_guardian("d1t_x", server, "")[0], server)
-        self.assertEqual(calls, [(L.RELAY_API, None), ("https://ours.example/relay/v1", b'{"server": "ours"}'),
-                                 ("https://test.example/relay/v1", b'{"server": "test"}'), (L.RELAY_API, None),
-                                 ("https://ours.example/relay/v1", b'{"server": "modded"}')])
+            self.assertTrue(L.reset_hosted_guardian("d1t_x", "")[0])
+        self.assertEqual(calls, [(L.RELAY_API, None), ("https://ours.example/relay/v1", b'{"server": "ours"}')])
 
     GAME = {"discord": True, "direct": False, "native": True, "towerNpcs": False, "noIdleKick": True, "ascendToLight": True, "startItems": True}
 

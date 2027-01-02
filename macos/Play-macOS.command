@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Play-macOS.command: double-click to start Project Tiger on a Mac with an Apple chip and macOS 26 or newer.
-# A small menu around macos/d1-mac.sh: your game folder once, your tester key once, then play on our servers (the VPS).
-# Nothing here prints or logs your tester key or the servers' address.
+# A small menu around macos/d1-mac.sh: your game folder once, then play on our servers (the VPS).
+# Nothing here prints or logs your sign-in or the servers' address.
 set +x
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SH="$ROOT/macos/d1-mac.sh"
@@ -13,7 +13,8 @@ FOLDERS="$(dirname "$SH")/d1-folders.sh"; [[ -f "$FOLDERS" ]] || FOLDERS="$(dirn
 . "$FOLDERS"; d1_move_old_folders
 CONF_DIR="$(d1_folder "$HOME/.config/ProjectTiger" "$HOME/.config/d1reimagined")"
 CONF="$CONF_DIR/mac.env"
-KEY="$CONF_DIR/tester-key"
+KEY="$CONF_DIR/tester-key.txt"; [[ -f "$KEY" || ! -f "$CONF_DIR/tester-key" ]] || KEY="$CONF_DIR/tester-key"
+WHO="$(dirname "$SH")/d1_identity.py"; [[ -f "$WHO" ]] || WHO="$(dirname "$SH")/../linux/d1_identity.py"
 # A downloaded zip is quarantined; the program inside is not signed. Clear the mark on this folder (harmless when it is not set).
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 cd "$ROOT" || exit 1
@@ -47,15 +48,8 @@ set_game() {
     printf 'D1_GAME=%q\n' "$g" >> "$CONF.new"; mv "$CONF.new" "$CONF"
     say "Saved."
 }
-set_key() {
-    read -r -s -p "Paste your tester key (nothing is shown), then press Return: " k; echo
-    [[ -n "$k" ]] || { say "Empty: nothing saved."; return 1; }
-    mkdir -p "$CONF_DIR"; ( umask 077; printf '%s\n' "$k" > "$KEY" ); chmod 600 "$KEY"
-    say "Saved to $KEY (only you can read it)."
-}
 need_setup() {
-    have_game || set_game || return 1
-    [[ -s "$KEY" ]] || set_key || return 1
+    have_game || set_game
 }
 play() { # $1.. = arguments of: d1-mac.sh hosted
     need_setup || { pause; return; }
@@ -76,16 +70,18 @@ while true; do
     say "  1) Play on our servers"
     say "  2) First-time setup (once): prepare, network, emulator settings"
     say "  3) Set the game folder"
-    say "  4) Set the tester key"
-    say "  5) Status"
+    say "  4) Sign in with Discord (only to bring your Guardian from another PC)"
+    say "  5) Start new: another Guardian on this Mac"
+    say "  6) Status"
     say "  q) Quit"
     read -r -p "> " c
     case "$c" in
         1) play together ;;
         2) need_setup && { "$SH" prepare hosted && "$SH" net-up && "$SH" config; }; pause ;;
         3) set_game; pause ;;
-        4) set_key; pause ;;
-        5) "$SH" status; pause ;;
+        4) python3 -I "$WHO" "$KEY" sign-in; pause ;;
+        5) python3 -I "$WHO" "$KEY" new; pause ;;
+        6) "$SH" status; pause ;;
         q|Q) exit 0 ;;
     esac
 done

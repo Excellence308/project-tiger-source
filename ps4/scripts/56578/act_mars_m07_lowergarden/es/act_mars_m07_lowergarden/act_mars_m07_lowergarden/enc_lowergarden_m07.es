@@ -557,6 +557,7 @@ script sc_kiosk_devices():
 # The squads in the order one run of the live capture shows them activate; the triggers are read from the names (ours).
 script sc_lower():
     pt_foyer.reset()
+    pt_center.reset()
     sleep_until(pt_foyer.is_triggered())
     place_squads([sq_foyer_goblin_a, sq_foyer_goblin_b, sq_foyer_hobgoblin], [])
     sleep_until(pt_glyph_a.is_triggered())
@@ -565,7 +566,6 @@ script sc_lower():
     place_squads([sq_glyph_b_harpy_a, sq_glyph_b_harpy_b, sq_glyph_b_harpy_c, sq_glyph_b_harpy_d], [])
     sleep_until(squads_dead([sq_glyph_a_hobgoblin, sq_glyph_a_goblin_a, sq_glyph_a_goblin_b, sq_glyph_b_harpy_a, sq_glyph_b_harpy_b, sq_glyph_b_harpy_c, sq_glyph_b_harpy_d], []))
     glyphs_done = true
-    pt_center.reset()
     sleep_until(pt_center.is_triggered())
     place_squads([sq_center_hydra], [])
     place_squads([sq_glyph_a_anchor, sq_glyph_b_anchor], [])

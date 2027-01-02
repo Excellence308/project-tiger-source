@@ -308,6 +308,7 @@ pub fn turn_in(s: &mut Snapshot, item: ItemSelector, curves: Option<&crate::prog
             Err(e) => notes.push(format!("next step {next}: {e}")),
         }
     }
+    notes.extend(super::runes::next_bounty(s, content, template));
     live_order(&mut s.log);
     Ok(format!("bounty {content} turned in: {}", notes.join("; ")))
 }

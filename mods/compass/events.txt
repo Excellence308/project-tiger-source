@@ -1,0 +1,9 @@
+# What it does without a game: modrun mods/compass mods/compass/events.txt
+where world
+body 0 0 0 0 0 0 90
+frame
+expect text 956 21 18 ff7060ff "N"
+absent "S"
+body 0 0 0 0 0 0 0
+frame
+expect text 956 21 18 ffffffff "E"

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Destiny.exe - the home screen's "Items (This PC)" button: starts tools/item_manager with the release's own Python
+// Destiny.exe - the "Open TIM" and "Give items" buttons: starts tools/item_manager with the release's own Python
 // (no console window), opens it in the browser, and stops it when the launcher exits. Self-contained: home_ui.cpp
 // only asks `button()` for the look of the button and calls `open()` when it is pressed.
 #pragma once
@@ -23,13 +23,13 @@ void hostedEnd();
 // "http://127.0.0.1:<port>" for the session's port (what the game's D1_ITEMS_URL is), "" when there is none.
 std::string hostedUrl();
 
-// Whether the button is on and what its tooltip says (ourServers: the launcher's servers are "ours"; testServer: a Test server Play, the only place the item manager is offered).
-d1l::ItemsButton button(bool ourServers, bool testServer);
+// Whether the button is on and what its tooltip says (ourServers: the launcher's servers are "ours").
+d1l::ItemsButton button(bool ourServers);
 
 // Starts the item manager if it is not already running (it opens the browser itself once it is ready, which on
 // the first start is after the one-time download of the item names), or just opens the page when it is. A problem
-// is shown in a message box. Safe to call again.
-void open();
+// is shown in a message box. Safe to call again. `tim`: TIM (/tim/), which is all Our servers have; else the page that gives items.
+void open(bool tim);
 
 // A Play on This PC brings it along: the same start as open(), but quiet (no message box, and the page is not opened; F10 > Tester
 // opens it), when d1l::startItemsWithGame says so.

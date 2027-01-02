@@ -21,8 +21,7 @@ enum class FirstRun { None, Name };
 
 struct HomeModel {
     bool tester = false;            // tester release: the Setup tile and pill show
-    bool hosted = false;            // the session will run on our servers (Missions & strikes is playable only then)
-    std::string moddedWhy;          // why the Modded servers cannot be chosen; "" when they can
+    bool hosted = false;            // the session will run on our servers (else This PC's tools show)
     std::string releaseLabel;       // "Tester release 0.1.0" or "Developer checkout"
     bool canUpdate = false;         // an installed release: "Check for updates" shows
     std::string updateReady;        // "0.1.9": downloaded already, the button installs it
@@ -43,12 +42,10 @@ struct HomeState {
     bool focusVisible = false;
 };
 
-enum class HomeKind { None, Play, OpenSetup, OpenSettings, BugReport, SendReport, PickActivity, KnownIssues, CheckUpdates };  // the Options button is OpenSettings; PickActivity opens the Missions & strikes list; KnownIssues opens the known-issues page
+enum class HomeKind { None, Play, OpenSetup, OpenSettings, BugReport, SendReport, PickActivity, KnownIssues, CheckUpdates, UseOurs, UseThisPc };  // the Options button is OpenSettings; PickActivity opens the Missions & strikes list; KnownIssues opens the known-issues page
 struct HomeAct {
     HomeKind kind = HomeKind::None;
     d1l::Session session = d1l::Session::Orbit;  // for Play
-    bool test = false;                           // for Play: on the Test servers, with everybody
-    bool modded = false;                         // for Play: on the Modded servers
     d1l::NextStep step = d1l::NextStep::None;    // for OpenSetup: the primary button's step, run at once (None: just open Setup)
 };
 
@@ -57,8 +54,7 @@ struct HomeAct {
 HomeAct drawHome(HomeState& state, const HomeModel& model, ImVec2 size, float dt, bool& animating);
 
 // The screen shown while the files are checked and the game starts: a title, a line of detail and Cancel. True when Cancel was pressed.
-// With `offerItems` (a session running on Our servers) an Items button joins the row: the home row's own action, greyed until the item manager's
-// address is known (d1items::button). With `saveReport` (tester mode, while a session runs), "Save bug report" sits next to Cancel and sets *saveReport when pressed; it stops nothing.
+// With `offerItems` (a session on Our servers that offer it) an "Open TIM" button joins the row: the home row's own action. With `saveReport` (tester mode, while a session runs), "Save bug report" sits next to Cancel and sets *saveReport when pressed; it stops nothing.
 bool drawProgress(const std::string& title, const std::string& detail, ImVec2 size, bool* saveReport = nullptr,
                   const char* cancelLabel = "Cancel", const std::string& notice = std::string(), bool offerItems = false,
                   bool* events = nullptr);  // with `events`, an "Events" button sets it (the web page, over a running game)

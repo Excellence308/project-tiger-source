@@ -18,7 +18,7 @@ NAMES ?=
 SRCS := src/loader.c src/fsr.c src/d1scene.c src/upscale.c src/upscale_xess.c src/upscale_pass.c src/d1upscale.c src/d1rate.c src/detour.c src/d1guard.c src/d1ammo.c src/settings.c src/ui.c src/d1mouse.c src/d1tele.c src/d1mission.c src/d1prompts.c src/shadnet.c src/gcn_tile.c src/hle_kernel.c src/hle_system.c src/hle_av.c src/hle_gpu.c src/drawq.c src/recpool.c src/input.c src/hle_net.c src/gpu_capture.c \
         src/vk.c src/draw.c src/render.c src/gcn.c src/gcn_translate.c src/spirv.c
 
-SRCS += src/d1interp.c src/d1precomp.c src/d1jobs.c src/d1mods.c src/d1abilities.c src/d1sprint.c src/d1sparrow.c src/d1damage.c src/d1camera.c src/d1discord.c src/d1travel.c src/d1bots.c src/d1again.c
+SRCS += src/d1interp.c src/d1precomp.c src/d1jobs.c src/d1mods.c src/d1abilities.c src/d1sprint.c src/d1sparrow.c src/d1damage.c src/d1camera.c src/d1play.c src/d1discord.c src/d1travel.c src/d1bots.c src/d1again.c
 # A lab build loads a library of your own again while the game runs (src/d1lab.h). `make clean` when you switch.
 ifdef LAB
 SRCS += src/d1lab.c
@@ -537,13 +537,6 @@ mods: $(MODRUN)
 run-mods: $(MODS_TEST) $(MODRUN)
 	rm -rf build/mods/tmp
 	./$(MODS_TEST) ../mods build/mods/tmp src/settings.c
-	./$(MODRUN) ../mods/button-icons ../mods/button-icons/events.txt > build/mods/button-icons-session.txt
-	./$(MODRUN) ../mods/chat ../mods/chat/events.txt > build/mods/chat-session.txt
-	./$(MODRUN) ../mods/ability-colours ../mods/ability-colours/events.txt > build/mods/ability-colours-session.txt
-	./$(MODRUN) ../mods/no-sprint-cooldown ../mods/no-sprint-cooldown/events.txt > build/mods/no-sprint-cooldown-session.txt
-	./$(MODRUN) ../mods/instant-sparrow ../mods/instant-sparrow/events.txt > build/mods/instant-sparrow-session.txt
-	./$(MODRUN) ../mods/easier-enemies ../mods/easier-enemies/events.txt > build/mods/easier-enemies-session.txt
-	./$(MODRUN) ../mods/free-camera ../mods/free-camera/events.txt > build/mods/free-camera-session.txt
-	./$(MODRUN) ../mods/tower-travel ../mods/tower-travel/events.txt > build/mods/tower-travel-session.txt
-	./$(MODRUN) ../mods/picture-quality ../mods/picture-quality/events.txt > build/mods/picture-quality-session.txt
+	set -e; for mod in $$(ls -d ../mods/*/mod.json); do mod=$$(dirname $$mod); id=$$(basename $$mod); \
+		./$(MODRUN) $$mod $$mod/events.txt > build/mods/$$id-session.txt; done
 check: run-mods

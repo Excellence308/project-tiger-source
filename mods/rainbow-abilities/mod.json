@@ -1,0 +1,16 @@
+{
+    "id": "rainbow-abilities",
+    "name": "Rainbow abilities",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Your grenade and melee boxes go through all the colours of the rainbow.",
+    "group": "Fun",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "round", "type": "number", "label": "Seconds for one round", "min": 1, "max": 30, "step": 1, "default": 6 }
+    ]
+}

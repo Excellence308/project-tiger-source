@@ -162,8 +162,8 @@ class MacOsHostedScriptTests(unittest.TestCase):
     def test_hosted_is_a_subcommand_with_orbit_default(self):
         self.assertRegex(self.sh, r'hosted\) cmd_hosted "\$\{2:-orbit\}" "\$\{3:-\}"')
         self.assertRegex(self.sh, r'prepare\) cmd_prepare "\$\{2:-\}"')
-        self.assertIn("hosted plays orbit, mission1, tower, together, test-together or modded", self.sh)
-        self.assertIn("d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower|together|test-together|modded]", self.sh)
+        self.assertIn("hosted plays orbit, mission1, tower or together", self.sh)
+        self.assertIn("d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower|together]", self.sh)
 
     def test_relay_address_never_reaches_a_trace_or_a_file(self):
         # xtrace off and inherited tracing scrubbed before anything else runs, as in the Linux script
@@ -302,7 +302,7 @@ class MacOsHostedScriptTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith("D1_")}
             env.update(HOME=str(home), D1_GAME=str(home / "g"), D1_SRC=str(home / "s"), D1_EMU=str(home / "e"),
                        D1_DATA=str(home / "d"), D1_LAUNCHER_RELAY_URL=secret)
-            for args, expect in ((["hosted", "bogus"], "hosted plays orbit, mission1, tower, together, test-together or modded"),
+            for args, expect in ((["hosted", "bogus"], "hosted plays orbit, mission1, tower or together"),
                                  (["hosted", "orbit", "5"], "goes only with: hosted mission1 INDEX"),
                                  (["hosted", "mission1", "0"], "goes only with: hosted mission1 INDEX"),
                                  (["hosted", "tower", "7"], "goes only with: hosted mission1 INDEX")):

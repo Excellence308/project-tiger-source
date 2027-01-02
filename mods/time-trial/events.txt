@@ -1,0 +1,28 @@
+# What it does without a game: modrun mods/time-trial mods/time-trial/events.txt
+where world
+body 0 0 0 0 0 0 0
+at 5
+key t
+body 50 0 0 0 0 0 0
+key t
+frame
+expect Gate 2: go back to the first to start
+expect start: gate 1 of 2   50 m
+body 2 0 0 0 0 0 0
+at 10
+frame
+expect Go!
+body 30 0 0 0 0 0 0
+at 15
+frame
+expect 00:05.0   gate 2 of 2   20 m
+body 50 0 0 0 0 0 0
+at 20
+frame
+expect tone 1050.0
+frame
+expect 00:10.0   your best
+key delete
+at 30
+frame
+absent gate

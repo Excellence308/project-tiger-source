@@ -29,7 +29,7 @@ constexpr const char* kNoticePath = "/api/notice";
 constexpr const char* kNoticeUrlEnv = "D1_NOTICE_URL";  // the full address (a test server)
 constexpr const char* kNoNoticeEnv = "D1_NO_NOTICE";    // "1": nothing is fetched, nothing is shown
 constexpr const char* kNoticeFileEnv = "D1_NOTICE_FILE";
-constexpr const char* kLauncherServersEnv = "D1_LAUNCHER_SERVERS";  // "ours", "this-pc", "test" or "test-this-pc"
+constexpr const char* kLauncherServersEnv = "D1_LAUNCHER_SERVERS";  // "ours" or "this-pc"
 constexpr const char* kMarkFileEnv = "D1_MARK_FILE";
 constexpr const char* kReportRequestEnv = "D1_REPORT_REQUEST";  // the F10 panel's "Report a problem" request (report-request.json)
 constexpr const char* kReportResultEnv = "D1_REPORT_RESULT";    // the launcher's answer to it (report-result.json)
@@ -80,10 +80,10 @@ std::string newestMarkFile(const std::vector<std::string>& names);
 // What the launcher adds to the session environment for the emulator, as name/value pairs in order. An empty value means "remove the variable
 // from the block" (never set it empty): D1_NOTICE_FILE is dropped when the feature is off or `noticeFile` is unknown, D1_MARK_FILE when `markFile`
 // is unknown; D1_REPORT_REQUEST and D1_REPORT_RESULT follow it, dropped the same way when `reportRequest` / `reportResult` is empty. D1_ITEMS_URL is always there: `itemsUrl` when given and not on Our servers, else removed (a value of the shell is not passed on).
-// D1_LAUNCHER_SERVERS ("ours", "this-pc", or "test" / "test-this-pc" when `testServer`) is always there and last.
+// D1_LAUNCHER_SERVERS ("ours" or "this-pc") is always there and last.
 std::vector<std::pair<std::string, std::string>> sessionEnvAdditions(bool hosted, bool noticeOff, std::string_view noticeFile, std::string_view markFile,
                                                                           std::string_view itemsUrl = {}, std::string_view reportRequest = {},
-                                                                          std::string_view reportResult = {}, std::string_view kind = {});
+                                                                          std::string_view reportResult = {});
 
 // The notice fetched last, set from a worker thread and read by the UI thread.
 class NoticeBoard {

@@ -238,6 +238,7 @@ fn client_cfg(r: &Rig, key: &str) -> ClientConfig {
         peer_net: client::DEFAULT_PEER_NET,
         direct: false,
         take_over: None,
+        ask: None,
         status_file: None,
     }
 }
@@ -901,15 +902,15 @@ async fn public_rig() -> Rig {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn public_key_is_refused_outside_orbit_and_together() {
+async fn public_key_gets_the_shared_set_only_and_closed_servers_say_so() {
     let r = public_rig().await;
-    for session in ["mission1", "tower", "test-together"] {
+    for session in ["orbit", "mission1", "tower", "test-together", "modded"] {
         let (mut s, mut st) = raw_connect(&r.url).await;
         let a = raw_hello_as(&mut s, &mut st, KEY, session).await;
-        assert_eq!((a["ok"].clone(), a["error"].clone()), (false.into(), "not available on Our servers".into()), "{session}");
+        assert_eq!((a["ok"].clone(), a["error"].clone()), (false.into(), d1_relay::ws::CLOSED.into()), "{session}");
     }
     let (mut s, mut st) = raw_connect(&r.url).await;
-    assert_eq!(raw_hello(&mut s, &mut st, KEY).await["ok"], true, "orbit is allowed");
+    assert_eq!(raw_hello_as(&mut s, &mut st, KEY, "together").await["ok"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -941,18 +942,18 @@ async fn a_pause_file_holds_off_our_servers_only() {
             raw_hello_as(&mut s, &mut st, key, session).await
         }
     };
-    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    assert_eq!(start("public-key", "together").await["error"], "server full");
     assert_eq!(start(KEY, "together").await["error"], "server full");
     // a game that only starts is told, and its launcher waits
-    let cfg = ClientConfig { key: "public-key".into(), ..plain_client_cfg(&url, free_port()) };
+    let cfg = ClientConfig { key: "public-key".into(), session_name: "together".into(), ..plain_client_cfg(&url, free_port()) };
     let e = tokio::time::timeout(Duration::from_secs(20), client::run(cfg, mpsc::unbounded_channel().0)).await.unwrap();
     assert_eq!((e.exit_code(), e.to_string()), (3, "d1-relay: refused: server full".to_string()));
     assert_eq!(start(KEY, "orbit").await["ok"], true, "a tester's own set still starts");
     std::fs::write(&p, "carol\nalice\n").unwrap();
     assert_eq!(start(KEY, "together").await["ok"], true, "a tester named in the file gets in");
-    assert_eq!(start("public-key", "orbit").await["error"], "server full");
+    assert_eq!(start("public-key", "together").await["error"], "server full");
     std::fs::remove_file(&p).unwrap();
-    assert_eq!(start("public-key", "orbit").await["ok"], true);
+    assert_eq!(start("public-key", "together").await["ok"], true);
     assert_eq!(start(KEY, "together").await["ok"], true);
 }
 
@@ -960,9 +961,9 @@ async fn a_pause_file_holds_off_our_servers_only() {
 async fn public_key_holds_one_session() {
     let r = public_rig().await;
     let (mut s1, mut r1) = raw_connect(&r.url).await;
-    assert_eq!(raw_hello(&mut s1, &mut r1, KEY).await["ok"], true);
+    assert_eq!(raw_hello_as(&mut s1, &mut r1, KEY, "together").await["ok"], true);
     let (mut s2, mut r2) = raw_connect(&r.url).await;
-    let a = raw_hello_full(&mut s2, &mut r2, KEY, "orbit", "other-install").await;
+    let a = raw_hello_full(&mut s2, &mut r2, KEY, "together", "other-install").await;
     assert_eq!(a["ok"], false);
     assert_eq!(a["error"], "too many sessions");
 }
@@ -993,7 +994,7 @@ async fn an_answer_from_another_program_is_not_a_ready_set() {
             let _ = ready_l.accept().await;
         }
     });
-    let launch = if cfg!(windows) { "ping -n 2 127.0.0.1 >nul & exit 2" } else { "sleep 0.7; exit 2" };
+    let launch = if cfg!(windows) { "ping -n 2 127.0.0.1 >nul & exit 2" } else { "sleep 0.7; exit 3" };
     let mgr = Manager::new(SetConfig {
         launch_cmd: Some(launch.into()),
         store_root: std::env::temp_dir().join("d1relay-store-held"),
@@ -1018,7 +1019,10 @@ async fn an_answer_from_another_program_is_not_a_ready_set() {
         let _ = server::serve(listener, state, std::future::pending::<()>()).await;
     });
     let (mut sink, mut stream) = raw_connect(&url).await;
-    assert_eq!(raw_hello_as(&mut sink, &mut stream, "key-a", "orbit").await["ok"], false);
+    let a = raw_hello_as(&mut sink, &mut stream, "key-a", "orbit").await;
+    assert_eq!(a["ok"], false);
+    // d1-slot's 3: only dev keys have a set of their own
+    assert!(cfg!(windows) || a["error"] == d1_relay::ws::CLOSED, "{a}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1322,6 +1326,7 @@ async fn other_install_gets_session_busy_after_the_wait_and_the_client_gives_up(
         peer_net: client::DEFAULT_PEER_NET,
         direct: false,
         take_over: None,
+        ask: None,
         status_file: None,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1754,6 +1759,7 @@ fn plain_client_cfg(url: &str, port: u16) -> ClientConfig {
         peer_net: client::DEFAULT_PEER_NET,
         direct: false,
         take_over: None,
+        ask: None,
         status_file: None,
     }
 }
@@ -1854,6 +1860,44 @@ async fn client_revoked_key_reconnects_then_is_refused_with_exit_3() {
     assert_eq!(e.exit_code(), 3);
     assert_eq!(e.to_string(), "d1-relay: refused: unknown key");
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// The launcher made its key (or the player the Guardian name) a moment ago: the relay fetches the newest keys file and lets them in.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_made_just_now_gets_in_and_bad_ones_cost_one_fetch() {
+    use std::os::unix::fs::PermissionsExt;
+    let (new, other) = (format!("d1t_{}", "N".repeat(32)), format!("d1t_{}", "B".repeat(32)));
+    let keys = write_keys(&[("key-a", "alice")]);
+    let dir = keys.parent().unwrap().to_path_buf();
+    let (program, runs) = (dir.join("pull"), dir.join("runs"));
+    let newest = format!(
+        r#"{{"keys":[{{"key_sha256":"{}","tester":"newcomer","account":"a8c1925cfb72e","name":"New_One","start":"fresh"}}]}}"#,
+        sha256_hex(&new)
+    );
+    std::fs::write(&program, format!("#!/bin/sh\necho run >> {}\necho '{newest}' > {}\n", runs.display(), keys.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state = ServerState::new(KeyStore::open(keys).unwrap(), Arc::new(Allowlist::standard()), Sets::Static { slot: 7, targets: Targets { lab: ip(TARGET_LAB), loopback: ip(TARGET_LOOP), port_offset: 0 } }, ServerLimits::default())
+        .with_keys_pull(program);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/relay/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { server::serve(listener, Arc::new(state), std::future::pending::<()>()).await });
+    let say = |key: String| {
+        let url = url.clone();
+        async move {
+            let (mut s, mut r) = raw_connect(&url).await;
+            raw_hello_as(&mut s, &mut r, &key, "orbit").await
+        }
+    };
+    assert_eq!(say(new.clone()).await["ok"], true);
+    assert_eq!(hook_lines(&runs).len(), 1);
+    assert_eq!(say(new).await["ok"], true);
+    assert_eq!(hook_lines(&runs).len(), 1, "a player the file knows by name is not looked up again");
+    let bad = futures_util::future::join_all((0..8).map(|_| say(other.clone()))).await;
+    assert!(bad.iter().all(|a| a["error"] == "unknown key"), "{bad:?}");
+    assert!(hook_lines(&runs).len() <= 3, "{} fetches", hook_lines(&runs).len());
+    assert_eq!(say("no key at all".into()).await["error"], "unknown key");
+    assert!(hook_lines(&runs).len() <= 3);
 }
 
 /// An update of the servers with a game running: they end the session and answer "server full" until they open again.
@@ -3148,6 +3192,7 @@ fn peer_cfg(url: &str, install: &str, net: [u8; 2]) -> ClientConfig {
         peer_net: net,
         direct: false,
         take_over: None,
+        ask: None,
         status_file: None,
     }
 }
@@ -3263,36 +3308,11 @@ async fn serve_static(keys: std::path::PathBuf) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_two_shared_sets_keep_their_players_apart() {
-    // two testers: one key holds two sessions at most
-    let url = serve_static(write_keys(&[(KEY, "alice"), ("key-b", "bob")])).await;
-    let (mut sa, mut ra) = raw_connect(&url).await;
-    let a = raw_hello_full(&mut sa, &mut ra, KEY, "together", "ia").await;
-    let (mut sb, mut rb) = raw_connect(&url).await;
-    let b = raw_hello_full(&mut sb, &mut rb, KEY, "test-together", "ib").await;
-    let (mut sc, mut rc) = raw_connect(&url).await;
-    let c = raw_hello_full(&mut sc, &mut rc, "key-b", "test-together", "ic").await;
-    // each set numbers its own players
-    assert_eq!((a["peer"].clone(), b["peer"].clone(), c["peer"].clone()), (1.into(), 1.into(), 2.into()), "{a} {b} {c}");
-    // player 1 of `together` addresses number 2, which only the other set has: nothing arrives
-    raw_peer(&mut sa, 2, 2001, 2001, b"other set").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    raw_peer(&mut sb, 2, 2001, 2001, b"own set").await;
-    assert_eq!(raw_frame(&mut rc).await, Frame::Peer { peer: 1, sport: 2001, port: 2001, data: b"own set".to_vec() });
-    // and the other set's datagram does not turn up later either
-    let late = tokio::time::timeout(Duration::from_millis(300), raw_frame(&mut rc)).await;
-    assert!(late.is_err(), "a datagram crossed sets: {late:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_tester_named_like_a_shared_set_is_refused() {
-    let keys = write_keys(&[("key-t", "together"), ("key-tt", "test-together")]);
-    let url = serve_static(keys).await;
-    for key in ["key-t", "key-tt"] {
-        for session in ["orbit", "together", "test-together"] {
-            let (mut s, mut st) = raw_connect(&url).await;
-            assert_eq!(raw_hello_as(&mut s, &mut st, key, session).await["error"], "unknown key", "{key} {session}");
-        }
+    let url = serve_static(write_keys(&[("key-t", "together")])).await;
+    for session in ["orbit", "together"] {
+        let (mut s, mut st) = raw_connect(&url).await;
+        assert_eq!(raw_hello_as(&mut s, &mut st, "key-t", session).await["error"], "unknown key", "{session}");
     }
 }
 
@@ -3342,6 +3362,46 @@ async fn a_shared_seat_is_vouched_on_shadnets_seat_port_only() {
     assert!(matches!(raw_frame(&mut stream).await, Frame::OpenResult { id: 2, status: 0 }));
     sink.send(open(3, 31313)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(20), plain.accept()).await.unwrap().unwrap();
+}
+
+/// The items stream of a shared set begins with whose it is, in the relay's words; a tester's own set gets nothing in front.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_items_stream_of_a_shared_set_says_whose_it_is() {
+    for (session, vouched) in [("together", true), ("orbit", false)] {
+        let port = items_free_port();
+        let (url, _) = items_server(TARGET_LOOP, Some(port)).await;
+        let items = TcpListener::bind((ip(TARGET_LOOP), port)).await.unwrap();
+        let (mut sink, mut stream) = raw_connect(&url).await;
+        let ack = raw_hello_as(&mut sink, &mut stream, KEY, session).await;
+        assert_eq!(ack["items"], true, "{session}: {ack}");
+        raw_open_items(&mut sink, 1).await;
+        let (mut s, _) = tokio::time::timeout(Duration::from_secs(10), items.accept()).await.unwrap().unwrap();
+        // What a client sends first is never taken for the relay's line.
+        sink.send(Message::Binary(Frame::Data { id: 1, data: b"{\"name\":\"bob\"}\n".to_vec() }.encode().into())).await.unwrap();
+        let mut line = Vec::new();
+        while line.last() != Some(&b'\n') {
+            line.push(tokio::time::timeout(Duration::from_secs(10), s.read_u8()).await.unwrap().unwrap());
+        }
+        let line: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        if vouched {
+            assert_eq!((&line["name"], &line["tester"]), (&ack["player"], &serde_json::json!("alice")), "{session}");
+        } else {
+            assert_eq!(line, serde_json::json!({ "name": "bob" }), "{session}");
+        }
+    }
+}
+
+/// A Guardian played on somebody's PC while Our servers were away never comes back: sending one ends the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_client_can_hand_the_server_a_guardian() {
+    let (url, _) = items_server(TARGET_LOOP, None).await;
+    for session in ["together", "orbit"] {
+        let (mut sink, mut stream) = raw_connect(&url).await;
+        assert_eq!(raw_hello_as(&mut sink, &mut stream, KEY, session).await["ok"], true);
+        sink.send(Message::Binary(Frame::Guardian { last: true, data: b"{}".to_vec() }.encode().into())).await.unwrap();
+        let ended = async { while let Some(Ok(m)) = stream.next().await { if matches!(m, Message::Close(_)) { break; } } };
+        tokio::time::timeout(Duration::from_secs(10), ended).await.expect("the session goes on");
+    }
 }
 
 // ---- "reset my Guardian" ----
@@ -3430,14 +3490,15 @@ async fn reset_names_only_the_keys_own_guardians_and_is_limited() {
     list["keys"][0]["name"] = "Alice_A".into();
     std::fs::write(&keys, list.to_string()).unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let test = r#"{"server":"test"}"#;
+    let ours = r#"{"server":"ours"}"#;
 
-    // no key, a wrong key, a request that says nothing, a public key asking for the Test server
+    // no key, a wrong key, a request that says nothing, servers that are gone
     for (key, body, status, result) in [
-        ("", test, 401, "key_refused"),
-        ("key-x", test, 401, "key_refused"),
+        ("", ours, 401, "key_refused"),
+        ("key-x", ours, 401, "key_refused"),
         ("key-a", r#"{"server":"elsewhere","account":"bob"}"#, 400, "bad_request"),
-        ("key-b", test, 403, "not_available"),
+        ("key-a", r#"{"server":"test"}"#, 403, "not_available"),
+        ("key-a", r#"{"server":"modded"}"#, 403, "not_available"),
     ] {
         let (s, v) = post_reset(&url, key, body).await;
         assert_eq!((s, v["result"].as_str()), (status, Some(result)), "{key} {body}");
@@ -3447,36 +3508,32 @@ async fn reset_names_only_the_keys_own_guardians_and_is_limited() {
     // an open session refuses it, and nothing is written
     let (mut sink, mut stream) = raw_connect(&url).await;
     assert_eq!(raw_hello(&mut sink, &mut stream, "key-a").await["ok"], true);
-    let (s, v) = post_reset(&url, "key-a", test).await;
+    let (s, v) = post_reset(&url, "key-a", ours).await;
     assert_eq!((s, v["result"].as_str()), (409, Some("session_open")));
     assert!(!root.join(".reset").exists());
     drop((sink, stream));
 
-    // after it ends: the Test server's two Guardians of this key, and nobody else's. A name in the body is ignored.
+    // after it ends: this key's Guardians, and nobody else's. A name in the body is ignored.
     let mut got = (409, serde_json::Value::Null);
     for _ in 0..50 {
-        got = post_reset(&url, "key-a", r#"{"server":"test","tester":"bob"}"#).await;
+        got = post_reset(&url, "key-a", r#"{"server":"ours","tester":"bob"}"#).await;
         if got.0 != 409 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!((got.0, got.1["result"].as_str()), (200, Some("ok")));
-    let asked = at("a0123456789ab", "a0123456789ab").unwrap();
-    assert_eq!(at("test-together", "Alice_A"), Some(asked.clone()));
-    assert_eq!(at("together", "Alice_A"), None);
-    assert_eq!(std::fs::read_dir(root.join(".reset")).unwrap().count(), 2);
+    let asked = at("together", "Alice_A").unwrap();
+    assert_eq!(std::fs::read_dir(root.join(".reset/together")).unwrap().count(), 1);
 
-    // once a day, also after the relay restarts; the other server has its own limit
+    // once a day, also after the relay restarts
     let url = reset_relay(&keys, &root, ready_port).await;
-    let (s, v) = post_reset(&url, "key-a", test).await;
+    let (s, v) = post_reset(&url, "key-a", ours).await;
     assert_eq!((s, v["result"].as_str()), (429, Some("already_reset")));
     assert!(v["retry"].as_u64().is_some_and(|r| r > 86_000 && r <= 86_400), "{v}");
-    assert_eq!(at("a0123456789ab", "a0123456789ab"), Some(asked));
-    assert_eq!(post_reset(&url, "key-a", r#"{"server":"ours"}"#).await.0, 200);
-    assert!(at("together", "Alice_A").is_some());
+    assert_eq!(at("together", "Alice_A"), Some(asked));
     // a public key may reset on Our servers, under its tester id
-    assert_eq!(post_reset(&url, "key-b", r#"{"server":"ours"}"#).await.0, 200);
+    assert_eq!(post_reset(&url, "key-b", ours).await.0, 200);
     assert!(at("together", "bob").is_some());
 
     // another key of the same account in a game holds it too; a name another player could be filed under is left alone
@@ -3492,7 +3549,6 @@ async fn reset_names_only_the_keys_own_guardians_and_is_limited() {
     let url = reset_relay(&keys, &root, ready_port).await;
     let (mut sink, mut stream) = raw_connect(&url).await;
     assert_eq!(raw_hello(&mut sink, &mut stream, "key-a2").await["ok"], true);
-    let ours = r#"{"server":"ours"}"#;
     std::fs::remove_file(root.join(".reset-limit/ours-a0123456789ab")).unwrap();
     assert_eq!(post_reset(&url, "key-a", ours).await.0, 409);
     drop((sink, stream));
@@ -3505,14 +3561,10 @@ async fn reset_names_only_the_keys_own_guardians_and_is_limited() {
     assert_eq!(post_reset(&url, "key-c", ours).await.0, 200);
     assert!(at("together", "Zed").is_some_and(|t| t.trim().parse::<u64>().is_ok()));
 
-    // a marker that cannot be written: the answer says so and the other one is taken back
-    let limit = root.join(".reset-limit/test-a0123456789ab");
-    std::fs::write(&limit, "1\n").unwrap();
-    let shared = root.join(".reset/test-together/Alice_A");
-    std::fs::remove_file(&shared).unwrap();
-    std::fs::create_dir(root.join(".reset/test-together/.Alice_A.tmp")).unwrap();
-    let before = at("a0123456789ab", "a0123456789ab");
-    let (s, v) = post_reset(&url, "key-a", test).await;
+    // a limit that cannot be written: the answer says so and the request is taken back
+    std::fs::create_dir(root.join(".reset-limit/.ours-a0123456789ab.tmp")).unwrap();
+    let before = at("together", "Alice_A");
+    let (s, v) = post_reset(&url, "key-a", ours).await;
     assert_eq!((s, v["result"].as_str()), (500, Some("failed")));
-    assert_eq!(at("a0123456789ab", "a0123456789ab"), before);
+    assert_eq!(at("together", "Alice_A"), before);
 }

@@ -113,11 +113,10 @@ const char* kindHeading(std::string_view kind) {
     return "Other";
 }
 
-std::string activityProblem(const std::vector<Activity>& list, Session session, bool hosted, int index) {
+std::string activityProblem(const std::vector<Activity>& list, Session session, int index) {
     if (index == 0) return "";
     if (index < 0) return "the activity index must be a positive number";
     if (session != Session::Mission1) return "an activity can only be started with the Mission 1 session";
-    if (!hosted) return "activities are only available on our servers (This PC cannot start them)";
     if (!findActivity(list, index)) return "activity " + std::to_string(index) + " is not in activities.tsv";
     return "";
 }

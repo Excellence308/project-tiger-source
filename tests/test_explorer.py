@@ -82,7 +82,6 @@ class Offline(unittest.TestCase):
 
     def test_the_repository_is_what_it_expects_of_a_release(self):
         r = self.release.Release(str(ROOT))
-        self.assertTrue(r.knows('test'))
         self.assertTrue(os.path.isfile(r.client_patch()))
         self.assertTrue(os.path.isfile(r.client_patch(fps60=True)))
 

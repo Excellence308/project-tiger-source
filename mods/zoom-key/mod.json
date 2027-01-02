@@ -1,0 +1,18 @@
+{
+    "id": "zoom-key",
+    "name": "Zoom key",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Hold a key and you see far away things up close, with any weapon in your hands or none.",
+    "group": "Camera and picture",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "zoom", "type": "key", "label": "Zoom", "default": "z" },
+        { "key": "times", "type": "number", "label": "How near (times)", "min": 2, "max": 8, "step": 0.5, "default": 3 },
+        { "key": "hold", "type": "bool", "label": "Only while the key is held", "default": true }
+    ]
+}

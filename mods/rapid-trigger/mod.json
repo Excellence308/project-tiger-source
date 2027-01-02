@@ -1,0 +1,18 @@
+{
+    "id": "rapid-trigger",
+    "name": "Rapid trigger",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Hold fire and a weapon that shoots once for each pull keeps shooting. No more hammering a button until your finger hurts.",
+    "group": "Controls and comfort",
+    "untried": true,
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "rate", "type": "number", "label": "Pulls a second", "min": 2, "max": 12, "step": 1, "default": 7 },
+        { "key": "toggle", "type": "key", "label": "On and off (for weapons that fire on their own)", "default": "v" }
+    ]
+}

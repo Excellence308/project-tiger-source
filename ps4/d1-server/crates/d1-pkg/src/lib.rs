@@ -382,6 +382,8 @@ impl Package {
             if n == 0 {
                 return Ok(Vec::new());
             }
+            // A damaged header can name any size, and an allocation that fails ends the program.
+            anyhow::ensure!(off as u64 + n as u64 * rec as u64 <= file_size, "a table runs past the end of the file");
             let mut v = vec![0u8; n as usize * rec];
             f.seek(SeekFrom::Start(off as u64))?;
             f.read_exact(&mut v)?;
@@ -584,6 +586,7 @@ impl Estate {
         let owner = self
             .owner(pkg, block)
             .ok_or_else(|| anyhow::anyhow!("generation {} missing for {}", block.gen, pkg.name))?;
+        anyhow::ensure!(block.stored_size as usize <= BLOCK_PLAIN_SIZE, "block {} is too large", block.index);
         let mut f = File::open(&owner.path)?;
         f.seek(SeekFrom::Start(block.offset as u64))?;
         let mut v = vec![0u8; block.stored_size as usize];
@@ -850,6 +853,18 @@ mod tests {
         assert_eq!(e.block_off(), 262128);
         assert!((e.block_off() as usize) < BLOCK_PLAIN_SIZE);
         assert_eq!(BLOCK_PLAIN_SIZE - e.block_off() as usize, 16);
+    }
+
+    /// A header that names a table of 64 GB is a damaged file, not the end of the program.
+    #[test]
+    fn a_table_past_the_end_of_the_file_is_an_error() {
+        let path = std::env::temp_dir().join(format!("d1-pkg-damaged-{}.pkg", std::process::id()));
+        let mut raw = [0u8; 0x1000];
+        raw[0xB4..0xBC].copy_from_slice(&[0xFF; 8]);
+        std::fs::write(&path, raw).unwrap();
+        let opened = Package::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(opened.is_err_and(|e| e.to_string().contains("past the end")));
     }
 
     // ── Tests below read the real 01.29 dump and skip when it is absent, so the crate still

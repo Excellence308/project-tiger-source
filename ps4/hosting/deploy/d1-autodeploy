@@ -164,8 +164,7 @@ fi
 SS=$NEW/repo/ps4/hosting/sessions
 if [[ -d $SS ]]; then
   T=$(mktemp -d); cp $SS/*.env $T/; sy_ok=1; sy_why=""
-  for s in base orbit mission1 tower together test-together modded; do [[ -f $T/$s.env || ! -f /srv/d1/slots/sessions/$s.env ]] || cp /srv/d1/slots/sessions/$s.env $T/; done
-  # test-together and modded are left out here: an installed d1-render-env older than it would refuse the name and skip the whole sync.
+  for s in base orbit mission1 tower together; do [[ -f $T/$s.env || ! -f /srv/d1/slots/sessions/$s.env ]] || cp /srv/d1/slots/sessions/$s.env $T/; done
   for s in orbit mission1 tower together; do
     D1_SESSIONS_DIR=$T D1H_SESSIONS_DIR=$T python3 /srv/d1/slots/d1-render-env $s RUN=$can STAGING=$can/staging LOGS=$can STORE=$can/store REPO=$NEW/repo \
       FIXTURES=$NEW/repo/ps4/fixtures/56578 BIN=$NEW/bin PRIVATE=/srv/d1/private CACHE=/srv/d1/cache > /dev/null 2> $can/sync.err \
@@ -188,9 +187,9 @@ HS=$NEW/repo/ps4/hosting
 if [[ -d $HS ]]; then
   SL=/srv/d1/slots; SD=/etc/systemd/system; SB=/usr/local/sbin
   pairs=""
-  for n in d1-activity-env d1-friends-sync d1-geared-profile d1-guardians-sync d1-orbit-env d1-pick-gate d1-recomplete-watch d1-recycle-idle d1-release d1-render-env d1-retention d1-set-run d1-slot d1-store-new d1-store-unlock-sync d1-together-players d1h-common.sh d1h_overlay.py d1-tower-areas activities.allow; do
+  for n in d1-activity-env d1-bug-link d1-friends-sync d1-geared-profile d1-guardians-copy d1-guardians-sync d1-orbit-env d1-pick-gate d1-recomplete-watch d1-recycle-idle d1-release d1-render-env d1-retention d1-set-run d1-slot d1-status-push d1-store-new d1-store-unlock-sync d1h-common.sh d1h_overlay.py d1_sessions.py d1-tower-areas d1-world activities.allow; do
     [[ -f $HS/$n ]] && pairs="$pairs $HS/$n:$SL/$n"; done
-  for n in d1-friends-sync.service d1-friends-sync.timer d1-guardians-sync.service d1-guardians-sync.timer d1-retention.service d1-retention.timer; do [[ -f $HS/systemd/$n ]] && pairs="$pairs $HS/systemd/$n:$SD/$n"; done
+  for n in d1-bug-link.service d1-bug-link.timer d1-status-push.service d1-status-push.timer d1-world.service d1-world.timer d1-guardians-copy.service d1-guardians-copy.timer d1-friends-sync.service d1-friends-sync.timer d1-guardians-sync.service d1-guardians-sync.timer d1-retention.service d1-retention.timer; do [[ -f $HS/systemd/$n ]] && pairs="$pairs $HS/systemd/$n:$SD/$n"; done
   selfp=""; for n in d1-deploy d1-rollback d1-autodeploy; do [[ -f $HS/deploy/$n ]] && selfp="$selfp $HS/deploy/$n:$SB/$n"; done
   drift=""; for p in $pairs $selfp; do cmp -s ${p%%:*} ${p##*:} || drift="$drift $(basename ${p##*:})"; done
   flag=/etc/d1-autodeploy.scripts-sync
@@ -200,7 +199,7 @@ if [[ -d $HS ]]; then
     ok=1; why=""; T2=$(mktemp -d)
     for p in $pairs; do f=${p%%:*}; case $(head -c 64 $f) in '#!'*python*) python3 -m py_compile $f 2>$T2/e || { ok=0; why="py $(basename $f)"; };; '#!'*sh*) bash -n $f 2>$T2/e || { ok=0; why="sh $(basename $f)"; };; esac; done
     if (( ok )) && [[ -f $HS/d1-render-env && -d $HS/sessions ]]; then
-      for s in orbit mission1 tower together test-together; do
+      for s in orbit mission1 tower together; do
         D1_SESSIONS_DIR=$HS/sessions D1H_SESSIONS_DIR=$HS/sessions python3 $HS/d1-render-env $s RUN=$can STAGING=$can/staging LOGS=$can STORE=$can/store REPO=$NEW/repo \
           FIXTURES=$NEW/repo/ps4/fixtures/56578 BIN=$NEW/bin PRIVATE=/srv/d1/private CACHE=/srv/d1/cache > /dev/null 2> $T2/e || { ok=0; why="render $s: $(head -c 120 $T2/e)"; break; }
       done

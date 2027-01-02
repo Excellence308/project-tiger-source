@@ -331,12 +331,12 @@ def begin_atrium():
 
 script lane_atrium_down():
     pt_office_exit.reset()
+    pt_atrium_entry.reset()
     sleep_until(pt_office_exit.is_triggered())
     sleep(1.5)
     sq_atrium_dn_cabal_support1.set_task("0x791843AC")
     sq_atrium_dn_cabal_support1.place()
     placed_sq_atrium_dn_cabal_support1 = true
-    pt_atrium_entry.reset()
     sleep_until(pt_atrium_entry.is_triggered())
     sleep(1)
     sq_atrium_dn_cabal_support1.set_task("0x12989F93")
@@ -400,6 +400,7 @@ script lane_atrium_vex():
 
 script lane_atrium_up():
     pt_atrium_mid.reset()
+    pt_atrium_up.reset()
     sleep_until(pt_atrium_mid.is_triggered())
     sleep(0.7)
     sq_atrium_up_cabal_support1.set_task("0x29AEF815")
@@ -411,7 +412,6 @@ script lane_atrium_up():
     sq_atrium_up_cabal_support3.set_task("0x29AEF816")
     sq_atrium_up_cabal_support3.place()
     placed_sq_atrium_up_cabal_support3 = true
-    pt_atrium_up.reset()
     sleep_until(pt_atrium_up.is_triggered())
     sleep(1)
     sq_atrium_up_cabal_anchor1.set_task("0x96EC5FC0")

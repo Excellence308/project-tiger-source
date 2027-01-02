@@ -1,0 +1,17 @@
+{
+    "id": "harder-enemies",
+    "name": "Harder enemies",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "For when the game has become too easy: enemies hit harder and take more. Or it gets worse with every minute you stay.",
+    "group": "Combat",
+    "untried": true,
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "how", "type": "choice", "label": "How", "options": ["Hard", "Very hard", "Glass: both hit hard", "Worse every minute"], "default": "Hard" }
+    ]
+}

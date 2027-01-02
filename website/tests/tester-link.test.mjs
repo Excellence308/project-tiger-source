@@ -6,13 +6,13 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {testerLink,pruneTesterLinks} from '../worker/tester-link.mjs';
-import {sha256,SCOUT_ROLE_FALLBACK} from '../worker/tester-keys.mjs';
+import {sha256,testerNew,SCOUT_ROLE_FALLBACK} from '../worker/tester-keys.mjs';
 
 const stub={type:'ESModule',path:fileURLToPath(new URL('./tester-link-stub.mjs',import.meta.url)),contents:'export default {fetch(){return new Response("")}}'};
 const mf=new Miniflare(convertV4MiniflareOptions({modules:[stub],scriptPath:stub.path,d1Databases:['DB'],compatibilityDate:'2026-10-05'}));
 const DB=await mf.getD1Database('DB');
 await DB.prepare('CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)').run();
-for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0030_tester_links.sql'])
+for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql'])
  for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).split(';').filter(v=>v.replace(/--.*$/gm,'').trim()))await DB.prepare(sql).run();
 
 const ORIGIN='https://d1reimagined.com',T0=Date.parse('2026-12-18T12:00:00Z');
@@ -94,6 +94,30 @@ test('expired after 10 minutes; a cancelled Discord sign-in changes nothing; pau
  assert.equal((await pollOnce('A'.repeat(43))).status,410);
  const off={...env,DISCORD_CLIENT_SECRET:''};
  assert.equal((await js(await call('/api/tester/link',{method:'POST',e:off}))).error,'paused');
+});
+
+test('the quiet identity becomes the account’s own; an account with a Guardian keeps that one and the quiet one stays stored',async()=>{
+ const now=T0+2*86400000,E={...env,TESTER_NEW_PER_DAY:'500',TESTER_KEYS_TOKEN:'x'};
+ const fresh=async()=>(await testerNew(new Request(ORIGIN+'/api/tester/new',{method:'POST',headers:{'CF-Connecting-IP':ip()}}),E,{now})).json();
+ const guardian=(tester,name)=>DB.prepare('INSERT INTO tester_accounts(tester,account,name,name_lc,start,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').bind(tester,'a'+name.padStart(12,'0'),name,name,'fresh','x','x').run();
+ const link=async(key,u)=>{
+  const s=await js(await call('/api/tester/link',{method:'POST',now,headers:{Authorization:'Bearer '+key}})),web=webOf(s.link);
+  const confirm=confirmOf(await (await call(`/api/tester/link/callback?code=good${u}&state=${web}`,{now,load:discord({[u]:[]})})).text());
+  await call('/api/tester/link/confirm',{method:'POST',headers:{Origin:ORIGIN},body:form(web,confirm,'give'),now});
+  return (await pollOnce(s.poll,now)).key;
+ };
+ const of=async key=>DB.prepare('SELECT tester,discord_user,revoked_at FROM tester_keys WHERE key_sha256=?').bind(await sha256(key)).first();
+ const u='111111111111111120',one=await fresh(),two=await fresh();await guardian(one.tester,'aaa');await guardian(two.tester,'bbb');
+ const k1=await link(one.key,u);
+ assert.deepEqual(await of(k1),{tester:one.tester,discord_user:u,revoked_at:null});assert.deepEqual(await of(one.key),{tester:one.tester,discord_user:u,revoked_at:null});
+ const k2=await link(two.key,u);
+ assert.equal((await of(k2)).tester,one.tester,'the account’s own Guardian on the second PC');
+ assert.deepEqual(await of(two.key),{tester:two.tester,discord_user:'quiet:'+two.tester,revoked_at:null});
+ assert.ok(await DB.prepare('SELECT 1 FROM tester_accounts WHERE tester=?').bind(two.tester).first());
+ // An account that never made a Guardian takes the quiet one; somebody else’s signed-in key links nothing.
+ const v='111111111111111121',old=await link('d1t_'+'0'.repeat(32),v),three=await fresh();await guardian(three.tester,'ccc');
+ const k3=await link(three.key,v);assert.equal((await of(k3)).tester,three.tester);assert.equal((await of(old)).tester,three.tester);
+ const w='111111111111111122',k4=await link(k1,w);assert.notEqual((await of(k4)).tester,one.tester);assert.equal((await of(k1)).discord_user,u);
 });
 
 test('the daily cron drops rows older than an hour',async()=>{

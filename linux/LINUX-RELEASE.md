@@ -23,7 +23,7 @@ unchanged: `d1-linux.sh` reads the release version from it. The script finds its
 `<root>/bin/linux/`) and then need no `linux.env`: servers and emulator come from `bin/linux/`, the
 emulator is assumed to carry the contained network (`D1_EMU_CONTAINED=1`), the build step is skipped, and
 the AppImage runs with `APPIMAGE_EXTRACT_AND_RUN=1` so FUSE is not needed. The user only chooses the game
-folder (and pastes a tester key for hosted play), both on the launcher's Play tab. Old source/emulator paths in
+folder, on the launcher's Setup page. Old source/emulator paths in
 `~/.config/ProjectTiger/linux.env` are ignored in a release; a developer who wants their own build sets
 `D1_USE_OWN=1` there (the Settings tab has a checkbox for it).
 

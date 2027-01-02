@@ -314,7 +314,7 @@ export async function noteRun(env,name,t,{load=fetch,state=makeState(env.DB),now
 export const GUIDE_HEAD='**Welcome to tester chat**',HELP_HEAD='**Help wanted';
 export const HELP_DOC='docs/HELP-WANTED.md',HELP_DOC_URL=`${SOURCE_URL}/blob/main/${HELP_DOC}`;
 const LATEST_URL=`${SOURCE_URL}/releases/latest`,TESTING_URL=`${SOURCE_URL}/blob/main/docs/TESTING.md`;
-// 0.1.8 brings the self-updating launcher (#609, #611-#614) and This PC without a key (#615).
+// 0.1.8 brings the self-updating launcher (#609, #611-#614).
 const atLeast=(v,min)=>{const a=v.split('.').map(Number),b=min.split('.').map(Number);for(let i=0;i<3;i++){if((a[i]||0)!==b[i])return (a[i]||0)>b[i];}return true;};
 // The Windows tester zip as published: from the release's assets when present, else by name. Builds up to 0.1.14
 // shipped as D1Reimagined-tester-*.zip; the Project Tiger rename (11 Dec 2026) ships ProjectTiger-tester-*.zip.
@@ -339,9 +339,8 @@ export function guideText(rel,ch){
 '**Get started**',
 `1. You need a 64-bit Windows 10/11${lin?' or Linux':''} PC, a graphics card that runs Vulkan, and your own dump of Destiny for PS4 at **update 01.33 (build 56578)**. Setup checks your copy. We never provide game files.`,
 `2. Download \`${zipName(rel,ver)}\`${lin?` (Linux: \`${lin}\`)`:''}, unzip it to a new folder with a short path (for example \`C:\\ProjectTiger\`), run \`Destiny.exe\` and follow Setup (**Browse...** if it can't find your dump). For a Mac, take the macOS zip on the release page.`,
-'3. Type `/tester-key` here and press **Paste** in the launcher\'s Setup.'+(upd?' The key is only needed to play on our servers.':''),
-`4. Pick what to play and press **Play**. You play on our servers; if they're full, the launcher waits for a place. To host on your own PC: Settings, Servers, **This PC** (network setup once per folder).`,
-upd?'Updating? The launcher updates itself to each new build when it starts; your key and settings stay.':'Updating? Unzip the new build to a new folder; your key keeps working.','',
+`3. Pick what to play and press **Play**. You play on our servers; if they're full, the launcher waits for a place. To host on your own PC: Settings, Servers, **This PC** (network setup once per folder).`,
+upd?'Updating? The launcher updates itself to each new build when it starts; your Guardian and settings stay.':'Updating? Unzip the new build to a new folder; your Guardian stays.','',
 '**What to expect**',
 `An early test: most story missions and many strikes can be finished, others stop on the way. ${ch('mission-status')} shows which, and ${ch('known-issues')} what is known to go wrong.`,'',
 '**Found a bug?**',

@@ -247,6 +247,22 @@ std::vector<std::filesystem::path> DataBase::ListFiles(size_t& num_files) {
     return files;
 }
 
+bool DataBase::Clear() {
+    std::error_code ec;
+    if (EmulatorSettings.IsPipelineCacheArchived()) {
+        mz_zip_reader_end(&zip_ar);
+        mz_zip_zero_struct(&zip_ar);
+        return mz_zip_writer_init_file(&zip_ar, cache_path.string().c_str(), 0); // empties it
+    }
+    size_t num_files{};
+    for (const auto& file : ListFiles(num_files)) {
+        if (std::filesystem::remove(file, ec); ec) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void DataBase::ForEachBlob(BlobType type, const std::function<void(std::vector<u8>&& data)>& func) {
     const auto& ext = GetBlobFileExtension(type);
     if (EmulatorSettings.IsPipelineCacheArchived()) {

@@ -1,0 +1,12 @@
+# What it does without a game: modrun mods/auto-run mods/auto-run/events.txt
+where world
+key g
+expect hold sprint forward
+held back
+frame
+expect hold nothing
+held
+key g
+expect hold
+where world menu
+expect hold nothing

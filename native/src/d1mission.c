@@ -3,7 +3,7 @@
 //
 // The start scripts name two places of this session, on This PC only: D1_MISSION_STATE, the folder the mission's script
 // host writes where it is to, and D1_MISSION_CONTROL, the file the activity host takes its commands from. Without them
-// (Our servers, Test servers) there is nothing here and the page doesn't show it.
+// (Our servers) there is nothing here and the page doesn't show it.
 #include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>

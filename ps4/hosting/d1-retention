@@ -10,6 +10,13 @@ find "$LOG_ROOT" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || t
 find "$D1H_SESSION_MAP" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
 # Save backups taken before staff change a saved game (gives, set-xp, restores): 30 days.
 find "$STORE_ROOT/.sync-backups" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+# Stores set aside when the machines changed places (d1-guardians-copy): 30 days.
+find "$(dirname "$STORE_ROOT")/store-aside" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
+# Copies of the other machine's store: 30 days too, but never the newest while new ones come.
+copies=${D1W_COPIES:-/srv/d1-copies}
+newest=$(find "$copies" -mindepth 1 -maxdepth 1 -name '2*' 2>/dev/null | sort | tail -1) || true
+[[ -n $(find "$copies/synced" -mtime -30 2>/dev/null) ]] || newest=
+find "$copies" -mindepth 1 -maxdepth 1 -name '2*' ! -path "${newest:-none}" -mtime +30 -exec rm -rf {} + 2>/dev/null || true
 for d in "$STORE_ROOT"/*/; do
   [[ -d $d ]] || continue
   if [[ -z $(find "$d" -maxdepth 1 -name .last-play -mtime -90) ]]; then

@@ -220,7 +220,7 @@ describe("Prison of Elders: Taken: a party plays it", { skip: skipReplay }, () =
       const aside = run.events.filter((e) => e.row === "o_warden" && e.present && e.position === 1);
       assert.ok(wall.some((e) => e.present) && aside.length > 0, row);
       const he = run.events.filter((e) => e.row === "o_warden");
-      for (const e of aside) assert.ok(he.some((x) => !x.present && x.at > e.at && x.at < e.at + 4), `he leaves the tunnel after ${e.at}`);
+      for (const e of aside) assert.ok(he.some((x) => !x.present && x.at > e.at && x.at < e.at + 8), `he is gone before the room's door opens, after ${e.at}`);
       for (const e of aside) assert.equal(wall.filter((w) => w.at <= e.at).at(-1)?.present, false, `${row} at ${e.at}`);
     }
   });

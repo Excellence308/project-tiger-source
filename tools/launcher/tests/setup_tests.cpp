@@ -537,7 +537,7 @@ int main() {
         EXPECT(plainProblem(rename).find("new name") != std::string::npos && plainProblem(plain) == plainProblem("param_sfo"));
         const CheckResult hurt{"packages", false, "2 of 9 game package files are damaged: a, b", ""};
         const CheckResult none{"packages", false, "no .pkg files in x", ""};
-        EXPECT(plainProblem(hurt).find("damaged") != std::string::npos && plainProblem(none) == plainProblem("packages"));
+        EXPECT(plainProblem(hurt).find("damaged: a, b.") != std::string::npos && plainProblem(none) == plainProblem("packages"));
         EXPECT(plainProblem({"packages", false, "a.pkg missing from the packages folder; x", ""}).find("files are missing") != std::string::npos);
         const std::vector<CheckResult> renameChecks = {{"game", true, "", ""}, rename};
         GuidedProgress gp;

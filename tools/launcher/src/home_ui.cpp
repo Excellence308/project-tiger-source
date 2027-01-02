@@ -263,6 +263,17 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
         const float pw = std::max(S(200), buttonWidth(label.c_str(), bh, icon));
         // The button sits at the card's bottom edge.
         if (button("Play", ImVec2(x, cmax.y - pad - bh), ImVec2(pw, bh), label.c_str(), ButtonKind::Primary, true, icon, ring(kPlay)).pressed) play();
+        if (m.tester) {  // the two choices
+            float wx = x + pw + S(24);
+            const auto where = [&](const char* name, bool chosen, HomeKind kind) {
+                const Icon mark = chosen ? Icon::Check : Icon::None;
+                const float w = buttonWidth(name, bh, mark);
+                if (button(name, ImVec2(wx, cmax.y - pad - bh), ImVec2(w, bh), name, ButtonKind::Outline, true, mark).pressed) act.kind = kind;
+                wx += w + S(12);
+            };
+            where("Our servers", m.hosted, HomeKind::UseOurs);
+            where("This PC", !m.hosted, HomeKind::UseThisPc);
+        }
     }
     if (!m.whatWorks.empty()) {
         const float px = side + leftW + gapX;
@@ -292,36 +303,16 @@ HomeAct drawHome(HomeState& st, const HomeModel& m, ImVec2 size, float dt, bool&
             if (next("Setup", setup, ButtonKind::Outline, false)) act.kind = HomeKind::OpenSetup;
             if (next("Save bug report", "Save bug report", ButtonKind::Outline, false)) act.kind = HomeKind::BugReport;
             if (next("Send report", "Send report\xE2\x80\xA6", ButtonKind::Outline, false)) act.kind = HomeKind::SendReport;
-            // ITEMS-BUTTON (items_launch.h): the item manager for This PC; on our servers it works once the server offers it (the relay client's local port).
-            const d1l::ItemsButton items = d1items::button(false, m.hosted);  // as the web home's Test tools: This PC's item manager
-            const char* itemsLabel = m.hosted ? "Items" : "Items (This PC)";
-            const float iw = std::max(S(120), buttonWidth(itemsLabel, mh));
-            if (button("Items", ImVec2(bx, by), ImVec2(iw, mh), itemsLabel, ButtonKind::Outline, items.enabled).pressed) d1items::open();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", items.tip);
-            bx += iw + bgap;
-            // Missions & strikes (the old tile, back after #703): the picker, on our servers only (a pick goes through the
-            // relay; on This PC missions start from the Director).
-            const char* pickLabel = "Missions & strikes";
-            const float pw2 = std::max(S(120), buttonWidth(pickLabel, mh));
-            if (button("Missions & strikes", ImVec2(bx, by), ImVec2(pw2, mh), pickLabel, ButtonKind::Outline, m.hosted).pressed) act.kind = HomeKind::PickActivity;
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", m.hosted ? "Pick a story mission, a strike or a raid and play it on the Test server. Experimental."
-                                                 : "Our servers only. Switch to our servers in Settings to pick a story mission, a strike or a raid.");
-            }
-            bx += pw2 + bgap;
-            if (m.hosted) {
-                if (next("Test servers", "Test servers", ButtonKind::Outline, false)) {
-                    play();  // a pending Setup step still runs first
-                    act.test = true;
+            if (!m.hosted) {  // This PC's tools, as on the web home
+                const d1l::ItemsButton items = d1items::button(false);
+                for (const char* name : {"Open TIM", "Give items"}) {
+                    const float iw = std::max(S(120), buttonWidth(name, mh));
+                    if (button(name, ImVec2(bx, by), ImVec2(iw, mh), name, ButtonKind::Outline, items.enabled).pressed) d1items::open(name[0] == 'O');
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", items.tip);
+                    bx += iw + bgap;
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Try new things first, with a Guardian just for testing.");
-                const float mw = std::max(S(120), buttonWidth("Modded servers", mh));
-                if (button("Modded servers", ImVec2(bx, by), ImVec2(mw, mh), "Modded servers", ButtonKind::Outline, m.moddedWhy.empty()).pressed) {
-                    play();
-                    act.modded = true;
-                }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", m.moddedWhy.empty() ? "The game online with mods, with a Guardian just for that." : m.moddedWhy.c_str());
-                bx += mw + bgap;
+                if (next("Missions & strikes", "Missions & strikes", ButtonKind::Outline, false)) act.kind = HomeKind::PickActivity;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start in a story mission, a strike or a raid, with a ready-made Guardian. Experimental.");
             }
         }
         if (next("Known issues", "Known issues", ButtonKind::Ghost, false)) act.kind = HomeKind::KnownIssues;
@@ -400,9 +391,9 @@ bool drawProgress(const std::string& title, const std::string& detail, ImVec2 si
     y += S(32);
     drawSpinner(dl, ImVec2(cx, y + spinner * 0.5f), S(13), colour::gold, S(2.4f));
     y += spinner + S(36);
-    // The row: Cancel (or End session), then Save bug report, Items and Events when offered, centred together.
+    // The row: Cancel (or End session), then Save bug report, Open TIM and Events when offered, centred together.
     const float bw = S(160), rw = S(200), iw = S(140), gap = S(12);
-    const d1l::ItemsButton items = d1items::button(true, true);  // ITEMS-BUTTON (offered on a Test server Play only): the home row's Items on Our servers, the same d1items::open()
+    const d1l::ItemsButton items = d1items::button(true);
     float total = bw;
     if (saveReport) total += gap + rw;
     if (offerItems) total += gap + iw;
@@ -415,7 +406,7 @@ bool drawProgress(const std::string& title, const std::string& detail, ImVec2 si
         x += rw + gap;
     }
     if (offerItems) {
-        if (button("Items", ImVec2(x, y), ImVec2(iw, btnH), "Items", ButtonKind::Outline, items.enabled).pressed) d1items::open();
+        if (button("Open TIM", ImVec2(x, y), ImVec2(iw, btnH), "Open TIM", ButtonKind::Outline, items.enabled).pressed) d1items::open(true);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", items.tip);
         x += iw + gap;
     }

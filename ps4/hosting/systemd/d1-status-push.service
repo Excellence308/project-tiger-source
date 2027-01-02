@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Tell the website what runs on our servers
+[Service]
+Type=oneshot
+# D1_SITE_INTERNAL_API=<site>/api/internal/
+EnvironmentFile=/etc/d1-relay/site.env
+ExecStart=/srv/d1/slots/d1-status-push

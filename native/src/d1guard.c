@@ -22,7 +22,10 @@
 //                  skipped.
 //   stale node     0x935322 / 0x935341: the per-frame cull loop reads a flag byte (+0x28) of nodes that can
 //                  dangle after slice-set changes. 0x30 bytes unreadable: a zeroed node instead, so the
-//                  code takes its own "no node" path.
+//                  code takes its own "no node" path. The list is a ground probe's hits (only 0x4D2B40 fills it, only
+//                  0x4D2DD1 reads it), and the first node of each is the probe's own shape: its flag is always 0, and it
+//                  lay on the stack of the thread that cast, gone when it is read. So the first is always the zeroed
+//                  node, unasked and uncounted (it was counted about 100 times a second); only the second can be stale.
 //   handle unhook  0x7D6AA6 mov r11d,[rax+r10*8+0x14]: after a world change an object's id array can point
 //                  at nothing. Unreadable: the invalid handle 0xFFFFFFFF, and r8 (the loop's count) ends it.
 //   slice mask     0x3458D3 and rdi,[rsi+rax+8]: a slice set with no registered record gives a null page
@@ -73,7 +76,15 @@
 //   handle's owner 0xBA7EA0 / 0xBA7F59 and rsi,[rdx+rax+8]: two functions take a handle to its object and give back the handle at
 //                  +0xB8 of it, or -1. The handle they find can be a stale one (fault addresses 0xDEADBEF7 and 0x14FEFE0FC6, two
 //                  players within a few minutes). Unreadable: an object whose +0xB8 is -1.
-// D1_CRASH_GUARDS=0 leaves them all out. Each logs the first time and every 100th time it catches one.
+//   left view      0xB621B0: a peer's list has room for three worlds' views and is never checked. A view that goes is looked up by
+//                  its world's number of that moment; when the number has changed since it joined, the view stays. The fourth
+//                  then lies over the counts behind the list (0xB61F89, 0xB62458, 0xB63A05, 0xB63A18, 0xB5E222: nine crashes in
+//                  two days, the pointer's upper half being the flag at +0x1BC). Both callers hold the view in rbx, and the
+//                  list has its address: it goes by the number it joined with.
+//   no own player  0x65FD84 movzx r12d,ax: the label over a player compares levels with the PC's own player. Without one the number
+//                  is -1, read as entry 0xFFFF of the players (fault at 0x6600F5). The player is compared with itself: no
+//                  difference.
+// D1_CRASH_GUARDS=0 leaves them all out. Each logs the first time it catches one, and again at ten times as many.
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>
@@ -82,17 +93,18 @@
 #include "d1rules.h"
 
 static u64* g_counts;  // near the eboot (the stubs count with rip-relative increments)
-#define NGUARDS 19
+#define NGUARDS 21
 static u64 g_seen[NGUARDS];
 static const char* k_names[NGUARDS] = {"entity bucket (eboot+0x4cd7ea)", "handle slot loop (eboot+0x336b67)",
                                        "handle slot object (eboot+0xd2348)", "ground-probe result store (eboot+0x20f34f)",
-                                       "render object lookup (eboot+0x833411)", "stale render node (eboot+0x935322)",
+                                       "render object lookup (eboot+0x833411)", "stale render node (eboot+0x935341)",
                                        "handle unhook (eboot+0x7d6aa6)", "slice mask (eboot+0x3458d3)", "stack walk (eboot+0x5d2ef)",
                                        "record of an absent entity (eboot+0xb579f6)", "physics pair without an object (eboot+0xff87c3)",
                                        "session result (eboot+0x2b6294)", "list count past its room (eboot+0x1022d00)",
                                        "copied list count past its room (eboot+0x102e472)", "definition that is not there (eboot+0x274c4a)",
                                        "definition map that is gone (eboot+0x324870)", "missing callback (eboot+0x1cfca0)",
-                                       "blank update (eboot+0xb54d3f)", "owner of a stale handle (eboot+0xba7f59)"};
+                                       "blank update (eboot+0xb54d3f)", "owner of a stale handle (eboot+0xba7f59)", "view left in a peer's list (eboot+0xb621b0)",
+                                       "label without an own player (eboot+0x6600f5)"};
 
 // 56578: the job dispatched at 0x83943C walks handles at [rbx+0x18C].
 // The -1 branch skips empty entries, but during world cleanup a queued
@@ -127,13 +139,13 @@ static void count(int i) { __atomic_add_fetch(&g_counts[i], 1, __ATOMIC_RELAXED)
 static _Alignas(16) u8 g_node_sink[0x40];               // a node whose flag byte (+0x28) is not 1
 static _Alignas(16) u32 g_unhook_sink = 0xFFFFFFFF;     // the handle the function itself rejects
 // regs: rflags, r15 ... r8, rdi, rsi, rbp, rbx, rdx, rcx, rax (detour.c)
-static void stale_node(u64* reg) {
-    if (d1_mem_valid(*reg, 0x30)) return;
-    *reg = (u64)g_node_sink;
+static void on_probe_shape(u64* r, float* x) { (void)x; r[15] = (u64)g_node_sink; }
+static void on_stale_node(u64* r, float* x) {
+    (void)x;
+    if (d1_mem_valid(r[1], 0x30)) return;
+    r[1] = (u64)g_node_sink;
     count(5);
 }
-static void on_stale_first(u64* r, float* x) { (void)x; stale_node(&r[15]); }  // rax
-static void on_stale_second(u64* r, float* x) { (void)x; stale_node(&r[1]); }  // r15
 static void on_unhook(u64* r, float* x) {
     (void)x;
     u64 r10 = r[6];
@@ -157,6 +169,34 @@ static int handle_owner(void) {  // both sites or neither
     for (int i = 0; i < 2; i++)
         if (memcmp((void*)(D1_EBOOT + site[i]), span, sizeof span) || memcmp((void*)(D1_EBOOT + site[i] + 5), next, sizeof next)) return 0;
     return d1_detour(site[0], span, 5, on_handle_owner) && d1_detour(site[1], span, 5, on_handle_owner);
+}
+
+// A list: how many at +0xA0, 0x58 bytes each from +0xA8: the number, then the address of +0x100 in the view.
+static void on_view_leaves(u64* r, float* x) {
+    (void)x;
+    for (s32 i = 0; i < *(s32*)(r[9] + 0xA0) && i < 3; i++) {
+        const u64* e = (u64*)(r[9] + 0xA8 + 0x58 * (u64)i);
+        if (e[1] != r[12] + 0x100 || e[0] == r[10]) continue;
+        r[10] = e[0];
+        count(19);
+        return;
+    }
+}
+static int view_leaves(void) {
+    static const u8 span[6] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, joins[8] = {0x4E, 0x89, 0x8C, 0x33, 0xB0, 0, 0, 0};  // mov [rbx+r14+0xB0],r9
+    return !memcmp((void*)(D1_EBOOT + 0xB62067), joins, sizeof joins) && d1_detour(0xB621B0, span, sizeof span, on_view_leaves);
+}
+
+static void on_label(u64* r, float* x) {
+    (void)x;
+    if ((u16)r[15] != 0xFFFF) return;
+    u16 other = *(u16*)(r[11] - 0x11C);  // whose label it is
+    r[15] = other == 0xFFFF ? 0 : other;
+    count(20);
+}
+static int label(void) {
+    static const u8 span[10] = {0x44, 0x0F, 0xB7, 0xE0, 0x8B, 0x8D, 0xE4, 0xFE, 0xFF, 0xFF}, next[3] = {0x83, 0xF9, 0xFF};
+    return !memcmp((void*)(D1_EBOOT + 0x65FD8E), next, sizeof next) && d1_detour(0x65FD84, span, sizeof span, on_label);
 }
 
 static void list_count_check(u64* r, s64 offset) {
@@ -233,7 +273,7 @@ static int render_guards(void) {
         static const u8 b[5] = {0x41, 0x80, 0x7F, 0x28, 0x01}, bn[8] = {0x75, 0x08, 0x49, 0x0F, 0xBE, 0x5F, 0x20, 0x4C};
         if (!memcmp((void*)(D1_EBOOT + 0x935322), a, 5) && !memcmp((void*)(D1_EBOOT + 0x935327), an, 8) &&
             !memcmp((void*)(D1_EBOOT + 0x935341), b, 5) && !memcmp((void*)(D1_EBOOT + 0x935346), bn, 8) &&
-            d1_detour(0x935322, a, 5, on_stale_first) && d1_detour(0x935341, b, 5, on_stale_second))
+            d1_detour(0x935322, a, 5, on_probe_shape) && d1_detour(0x935341, b, 5, on_stale_node))
             ok |= 1;
     }
     {   // handle unhook
@@ -491,6 +531,8 @@ void d1_guards_install(void) {
     d1_log("[guard] missing callback: %s", missing_callback(&g_counts[16]) ? "on" : "NOT FOUND");
     d1_log("[guard] blank update: %s", blank_update() ? "on" : "NOT FOUND");
     d1_log("[guard] handle's owner: %s", handle_owner() ? "on" : "NOT FOUND");
+    d1_log("[guard] left view: %s", view_leaves() ? "on" : "NOT FOUND");
+    d1_log("[guard] no own player: %s", label() ? "on" : "NOT FOUND");
     d1_log("[guard] list count: %s", list_count() ? "on" : "NOT FOUND");
     d1_log("[guard] copied list count: %s", copied_counts() ? "on" : "NOT FOUND");
     int r = render_guards();
@@ -504,7 +546,7 @@ void d1_guards_poll(void) {
     if (!g_counts) return;
     for (int i = 0; i < NGUARDS; i++) {
         u64 n = __atomic_load_n(&g_counts[i], __ATOMIC_RELAXED);
-        if (n == g_seen[i] || (g_seen[i] && n / 100 == g_seen[i] / 100)) continue;
+        if (!n || (g_seen[i] && n / 10 < g_seen[i])) continue;
         g_seen[i] = n;
         if (i == 4)
             d1_log("[guard] %s: skipped %llu stale handles so far", k_names[i], (unsigned long long)n);

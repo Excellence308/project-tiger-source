@@ -1,0 +1,14 @@
+# What it does without a game: modrun mods/bouncy-landing mods/bouncy-landing/events.txt
+where world
+body 0 0 9 0 0 -10 0
+frame
+absent push
+body 0 0 0 0 0 0 0
+frame
+expect push 0.0 0.0 8.0
+body 0 0 9 0 0 -10 0
+held crouch
+frame
+body 0 0 0 0 0 0 0
+frame
+absent push

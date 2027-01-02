@@ -18,6 +18,7 @@ static int observed_lock(pthread_mutex_t* lock) {
 }
 #define pthread_mutex_lock observed_lock
 #include "../src/hle_av.c"
+void d1_play_sound(float* samples, u32 frames, int channels, u32 rate, int port) { (void)samples, (void)frames, (void)channels, (void)rate, (void)port; }
 #undef pthread_mutex_lock
 
 D1Settings g_set = {.volume = 100};

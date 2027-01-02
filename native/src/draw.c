@@ -6139,11 +6139,12 @@ static void par_finish(void) {
     g_par.npass = 0;
     g_par.ncb = 0;
 }
-// Off unless asked for: with one worker a GTX 1050 Ti at 29 fps saved 6 to 15 % of the drawing thread's time in one place.
-// shortcut: nobody has tried it on a fast graphics card, where that thread is the limit; on by default once testers have
+// None with up to 4 logical processors, 1 up to 8, otherwise 2. With one a GTX 1050 Ti at 29 fps saved 6 to 15 % of the drawing
+// thread's time; a tester's Ryzen 5 9600X had that thread 92 % busy at 50 fps and the card at 65 %.
 static void par_init(void) {
     const char *e = getenv("D1_DRAW_RECORD_THREADS"), *ab = getenv("D1_DRAW_RECORD_AB");
-    int want = e ? atoi(e) : 0;
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    int want = e ? atoi(e) : ncpu <= 4 ? 0 : ncpu <= 8 ? 1 : 2;
     if (want < 0) want = 0;
     if (want > RP_THREADS) want = RP_THREADS;
     if (!vkCmdExecuteCommands) want = 0;

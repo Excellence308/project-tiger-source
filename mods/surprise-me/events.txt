@@ -1,0 +1,19 @@
+# What it does without a game: modrun mods/surprise-me mods/surprise-me/events.txt
+where world
+at 5
+key y
+frame
+absent text
+travel 96
+key y
+frame
+expect Patrol the Moon?   Y: go
+key y
+expect travel to 96
+frame
+expect On the way: Patrol the Moon
+at 20
+set patrol false
+key y
+frame
+expect Nothing is open just now

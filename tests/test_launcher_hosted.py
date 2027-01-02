@@ -38,7 +38,7 @@ class HostedSecrets(unittest.TestCase):
         for name, text in CODE.items():
             for m in re.finditer(r"(logEvent|OutputDebugString\w*|fprintf|printf|setStatus)\(([^;]*);", text):
                 call = re.sub(r'L?"(?:[^"\\]|\\.)*"', '""', m.group(2))  # the words of a message are not the secret
-                self.assertNotRegex(call, r"relayUrl|\.url\b|loadKey|keyBox|key\b(?!board|s\b|\s*bindings)", f"{name}: {m.group(0)[:80]}")
+                self.assertNotRegex(call, r"relayUrl|\.url\b|loadKey|ownKey|key\b(?!board|s\b|\s*bindings)", f"{name}: {m.group(0)[:80]}")
 
     def test_the_request_checks_tls_and_follows_no_redirects(self):
         win = CODE["hosted_win.cpp"]

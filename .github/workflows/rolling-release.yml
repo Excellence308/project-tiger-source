@@ -232,7 +232,7 @@ jobs:
             Copy-Item -LiteralPath "target/release/$b.exe" -Destination ../../ci-servers/
           }
       # The home screen is the WebView2 UI (tools/launcher/ui, built with npm by build.ps1): without -WebViewUi the
-      # launcher has only the fallback home, which has no Test server choice (#1365; 0.1.33 and 0.1.34 shipped so).
+      # launcher has only the fallback home, which lacks its pages (#1365; 0.1.33 and 0.1.34 shipped so).
       - uses: actions/setup-node@v7
         with:
           node-version: '22'

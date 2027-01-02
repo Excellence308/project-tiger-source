@@ -101,19 +101,18 @@ std::vector<d1l::CheckResult> hostedList() {
     return c;
 }
 
-d1l_wizard::Summary hostedSummary(const std::vector<d1l::CheckResult>& checks, bool keyOk) {
+d1l_wizard::Summary hostedSummary(const std::vector<d1l::CheckResult>& checks) {
     d1l_wizard::Summary s;
     s.hosted = true;
-    s.next = d1l::nextStepFor(checks, true, !keyOk);
-    const d1l::CheckCount n = d1l::countChecks(checks, true, keyOk);
+    s.next = d1l::nextStepFor(checks, true);
+    const d1l::CheckCount n = d1l::countChecks(checks);
     s.total = n.total;
     s.passed = n.passed;
     for (const d1l::CheckResult& c : checks) {
         if (!c.ok) s.failed.push_back(d1l::plainCheckLabel(c.id));
         if (c.ok && c.id == "param_sfo") s.dumpTitleId = d1l::titleIdFromParamSfoDetail(c.detail);
     }
-    if (!keyOk) s.failed.push_back(d1l::plainCheckLabel(d1l::kKeyCheckId));
-    s.state = d1l::allChecksPassed(checks, 0) && keyOk ? d1l_wizard::Summary::State::Complete : d1l_wizard::Summary::State::Needed;
+    s.state = d1l::allChecksPassed(checks, 0) ? d1l_wizard::Summary::State::Complete : d1l_wizard::Summary::State::Needed;
     return s;
 }
 
@@ -292,9 +291,8 @@ std::vector<Shot> screens() {
     p.status = "Setup stopped because a step did not finish. Read the message above, then press Set up everything to try again.";
     setup("setup-stopped", p);
 
-    // The hosted servers: made-up key and details only.
-    home("home-hosted-nokey", 0, true, hostedSummary(hostedList(), false));
-    home("home-hosted-ready", 0, true, hostedSummary(hostedList(), true));
+    // The hosted servers: made-up details only.
+    home("home-hosted-ready", 0, true, hostedSummary(hostedList()));
     list.push_back({"activity-picker", [](ImVec2 size) {
                         const std::vector<d1l::Activity> sample = d1l::parseActivities(
                             "index\tkind\tname\tidentifier\tunlock\tlab\n"
@@ -312,19 +310,8 @@ std::vector<Shot> screens() {
         h.game = "<Downloads>\\CUSA00219";
         h.data = "<LocalAppData>\\ProjectTiger";
         h.checks = hostedList();
-        h.keyState = 0;
-        h.needStep = 4;
-        h.status = "Your game is ready. Now paste your tester key in the box.";
-        setup("setup-hosted-nokey", h);
-        h.keyState = 1;
-        h.needStep = -1;
-        h.keyMasked = d1l::maskKey("d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789");
-        h.status = "Your key is saved.";
-        setup("setup-hosted-keysaved", h);
-        h.keyState = 0;
-        h.keyMasked.clear();
-        h.status = d1l::keyProblemText(d1l::KeyProblem::TooShort);
-        setup("setup-hosted-badkey", h);
+        h.status = "Everything is ready.";
+        setup("setup-hosted-ready", h);
         h.checks = {};
         h.dumpUsable = false;
         h.game = "";
@@ -338,7 +325,7 @@ std::vector<Shot> screens() {
                             d1ui::HomeState st;
                             for (int i = 0; i < 4; ++i) st.grow[i] = i == 0 ? 1.0f : 0.0f;
                             ImGui::BeginDisabled();
-                            d1ui::drawHome(st, homeModel(true, hostedSummary(hostedList(), true)), size, 0.016f, animating);
+                            d1ui::drawHome(st, homeModel(true, hostedSummary(hostedList())), size, 0.016f, animating);
                             ImGui::EndDisabled();
                             d1l_account::preview(mode, box, error, busy, start);
                             d1l_account::draw(size);
@@ -351,24 +338,23 @@ std::vector<Shot> screens() {
     guardian("account-create-taken", d1l_account::Mode::Create, "SampleGuardian", "That name is taken.", false, 0);
     guardian("account-create-busy", d1l_account::Mode::Create, "SampleGuardian", "", true, 0);
     guardian("account-rename", d1l_account::Mode::Rename, "SampleGuardian", "", false, 0);
-    list.push_back({"modal-key-refused", [](ImVec2 size) {  // a refused key: the server's own words, the main button opens the key box
+    list.push_back({"modal-who-is-playing", [](ImVec2 size) {  // the servers do not know this PC's Guardian
                         bool animating = false;
                         d1ui::HomeState st;
                         for (int i = 0; i < 4; ++i) st.grow[i] = i == 0 ? 1.0f : 0.0f;
                         ImGui::BeginDisabled();
-                        d1ui::drawHome(st, homeModel(true, hostedSummary(hostedList(), true)), size, 0.016f, animating);
+                        d1ui::drawHome(st, homeModel(true, hostedSummary(hostedList())), size, 0.016f, animating);
                         ImGui::EndDisabled();
                         d1l::RelayAnswer a;
                         a.result = d1l::RelayResult::KeyRefused;
-                        a.message = "This key is not active. Ask for a new one with /tester-key in the Discord.";
-                        const d1l::RelayDialog d = d1l::relayDialog(a);
-                        d1ui::modalShow(d.title, d.text, {{"Close", 1, false}, {"Enter key", 2, true}}, d1ui::ModalKind::Problem, false);
+                                        const d1l::RelayDialog d = d1l::relayDialog(a);
+                        d1ui::modalShow(d.title, d.text, {{"Close", 1, false}, {"Start new", 7, false}, {"Sign in with Discord", 6, true}}, d1ui::ModalKind::Problem, false);
                         d1ui::modalDraw(size);
                     }});
     list.push_back({"starting-servers-full", [](ImVec2 size) {
                         d1ui::drawProgress(d1l::retryTitle(d1l::RetryKind::Full), d1l::retryText(d1l::RetryKind::Full, 27), size);
                     }});
-    list.push_back({"starting-key-new", [](ImVec2 size) {
+    list.push_back({"starting-new-player", [](ImVec2 size) {
                         d1ui::drawProgress(d1l::retryTitle(d1l::RetryKind::KeyNew), d1l::retryText(d1l::RetryKind::KeyNew, 12), size);
                     }});
     list.push_back({"starting", [](ImVec2 size) {

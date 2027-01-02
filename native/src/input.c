@@ -1040,11 +1040,11 @@ static int open_in_browser(const char* url) {
     return ok;
 }
 
-// F10 > Tester > Open item manager. Our servers: the server runs this session's item manager and
+// F10 > Tester > Open TIM (/tim/) and Give items (/, which a shared set sends on to TIM). Our servers: the server answers TIM for this player (moves only) and
 // the relay client carries it to 127.0.0.1:<D1_LAUNCHER_ITEMS_PORT> (D1_ITEMS_URL when it was
 // listening at the start; relay-items.txt after a late start or a reconnect). This PC: the one
 // the launcher started with the game (D1_ITEMS_URL too), or one on D1_ITEM_MANAGER_PORT or 8777.
-static void items_open(void) {
+static void items_open(const char* page) {
     char url[64], rel[32] = "";
     int port = local_url_port(getenv("D1_ITEMS_URL"));
     if (relay_items(rel, sizeof rel)) {
@@ -1068,7 +1068,7 @@ static void items_open(void) {
         if (port < 1024 || port > 65535) port = 8777;
     }
     const char* servers = getenv("D1_LAUNCHER_SERVERS");
-    int here = servers && (!strcmp(servers, "this-pc") || !strcmp(servers, "test-this-pc"));
+    int here = servers && !strcmp(servers, "this-pc");
     if (!port_answers(port)) {
         // (This PC: its page is up within a second of Play and says itself what it is still loading)
         if (here && hosted) d1_ui_items_status("The item manager started with the game, but isn't answering. Try again in a moment. If it stays like this it has stopped: close the game and press Play again.");
@@ -1078,7 +1078,7 @@ static void items_open(void) {
         d1_log("[ui] item manager: nothing answers on 127.0.0.1:%d (%s)", port, here ? "This PC" : hosted ? "the relay's port" : "no relay port; This PC default");
         return;
     }
-    snprintf(url, sizeof url, "http://127.0.0.1:%d/", port);
+    snprintf(url, sizeof url, "http://127.0.0.1:%d%s", port, page);
     d1_ui_items_status(open_in_browser(url) ? "Opened in your browser." : "Could not open the browser (xdg-open).");
 }
 
@@ -1110,7 +1110,7 @@ static int hotkey_press(u16 code) {
         d1_log("[ui] settings panel %s", was ? "closed" : "open");
         return 1;
     }
-    case D1_KEY_TELEPORT: {  // forward (Test servers; F10 > Tester sets the distance)
+    case D1_KEY_TELEPORT: {  // forward (This PC; F10 > Tester sets the distance)
         if (d1_ui_open()) return 0;  // the panel has a button
         char st[128];
         d1_teleport(d1_ui_teleport_distance(), st, sizeof st);
@@ -1472,7 +1472,8 @@ shown:
         {
             char url[256];
             if (d1_ui_take_url(url, sizeof url)) {
-                if (!strcmp(url, "items")) items_open();
+                if (!strcmp(url, "items")) items_open("/tim/");
+                else if (!strcmp(url, "give")) items_open("/");
                 else open_in_browser(url);
             }
             char copy[1024];

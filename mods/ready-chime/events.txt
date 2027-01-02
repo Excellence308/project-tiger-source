@@ -1,0 +1,22 @@
+# What it does without a game: modrun mods/ready-chime mods/ready-chime/events.txt
+where loading
+at 5
+where world
+frame
+absent tone
+where loading
+at 40
+frame
+where world
+at 40.1
+frame
+expect tone 523.0 180.0 50.0
+at 40.3
+frame
+expect tone 659.0
+at 40.5
+frame
+expect tone 784.0
+at 41
+frame
+absent tone

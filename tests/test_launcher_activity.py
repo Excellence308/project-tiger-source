@@ -153,11 +153,13 @@ class SessionActivity(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, session)
             self.assertIn('-Activity 168 needs -Session mission1', r.stdout + r.stderr)
 
-    def test_an_activity_needs_our_servers(self):
+    def test_an_activity_plays_on_this_pc_without_the_relay(self):
         for settings in ('', 'D1_SERVERS=local\n'):
             r = self.dry('mission1', 168, settings)
-            self.assertNotEqual(r.returncode, 0, settings)
-            self.assertIn('needs hosted servers', r.stdout + r.stderr)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
+            self.assertIn('--activity 168', out)
+            self.assertNotIn('-RelayActivity', out)
 
     def test_an_index_that_is_not_listed_or_not_positive_is_refused(self):
         for index, text in ((9999, 'is not in tools/launcher/activities.tsv'), (-5, 'is not valid')):
@@ -216,7 +218,7 @@ class LauncherSource(unittest.TestCase):
     def test_the_flag_the_tile_and_the_request(self):
         main = (LAUNCHER / 'src' / 'destiny_main.cpp').read_text(encoding='utf-8')
         self.assertIn('L"--activity"', main)
-        self.assertIn('startTest(d1l::Session::Mission1, pick.index)', main)
+        self.assertIn('start(d1l::Session::Mission1, pick.index)', main)
         home = (LAUNCHER / 'src' / 'home_ui.cpp').read_text(encoding='utf-8')
         # the home screen has Play only (the picker stays for the command line): no shortcut tiles, Play signs in to Orbit
         self.assertNotIn('Jump straight in', home)

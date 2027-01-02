@@ -260,6 +260,12 @@ pub fn name_of(account: u64) -> Option<String> {
     with(|s| s.identity.online_id_of(d1_mp::identity::AccountSoid(account)).map(|n| n.as_str().to_owned())).flatten()
 }
 
+/// The signed-on player with this online id. Never makes an account.
+pub fn player(name: &str) -> Option<crate::player_store::Identity> {
+    let account = with(|s| s.identity.signed_on().find(|w| w.online_id.as_str() == name).map(|w| w.account.0))??;
+    crate::players::of_account(account)
+}
+
 /// The online id a world server request 503 (the account sign-in) carries: `000a`, the sequence, `01f7`,
 /// then the client's own id, NUL-padded to 36 bytes.
 fn sign_in_id(plain: &[u8]) -> Option<OnlineId> {

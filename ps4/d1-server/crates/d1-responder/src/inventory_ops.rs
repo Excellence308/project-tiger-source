@@ -125,6 +125,11 @@ pub enum Direction {
 /// 405 (and the Vault vendor's 903/902): move an item between a character and the vault. An item
 /// for another character goes through the vault, as in D1.
 pub fn transfer<S: PlayerStore + Clone>(s: &mut S, t: &Tables, chr: CharacterId, dir: Direction, instance: u64, content: u16, quantity: u32) -> Result<String, Refused> {
+    transfer_counted(s, t, chr, dir, instance, content, quantity).map(|(_, what)| what)
+}
+
+/// [`transfer`], and how many moved: it takes from one stack at most.
+pub fn transfer_counted<S: PlayerStore + Clone>(s: &mut S, t: &Tables, chr: CharacterId, dir: Direction, instance: u64, content: u16, quantity: u32) -> Result<(u32, String), Refused> {
     let mut work = s.clone();
     let (from, to) = match dir {
         Direction::ToVault => {
@@ -162,7 +167,7 @@ pub fn transfer<S: PlayerStore + Clone>(s: &mut S, t: &Tables, chr: CharacterId,
     let max = t.items.get(&it.content).map(|r| r.max_stack).unwrap_or(0);
     let slot = store::give(&mut work, to.0, to.1, moving, max).map_err(Refused::NoRoomInDestination)?;
     *s = work;
-    Ok(format!("{} x{q} ({:#x}) {:?} bucket {:#x} slot {} -> {:?} bucket {:#x} slot {slot}", it.content, it.instance, from.0, from.1, from.2, to.0, to.1))
+    Ok((q, format!("{} x{q} ({:#x}) {:?} bucket {:#x} slot {} -> {:?} bucket {:#x} slot {slot}", it.content, it.instance, from.0, from.1, from.2, to.0, to.1)))
 }
 
 /// What a dismantle gives back. The amounts are the live servers' and are in no client data (the

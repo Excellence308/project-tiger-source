@@ -14,7 +14,7 @@ no enemies: you look around, on foot or flying through everything. It runs besid
 
 ## Starting it
 
-You need the release, your own copy of the game (chosen in the release's setup) and one start with **Play on This PC** under "Test server", which sets up
+You need the release, your own copy of the game (chosen in the release's setup) and one Play on **This PC**, which sets up
 the servers on your PC. Nothing else has to be installed on Windows; Linux needs `python openssl iproute2 xorg-xwayland cairo libx11 libxext`.
 
 1. Start `EXPLORE.bat`, or on Linux `bash EXPLORE-LINUX.sh`. It finds the release, prepares the zones and starts the game itself; do not press Play.
@@ -23,8 +23,7 @@ the servers on your PC. Nothing else has to be installed on Windows; Linux needs
 
 `--check` tries everything except the game and says what is missing. For normal play start the release as always.
 
-It uses the Guardian of "This PC, Test". If there is none it offers to copy the one of "This PC", which is only read.
-Typing `guardian` changes to that one itself, from the next start on.
+It uses your Guardian on This PC.
 
 | Key | Typed | |
 |---|---|---|

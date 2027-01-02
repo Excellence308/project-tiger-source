@@ -4,7 +4,8 @@
 # (0 open sessions + 0 relay connections for 80 s). After the first 04:00Z following the flip,
 # if still busy: 10-minute notice in #tester-chat, then recycle anyway.
 # shortcut: "older" = set started before the current symlink flipped; a rollback flip also counts.
-import os,sys,json,time,sqlite3,subprocess,urllib.request,calendar,datetime
+import os,sys,json,time,subprocess,urllib.request,calendar,datetime
+import d1_sessions
 ST='/run/d1-recycle'; os.makedirs(ST,exist_ok=True)
 HOOK='/etc/d1-relay/tester-notice.webhook'
 NOTICE='Our servers restart in 10 minutes for the latest update.'
@@ -12,9 +13,7 @@ now=time.time(); flip=os.lstat('/srv/d1/current').st_mtime
 def log(m): print(time.strftime('%FT%TZ',time.gmtime()),m,flush=True)
 def sh(*a): return subprocess.run(a,capture_output=True,text=True)
 def busy(slot):
-    c=sqlite3.connect('file:/var/lib/d1-dashboard/metrics.db?mode=ro',uri=True,timeout=5)
-    n=c.execute('SELECT COUNT(*) FROM sessions WHERE slot=? AND ended IS NULL AND started>?',(slot,now-86400)).fetchone()[0]; c.close()
-    if n: return True
+    if any(s['slot']==slot for s in d1_sessions.playing()): return True
     D='/srv/d1-relay/sessions'
     for f in os.listdir(D):
         try:

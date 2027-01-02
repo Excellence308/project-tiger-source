@@ -90,7 +90,8 @@ def main(base, strings, everything=False):
             start = [str(v) for v in sorted(offers[line])] + ["code"] * (line in named)
             what = f"{label(line).get('itemName', hex(line))} {step}: {label(h).get('itemName', '')}"
         else:
-            start, what = [str(v) for v in sorted(sold[content])], label(h).get("itemName", "")
+            start = [str(v) for v in sorted(sold[content])] + ["code"] * (8052 <= content <= 8067)  # the Court of Oryx (runes.rs)
+            what = label(h).get("itemName", "")
         row = [("bounty", "quest")[kind == 12], content, what, "; ".join(asked) + f" // {label(h).get('itemDescription', '')}".replace("\n", " "), ",".join(start) or "-", ends]
         totals[row[0], "gap" if gap else "ok", "offered" if start else "not offered"] += 1
         if everything or gap or not start:

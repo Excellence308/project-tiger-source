@@ -66,8 +66,7 @@ struct State {
     int servers = 0;           // 0 our servers (D1_SERVERS=hosted), 1 this PC (local)
     bool termsReadRequest = false;      // "Read" on the Tester terms row was pressed
     bool termsWithdrawRequest = false;  // "Withdraw" was pressed (the caller confirms first)
-    bool keyRequest = false;   // "Change key" was pressed: Setup opens at the key box when this screen closes
-    std::string keyMasked;     // the saved key as shown ("" when none)
+    bool signInRequest = false;  // "Sign in with Discord" was pressed
     std::string guardian, started;  // the saved account as shown (account.json): the name and "Started: fresh" ("" when none)
     bool renameRequest = false;     // "Change name..." was pressed
     std::string startOverRequest;  // "Start over" was pressed for this Guardian (the caller confirms first)
@@ -187,7 +186,6 @@ void load() {
     if (s.tester) {
         const auto it = s.knobs.find(d1l::kKnobServers);
         s.servers = d1l::serversFor(it == s.knobs.end() ? std::string_view() : std::string_view(it->second), true) == d1l::Servers::Hosted ? 0 : 1;
-        s.keyMasked = d1_hosted::keyState().masked;
         refreshAccountFields();
     }
 }
@@ -370,7 +368,7 @@ float displayPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
     fieldRow("##floor", dl, x, y, "Lowest frame rate", s.floorFps, "10 to 60. Empty uses 30.", "30", &right);
     y += S(kRowH);
     const float rowW = S(480);
-    const std::string teleportLabel = "Test teleport (" + d1l::keyLabel(s.keys["teleport"]) + ", Test server only)";
+    const std::string teleportLabel = "Test teleport (" + d1l::keyLabel(s.keys["teleport"]) + ", This PC servers)";
     struct Toggle {
         const char* id;
         const char* label;
@@ -399,7 +397,7 @@ float displayPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
                                "The item manager is there while you play: F10 > Tester opens it in your browser.",
                                &s.startItems},
                               {"##teleport", teleportLabel.c_str(),
-                               "Adds a Teleport forward button to the in-game settings panel (F10 unless you changed it), for getting past stuck doors and checking load zones. It works on the Test server only; Our servers and This PC ignore it.", &s.teleport}};
+                               "Adds a Teleport forward button to the in-game settings panel (F10 unless you changed it), for getting past stuck doors and checking load zones. It works on This PC; Our servers ignore it.", &s.teleport}};
     // Only a release that has the native files (bin\\native) offers to run them.
     static const bool hasNative = GetFileAttributesW((d1lw::ownExeDir() + L"\\bin\\native\\shadPS4.exe").c_str()) != INVALID_FILE_ATTRIBUTES;
     for (const Toggle& t : toggles) {
@@ -467,7 +465,7 @@ float keysPage(ImDrawList* dl, ImVec2 min, ImVec2 max) {
     return shortTop + static_cast<float>(1 + shortCol) * rowH;
 }
 
-// Servers (a tester release only): where the game's servers are, and the tester key.
+// Servers (a tester release only): where the game's servers are, and the Guardian.
 float serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
     const float pad = S(28), x = min.x + pad;
     float y = min.y + S(12);
@@ -477,21 +475,12 @@ float serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
     drawTextMid(dl, fonts.inter400, ds::caption, x + S(kLabelW), y, colour::muted,
                 wine ? d1l::kThisPcNeedsWindows : "\"This PC\" needs prepared game data. Nothing in Windows is changed.");
     y += S(44);
-    // The key: its masked text, and the button that opens the key box. The box is a value, not a field (valueBox): pressing it opens the key box too.
-    const float h = S(kRowH), cy = y + h * 0.5f;
-    drawTextMid(dl, fonts.inter600, ds::body - 1, x, cy, colour::text, "Tester key");
-    const std::string shown = s.keyMasked.empty() ? std::string("No key saved yet") : s.keyMasked;
-    const float fx = x + S(kLabelW), fw = S(420);
-    const bool keyBoxPressed = valueBox("##keyshown", ImVec2(fx, cy - S(ds::medium) * 0.5f), fw, shown.c_str(), true);
-    if ((button("##changekey", ImVec2(fx + fw + S(12), cy - S(ds::medium) * 0.5f), ImVec2(S(140), S(ds::medium)), s.keyMasked.empty() ? "Add key" : "Change key",
-                ButtonKind::Outline).pressed || keyBoxPressed) && !s.preview) {
-        s.keyRequest = true;
+    const float h = S(kRowH), fx = x + S(kLabelW), fw = S(420), cy = y + h * 0.5f;
+    drawTextMid(dl, fonts.inter600, ds::body - 1, x, cy, colour::text, "Play on another PC");
+    if (button("##signindiscord", ImVec2(fx, cy - S(ds::medium) * 0.5f), ImVec2(S(200), S(ds::medium)), "Sign in with Discord", ButtonKind::Outline).pressed && !s.preview) {
+        s.signInRequest = true;
     }
-    if (button("##signindiscord", ImVec2(fx + fw + S(12 + 140 + 12), cy - S(ds::medium) * 0.5f), ImVec2(S(200), S(ds::medium)), "Sign in with Discord",
-               ButtonKind::Outline).pressed && !s.preview) {
-        d1l_wizard::requestDiscordSignIn();  // Setup opens at the key box and starts the sign-in there
-        s.keyRequest = true;
-    }
+    drawTextMid(dl, fonts.inter400, ds::caption, fx + S(212), cy, colour::muted, "Brings your Guardian to another PC, and for friends and clans.");
     y += S(kRowH);
     if (s.servers == 0) {  // the Guardian of our servers: the name (read only here) and the button that opens the dialog
         const float gcy = y + h * 0.5f;
@@ -511,22 +500,14 @@ float serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
         const float scy = y + h * 0.5f, bw = S(200), bh = S(ds::medium), by = scy - bh * 0.5f;
         drawTextMid(dl, fonts.inter600, ds::body - 1, x, scy, colour::text, "New Guardian");
         float bx = fx;
-        float oy = by;
         const auto offer = [&](const char* id, const char* label, bool shown, const char* which) {
             if (!shown) return;
-            if (button(id, ImVec2(bx, oy), ImVec2(bw, bh), label, ButtonKind::Outline).pressed && !s.preview) s.startOverRequest = which;
+            if (button(id, ImVec2(bx, by), ImVec2(bw, bh), label, ButtonKind::Outline).pressed && !s.preview) s.startOverRequest = which;
             bx += bw + S(12);
         };
         offer("##startover", "On This PC\xE2\x80\xA6", !wine, "this-pc");
         offer("##startoverours", "On Our servers\xE2\x80\xA6", true, "ours");
-        offer("##startovertest", "On Test servers\xE2\x80\xA6", !s.keyMasked.empty(), "test");
-        bx = fx;  // a second row
-        oy += bh + S(12);
-        offer("##startoverthistest", "This PC, Test\xE2\x80\xA6", !wine, "test-this-pc");
-        offer("##startoverthismodded", "This PC, Modded\xE2\x80\xA6", !wine, "modded-this-pc");
-        offer("##startovermodded", "On Modded servers\xE2\x80\xA6", !s.keyMasked.empty(), "modded");
-        y += bh + S(12);
-        drawTextMid(dl, fonts.inter400, ds::caption, fx, oy + bh * 0.5f + S(36), colour::muted, "Start over: sets that Guardian aside; the next Play there opens character creation. Nothing is deleted.");
+        drawTextMid(dl, fonts.inter400, ds::caption, fx, scy + S(36), colour::muted, "Start over: sets that Guardian aside; the next Play there opens character creation. Nothing is deleted.");
         y += S(kRowH) + S(16);
     }
     // The tester terms: accepting them turns on the play trace and the automatic reports; withdrawing turns both off (Play is never locked).
@@ -606,9 +587,9 @@ bool takeTermsWithdrawRequest() {
     return asked;
 }
 
-bool takeKeyRequest() {
-    const bool asked = s.keyRequest;
-    s.keyRequest = false;
+bool takeSignInRequest() {
+    const bool asked = s.signInRequest;
+    s.signInRequest = false;
     return asked;
 }
 
@@ -630,9 +611,8 @@ void preview(int tab, int capturing, bool scrolledToEnd) {
     s.hint = kKeysHint;
     applyValues(d1l::LauncherSettings{});
     s.keys = d1l::parseBindings("");
-    if (tab == 3) {  // the Servers tab, with a made-up key
+    if (tab == 3) {  // the Servers tab
         s.tester = true;
-        s.keyMasked = d1l::maskKey("d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789");
         s.guardian = "SampleGuardian";
         s.started = "Started: fresh";
         setTermsStatus(true, "2026-12-11");  // a made-up accepted state

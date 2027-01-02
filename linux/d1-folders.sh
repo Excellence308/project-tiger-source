@@ -3,7 +3,7 @@
 # Copyright 2026 Project Tiger contributors
 # The folders the Linux and macOS launchers keep: which one is used, and the one-time move from the old names.
 # Sourced by d1-linux.sh, d1-mac.sh and Play-macOS.command; run directly (the Python launchers) it only moves.
-# Also mission_scripts, which both runners call. Works with bash 3.2 under set -euo pipefail.
+# Also test_guardian and mission_scripts, which both runners call. Works with bash 3.2 under set -euo pipefail.
 
 # A relative XDG folder is ignored, as the XDG spec says.
 for _d1v in XDG_CONFIG_HOME XDG_DATA_HOME; do [[ -z "${!_d1v:-}" || "${!_d1v}" == /* ]] || unset "$_d1v"; done; unset _d1v
@@ -81,6 +81,15 @@ d1_move_old_folders() {
         printf 'folders: %s\n' "$line" >&2
         printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >>"$log" || true
     done
+}
+
+# This PC has one set of Guardians. A player who only has the one of the former Test choice goes on with a copy of it: their Test folder
+# stays as it is. Not after "Start over" (it leaves player-store.<time>): that player wants a new one.
+test_guardian() {
+    local s; s="$(d1_folder "$HOME/.project-tiger" "$HOME/.d1reimagined")/player-store"
+    ! compgen -G "$s/account-*.json" >/dev/null && ! compgen -G "$s.*" >/dev/null && compgen -G "$s-test/account-*.json" >/dev/null || return 0
+    if mkdir -p "$s" && cp -Rp "$s-test/." "$s/"; then echo "Your Test Guardian on This PC is now your Guardian here."
+    else rm -f "$s"/account-*.json; echo "Your Test Guardian on This PC could not be copied; it is still in $s-test."; fi
 }
 
 # mission_scripts PROFILE FOLDER NODE [OPTION ...]: reads the mission rows from the player's copy when needed and writes FOLDER/this-pc.env, PROFILE with

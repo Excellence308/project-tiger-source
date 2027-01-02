@@ -1,0 +1,15 @@
+# What it does without a game: modrun mods/crosshair mods/crosshair/events.txt
+where orbit
+frame
+absent rect
+where world
+frame
+expect 50ff70ff
+held aim
+frame
+absent rect
+held
+set shape "Dot"
+set colour "Red"
+frame
+expect ff5040ff

@@ -1,0 +1,17 @@
+{
+    "id": "camera-tilt",
+    "name": "Camera tilt",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "The picture leans into your turns like a motorbike, hangs a little crooked, or lies on its side or upside down.",
+    "group": "Camera and picture",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "way", "type": "choice", "label": "How", "options": ["Lean into turns", "A little crooked", "On its side", "Upside down"], "default": "Lean into turns" },
+        { "key": "most", "type": "number", "label": "Most it leans (degrees)", "min": 2, "max": 30, "step": 1, "default": 10 }
+    ]
+}

@@ -150,6 +150,7 @@ async fn start(url: String, lab: &str) -> (tokio::task::JoinHandle<client::Clien
         peer_net: client::DEFAULT_PEER_NET,
         direct: false,
         take_over: None,
+        ask: None,
         status_file: Some(file.clone()),
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -179,7 +180,7 @@ async fn the_player_sees_their_own_activity_then_orbit() {
     let _bap = TcpStream::connect(("127.0.0.61", BAP)).await.unwrap();
     let ah = TcpStream::connect(("127.0.0.61", AH)).await.unwrap();
     let v = shows(&file, "Dust Palace").await;
-    assert!(v["small_image"].as_str().unwrap().ends_with("badge_testing.png"), "{v}");
+    assert!(v["small_image"].as_str().unwrap().ends_with("badge_solo.png"), "{v}");
     drop(ah);
     assert_eq!(shows(&file, "Orbit").await["state"], "In orbit");
     h.abort();

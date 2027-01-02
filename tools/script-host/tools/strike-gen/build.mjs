@@ -138,7 +138,7 @@ export function build(spec) {
       lines.push(`player_objective ${b}`);
     }
     for (const [type, n] of p.decls ?? []) {
-      if (!ph.has(n)) throw new Error(`${p.name}: no row ${n}`);
+      if (!ph.has(n) && !ph.has(`${n}[0]`)) throw new Error(`${p.name}: no row ${n}`);  // an array by its first row
       lines.push(`${type} ${n}`);
     }
     for (const [cls, n] of p.instances ?? []) {

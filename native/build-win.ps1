@@ -13,7 +13,7 @@ param([string]$Mingw = '', [string]$Names = '', [string]$VulkanInclude = $env:VU
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if ($Mingw) { $env:PATH = "$Mingw;$env:PATH" }   # else gcc is taken from PATH (MinGW-w64 x86_64)
-$srcs = 'loader','detour','d1guard','d1ammo','d1sparrow','d1damage','d1camera','settings','d1mission','d1mouse','d1tele','d1prompts','d1rate','d1bots','d1again','d1interp','d1precomp','d1jobs','hle_kernel','hle_system','hle_av','hle_gpu','drawq','recpool','fsr','d1scene','upscale','upscale_xess','upscale_pass','d1upscale','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1abilities','d1sprint','d1travel','d1discord' | ForEach-Object { "src/$_.c" }
+$srcs = 'loader','detour','d1guard','d1ammo','d1sparrow','d1damage','d1camera','d1play','settings','d1mission','d1mouse','d1tele','d1prompts','d1rate','d1bots','d1again','d1interp','d1precomp','d1jobs','hle_kernel','hle_system','hle_av','hle_gpu','drawq','recpool','fsr','d1scene','upscale','upscale_xess','upscale_pass','d1upscale','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1abilities','d1sprint','d1travel','d1discord' | ForEach-Object { "src/$_.c" }
 $hleSrcs = $srcs | Where-Object { $_ -notmatch 'win32|win_net' }   # the files with HLE( ) functions
 New-Item -ItemType Directory -Force build | Out-Null
 $gen = @('-I', 'gen_hle.py', 'build') + $hleSrcs

@@ -39,22 +39,19 @@ HANDLERS = {
     "settings/get-servers": "ui_get_servers",
     "settings/set-servers": "ui_set_servers",
     "settings/rename-guardian": "ui_rename_guardian",
-    "settings/save-key": "ui_save_key",
+    "settings/sign-in": "ui_sign_in",
     "settings/start-over": "ui_start_over",
     "tools/teleport": "ui_tools_teleport",
     "tools/open-items": "ui_tools_open_items",
+    "tools/open-tim": "ui_tools_open_tim",
     "tools/open-sandbox": "ui_tools_open_sandbox",
     "friends/action": "ui_friends_action",
     "clan/action": "ui_clan_action",
     "window/close": "ui_window_close",
     "open/external": "ui_open_external",
 }
-MODES = ("ours", "test", "modded", "this-pc", "test-this-pc", "modded-this-pc")
-TEST_MODES = ("test", "test-this-pc")      # every test feature (session picker, activities, teleport, items, lab toggles) is for these only
-LOCAL_MODES = ("this-pc", "test-this-pc", "modded-this-pc")
-PLAY_KEY = "D1_LAUNCHER_PLAY"      # where the last Play of the home was (its mode): the home opens with it, as on Windows (kKnobPlay)
-SESSIONS = ("orbit", "mission1", "tower")
-GUARDIANS = MODES      # each has a Guardian of its own, which "Start over" can set aside
+MODES = ("ours", "this-pc")      # each has a Guardian of its own, which "Start over" can set aside
+SESSIONS = ("orbit", "mission1")      # where This PC can start
 FRIEND_OPS = ("refresh", "request", "accept", "decline", "remove")
 CLAN_OPS = ("refresh", "create", "join", "leave", "invite", "kick", "open", "close")
 EXTERNAL = ("discord", "logs-folder", "data-folder")
@@ -102,14 +99,9 @@ def parse_action(text):
         return None, "unknown home target"
     if kind == "home/play":
         if p.get("mode") not in MODES:
-            return None, "home/play requires payload.mode of ours, test, modded, this-pc, test-this-pc or modded-this-pc"
-        if p.get("mode") in TEST_MODES and "session" in p:
-            # "test-together" (the Test servers' shared set) is the hosted Test server's own button: never This PC, no activity
-            if p["session"] not in SESSIONS and (p["session"], p["mode"]) != ("test-together", "test"):
-                return None, "unknown session"
-            act = p.get("activity")
-            if act is not None and (isinstance(act, bool) or not isinstance(act, int) or not 0 <= act <= 65535 or p["session"] != "mission1"):
-                return None, "activity must be 0-65535 and goes with mission1"
+            return None, "home/play requires payload.mode of ours or this-pc"
+        if "session" in p and (p["mode"] != "this-pc" or p["session"] not in SESSIONS):
+            return None, "unknown session"
     if kind == "settings/set-language" and (isinstance(p.get("id"), bool) or p.get("id") not in LANGUAGES):
         return None, "settings/set-language requires a payload.id of a shipped language"
     if kind == "settings/save-display" and display_problem(p):
@@ -122,11 +114,9 @@ def parse_action(text):
         return None, "settings/save-keys requires a key that can be bound for every action"
     if kind == "settings/set-servers" and p.get("servers") not in ("hosted", "local"):
         return None, "settings/set-servers requires payload.servers of hosted or local"
-    if kind == "settings/save-key" and not isinstance(p.get("key"), str):
-        return None, "settings/save-key requires payload.key"         # what is wrong with a key is said by the launcher (key_problem)
     if kind == "settings/start-over" and p.get("confirmed") is not True:
         return None, "settings/start-over requires payload.confirmed"
-    if kind == "settings/start-over" and p.get("server") not in GUARDIANS:
+    if kind == "settings/start-over" and p.get("server") not in MODES:
         return None, "settings/start-over requires payload.server, one of the Guardians"
     if kind == "settings/rename-guardian" and not name_ok(p.get("name")):
         return None, "settings/rename-guardian requires a valid payload.name"
@@ -378,11 +368,11 @@ def game_version_check(game, update="", native=False, cache=""):
 
 
 def info_message(rotation="", players="", status="", news="", teleport=False, language=1, setup="", setup_state="", setup_next="", setup_hint="",
-                 play_mode="", modded_why="", languages=None, teleport_key="F1"):
+                 play_mode="", languages=None, teleport_key="F1"):
     payload = {"rotation": sanitize(rotation), "players": sanitize(players), "status": sanitize(status),
                "news": sanitize(news), "teleport": bool(teleport), "teleportKey": sanitize(teleport_key), "language": language if language in LANGUAGES else 1,
                "setup": sanitize(setup), "setupState": sanitize(setup_state), "setupNext": sanitize(setup_next),
-               "setupHint": sanitize(setup_hint), "playMode": sanitize(play_mode), "moddedWhy": sanitize(modded_why)}
+               "setupHint": sanitize(setup_hint), "playMode": sanitize(play_mode)}
     if languages is not None:       # the languages this copy of the game has data for; left out when that is not known
         payload["languages"] = [i for i in LANGUAGES if i in languages]
     return message("state/info", payload)
@@ -427,7 +417,7 @@ KEY_ACTIONS = (
     ("heavy", "Heavy weapon (hold)", "3", ("triangle",)), ("character", "Character screen", "i", ("options",)),
     ("ghost", "Ghost / Director", "tab", ("touchpad_center",)),
     # the shortcuts: their control is a hotkey of the emulator's, written only when it is not the default
-    ("teleport", "Teleport forward (Test servers)", "f1", ("hotkey_d1_teleport",)), ("panel", "Settings panel", "f10", ("hotkey_d1_panel",)),
+    ("teleport", "Teleport forward (This PC)", "f1", ("hotkey_d1_teleport",)), ("panel", "Settings panel", "f10", ("hotkey_d1_panel",)),
     ("fullscreen", "Fullscreen", "f11", ("hotkey_fullscreen",)), ("screenshot", "Screenshot", "f12", ("hotkey_capture_frame",)),
     ("mousestick", "Mouse as stick on / off", "f7", ("hotkey_toggle_mouse_to_joystick",)),
     ("reloadkeys", "Reload the key file", "f8", ("hotkey_reload_inputs",)))
@@ -591,9 +581,9 @@ def lend_keys(folder, input_config):
         replace_file(str(file), want)
 
 
-def servers_message(servers, guardian, key_saved, rename_why="", notice="", error="", reset_why=""):
-    """The state/servers message (ServersState in messages.ts). There is no field for the tester key, on purpose: only whether one is saved."""
-    return message("state/servers", {"servers": "local" if servers == "local" else "hosted", "thisPcWhy": "", "keySaved": bool(key_saved), "guardian": guardian if name_ok(guardian) else "",
+def servers_message(servers, guardian, rename_why="", notice="", error="", reset_why=""):
+    """The state/servers message (ServersState in messages.ts)."""
+    return message("state/servers", {"servers": "local" if servers == "local" else "hosted", "thisPcWhy": "", "guardian": guardian if name_ok(guardian) else "",
                                      "renameWhy": sanitize(rename_why), "resetWhy": sanitize(reset_why), "notice": sanitize(notice), "error": sanitize(error)})
 
 
@@ -699,11 +689,6 @@ def players_text(body):
     if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 1000000:
         return ""
     return f"{n} player online" if n == 1 else f"{n} players online"
-
-
-def modded_open(body):
-    """Whether the site says the Modded servers take players ("modded": true beside the players online)."""
-    return (_json_object(body) or {}).get("modded") is True
 
 
 def rotation_text(body):

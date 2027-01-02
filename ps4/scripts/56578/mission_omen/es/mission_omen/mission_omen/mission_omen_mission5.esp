@@ -33,6 +33,7 @@ script main():
     pf_obj_approach_rupture._player_objective.nav_point_activate(ap_approach_gate)  # waypoint: the live capture's
     bundle_14d44d70.shut_gateway()  # one run of the live capture shows it as this objective starts
     pt_gate.reset()
+    pt_enter_gate.reset()
     sleep_until(pt_gate.is_triggered())
     pf_obj_approach_rupture._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_approach_rupture.finish()
@@ -44,7 +45,6 @@ script main():
     pf_obj_contain_rupture.finish()
     pf_obj_enter_rupture.announce()
     pf_obj_enter_rupture._player_objective.nav_point_activate(ap_gate)  # waypoint: the live capture's
-    pt_enter_gate.reset()
     sleep_until(pt_enter_gate.is_triggered())
     pf_obj_enter_rupture._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_enter_rupture.finish()

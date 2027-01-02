@@ -11,7 +11,7 @@ import type { ClientAction, InfoState, PlayMode } from "@/bridge/messages";
 afterEach(cleanup);
 const onEvents = vi.fn();
 
-const info: InfoState = { rotation: "", players: "", status: "", news: "Servers restart soon", teleport: false, teleportKey: "F1", language: 1, setup: "Setup 5 of 5", setupState: "Setup complete", setupNext: "", setupHint: "", playMode: "", moddedWhy: "" };
+const info: InfoState = { rotation: "", players: "", status: "", news: "Servers restart soon", teleport: false, teleportKey: "F1", language: 1, setup: "Setup 5 of 5", setupState: "Setup complete", setupNext: "", setupHint: "", playMode: "" };
 const friends: FriendsView = {
   loaded: true,
   friends: [{ name: "Ada", online: true }],
@@ -35,57 +35,37 @@ describe("Where to play", () => {
     render(<Home onAction={onAction} />);
     expect(radio("Our servers").checked).toBe(true);
     fireEvent.click(text("Play on Our servers"));
-    fireEvent.click(radio("Test servers"));
-    fireEvent.click(text("Play on Test servers"));
-    fireEvent.click(radio("Modded servers"));
-    fireEvent.click(text("Play on Modded servers"));
     fireEvent.click(radio("This PC"));
     fireEvent.click(text("Play on This PC"));
-    fireEvent.click(radio("Modded"));
-    fireEvent.click(text("Play on This PC"));
-    fireEvent.click(radio("Test"));
-    fireEvent.click(text("Play on This PC"));
-    expect(onAction.mock.calls.map(([a]) => a.payload)).toEqual([
-      { mode: "ours" }, { mode: "test", session: "test-together" }, { mode: "modded" }, { mode: "this-pc" }, { mode: "modded-this-pc" }, { mode: "test-this-pc", session: "orbit" }]);
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(onAction.mock.calls.map(([a]) => a.payload)).toEqual([{ mode: "ours" }, { mode: "this-pc", session: "orbit" }]);
   });
 
   it("starts with the last Play's choice", () => {
-    render(<Home more={{ playMode: "test-this-pc" }} />);
-    expect([radio("This PC").checked, radio("Test").checked]).toEqual([true, true]);
+    render(<Home more={{ playMode: "this-pc" }} />);
+    expect(radio("This PC").checked).toBe(true);
   });
 
-  it("greys the Modded servers while they are not open, also when they were the last choice", () => {
-    render(<Home more={{ playMode: "modded", moddedWhy: "Not open yet." }} />);
-    expect([radio("Modded servers").disabled, radio("Our servers").checked]).toEqual([true, true]);
-    expect(screen.getByText("Not open yet.")).toBeTruthy();
-  });
-
-  it("shows the test tools for the Test servers and This PC only", () => {
+  it("has every tool under This PC, and none on Our servers", () => {
     const onAction = vi.fn();
     render(<Home onAction={onAction} />);
-    expect(screen.queryByText("Open item manager")).toBeNull();
-    fireEvent.click(radio("Test servers"));
+    expect(screen.queryByText("Tools")).toBeNull();
+    fireEvent.click(radio("This PC"));
     fireEvent.change(screen.getByLabelText("Start"), { target: { value: "mission1" } });
-    fireEvent.change(screen.getByLabelText("Activity number"), { target: { value: "168" } });
-    fireEvent.click(text("Play on Test servers"));
+    fireEvent.click(text("Play on This PC"));
     fireEvent.click(screen.getByText("Missions & strikes"));
     fireEvent.click(screen.getByLabelText("Test teleport (F1)"));
-    fireEvent.click(screen.getByText("Open item manager"));
+    fireEvent.click(screen.getByText("Open TIM"));
+    fireEvent.click(screen.getByText("Give items"));
     fireEvent.click(screen.getByText("Mission sandbox"));
     expect(onAction.mock.calls.map(([a]) => a)).toEqual([
-      { type: "home/play", payload: { mode: "test", session: "mission1", activity: 168 } },
+      { type: "home/play", payload: { mode: "this-pc", session: "mission1" } },
       { type: "home/open", payload: { target: "activities" } },
       { type: "tools/teleport", payload: { enabled: true } },
+      { type: "tools/open-tim" },
       { type: "tools/open-items" },
       { type: "tools/open-sandbox" },
     ]);
-    fireEvent.click(radio("This PC"));
-    expect(screen.queryByLabelText("Start")).toBeNull();
-    fireEvent.click(radio("Test"));
-    expect(screen.queryByLabelText("Activity number")).toBeNull();
-    expect((screen.getByText("Missions & strikes") as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(radio("Modded servers"));
-    expect(screen.queryByText("Mission sandbox")).toBeNull();
   });
 });
 

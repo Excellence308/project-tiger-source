@@ -1,0 +1,10 @@
+# What it does without a game: modrun mods/rainbow-abilities mods/rainbow-abilities/events.txt
+where world
+at 6
+frame
+expect abilities ff0000
+at 8
+frame
+expect abilities 00ff00
+off
+expect abilities the game's own

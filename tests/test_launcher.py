@@ -143,7 +143,7 @@ class SessionScript(unittest.TestCase):
                              env={**os.environ, "D1_SCRIPT": script})
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
-    def _dry(self, session, settings_text, servers=None, extra_env=None):
+    def _dry(self, session, settings_text, servers=None, extra_env=None, more=()):
         env = dict(os.environ)
         env.pop("D1_LAUNCHER_SERVERS", None)
         env.update(extra_env or {})
@@ -155,26 +155,30 @@ class SessionScript(unittest.TestCase):
             settings.write_text(settings_text, encoding="utf-8")
             out = subprocess.run(
                 [PWSH, "-NoProfile", "-File", str(LAUNCHER / "Start-D1Session.ps1"), "-Session", session, "-Name", "t-" + session,
-                 "-Settings", str(settings), "-DryRun"], capture_output=True, text=True, env=env, timeout=180)
+                 "-Settings", str(settings), "-DryRun", *more], capture_output=True, text=True, env=env, timeout=180)
             self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
             self.assertFalse(Path(lab, "d1preservation-main").exists(), "a dry run wrote into the lab folder")
             return out.stdout
 
     @unittest.skipUnless(os.name == "nt", "the lab scripts' dry runs are Windows paths")
-    def test_test_only_knobs_reach_the_test_servers_only(self):
-        # Our servers and This PC are the original game: D1_TELEPORT, saved in launcher.env or carried by the shell, is dropped there on every
-        # session path; both Test servers keep the saved one. The Test server on This PC has its own Guardian store, on every path.
+    def test_the_teleport_reaches_this_pc_only(self):
+        # Our servers are the original game: D1_TELEPORT, saved in launcher.env or carried by the shell, is dropped there on every session path.
         def has(out, key, value):
             return any(line.split()[-3:] == [key, "=", value] or line.split()[-2:] == [key, value] for line in out.splitlines())
         for session in ("orbit", "mission1", "tower"):
-            for servers, test in (("ours", False), ("this-pc", False), ("test", True), ("test-this-pc", True), ("modded-this-pc", False)):
+            for servers, test in (("ours", False), ("this-pc", True)):
                 where = f"{session} {servers}"
                 out = self._dry(session, "D1_TELEPORT=1\n", servers, {"D1_TELEPORT": "1"})
                 self.assertEqual(has(out, "D1_TELEPORT", "1"), test, where)
                 out = self._dry(session, "", servers, {"D1_TELEPORT": "1"})
                 self.assertEqual(has(out, "D1_TELEPORT", "1"), False, where + " (shell only)")
-                self.assertEqual("player-store-test" in out, servers == "test-this-pc", where)
-                self.assertEqual("player-store-modded" in out, servers == "modded-this-pc", where)
+
+    @unittest.skipUnless(os.name == "nt", "the lab scripts' dry runs are Windows paths")
+    def test_a_picked_mission_starts_on_this_pc(self):
+        out = self._dry("mission1", "", "this-pc", more=("-Activity", "166"))
+        self.assertRegex(out, r"d1-this-pc-scripts\.py .*--activity 166 ")
+        self.assertIn("d1-full-game.ps1", out)
+        self.assertNotIn("would copy", out)        # its world table is its own, not the Tower's
 
     @unittest.skipUnless(os.name == "nt", "the lab scripts' dry runs are Windows paths")
     def test_a_geared_profile_built_by_an_older_script_is_built_again(self):
@@ -515,7 +519,7 @@ class LauncherTerms(unittest.TestCase):
         start = self.main[self.main.index("void start(d1l::Session s, int activity = 0) {"):]
         ask = start[:start.index("beginChecks(s)")]
         self.assertIn("if (termsUndecided()) {", ask)
-        self.assertIn("app.playAfterTerms = {true, s, activity, app.testRequested, app.togetherRequested, app.moddedRequested};", ask)
+        self.assertIn("app.playAfterTerms = {true, s, activity};", ask)
         self.assertIn("app.termsGate = true;", ask)
         self.assertIn("start(go.session, go.activity);", self.main)                            # either answer lets that Play go ahead
         self.assertIn("termsDeclined(", header)

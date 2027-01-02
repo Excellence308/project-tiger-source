@@ -11,7 +11,7 @@ import {issueKey,keysFeed,sha256,SCOUT_ROLE_FALLBACK} from '../worker/tester-key
 const stub={type:'ESModule',path:fileURLToPath(new URL('./tester-relay-stub.mjs',import.meta.url)),contents:'export default {fetch(){return new Response("")}}'};
 const mf=new Miniflare(convertV4MiniflareOptions({modules:[stub],scriptPath:stub.path,d1Databases:['DB'],compatibilityDate:'2026-10-05'}));
 const DB=await mf.getD1Database('DB');
-const migrations=['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql'];
+const migrations=['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql'];
 await DB.prepare('CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)').run();
 for(const m of migrations)for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).split(';').filter(v=>v.replace(/--.*$/gm,'').trim()))await DB.prepare(sql).run();
 
@@ -53,19 +53,19 @@ test('an active Scout key gets the relay address; the role is cached for 5 minut
  assert.equal((await ask(key,{d,now:T0+8*MIN})).status,200);assert.equal(d.calls.length,1,'and cached again');
 });
 
-test('missing, malformed, unknown, replaced and revoked keys are 401 key_invalid',async()=>{
+test('missing, malformed, unknown and revoked keys are 401 key_invalid',async()=>{
  const u=user(),d=discord({[u]:[SCOUT_ROLE_FALLBACK]});
  const first=(await issueKey(env,u,T0)).key,second=(await issueKey(env,u,T0+MIN)).key;
- for(const [k,auth] of [[null,undefined],[null,'Basic abc'],['d1t_short'],['d1t_'+'0'.repeat(32)],[first]]){
+ for(const [k,auth] of [[null,undefined],[null,'Basic abc'],['d1t_short'],['d1t_'+'0'.repeat(32)]]){
   const r=await body(await ask(k,{d,auth,ip:'198.51.100.'+(++n%200)}));
   assert.equal(r.status,401);assert.equal(r.error,'key_invalid');assert.ok(r.message.length<=200);assert.ok(!r.relay_url&&!JSON.stringify(r).includes('relay.example'));
  }
- assert.equal((await ask(second,{d})).status,200,'the replacement key works');
+ for(const k of [first,second])assert.equal((await ask(k,{d})).status,200,'two PCs, both signed in');
  await DB.prepare('UPDATE tester_keys SET revoked_at=? WHERE discord_user=?').bind(new Date(T0).toISOString(),u).run();
  assert.equal((await body(await ask(second,{d}))).error,'key_invalid','revoked by staff');
 });
 
-test('left the server: 403 role_missing, and every key of that person is revoked for the VPS',async()=>{
+test('banned, or gone and the bot may not read the bans: 403 role_missing, and every key of that person is revoked for the VPS',async()=>{
  for(const state of ['gone','no-user']){
   const u=user(),{key}=await issueKey(env,u,T0);
   const d=discord({[u]:state}),r=await body(await ask(key,{d,now:T0+10*MIN}));
@@ -74,6 +74,14 @@ test('left the server: 403 role_missing, and every key of that person is revoked
   const h=await sha256(key);assert.ok(!(await keysFeed(env)).keys.some(k=>k.key_sha256===h),'gone from the feed the VPS pulls');
   assert.equal((await body(await ask(key,{d,now:T0+11*MIN}))).error,'key_invalid','afterwards the key is simply invalid');
  }
+});
+
+test('left the server but not banned: plays on',async()=>{
+ const u=user(),{key}=await issueKey(env,u,T0),d=discord({[u]:'gone'});
+ const load=async(url,init)=>String(url).includes('/bans/')?new Response('{"message":"Unknown Ban","code":10026}',{status:404}):d.load(url,init);
+ assert.equal((await ask(key,{d:{load},now:T0+10*MIN})).status,200);
+ const gone=async(url,init)=>String(url).includes('/bans/')?Response.json({user:{id:u}}):d.load(url,init);
+ assert.equal((await ask(key,{d:{load:gone},now:T0+20*MIN})).status,403,'banned');
 });
 
 test('Discord down: a role confirmed in the last 24 hours is accepted, an older one gets 503 paused with a message',async()=>{

@@ -22,6 +22,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 HOSTING = REPO / 'ps4' / 'hosting'
+SHARED = ('together',)
 
 
 def find_bash():
@@ -678,36 +679,42 @@ class SetRunDryRun(unittest.TestCase):
         text = (logs / 'server-environment.txt').read_text(encoding='utf-8')
         return dict(l.split('=', 1) for l in text.splitlines()), (logs / 'set.log').read_text(encoding='utf-8'), r.stdout
 
-    def test_together_imports_each_players_guardian_unless_fresh(self):
-        env, _, _ = self.run_set('together')
-        self.assertEqual(env['D1_MP_ONE_PLAYER'], '0')   # or everyone would share one account
-        self.assertTrue(env['D1_STORE_IMPORT'].endswith('1.players.tsv'), env['D1_STORE_IMPORT'])
-        env, _, _ = self.run_set('together', flags=['together-fresh.on'])
-        self.assertEqual(env['D1_STORE_IMPORT'], '')   # Our servers' own Guardians: no copy of the Test server's
+    def test_no_set_ever_takes_a_guardian_from_another_store(self):
+        for flags in ([], ['items.on', 'store-lab.on', 'chat.on'], ['together-new.on']):
+            for session in SHARED:
+                env, _, _ = self.run_set(session, tester=session, tier='tester', flags=flags)
+                self.assertEqual(env['D1_STORE_IMPORT'], '', (session, flags))
+                self.assertEqual(env['D1_MP_ONE_PLAYER'], '0')   # or everyone would share one account
 
-    def test_crucible_fill_can_be_limited_to_the_test_servers(self):
-        for session, flags, expected in (
-            ('together', [], None), ('test-together', ['pvp-bots-test.on'], '1'),
-            ('together', ['pvp-bots-test.on'], None), ('orbit', ['pvp-bots.on'], None),
-            ('together', ['pvp-bots.on'], '1'), ('test-together', ['pvp-bots.on'], '1'),
-        ):
+    def test_nothing_we_host_runs_the_item_manager_that_gives(self):
+        for session in SHARED + ('orbit', 'mission1', 'tower'):
+            env, _, out = self.run_set(session, tester=session, tier='tester', flags=['items.on', 'store-lab.on', 'store-saved-orbit.on'])
+            self.assertNotIn('item_manager', out, session)
+            self.assertNotIn('item-manager', out, session)
+            self.assertEqual('D1_TIM_BIND' in env, session in SHARED, session)
+        self.assertNotIn('item_manager.py', (HOSTING / 'd1-set-run').read_text(encoding='utf-8'))
+        env, _, _ = self.run_set('together', tester='together', tier='tester', flags=['items.on'])
+        self.assertEqual(env['D1_TIM_BIND'], '127.77.1.1:8777')
+        self.assertTrue(env['D1_TIM_SECRET_FILE'].endswith('1.seat'), env['D1_TIM_SECRET_FILE'])
+        self.assertTrue(env['D1_TIM_PAGE'].endswith('/private/tim') and env['D1_TIM_NAMES'].endswith('/private/item-names'))
+        env, _, _ = self.run_set('together', tester='together', tier='tester')
+        self.assertNotIn('D1_TIM_BIND', env)
+
+    def test_crucible_fill_is_in_the_shared_set_only_behind_its_flag(self):
+        for session, flags, expected in (('together', [], None), ('orbit', ['pvp-bots.on'], None), ('together', ['pvp-bots.on'], '1')):
             env, _, _ = self.run_set(session, tester=session, tier='tester', flags=flags)
             self.assertEqual(env.get('D1_PVP_BOT_FILL'), expected, (session, flags))
             self.assertEqual(env.get('D1_BOT_CARDS'), expected, (session, flags))
 
-    def test_chat_is_in_the_shared_sets_only_behind_its_flag(self):
-        for session in ('together', 'test-together'):
-            env, _, out = self.run_set(session, tester=session, tier='tester')
-            self.assertNotIn('D1_CHAT', env)
-            self.assertNotIn('--seat-bind', out)
-            env, _, out = self.run_set(session, tester=session, tier='tester', flags=['chat.on'])
-            self.assertEqual((env['D1_CHAT'], env['D1_CHAT_BIND']), ('1', '127.77.1.1:31318'))
-            self.assertIn('--seat-bind 127.77.1.1:31317 --mod-forward 127.77.1.1:31318 --seat-secret-file ', out)
-            self.assertEqual(env['D1_CHAT_SEAT_BIND'], '127.77.1.1:31319')
-            self.assertTrue(env['D1_CHAT_SECRET_FILE'].endswith('1.seat'), env['D1_CHAT_SECRET_FILE'])
-        for session, on in (('test-together', True), ('together', False)):
-            env, _, out = self.run_set(session, tester=session, tier='tester', flags=['chat-test.on'])
-            self.assertEqual(('D1_CHAT' in env, '--seat-bind' in out), (on, on), session)
+    def test_chat_is_in_the_shared_set_only_behind_its_flag(self):
+        env, _, out = self.run_set('together')
+        self.assertNotIn('D1_CHAT', env)
+        self.assertNotIn('--seat-bind', out)
+        env, _, out = self.run_set('together', flags=['chat.on'])
+        self.assertEqual((env['D1_CHAT'], env['D1_CHAT_BIND']), ('1', '127.77.1.1:31318'))
+        self.assertIn('--seat-bind 127.77.1.1:31317 --mod-forward 127.77.1.1:31318 --seat-secret-file ', out)
+        self.assertEqual(env['D1_CHAT_SEAT_BIND'], '127.77.1.1:31319')
+        self.assertTrue(env['D1_CHAT_SECRET_FILE'].endswith('1.seat'), env['D1_CHAT_SECRET_FILE'])
         env, _, out = self.run_set('orbit', flags=['chat.on'])
         self.assertNotIn('D1_CHAT', env)
         self.assertNotIn('--seat-bind', out)
@@ -717,7 +724,7 @@ class SetRunDryRun(unittest.TestCase):
         for made in (False, True):
             if made:
                 content.mkdir(parents=True)
-            for session in ('orbit', 'together', 'test-together'):
+            for session in ('orbit', 'together'):
                 env, _, _ = self.run_set(session, tester=session, tier='tester')
                 self.assertEqual((env.get('D1_AH_PUBLIC_AMBIENT'), env.get('D1_AH_PUBLIC_PATROL_CONTENT')),
                                  ('1', content.as_posix() if made else None), session)
@@ -725,35 +732,14 @@ class SetRunDryRun(unittest.TestCase):
                 self.assertEqual((env.get('D1_AH_PUBLIC_AMBIENT') or None, env.get('D1_AH_PUBLIC_PATROL_CONTENT')), (None, None), session)
                 self.assertIn('public events: off', log)
 
-    def test_test_together_is_the_shared_set_with_testers_own_guardians_and_no_item_manager(self):
-        ours, _, _ = self.run_set('together')
-        flags = ['together-fresh.on', 'items.on', 'store-lab.on']
-        env, log, out = self.run_set('test-together', tester='test-together', tier='tester', flags=flags)
-        self.assertEqual(env['D1_MP_ONE_PLAYER'], '0')
+    def test_the_shared_set_makes_a_new_guardian_with_its_flag_and_runs_no_item_manager(self):
+        env, _, _ = self.run_set('together')
+        self.assertNotIn('D1_CREATE_IF_NEW', env)
+        env, log, out = self.run_set('together', flags=['together-new.on', 'items.on', 'store-lab.on'])
         self.assertEqual(env['D1_STORE_DIR'], self.store.as_posix())   # the relay's own folder for this set
-        self.assertTrue(env['D1_STORE_IMPORT'].endswith('1.players.tsv'), env['D1_STORE_IMPORT'])   # not about together-fresh
         self.assertEqual((env['D1_CREATE_IF_NEW'], env['D1_CHARACTER_SELECT']), ('1', '1'))
-        self.assertIn('test-together: the shared set', log)
+        self.assertIn('together: the shared set', log)
         self.assertNotIn('item-manager:', out)
-        # together-new.on is Our servers' flag: test-together has it either way, and is otherwise the same server set
-        new, _, _ = self.run_set('together', flags=['together-new.on'])
-        same = lambda e: {k: v.replace('test-together', 'talice') for k, v in e.items() if '/logs/' not in v}
-        self.assertEqual(same(env), same(new))
-        self.assertNotIn('D1_CREATE_IF_NEW', ours)   # and together without its flag is as before
-        for tier in ('public', None):
-            with self.subTest(tier=tier):
-                err, _ = self.run_set('test-together', tester='test-together', tier=tier, refused=True)
-                self.assertIn('may not start', err)
-
-    def test_modded_is_set_up_as_test_together_is_with_guardians_of_its_own(self):
-        test, _, _ = self.run_set('test-together', tester='test-together', tier='tester')
-        env, log, _ = self.run_set('modded', tester='modded', tier='tester')
-        same = lambda e: {k: v.replace('test-together', 'talice').replace('modded', 'talice') for k, v in e.items() if '/logs/' not in v}
-        self.assertEqual(env['D1_STORE_IMPORT'], '')
-        self.assertEqual({**same(env), 'D1_STORE_IMPORT': ''}, {**same(test), 'D1_STORE_IMPORT': ''})
-        self.assertIn('modded: the shared set', log)
-        err, _ = self.run_set('modded', tester='modded', tier='public', refused=True)
-        self.assertIn('may not start', err)
 
     def test_mission1_with_the_store_flag_gets_the_full_store(self):
         env, log, out = self.run_set('mission1', flags=['store-lab.on'])
@@ -767,12 +753,12 @@ class SetRunDryRun(unittest.TestCase):
         self.assertNotIn('leak-from-your-shell', (self.t / 'logs' / 'talice' / 's1' / 'server-environment.txt').read_text(encoding='utf-8'))
 
     def test_a_public_set_logs_its_tier_and_never_takes_an_activity_or_a_pick(self):
-        _, log, _ = self.run_set('orbit', tier='public')
+        _, log, _ = self.run_set('together', tier='public')
         self.assertIn('tier=public', log)
         _, log, _ = self.run_set('orbit')
         self.assertIn('tier=tester', log)
         self.run_set('mission1', activity='168', tier='tester')   # a tester pick is unchanged
-        for what, kw in {'activity on orbit': dict(session='orbit', activity='168'),
+        for what, kw in {'orbit': dict(session='orbit'), 'activity on orbit': dict(session='orbit', activity='168'),
                          'pick on mission1': dict(session='mission1', activity='168'),
                          'mission1': dict(session='mission1'), 'tower': dict(session='tower')}.items():
             with self.subTest(what):
@@ -915,103 +901,6 @@ class SetRunDryRun(unittest.TestCase):
         self.assertNotIn('D1_AH_ACTIVITY_REMAP', env)
         self.assertIn('playing A Guardian Rises (plain mission1)', log)
         self.assertTrue((self.t / 'logs' / 'talice' / 's1' / 'no-reuse').exists())
-
-
-    ITEM_ENV = ['D1_ITEMS_HOSTED', 'D1_STORE_DIR', 'D1_STORE_CONTROL', 'D1_PROFILE_PUSH_FILE', 'D1_ITEM_MANAGER_DATA',
-                'D1_ITEM_MANAGER_BIND', 'D1_ITEM_MANAGER_PORT', 'D1_ORACLE', 'D1_EBOOT', 'D1_RESPONDER_ALIVE_FILE',
-                'D1_ITEM_MANAGER_NO_FETCH', 'D1_FIXTURES']
-
-    def item_line(self, out):
-        lines = [l for l in out.splitlines() if l.startswith('would start: item-manager: ')]
-        return lines[0].split(': ', 2)[2] if lines else None
-
-    def test_without_the_items_flag_there_is_no_item_manager_anywhere(self):
-        _, log, out = self.run_set('mission1', flags=['store-lab.on'])
-        self.assertNotIn('item-manager', out)
-        self.assertNotIn('item manager', log)
-        self.assertNotIn('items-port', log)
-
-    def test_the_items_flag_gives_a_store_set_one_confined_item_manager(self):
-        env, log, out = self.run_set('mission1', flags=['store-lab.on', 'items.on'])
-        line = self.item_line(out)
-        self.assertIsNotNone(line, out)
-        words = shlex.split(line)
-        self.assertEqual(words[:2], ['env', '-i'])
-        given = dict(w.split('=', 1) for w in words[2:] if '=' in w and not w.startswith('/'))
-        self.assertEqual(sorted(k for k in given if k.startswith('D1_')), sorted(self.ITEM_ENV))
-        self.assertEqual(sorted(k for k in given if not k.startswith('D1_')), ['HOME', 'PATH'])
-        self.assertEqual(given['D1_ITEMS_HOSTED'], '1')
-        self.assertEqual(given['D1_ITEM_MANAGER_NO_FETCH'], '1')
-        self.assertEqual(given['D1_STORE_DIR'], self.store.as_posix())
-        # the same two files the set's responder is given
-        self.assertEqual(given['D1_STORE_CONTROL'], env['D1_STORE_CONTROL'])
-        self.assertEqual(given['D1_PROFILE_PUSH_FILE'], env['D1_PROFILE_PUSH_FILE'])
-        self.assertEqual(given['D1_ORACLE'], env['D1_ORACLE'])
-        self.assertEqual(given['D1_EBOOT'], env['D1_EBOOT'])
-        self.assertEqual(given['D1_FIXTURES'], env['D1_FIXTURES'])
-        self.assertEqual(given['HOME'], (self.t / 'run' / 'slot1').as_posix())
-        # the set's own loopback address, the default port, and a data folder of this tester alone
-        self.assertEqual(given['D1_ITEM_MANAGER_BIND'], '127.77.1.1')
-        self.assertEqual(given['D1_ITEM_MANAGER_PORT'], '8777')
-        self.assertEqual(given['D1_ITEM_MANAGER_DATA'], (self.t / 'cache' / 'item-manager' / 'talice').as_posix())
-        self.assertTrue(given['D1_RESPONDER_ALIVE_FILE'].startswith((self.t / 'run' / 'slot1').as_posix()))
-        self.assertEqual(words[-4:], ['python3', '-I', '-B', (self.t / 'current' / 'repo' / 'tools' / 'item_manager' / 'item_manager.py').as_posix()])
-        self.assertFalse((self.t / 'cache' / 'item-manager' / 'talice').exists(), 'a dry run creates no data folder')
-
-    @unittest.skipIf(os.name == 'nt', 'Git Bash copies instead of linking')
-    def test_the_item_manager_reads_the_shared_talent_grids(self):
-        text = (HOSTING / 'd1-set-run').read_text(encoding='utf-8')
-        start = text.index('  if [[ -d $D1H_PRIVATE/staging/content-cache ]]; then\n')
-        block = text[start:text.index('\n  fi\n', start) + 6]
-        shared, data = self.t / 'private' / 'staging' / 'content-cache', self.t / 'items'
-        shared.mkdir(parents=True)
-        (shared / 'a.bin').write_bytes(b'1')
-        cache = data / 'staging' / 'content-cache'
-        for left in ('nothing', 'the copy', 'an old link'):     # 'the copy': a second session of the same player
-            (data / 'staging').mkdir(parents=True, exist_ok=True)
-            if left == 'an old link':
-                shutil.rmtree(cache)
-                cache.symlink_to(shared)
-            subprocess.run([BASH, '-euc', f'D1H_PRIVATE="{self.t}/private"; ITEMS_DATA="{data}"; log() {{ echo "$*"; }}\n' + block], check=True)
-            self.assertEqual((cache / 'a.bin').read_bytes(), b'1', left)
-            # the item manager refuses to start on a link that leads out of its data folder (data_tree_problem)
-            self.assertFalse(cache.is_symlink(), left)
-
-    def test_the_item_names_folder_is_given_only_when_both_files_are_there(self):
-        given = lambda out: dict(w.split('=', 1) for w in shlex.split(self.item_line(out)) if w.startswith('D1_'))
-        names = self.t / 'private' / 'item-names'
-        names.mkdir(parents=True)
-        (names / 'd1-manifest-base.json.gz').write_bytes(b'x')
-        _, log, out = self.run_set('mission1', flags=['store-lab.on', 'items.on'])
-        self.assertNotIn('D1_DIM_MANIFEST_DIR', given(out))
-        self.assertIn('item manager: no item names', log)
-        (names / 'd1-manifest-strings-en.json.gz').write_bytes(b'x')
-        _, log, out = self.run_set('mission1', flags=['store-lab.on', 'items.on'])
-        self.assertEqual(given(out)['D1_DIM_MANIFEST_DIR'], names.as_posix())
-        self.assertNotIn('no item names', log)
-
-    def test_the_item_manager_follows_the_port_setting_and_each_tester_gets_its_own_folder(self):
-        (self.t / 'store' / 'tbob').mkdir()
-        store = self.store
-        self.store = self.t / 'store' / 'tbob'
-        _, _, out = self.run_set('mission1', flags=['store-lab.on', 'items.on'], tester='tbob', settings_text='D1H_ITEMS_PORT=9123\n')
-        self.store = store
-        given = dict(w.split('=', 1) for w in shlex.split(self.item_line(out)) if w.startswith('D1_'))
-        self.assertEqual(given['D1_ITEM_MANAGER_PORT'], '9123')
-        self.assertTrue(given['D1_ITEM_MANAGER_DATA'].endswith('/cache/item-manager/tbob'))
-
-    def test_a_set_without_a_store_gets_no_item_manager(self):
-        self.completed(True)
-        _, log, out = self.run_set('mission1', flags=['items.on'])           # no store-lab.on: no store
-        self.assertIsNone(self.item_line(out))
-        self.assertIn('item manager: not started (this set has no store)', log)
-        _, _, out = self.run_set('mission1', activity='168', flags=['store-lab.on', 'items.on'])   # a pick runs store-off
-        self.assertIsNone(self.item_line(out))
-
-    def test_a_bad_port_setting_starts_no_item_manager_and_says_why(self):
-        _, log, out = self.run_set('mission1', flags=['store-lab.on', 'items.on'], settings_text='D1H_ITEMS_PORT=abc\n')
-        self.assertIsNone(self.item_line(out))
-        self.assertIn('item manager: not started (D1H_ITEMS_PORT is not a port number)', log)
 
 
 if __name__ == '__main__':

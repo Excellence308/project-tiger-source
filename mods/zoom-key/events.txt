@@ -1,0 +1,22 @@
+# What it does without a game: modrun mods/zoom-key mods/zoom-key/events.txt
+where orbit
+key z
+frame
+absent zoom
+where world
+at 2
+key z down
+at 3
+frame
+expect zoom 3
+key z up
+at 4
+frame
+expect zoom 1
+set hold false
+key z
+at 5
+frame
+expect zoom 3
+off
+expect zoom 1

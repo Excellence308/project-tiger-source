@@ -1,0 +1,17 @@
+{
+    "id": "lightless",
+    "name": "Lightless",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Play as if the Light were gone: no grenade, no melee, no super, and only one jump if you like. From the players' ideas.",
+    "group": "Combat",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "jump", "type": "bool", "label": "Only one jump", "default": true },
+        { "key": "sprint", "type": "bool", "label": "No sprint either", "default": false }
+    ]
+}

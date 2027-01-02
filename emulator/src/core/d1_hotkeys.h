@@ -127,7 +127,7 @@ struct TakenKeys {
 /// The panel's name for a hotkey.
 inline std::string LabelOf(std::string_view name) {
     if (name == Teleport) {
-        return "Teleport (Test servers)";
+        return "Teleport (This PC)";
     }
     for (const auto& shortcut : Shortcuts) {
         if (name == shortcut.name) {

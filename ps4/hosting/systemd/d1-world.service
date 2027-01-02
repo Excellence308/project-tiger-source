@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Is this machine Our servers? Follows the record on the website
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/d1-relay/site.env
+EnvironmentFile=/etc/d1-relay/world.env
+ExecStart=/srv/d1/slots/d1-world tick
+TimeoutStartSec=600

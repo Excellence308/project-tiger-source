@@ -4,6 +4,7 @@
     "version": "1.0.0",
     "author": "Project Tiger contributors",
     "description": "For playing alone: your hits do more to enemies and theirs do less to you. The Crucible stays as it is.",
+    "group": "Combat",
     "licence": "GPL-2.0-or-later",
     "game": "56578",
     "api": 1,

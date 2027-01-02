@@ -115,7 +115,6 @@ def sourced():
 class Release(release.Release):
     """release.Release, answered by the Linux release: d1-linux.sh says where everything is."""
     STARTER = 'Play-Linux.sh'
-    TEST_WORD = 'D1_STORE_SUFFIX'
 
     def __init__(self, app):
         folder = os.path.abspath(app)
@@ -191,12 +190,12 @@ class Release(release.Release):
             raise release.ReleaseError('the game patch of this release was not found: the explorer needs an update')
         return have
 
-    def store(self, way):
+    def store(self):
         if self._store is None:
-            r = self.run('store-dir', env={k: v for k, v in os.environ.items() if k != 'D1_STORE_SUFFIX'}, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            r = self.run('store-dir', capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
             lines = [l for l in r.stdout.decode('utf-8', 'replace').split('\n') if l.startswith('/')]
             self._store = lines[-1] if lines else os.path.join(release.user_folder(os.path.expanduser('~'), '.project-tiger', '.d1reimagined'), 'player-store')
-        return self._store + release.WAYS[way][2]
+        return self._store
 
     # -- are the servers on this PC set up? Their steps, as the launcher's Setup page has them ---------------------------------------------------
     STEPS = {'prepare': 'the game data is not prepared yet (a few minutes, once)',
@@ -362,9 +361,8 @@ class Files:
         return ['bash', self.rel.script, 'run', self.profile]
 
     def environment(self):
-        env = {k: v for k, v in os.environ.items() if k not in ('D1_LAUNCHER_NATIVE', 'D1_STORE_SUFFIX')}
-        _, word, ending = release.WAYS[self.way]
-        return dict(env, XDG_CONFIG_HOME=self.config, D1_LAUNCHER_SERVERS=word, **({'D1_STORE_SUFFIX': ending} if ending else {}))
+        env = {k: v for k, v in os.environ.items() if k != 'D1_LAUNCHER_NATIVE'}
+        return dict(env, XDG_CONFIG_HOME=self.config, D1_LAUNCHER_SERVERS='this-pc')
 
     def make_ready(self):
         """The game patch, once before the start (older releases make it only when they are set up). Returns its path."""

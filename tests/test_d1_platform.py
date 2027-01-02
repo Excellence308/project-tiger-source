@@ -339,6 +339,14 @@ class PlatformTests(unittest.TestCase):
         self.assertIn("signed in", self.call(equip, body)[1]["Message"])
         self.assertFalse(self.push.exists())
 
+    def test_tim_that_is_not_built_opens_the_item_manager(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(self.m, "TIM_DIR", tmp):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+            self.addCleanup(c.close)
+            c.request("GET", "/tim/")
+            r = c.getresponse()
+            self.assertEqual((r.status, r.headers["Location"]), (302, "/"))
+
     def test_hosted_needs_json(self):
         with mock.patch.object(self.m, "HOSTED", True):
             status, _ = self.call("/D1/Platform/Destiny/EquipItem/", {}, {"Content-Type": "text/plain"})

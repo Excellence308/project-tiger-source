@@ -71,6 +71,14 @@
         };
     }
 
+    // the order of D1MOD_BODY and the buttons in d1mod.h
+    const [BODY, HELD, CLOCK, PUSH, PLACE, AMMO, TONE, GRAVITY, ZOOM, TILT, HUD, HOLD, BLOCK, VOLUME] = Array(14).keys();
+    const BUTTONS = { aim: 0, fire: 1, sprint: 8, jump: 10, crouch: 11, reload: 12, switch: 13, grenade: 14, melee: 15, forward: 17, back: 18, left: 19, right: 20 };
+    const play = (ask, a, b, c) => host.play(ask, a || 0, b || 0, c || 0);
+    const bits = names => names.reduce((all, name) => {
+        if (!Object.prototype.hasOwnProperty.call(BUTTONS, name)) throw new Error('no such button: ' + name);
+        return all | 1 << BUTTONS[name];
+    }, 0);
     const UPSCALING = ['off', 'fsr1', 'fsr3', 'fsr4', 'metalfx', 'xess'];
     const mod = {
         id,
@@ -100,6 +108,7 @@
                 if (!Number.isInteger(rgb) || rgb < 0 || rgb > 0xffffff) throw new Error('abilityColour needs 0xRRGGBB, or nothing');
                 host.abilityColour(rgb);
             },
+            show: on => !!play(HUD, on === false ? 0 : 1),
             buttonIcons: controller => host.buttonIcons(controller === undefined || controller === null ? null : String(controller)),
         },
         player: {
@@ -112,6 +121,15 @@
                 if (!percent(dealt) || !percent(taken)) throw new Error('damage needs two percentages from 10 to 1000');
                 host.damage(dealt, taken);
             },
+            // undefined while there is no Guardian
+            body() {
+                const v = play(BODY);
+                return v && { x: v[0], y: v[1], z: v[2], vx: v[3], vy: v[4], vz: v[5], heading: v[6], speed: Math.hypot(v[3], v[4]) };
+            },
+            push: (x, y, z) => !!play(PUSH, x, y, z),
+            place: (x, y, z) => !!play(PLACE, x, y, z),
+            gravity: percent => !!play(GRAVITY, percent === undefined ? 100 : percent),
+            ammo: () => !!play(AMMO),
             sparrowWait(on) {
                 if (on !== undefined && typeof on !== 'boolean') throw new Error('sparrowWait needs true or false');
                 host.sparrowWait(on !== false);
@@ -120,11 +138,21 @@
         camera: {
             free: on => host.camera(0, on === false ? 0 : 1, 0, 0),
             fly: (ahead, right, up) => host.camera(1, ahead || 0, right || 0, up || 0),
+            zoom: times => !!play(ZOOM, times === undefined ? 1 : times),
+            tilt: degrees => !!play(TILT, degrees || 0),
             panorama: () => host.camera(2, 0, 0, 0) === 1,
             behind(distance, up) {
                 if (distance === false || distance === undefined || distance === null) return host.camera(3, 0, 0, 0);
                 return host.camera(3, 1, distance, up || 0);
             },
+        },
+        sound: {
+            volume: percent => !!play(VOLUME, percent === undefined ? 100 : percent),
+            tone: (hertz, ms, percent) => !!play(TONE, hertz, ms, percent === undefined ? 50 : percent),
+        },
+        clock() {
+            const v = play(CLOCK);
+            return v && { hour: v[0], minute: v[1], second: v[2] };
         },
         travel: {
             here: () => host.travel(0, 0),
@@ -173,7 +201,12 @@
             const v = Object.prototype.hasOwnProperty.call(mod.settings, setting) ? mod.settings[setting] : setting;
             return host.keyName(String(v));
         },
-        input: { capture: on => host.capture(!!on) },
+        input: {
+            capture: on => host.capture(!!on),
+            held: name => { const all = bits([name]), v = play(HELD); return !!v && (v[0] & all) !== 0; },
+            hold: (...names) => !!play(HOLD, bits(names)),
+            block: (...names) => !!play(BLOCK, bits(names)),
+        },
         net: { send: o => host.send(o) },
         join: (session, invitation) => host.join(String(session), String(invitation)),
         log: (...parts) => host.log(parts.map(String).join(' ')),

@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# The story missions, strikes and raids the launcher's "Missions & strikes" tile offers on our servers.
+# The story missions, strikes and raids the launcher's "Missions & strikes" tile offers on This PC.
 # Where the rows come from: index and identifier are from the committed ps4/fixtures/56578/scripts/activities.txt; unlock is the
 # D1_UNLOCK_FLAGS the server needs for that content (435 = The Taken King era, 128 = Vault of Glass); lab is how the lab played the row.
-# index       the activity's 56578 index (Start-D1Session.ps1 -Activity; the relay client's --activity)
+# index       the activity's 56578 index (Start-D1Session.ps1 -Activity; d1-linux.sh run mission1)
 # kind        story, strike or raid
 # identifier  the game's own name for it
 # unlock      the Taken King flags the hosted set must seed, comma-separated, or - (for the operator; the launcher does not send it)
 # lab         whole-assisted = played to the end with the lab-only fight helper
-#             untested = offered on our servers, not yet played to the end in the lab, or it starts with a known problem such as a crash on load
+#             untested = not yet played to the end in the lab, or it starts with a known problem such as a crash on load
 #             (the launcher marks it "untested"; the live mission status, not this file, carries the note)
 #             untested-stand-in-start = as untested, and the mission's start position is a placeholder, not from a capture
 #             (unlock is - on untested rows because their flags are not yet known)

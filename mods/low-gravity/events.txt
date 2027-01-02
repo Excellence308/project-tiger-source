@@ -1,0 +1,12 @@
+# What it does without a game: modrun mods/low-gravity mods/low-gravity/events.txt
+where orbit
+absent gravity
+where world
+expect gravity 17
+set pull "Feather"
+expect gravity 6
+where orbit
+expect gravity 100
+where world
+off
+expect gravity 100

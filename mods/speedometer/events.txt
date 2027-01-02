@@ -1,0 +1,12 @@
+# What it does without a game: modrun mods/speedometer mods/speedometer/events.txt
+where world
+frame
+absent km/h
+body 0 0 0 3 4 0 0
+frame
+expect "18 km/h"
+body 0 0 0 1 0 0 0
+set unit "m/s"
+frame
+expect "1 m/s"
+expect "fastest 5"

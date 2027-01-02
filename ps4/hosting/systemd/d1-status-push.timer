@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Tell the website what runs on our servers, every minute
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=60
+[Install]
+WantedBy=timers.target

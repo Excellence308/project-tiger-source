@@ -1,0 +1,16 @@
+{
+    "id": "where-am-i",
+    "name": "Where am I",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Shows the exact place you stand at. A bug report with it is found in a minute; a key writes it into the game's log too.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "log", "type": "key", "label": "Write it into the log", "default": "i" }
+    ]
+}

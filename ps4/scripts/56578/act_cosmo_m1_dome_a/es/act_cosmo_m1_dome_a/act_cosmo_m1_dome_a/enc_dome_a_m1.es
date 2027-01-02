@@ -101,7 +101,7 @@ def squad_gone(sq):
     if sq == sq_hive_scare02d:
         return cw_6.gone(sq_hive_scare02d, "sq_hive_scare02d", false, "")
     if sq == sq_hive_upper_wizard01:
-        return cw_7.gone(sq_hive_upper_wizard01, "sq_hive_upper_wizard01", false, "")
+        return cw_7.gone(sq_hive_upper_wizard01, "sq_hive_upper_wizard01", true, "in the last fight of this world, before its end")
     if sq == sq_hive_upper_front01:
         return cw_8.gone(sq_hive_upper_front01, "sq_hive_upper_front01", false, "")
     return sq.alive_count() == 0
@@ -119,7 +119,7 @@ script carry_clock():
         held = cw_4.observe(sq_hive_scare02b, "sq_hive_scare02b", false, "") or held
         held = cw_5.observe(sq_hive_scare02c, "sq_hive_scare02c", false, "") or held
         held = cw_6.observe(sq_hive_scare02d, "sq_hive_scare02d", false, "") or held
-        held = cw_7.observe(sq_hive_upper_wizard01, "sq_hive_upper_wizard01", false, "") or held
+        held = cw_7.observe(sq_hive_upper_wizard01, "sq_hive_upper_wizard01", true, "in the last fight of this world, before its end") or held
         held = cw_8.observe(sq_hive_upper_front01, "sq_hive_upper_front01", false, "") or held
         if held:
             n = n + 1
@@ -383,10 +383,10 @@ script lane_upper_rush():
 
 # the wizard has appeared, then is dead (the original's order: it waits for one alive, then for none)
 def wizard_seen():
-    return sq_hive_upper_wizard01.was_reported_alive() or squad_gone(sq_hive_upper_wizard01)  # not alive_count(): it counts a placed squad before the game has shown it
+    return sq_hive_upper_wizard01.was_reported_alive() or squads_dead([sq_hive_upper_wizard01], [])  # not alive_count(): it counts a placed squad before the game has shown it
 
 def wizard_dead():
-    return sq_hive_upper_wizard01.alive_count() == 0 or squad_gone(sq_hive_upper_wizard01)  # or the game never showed her (the shared wait)
+    return sq_hive_upper_wizard01.alive_count() == 0 or squads_dead([sq_hive_upper_wizard01], [])  # or the game never showed her: the shared wait's rule for a last fight, which reads the squads_dead() list
 
 # a player is in the trigger volume on the upper floor's far side
 def far_side_reached():

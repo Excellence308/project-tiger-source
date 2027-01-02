@@ -163,6 +163,7 @@ bool g_overlayOpen = false;
 }
 void setOverlayOpen(bool open) { g_overlayOpen = open; }
 bool messageOpen() { return m.open; }
+void modalClose() { m.open = false; }
 bool modalOpen() { return m.open || g_overlayOpen; }
 
 int modalDraw(ImVec2 size) {

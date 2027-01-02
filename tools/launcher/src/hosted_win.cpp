@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <mutex>
+#include <thread>
 
 #include "d1l/session.h"
 #include "d1l/ui_bridge.h"
@@ -94,17 +96,6 @@ std::string loadKey() {
     return p.ok ? p.key : std::string();
 }
 
-KeyState keyState() {
-    KeyState s;
-    std::string key = loadKey();
-    if (!key.empty()) {
-        s.present = true;
-        s.masked = d1l::maskKey(key);
-    }
-    wipe(key);
-    return s;
-}
-
 void wipe(std::string& secret) {
     if (!secret.empty()) SecureZeroMemory(secret.data(), secret.size());
     secret.clear();
@@ -117,12 +108,12 @@ unsigned keyChanges() { return keyChangeCount.load(); }
 
 bool saveKey(const std::string& key, std::string& error) {
     if (!d1l::parseTesterKey(key).ok || d1l::parseTesterKey(key).key != key) {
-        error = "That is not a tester key.";
+        error = "The website gave an answer Destiny does not understand.";
         return false;
     }
     const std::wstring file = keyFilePath();
     if (file.empty()) {
-        error = "Destiny cannot tell where to keep your key on this PC.";
+        error = "Destiny cannot tell where to keep your sign-in on this PC.";
         return false;
     }
     std::string before = loadKey();
@@ -137,7 +128,7 @@ bool saveKey(const std::string& key, std::string& error) {
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, sd ? &sa : nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
     if (sd) LocalFree(sd);
     if (f == INVALID_HANDLE_VALUE) {
-        error = "Destiny could not keep your key on this PC (Windows error " + std::to_string(GetLastError()) + ").";
+        error = "Destiny could not keep your sign-in on this PC (Windows error " + std::to_string(GetLastError()) + ").";
         return false;
     }
     std::string bytes = d1l::keyFileText(key);
@@ -149,7 +140,7 @@ bool saveKey(const std::string& key, std::string& error) {
     wipe(bytes);
     if (!wrote || !flushed || !sizeOk || !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str());
-        error = "Destiny could not keep your key on this PC.";
+        error = "Destiny could not keep your sign-in on this PC.";
         return false;
     }
     if (another) {
@@ -191,11 +182,6 @@ d1l::LocalRelay localRelay() {
     while ((ok = ReadFile(f, buf, sizeof buf, &got, nullptr)) && got) text.append(buf, got);
     CloseHandle(f);
     return d1l::localRelayFromEnvFile(text, ok ? d1l::EnvFile::Read : d1l::EnvFile::Unreadable);
-}
-
-std::string testRelay() {
-    const std::wstring appdata = d1lw::envVar(L"APPDATA");
-    return appdata.empty() ? std::string() : d1l::testRelayFromEnvText(d1lw::readFile(d1l::userFolder(appdata) + L"\\launcher.env"));
 }
 
 bool localServersChosen() { return servers(true) == d1l::Servers::Hosted && localRelay().state != d1l::LocalRelay::State::Off; }
@@ -252,7 +238,7 @@ HttpAnswer siteRequest(const wchar_t* method, const char* endpoint, const std::s
     if (!WinHttpSetOption(request.h, WINHTTP_OPTION_DISABLE_FEATURE, &noRedirects, sizeof noRedirects)) return fail;
     std::wstring header = L"Accept: application/json\r\n";
     if (!sendBody.empty()) header += L"Content-Type: application/json\r\n";
-    if (!key.empty()) header += L"Authorization: Bearer " + widen(key);  // none for the sign-in start (POST, no body, no auth)
+    if (!key.empty()) header += L"Authorization: Bearer " + widen(key);  // none when this PC has no key yet
     const BOOL sent = WinHttpSendRequest(request.h, header.c_str(), static_cast<DWORD>(-1),
                                          sendBody.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(sendBody.data()), static_cast<DWORD>(sendBody.size()),
                                          static_cast<DWORD>(sendBody.size()), 0);
@@ -289,37 +275,140 @@ d1l::RelayAnswer fetchRelay(const std::string& key) {
     return answer;
 }
 
-d1l::ResetResult resetGuardian(const std::string& key, const std::string& server) {
-    if (server != "test" && localServersChosen()) return d1l::guardianResetAnswer(server, 404, {});  // a local relay has no such call
-    std::string url = server == "test" ? testRelay() : std::string();
-    if (url.empty()) {
-        d1l::RelayAnswer answer = fetchRelay(key);
-        if (answer.result != d1l::RelayResult::Ok) return {false, d1l::relayDialog(answer).text};
-        url = std::move(answer.url);
-    }
-    if (url.rfind("wss://", 0) != 0) return d1l::guardianResetAnswer(server, 0, {});
-    HttpAnswer a = siteRequest(L"POST", ("https://" + url.substr(6)).c_str(), key, d1l::guardianResetBody(server));
+d1l::ResetResult resetGuardian(const std::string& key) {
+    if (localServersChosen()) return d1l::guardianResetAnswer(404, {});  // a local relay has no such call
+    d1l::RelayAnswer answer = fetchRelay(key);
+    if (answer.result != d1l::RelayResult::Ok) return {false, d1l::relayDialog(answer).text};
+    std::string url = std::move(answer.url);
+    if (url.rfind("wss://", 0) != 0) return d1l::guardianResetAnswer(0, {});
+    HttpAnswer a = siteRequest(L"POST", ("https://" + url.substr(6)).c_str(), key, d1l::kGuardianResetBody);
     wipe(url);
-    return d1l::guardianResetAnswer(server, a.status, a.body);
+    return d1l::guardianResetAnswer(a.status, a.body);
 }
 
-d1l::LinkStart startLink() {
-    HttpAnswer a = siteRequest(L"POST", d1l::kLinkEndpoint, {}, {});
-    d1l::LinkStart answer = d1l::parseLinkStart(a.status, a.body, a.retryAfter);
+d1l::RelayAnswer ownKey(std::string& key) {
+    static std::mutex one;  // two requests at the same moment must not make two players
+    std::lock_guard<std::mutex> g(one);
+    d1l::RelayAnswer answer;
+    answer.result = d1l::RelayResult::Ok;
+    key = loadKey();
+    if (!key.empty()) return answer;
+    HttpAnswer a = siteRequest(L"POST", d1l::kNewEndpoint, {}, {});
+    answer = d1l::parseNewKey(a.status, a.body, a.retryAfter, key);
     wipe(a.body);
+    std::string why;
+    if (answer.result == d1l::RelayResult::Ok && !saveKey(key, why)) {  // never played with: the next Play would be somebody else
+        wipe(key);
+        answer = {};
+        answer.result = d1l::RelayResult::Unknown;
+        answer.message = why;
+    }
     return answer;
 }
 
-d1l::LinkPoll pollLink(const std::string& poll) {
-    HttpAnswer a = siteRequest(L"GET", d1l::kLinkPollEndpoint, poll, {});
-    d1l::LinkPoll answer = d1l::parseLinkPoll(a.status, a.body, a.retryAfter);
-    wipe(a.body);
-    return answer;
+bool setKeyAside() {
+    const std::wstring file = keyFilePath();
+    if (file.empty() || !MoveFileExW(file.c_str(), (keyFolder() + L"\\tester-key-before.txt").c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return false;
+    forgetAccount();
+    return true;
 }
 
-bool openLink(const std::string& link) {
-    if (!d1l::linkUrlOk(link)) return false;
-    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", widen(link).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+namespace {
+
+struct SignInState {
+    std::mutex lock;
+    SignIn now;
+    std::atomic<unsigned> gen{0};  // the worker that holds the current value is the live one; Cancel and a new start change it
+};
+SignInState& signInState() {
+    static SignInState* s = new SignInState;  // leaked on purpose: a worker may outlive the window
+    return *s;
+}
+
+void signInWorker(unsigned gen, HWND window, UINT message) {
+    SignInState& s = signInState();
+    const auto live = [&] { return s.gen.load() == gen; };
+    const auto set = [&](SignIn::Phase p, std::string text, std::string code = {}) {
+        {
+            std::lock_guard<std::mutex> g(s.lock);
+            if (!live()) return;
+            s.now = {p, std::move(code), std::move(text)};
+        }
+        PostMessageW(window, message, 0, 0);
+    };
+    const auto withMessage = [](std::string sentence, const std::string& more) { return more.empty() ? sentence : sentence + " " + more; };
+    std::string key = loadKey();
+    HttpAnswer a = siteRequest(L"POST", d1l::kLinkEndpoint, key, {});
+    wipe(key);
+    const d1l::LinkStart start = d1l::parseLinkStart(a.status, a.body, a.retryAfter);
+    wipe(a.body);
+    if (!live()) return;
+    if (start.result != d1l::LinkStartResult::Ok) return set(SignIn::Phase::Stopped, withMessage(d1l::linkStartText(start), start.message));
+    if (!d1l::linkUrlOk(start.link) || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", widen(start.link).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+        return set(SignIn::Phase::Stopped, "Destiny could not open your browser.");
+    }
+    set(SignIn::Phase::Waiting, {}, start.code);
+    std::string poll = start.poll;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(start.expiresSeconds);
+    int lost = 0, wait = start.intervalSeconds;
+    while (live()) {
+        const auto until = Clock::now() + std::chrono::seconds(wait);  // in slices, so Cancel is quick
+        while (live() && Clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!live()) break;
+        d1l::LinkPoll p;
+        if (Clock::now() >= deadline) {
+            p.result = d1l::LinkPollResult::Expired;
+        } else {
+            a = siteRequest(L"GET", d1l::kLinkPollEndpoint, poll, {});
+            p = d1l::parseLinkPoll(a.status, a.body, a.retryAfter);
+            wipe(a.body);
+        }
+        wait = start.intervalSeconds;
+        if (p.result == d1l::LinkPollResult::Pending) {
+            lost = 0;
+        } else if (p.result == d1l::LinkPollResult::RateLimited) {
+            lost = 0;
+            wait = std::max(wait, p.retryAfterSeconds);
+        } else if (p.result == d1l::LinkPollResult::Unreachable && ++lost < 3) {
+            // a dropped connection or two: try again at the next interval
+        } else if (p.result == d1l::LinkPollResult::Key) {
+            std::string why;
+            const bool kept = live() && saveKey(p.key, why);
+            wipe(p.key);
+            set(kept ? SignIn::Phase::Done : SignIn::Phase::Stopped, why);
+            break;
+        } else {
+            set(SignIn::Phase::Stopped, withMessage(d1l::linkStopText(p), p.message));
+            break;
+        }
+    }
+    wipe(poll);
+}
+
+}  // namespace
+
+void startSignIn(HWND window, UINT message) {
+    SignInState& s = signInState();
+    const unsigned gen = ++s.gen;
+    {
+        std::lock_guard<std::mutex> g(s.lock);
+        s.now = {SignIn::Phase::Starting, {}, {}};
+    }
+    std::thread(signInWorker, gen, window, message).detach();
+}
+
+SignIn signIn() {
+    SignInState& s = signInState();
+    std::lock_guard<std::mutex> g(s.lock);
+    return s.now;
+}
+
+void cancelSignIn() {
+    SignInState& s = signInState();
+    ++s.gen;
+    std::lock_guard<std::mutex> g(s.lock);
+    s.now = {};
 }
 
 std::string friendsMessage(const std::string& key, const std::string& op, const std::string& name) {
@@ -443,6 +532,5 @@ bool underWine() {
     return wine;
 }
 
-void openDiscordInvite() { ShellExecuteW(nullptr, L"open", L"https://d1reimagined.com/discord", nullptr, nullptr, SW_SHOWNORMAL); }
 
 }  // namespace d1_hosted

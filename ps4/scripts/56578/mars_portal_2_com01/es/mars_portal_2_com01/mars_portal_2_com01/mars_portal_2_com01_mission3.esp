@@ -32,6 +32,7 @@ trigger_volume tv_cabal_outpost
 player_trigger pt_cabal_outpost bind(tv_cabal_outpost)
 script main():
     pt_phalanx_objective.reset()
+    pt_cabal_outpost.reset()
     sleep_until(pt_phalanx_objective.is_triggered())
     pf_obj_gatehouse_outer_outpost_interact.announce()
     enc_gatehouse_outer_portal2_com01.begin_outpost()
@@ -41,7 +42,6 @@ script main():
     sleep_until_timeout(enc_gatehouse_outer_portal2_com01.placement_used(), 180)  # stand-in, ours: never a dead end
     enc_gatehouse_outer_portal2_com01.disarm_placement()
     pf_obj_gatehouse_outer_outpost_interact.finish()
-    pt_cabal_outpost.reset()
     sleep_until(pt_cabal_outpost.is_triggered())
     pf_obj_gatehouse_outer_loot.announce()
     enc_gatehouse_outer_portal2_com01.begin_drop()

@@ -107,6 +107,27 @@ static void Decisions() {
         OnUpdate(&r, 0);
         assert(entry[0x78] == 1);
     }
+
+    // a view that leaves goes by the number it joined with
+    alignas(8) u8 list[0x200]{};
+    At<s32>(Addr(list) + 0xA0) = 2;
+    for (u64 i = 0; i < 2; ++i) {
+        At<u64>(Addr(list) + 0xA8 + 0x58 * i) = 100 + i;
+        At<u64>(Addr(list) + 0xB0 + 0x58 * i) = 0x1100 + 0x1000 * i;
+    }
+    for (const u64 number : {101, 200}) {
+        r = {.rdi = Addr(list), .rsi = number, .rbx = 0x2000};
+        OnViewLeaves(&r, 0);
+        assert(r.rsi == 101);
+    }
+
+    // a label without an own player: compared with the player it is for
+    At<u32>(rbp - 0x11C) = 5;
+    for (const u32 own : {2u, 0xFFFFFFFFu}) {
+        r = {.rbp = rbp, .rax = own};
+        OnLabel(&r, 0);
+        assert(r.rax == (own == 2 ? 2 : 5));
+    }
 }
 
 static void Sites(const char* path) {
@@ -124,7 +145,7 @@ static void Sites(const char* path) {
     }
     MemoryPatcher::g_eboot_address = Addr(image.data());
     InstallCrashGuards();
-    assert(g_sites == 23);
+    assert(g_sites == 25);
     assert(At<u32>(Addr(image.data()) + 0x2114A0) == 8u << 20);
 }
 

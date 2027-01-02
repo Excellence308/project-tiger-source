@@ -1,0 +1,18 @@
+{
+    "id": "colour-filter",
+    "name": "Colour filter",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Puts a colour over the picture: warm, cold, sepia, less blue for the night, an old green screen or rose.",
+    "group": "Camera and picture",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "filter", "type": "choice", "label": "Colour", "options": ["Warm", "Cold", "Sepia", "Night (less blue)", "Green screen", "Rose"], "default": "Warm" },
+        { "key": "strength", "type": "number", "label": "Strength (percent)", "min": 5, "max": 50, "step": 5, "default": 15 },
+        { "key": "menus", "type": "bool", "label": "Over menus and orbit too", "default": false }
+    ]
+}

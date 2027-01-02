@@ -23,6 +23,7 @@
 #include "d1bots.h"
 #include "d1mod.h"
 #include "d1mods.h"
+#include "d1rules.h"
 #include "d1scene.h"
 #include "settings.h"
 #include "d1upscale.h"
@@ -885,8 +886,11 @@ static void tab_mods(void) {
     if (g_mod_unsaved) label_wrap("Not saved: this change may be gone when you start the game again (mods.json could not be written).", COL_ACC);
     if (!n) { label("No mods found.", COL_DIM); return; }
     cy += U(4);
+    for (int i = 1; i < n && i < 64; i++)  // by group, each in the runtime's order
+        for (int k = i; k && strcmp(list[k - 1].group, list[k].group) > 0; k--) { D1ModInfo t = list[k]; list[k] = list[k - 1]; list[k - 1] = t; }
     for (int i = 0; i < n && i < 64; i++) {
         D1ModInfo* m = &list[i];
+        if (m->group[0] && (!i || strcmp(list[i - 1].group, m->group))) label(m->group, COL_ACC);
         int open = !strcmp(g_mod_open, m->id), h = g_line + U(6);
         char line[220];
         snprintf(line, sizeof line, "%s %s%s%s", m->name, m->version, m->author[0] ? "  by " : "", m->author);
@@ -1079,13 +1083,14 @@ static void tab_tester(void) {
         d1_tele_status(g_tele_status, sizeof g_tele_status);
         if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
     }
-    heading("Item manager");
-    if (button_at(cx, cy, U(240), g_line + U(6), "Open item manager", 0)) {
-        snprintf(g_url_request, sizeof g_url_request, "items");
-        snprintf(g_items_status, sizeof g_items_status, "Looking for the item manager ...");
+    heading("Items");
+    static const char* const items[] = {"Open TIM", "Give items"};
+    hit = buttons(items, !strcmp(d1_mods_server(NULL, getenv("D1_LAUNCHER_SERVERS")), "this-pc") ? 2 : 1);
+    if (hit >= 0) {
+        snprintf(g_url_request, sizeof g_url_request, hit ? "give" : "items");
+        snprintf(g_items_status, sizeof g_items_status, "Looking for it ...");
     }
-    cy += g_line + U(14);
-    label_wrap(g_items_status[0] ? g_items_status : "Opens the item manager for this session in your browser (Our servers or This PC).", COL_DIM);
+    label_wrap(g_items_status[0] ? g_items_status : "TIM opens in your browser: it moves, equips and locks what your Guardians and your vault have.", COL_DIM);
     fireteam_section();
 }
 

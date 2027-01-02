@@ -9,7 +9,7 @@ import {readLiveData,fillLive} from './live-data.mjs';
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Community links; tests keep these equal to scripts/site-config.mjs.
 export const links={discord:'https://discord.gg/SktgRbWvDd',discordShortLink:'https://discord.gg/Mdh9vEhyFG',github:'https://github.com/p3n1cillin/project-tiger-source',youtube:'https://www.youtube.com/@d1reimagined',youtubeSubscribe:'https://www.youtube.com/@d1reimagined?sub_confirmation=1'};
-export const staticPaths=['/','/project','/emulation','/progress','/roadmap','/about','/community','/week','/clans','/collaborate','/press','/support','/security','/copyright','/privacy.html','/terms.html','/es','/pt-br','/de','/fr'];
+export const staticPaths=['/','/project','/emulation','/progress','/roadmap','/about','/community','/week','/clans','/mods','/collaborate','/press','/support','/security','/copyright','/privacy.html','/terms.html','/es','/pt-br','/de','/fr'];
 export async function blogs(env){return (await blogRecords(env)).map(r=>r.blog);}
 export const displayDate=value=>new Date(value).toLocaleDateString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'long',year:'numeric'});
 // Shorts come from the channel's public feed, which marks them with /shorts/ links; the edge caches it for 30 minutes.
@@ -55,6 +55,7 @@ Latest from the lab (${labTime(lab.observed_at)}, project time): ${lab.headline.
 - [Progress](${origin}/progress): dated status from the project's own files on GitHub
 - [About the project](${origin}/project): what is being restored and how
 - [How it works](${origin}/emulation): Destiny 1 on PC, in the shadPS4 emulator, against local stand-in services
+- [Mods](${origin}/mods): the optional extras that come with the game, all off by default
 - [Roadmap](${origin}/roadmap): every milestone, where it stands, what is left and what comes next
 - [Press kit](${origin}/press): facts, images and links for writers and creators
 - [Collaborate](${origin}/collaborate): how to help with code, testing and research

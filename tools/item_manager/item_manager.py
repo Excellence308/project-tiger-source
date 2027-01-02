@@ -2529,6 +2529,8 @@ class Handler(BaseHTTPRequestHandler):
             if page and os.path.isfile(page[0]):
                 with open(page[0], "rb") as f:
                     return self._send(200, f.read(), page[1], page[2])
+            if self.path in ("/tim", "/tim/"):  # not built here: this page does the same
+                return self._send(302, b"", "text/plain", {"Location": "/"})
             if d1_platform.handles(self.path):
                 with LOCK:
                     out = d1_platform.get(sys.modules[__name__], self.path)
@@ -2741,7 +2743,7 @@ def main():
     print(f"D1 item manager: http://127.0.0.1:{PORT}  (close this window to stop)")
     if "--no-browser" not in sys.argv and not HOSTED:
         import webbrowser
-        webbrowser.open(f"http://127.0.0.1:{PORT}")
+        webbrowser.open(f"http://127.0.0.1:{PORT}" + ("/tim/" if "--tim" in sys.argv else ""))
     server.serve_forever()
 
 

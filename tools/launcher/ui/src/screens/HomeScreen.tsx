@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { LANGUAGES, PLAY_MODES, type ClanUpdate, type ClientAction, type HomeTarget, type InfoState, type PlayMode, type TestSession } from "@/bridge/messages";
+import { LANGUAGES, type ClanUpdate, type ClientAction, type HomeTarget, type InfoState, type PlayMode, type StartSession } from "@/bridge/messages";
 import { ClanPanel } from "./ClanPanel";
 import { FriendsPanel, type FriendsView } from "./FriendsPanel";
 
@@ -20,16 +20,7 @@ interface HomeScreenProps {
 
 const SERVERS: { mode: PlayMode; title: string; text: string }[] = [
   { mode: "ours", title: "Our servers", text: "The game online, together with everybody." },
-  { mode: "test", title: "Test servers", text: "Try new things first, with a Guardian just for testing." },
-  { mode: "modded", title: "Modded servers", text: "The game online with mods, with a Guardian just for that." },
-  { mode: "this-pc", title: "This PC", text: "The same game on your own computer, just for you." },
-];
-
-// What This PC can play: the same kinds as the servers.
-const KINDS: { mode: PlayMode; label: string }[] = [
-  { mode: "this-pc", label: "Normal" },
-  { mode: "test-this-pc", label: "Test" },
-  { mode: "modded-this-pc", label: "Modded" },
+  { mode: "this-pc", title: "This PC", text: "The same game on your own computer, just for you, with every mod and tool." },
 ];
 
 const panels: { key: "rotation" | "news"; title: string }[] = [
@@ -52,21 +43,10 @@ export function languageChoices(info: InfoState): { id: number; name: string }[]
 
 export function HomeScreen({ info, friends, clan = null, releaseLabel, testerMode = true, choice, onChoice, onAction, onEvents }: HomeScreenProps) {
   const [social, setSocial] = useState(false);  // the second tab
-  const [session, setSession] = useState<TestSession | "test-together">("test-together");
-  const [activity, setActivity] = useState("");
-  const last = PLAY_MODES.find((m) => m === (choice ?? info.playMode)) ?? "ours";
-  const mode = last === "modded" && info.moddedWhy ? "ours" : last;
-  const local = mode.endsWith("this-pc");
-  const test = mode === "test" || mode === "test-this-pc";
-  const server = local ? SERVERS[3] : SERVERS.find((s) => s.mode === mode)!;
-  const start = local && session === "test-together" ? "orbit" : session;  // playing together is for the servers
-  const play = () => {
-    const n = Number.parseInt(activity, 10);
-    onAction({
-      type: "home/play",
-      payload: !test ? { mode } : start === "mission1" && !local && n > 0 ? { mode, session: start, activity: n } : { mode, session: start },
-    });
-  };
+  const [session, setSession] = useState<StartSession>("orbit");
+  const local = (choice ?? info.playMode) === "this-pc";
+  const server = SERVERS[local ? 1 : 0];
+  const play = () => onAction({ type: "home/play", payload: local ? { mode: "this-pc", session } : { mode: "ours" } });
   const open = (target: HomeTarget) => onAction({ type: "home/open", payload: { target } });
   const tools: { target: HomeTarget; label: string; tester: boolean }[] = [
     { target: "settings", label: "Options", tester: false },
@@ -113,91 +93,54 @@ export function HomeScreen({ info, friends, clan = null, releaseLabel, testerMod
         </div>
       ) : (
         <>
-          <fieldset className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <fieldset className="grid gap-3 sm:grid-cols-2">
             <legend className="sr-only">Where to play</legend>
-            {SERVERS.map((s) => {
-              const why = s.mode === "modded" ? info.moddedWhy : "";
-              return (
-                <label key={s.mode} className={why ? "cursor-not-allowed" : "cursor-pointer"}>
-                  <input
-                    type="radio"
-                    name="server"
-                    aria-label={s.title}
-                    aria-describedby={`about-${s.mode}`}
-                    disabled={why !== ""}
-                    checked={s === server}
-                    onChange={() => onChoice(s.mode)}
-                    className="peer sr-only"
-                  />
-                  <span className={`block h-full rounded-lg border-2 border-border bg-card p-4 peer-checked:border-accent ${ring} ${why ? "border-dashed" : "hover:bg-white/5"}`}>
-                    <span className={`block text-lg font-semibold ${why ? "text-muted" : ""}`}>{s.title}</span>
-                    <span id={`about-${s.mode}`} className="mt-1 block text-sm text-muted">{why || s.text}</span>
-                  </span>
-                </label>
-              );
-            })}
+            {SERVERS.map((s) => (
+              <label key={s.mode} className="cursor-pointer">
+                <input
+                  type="radio"
+                  name="server"
+                  aria-label={s.title}
+                  aria-describedby={`about-${s.mode}`}
+                  checked={s === server}
+                  onChange={() => onChoice(s.mode)}
+                  className="peer sr-only"
+                />
+                <span className={`block h-full rounded-lg border-2 border-border bg-card p-4 hover:bg-white/5 peer-checked:border-accent ${ring}`}>
+                  <span className="block text-lg font-semibold">{s.title}</span>
+                  <span id={`about-${s.mode}`} className="mt-1 block text-sm text-muted">{s.text}</span>
+                </span>
+              </label>
+            ))}
           </fieldset>
-          <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-4">
-            <Button className="h-14 min-w-64 px-10 text-lg" onClick={play}>{step || `Play on ${server.title}`}</Button>
-            {local ? (
-              <fieldset className="flex gap-2">
-                <legend className="sr-only">What to play on This PC</legend>
-                {KINDS.map((k) => (
-                  <label key={k.mode} className="cursor-pointer">
-                    <input type="radio" name="kind" checked={k.mode === mode} onChange={() => onChoice(k.mode)} className="peer sr-only" />
-                    <span className={`inline-flex h-9 items-center rounded-md border border-border px-4 text-sm hover:bg-white/5 peer-checked:border-accent peer-checked:bg-accent peer-checked:text-[#17130b] ${ring}`}>{k.label}</span>
-                  </label>
-                ))}
-              </fieldset>
-            ) : null}
-          </div>
+          <Button className="mt-6 h-14 min-w-64 px-10 text-lg" onClick={play}>{step || `Play on ${server.title}`}</Button>
           {step ? <p className="mt-3 text-sm">{info.setupHint}</p> : null}
           <p className="mt-3 text-sm text-muted">{[info.status && `Our servers: ${info.status.toLowerCase()}`, info.players].filter(Boolean).join(" · ") || "Looking for our servers..."}</p>
           {info.news ? <p className="mt-2 text-sm">{info.news}</p> : null}
-          {test || local ? (
+          {local ? (
             <details className="mt-5 rounded-lg border border-border bg-card p-4 text-sm">
-              <summary className="cursor-pointer rounded font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">{test ? "Test tools" : "Tools"}</summary>
-              {test ? (
-                <div className="mt-4 flex flex-wrap items-center gap-4">
-                  <label className="flex items-center gap-2">
-                    Start
-                    <select value={start} onChange={(e) => setSession(e.target.value as typeof session)} className={selectClass}>
-                      {local ? null : <option value="test-together">With everybody</option>}
-                      <option value="orbit">In orbit, on your own</option>
-                      <option value="mission1">{local ? "The first mission" : "In a mission or strike"}</option>
-                      <option value="tower">In the Tower</option>
-                    </select>
-                  </label>
-                  {start === "mission1" && !local ? (
-                    <label className="flex items-center gap-2">
-                      Activity number
-                      <input
-                        inputMode="numeric"
-                        value={activity}
-                        onChange={(e) => setActivity(e.target.value.replace(/\D/g, "").slice(0, 5))}
-                        className={`${selectClass} w-24`}
-                      />
-                    </label>
-                  ) : null}
-                  <Button size="sm" variant="outline" disabled={local} aria-describedby={local ? "activities-why" : undefined} onClick={() => open("activities")}>Missions &amp; strikes</Button>
-                  {local ? <span id="activities-why" className="text-xs text-muted">Picking a mission works on the Test servers only.</span> : null}
-                </div>
-              ) : null}
+              <summary className="cursor-pointer rounded font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">Tools</summary>
               <div className="mt-4 flex flex-wrap items-center gap-4">
-                {test ? (
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={info.teleport}
-                      onChange={(e) => onAction({ type: "tools/teleport", payload: { enabled: e.target.checked } })}
-                      className="h-4 w-4 accent-[#d7b56d]"
-                    />
-                    Test teleport ({info.teleportKey})
-                  </label>
-                ) : null}
-                <Button size="sm" variant="outline" onClick={() => onAction({ type: "tools/open-items" })}>Open item manager</Button>
+                <label className="flex items-center gap-2">
+                  Start
+                  <select value={session} onChange={(e) => setSession(e.target.value as StartSession)} className={selectClass}>
+                    <option value="orbit">In orbit</option>
+                    <option value="mission1">In the first mission</option>
+                  </select>
+                </label>
+                <Button size="sm" variant="outline" onClick={() => open("activities")}>Missions &amp; strikes</Button>
+                <Button size="sm" variant="outline" onClick={() => onAction({ type: "tools/open-tim" })}>Open TIM</Button>
+                <Button size="sm" variant="outline" onClick={() => onAction({ type: "tools/open-items" })}>Give items</Button>
                 <Button size="sm" variant="outline" onClick={() => onAction({ type: "tools/open-sandbox" })}>Mission sandbox</Button>
-                {test && start === "test-together" ? <span className="text-xs text-muted">The item manager works when you start on your own.</span> : null}
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={info.teleport}
+                    onChange={(e) => onAction({ type: "tools/teleport", payload: { enabled: e.target.checked } })}
+                    className="h-4 w-4 accent-[#d7b56d]"
+                  />
+                  Test teleport ({info.teleportKey})
+                </label>
               </div>
             </details>
           ) : null}

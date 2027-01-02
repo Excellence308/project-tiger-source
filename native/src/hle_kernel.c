@@ -1714,11 +1714,31 @@ static int bsd_open_flags(int f) {
     return r | O_CLOEXEC;
 }
 
+// What the game asks of a package's first 0x140 bytes before it takes it. One it refuses ends the game (error -65) without a name
+// that the player would see: the first such file is kept for the message at the end.
+static char bad_package[128];
+const char* d1_bad_package(void) { return bad_package; }
+static void check_package(const char* path, int fd) {
+    const char* dot = strrchr(path, '.');
+    if (!dot || strcmp(dot, ".pkg")) return;
+    u8 h[0x140];
+    ssize_t n = pread(fd, h, sizeof h, 0);
+    if (n < 0) return;  // not a damaged one: it can't be read at all, which the game says itself
+    const u16* w = (const u16*)h;  // format, platform, number, ..., generation at +0x20
+    u32 entries = n == sizeof h ? *(u32*)(h + 0xB4) : 0;
+    if (entries && entries <= 0x2000 && w[0] == 0x18 && w[1] == 7 && w[2] < 0xC00 && w[16] <= 0xFF) return;
+    const char* name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    d1_log("[fs] the package file %s is damaged: the game will not take it", name);
+    if (!bad_package[0]) snprintf(bad_package, sizeof bad_package, "%s", name);
+}
+
 static int do_open(const char* path, int flags, int mode) {
     char hp[4096];
     host_path(path, hp, sizeof hp);
     int fd = open(hp, bsd_open_flags(flags), mode ? mode : 0644);
     if (fd >= 0) d1_status_note_file(path);
+    if (fd >= 0 && !(flags & 3)) check_package(path, fd);
     if (fd >= 0 && (flags & 3) && strstr(path, "/report_in_progress.txt")) d1_game_report_begun();
     if (g_verbose >= 1) {
         if (fd >= 0) d1_log("[fs] open %s -> fd %d", path, fd);
@@ -1824,7 +1844,15 @@ HLE(libkernel)
 s32 sceKernelMkdir(const char* path, int mode) {
     char hp[4096];
     host_path(path, hp, sizeof hp);
-    return mkdir(hp, mode ? mode : 0755) ? kerr_errno(errno) : 0;
+    int r = mkdir(hp, mode ? mode : 0755);
+#ifdef _WIN32
+    // a folder of this name that was just deleted is still going while another program has it open; the game halts on a failure
+    for (int i = 0; r && errno == EACCES && i < 20; i++) { usleep(100000); r = mkdir(hp, mode); }
+#endif
+    if (!r) return 0;
+    int e = errno;
+    if (e != EEXIST) d1_log("[fs] can't make the folder %s: %s", path, strerror(e));
+    return kerr_errno(e);
 }
 HLE(libkernel)
 s32 sceKernelRmdir(const char* path) {

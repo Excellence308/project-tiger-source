@@ -114,10 +114,10 @@ script lane_anchor():
 
 script lane_buzzby():
     buzzby_trigger.reset()
+    pt_cabal_crawler3.reset()
     sleep_until(buzzby_trigger.is_triggered())
     sleep(1.5)
     buzzby_object.create()
-    pt_cabal_crawler3.reset()
     sleep_until(pt_cabal_crawler3.is_triggered())
     sleep(1.4)
     buzzby_object.delete_object()

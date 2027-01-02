@@ -57,7 +57,21 @@ typedef struct {
     /* how long the player holds the button that calls the Sparrow: 0 = not at all, 1 = the game's own second, which the runtime also
      * asks for once no running mod wants it away */
     void (*sparrow_wait)(void*, int on);
+    /* the player's own Guardian, view, buttons and sound: what is asked is one of D1MOD_BODY and the lines below it. v holds what is
+     * given, or takes what was asked. 1: done. What lasts (from GRAVITY on) the runtime takes back once the mod that asked is off */
+    int (*play)(void*, int ask, float v[8]);
 } D1ModHost;
+
+/* BODY: where they are (x, y, z in metres, z is up), how fast (the same three, metres a second), which way they face (degrees, against the
+ * clock). HELD: the buttons the player holds, one bit for each. CLOCK: hour, minute, second of the PC's clock. PUSH: that much speed more
+ * (x, y, z). PLACE: there (x, y, z). AMMO: all three kinds full. TONE: hertz, milliseconds, percent.
+ * GRAVITY, VOLUME: percent of the game's own. ZOOM: times as near. TILT: degrees, clockwise. HUD: 0 away, 1 there.
+ * HOLD, BLOCK: bits, the buttons held for the player and those that do nothing */
+enum { D1MOD_BODY, D1MOD_HELD, D1MOD_CLOCK, D1MOD_PUSH, D1MOD_PLACE, D1MOD_AMMO, D1MOD_TONE,
+       D1MOD_GRAVITY, D1MOD_ZOOM, D1MOD_TILT, D1MOD_HUD, D1MOD_HOLD, D1MOD_BLOCK, D1MOD_VOLUME, D1MOD_PLAY_KINDS };
+/* those bits: the first 17 are the game's own order of its buttons */
+enum { D1MOD_AIM = 0, D1MOD_FIRE = 1, D1MOD_SPRINT = 8, D1MOD_JUMP = 10, D1MOD_CROUCH = 11, D1MOD_RELOAD = 12, D1MOD_SWITCH = 13,
+       D1MOD_GRENADE = 14, D1MOD_MELEE = 15, D1MOD_FORWARD = 17, D1MOD_BACK, D1MOD_LEFT, D1MOD_RIGHT };
 
 /* SCENE and OUTPUT: how many lines the scene is drawn with, and the picture made of it (0: this game can't tell them apart). UPSCALING: the
  * D1MOD_UP_* in use. CAN: 1 when this card has that one. USE: takes it, and it stays the game's own setting. DRAW: the scene with that many
@@ -89,6 +103,7 @@ typedef struct {
     char version[24];
     char author[64];
     char description[256];
+    char group[32];    /* "Camera and picture": mods are shown by it */
     char problem[200]; /* empty, or one plain sentence: why it isn't running */
     int on;            /* switched on by the player */
     int running;       /* its code is loaded */
@@ -109,7 +124,7 @@ typedef struct {
 
 /* mods: the release's folder; user_mods: the player's (ignored unless built with D1MOD_PLAYER_MODS,
  * which no release is); state_file: mods.json
- * (NULL or empty: no mods, nothing is loaded); server: "our", "test" or "this-pc" (anything
+ * (NULL or empty: no mods, nothing is loaded); server: "our" or "this-pc" (anything
  * else counts as "our"). The host struct is copied. Returns the number of mods running, or -1.
  * A change to state_file is picked up within a second (d1mod_frame). */
 int d1mod_start(const D1ModHost* host, const char* mods, const char* user_mods, const char* state_file,

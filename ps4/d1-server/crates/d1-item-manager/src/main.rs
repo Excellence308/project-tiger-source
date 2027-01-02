@@ -5,7 +5,7 @@
 //! library) instead of a subprocess per item.
 //!
 //! Flags, as the Python's sys.argv scan: --check (report and exit), --fetch (also download the
-//! item names on a --check run), --no-browser.
+//! item names on a --check run), --no-browser, --tim (the browser opens TIM).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -362,7 +362,7 @@ fn main() {
     }
     println!("D1 item manager: http://127.0.0.1:{port}  (close this window to stop)");
     if !no_browser && !hosted {
-        open_browser(&format!("http://127.0.0.1:{port}"));
+        open_browser(&format!("http://127.0.0.1:{port}{}", if has("--tim") { "/tim/" } else { "" }));
     }
 
     // The State is !Send: axum forwards on a runtime thread; the actor owns it here.

@@ -37,3 +37,5 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tower-service = "0.3"
 # MIT or Apache-2.0, as in d1-link
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+# What iroh already brings (MIT or Apache-2.0): asks the website where our servers are
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }

@@ -5,7 +5,6 @@
 #include "d1l/ui_bridge.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <set>
@@ -208,14 +207,6 @@ std::string playersOnlineText(std::string_view body) {
     return std::to_string(n) + (n == 1 ? " player online" : " players online");
 }
 
-bool moddedOpen(std::string_view body) {
-    Json doc;
-    std::string err;
-    if (body.size() > kInfoMaxBytes || !Json::parse(body, doc, err) || !doc.isObject()) return false;
-    const Json* modded = doc.find("modded");
-    return modded && modded->type() == Json::Type::Bool && modded->asBool();
-}
-
 std::string rotationText(std::string_view body) {
     Json doc;
     std::string err;
@@ -324,7 +315,6 @@ std::string encodeInfoMessage(const InfoSnapshot& info) {
     payload["setupNext"] = Json::string(sanitizeBridgeText(info.setupNext));
     payload["setupHint"] = Json::string(sanitizeBridgeText(info.setupHint));
     payload["playMode"] = Json::string(sanitizeBridgeText(info.playMode));
-    payload["moddedWhy"] = Json::string(sanitizeBridgeText(info.moddedWhy));
     if (info.languages) {
         std::string list = "[";
         for (const int id : *info.languages) {
@@ -445,7 +435,6 @@ std::string encodeServersMessage(const ServersSnapshot& s) {
     Json payload = Json::object();
     payload["servers"] = Json::string(s.servers == Servers::Local ? "local" : "hosted");
     payload["thisPcWhy"] = Json::string(sanitizeBridgeText(s.thisPcWhy));
-    payload["keySaved"] = Json::boolean(s.keySaved);
     payload["guardian"] = Json::string(accountNameOk(s.guardian) ? s.guardian : std::string());
     payload["renameWhy"] = Json::string(sanitizeBridgeText(s.renameWhy));
     payload["resetWhy"] = Json::string(sanitizeBridgeText(s.resetWhy));
@@ -643,41 +632,19 @@ BridgeAction parseClientAction(std::string_view jsonText) {
     if (kind == "home/play") {
         const Json* payload = doc.find("payload");
         const Json* mode = payload ? payload->find("mode") : nullptr;
-        if (!mode || !mode->isString() || (mode->asString() != "ours" && mode->asString() != "this-pc" && mode->asString() != "test" && mode->asString() != "test-this-pc" && mode->asString() != "modded" && mode->asString() != "modded-this-pc")) {
-            act.error = "home/play requires payload.mode of ours, test, modded, this-pc, test-this-pc or modded-this-pc";
+        if (!mode || !mode->isString() || (mode->asString() != "ours" && mode->asString() != "this-pc")) {
+            act.error = "home/play requires payload.mode of ours or this-pc";
             return act;
         }
         act.type = ActionType::Play;
         act.target = mode->asString();
-        const Json* session = payload->find("session");
-        const bool test = act.target == "test" || act.target == "test-this-pc";
-        const Json* activity = payload->find("activity");
-        if (test && ((session && !session->isString()) || (activity && !session))) {
-            act.type = ActionType::Invalid;
-            act.error = "an explicit Test selector needs a valid session";
-            return act;
-        }
-        if (test && session) {
-            const std::string& s = session->asString();
-            // "test-together" (the Test servers' shared set) is the hosted Test server's own button: never This PC, no activity
-            if (s != "orbit" && s != "mission1" && s != "tower" && !(s == "test-together" && act.target == "test")) {
+        if (const Json* session = payload->find("session")) {  // This PC's tools: where the game starts
+            if (act.target != "this-pc" || !session->isString() || (session->asString() != "orbit" && session->asString() != "mission1")) {
                 act.type = ActionType::Invalid;
                 act.error = "unknown session";
                 return act;
             }
-            act.session = s;
-            if (activity) {
-                const auto& text = activity->asString();  // JSON numbers retain their original spelling
-                unsigned n = 0;
-                const auto parsed = std::from_chars(text.data(), text.data() + text.size(), n);
-                if (activity->type() != Json::Type::Number || parsed.ec != std::errc() ||
-                    parsed.ptr != text.data() + text.size() || n > 65535 || s != "mission1") {
-                    act.type = ActionType::Invalid;
-                    act.error = "activity must be 0-65535 and goes with mission1";
-                    return act;
-                }
-                act.activity = static_cast<int>(n);
-            }
+            act.session = session->asString();
         }
         return act;
     }
@@ -774,15 +741,8 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         act.servers = to->asString() == "local" ? Servers::Local : Servers::Hosted;
         return act;
     }
-    if (kind == "settings/save-key") {  // what is wrong with a key is said by the caller (keyProblemText)
-        const Json* payload = doc.find("payload");
-        const Json* to = payload ? payload->find("key") : nullptr;
-        if (!to || !to->isString()) {
-            act.error = "settings/save-key requires payload.key";
-            return act;
-        }
-        act.type = ActionType::SaveKey;
-        act.key = to->asString();
+    if (kind == "settings/sign-in") {
+        act.type = ActionType::SignIn;
         return act;
     }
     if (kind == "settings/start-over") {
@@ -818,11 +778,11 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         act.target = "sandbox";
         return act;
     }
-    if (kind == "tools/teleport" || kind == "tools/open-items") {
+    if (kind == "tools/teleport" || kind == "tools/open-items" || kind == "tools/open-tim") {
         const Json* payload = doc.find("payload");
         const Json* enabled = payload ? payload->find("enabled") : nullptr;
         act.type = ActionType::TestTool;
-        act.target = kind == "tools/teleport" ? "teleport" : "items";
+        act.target = kind == "tools/teleport" ? "teleport" : kind == "tools/open-tim" ? "tim" : "items";
         if (act.target == "teleport") {
             if (!enabled || enabled->type() != Json::Type::Bool) {
                 act.type = ActionType::Invalid;

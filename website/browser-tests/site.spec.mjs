@@ -4,7 +4,7 @@ import {test,expect} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {mkdir} from 'node:fs/promises';
 const output=process.env.D1_QA_OUTPUT||'test-results/qa';
-const publicPages=['/','/project','/progress','/roadmap','/about','/community','/week','/clans','/collaborate','/press','/support','/privacy.html','/terms.html','/copyright','/security','/emulation','/es','/pt-br','/de','/fr'];
+const publicPages=['/','/project','/progress','/roadmap','/about','/community','/week','/clans','/mods','/collaborate','/press','/support','/privacy.html','/terms.html','/copyright','/security','/emulation','/es','/pt-br','/de','/fr'];
 const retiredPattern=/href="\/(?:members|sign-in|request-membership)\b|Member access|Request membership|invitation-only/i;
 // HTTPS browser semantics, with every project request fulfilled by isolated loopback fixtures.
 async function localTransport(context){await context.route('https://d1reimagined.com/**',async route=>{

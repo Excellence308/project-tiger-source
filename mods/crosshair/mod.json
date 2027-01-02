@@ -1,0 +1,20 @@
+{
+    "id": "crosshair",
+    "name": "Crosshair",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Your own mark where the game aims: a dot or a cross, for eyes that lose the game's.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "shape", "type": "choice", "label": "Shape", "options": ["Dot", "Cross", "Cross with a dot"], "default": "Cross" },
+        { "key": "size", "type": "number", "label": "Size", "min": 4, "max": 40, "step": 2, "default": 14 },
+        { "key": "colour", "type": "choice", "label": "Colour", "options": ["White", "Green", "Yellow", "Cyan", "Red"], "default": "Green" },
+        { "key": "height", "type": "number", "label": "How far down (percent)", "min": 40, "max": 70, "step": 0.5, "default": 57.5 },
+        { "key": "aim", "type": "bool", "label": "Away while I aim", "default": true }
+    ]
+}

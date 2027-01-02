@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-guardians-copy - the other machine's copy of the Guardians (README.md, "Two machines"). As root.
+
+  sync          every 30 s (d1-guardians-copy.timer), on the machine that can reach the other by ssh (D1W_PEER_SSH): in charge,
+                it sends what changed; otherwise it fetches what changed
+  push          send, whoever is in charge (setup-machine's first copy, move's last one)
+  serve         what the copy key may do on the other machine, and nothing else: have, send, receive, digest
+  digest [store]   one hash and the counts of the newest copy, or of the store itself
+  keep          a copy of this machine's own store, here
+  adopt         the newest copy becomes the store; the store that was there is set aside first
+  aside         sets the store aside and leaves an empty one
+
+A copy is a folder <D1W_COPIES>/<time>/ with files/ and list.json (path -> mode, owner, group, size, time; folders without the last
+two). A file that did not change is a hard link to the copy before. A save is written whole under another name and renamed, so an
+opened file is always one whole save; a save that is no JSON all the same does not replace the good one in the copy."""
+import fcntl, grp, hashlib, io, json, os, pwd, shutil, subprocess, sys, time
+from pathlib import Path, PurePosixPath
+
+STORE = Path(os.environ.get('D1H_STORE_ROOT', '/srv/d1-relay/store'))
+COPIES = Path(os.environ.get('D1W_COPIES', '/srv/d1-copies'))
+STATE = Path(os.environ.get('D1W_STATE', '/var/lib/d1-world/state.json'))
+KEY = os.environ.get('D1W_COPY_KEY', '/etc/d1-relay/copy.key')
+NEWEST, HOURS, DAYS = 3, 24, 14   # what stays: the newest, then the last of each hour and of each day
+
+
+def in_charge():
+    try:
+        return json.loads(STATE.read_text())['open']
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def saves(store):
+    """(path, row, bytes) of everything in the store; no bytes for a folder. In name order, so a Guardian (account-...) is read
+    before the list of who owns it (identities.json): never an owner without the Guardian. Sockets and links are left out."""
+    for root, dirs, files in os.walk(store):
+        dirs.sort()
+        rel = PurePosixPath(Path(root).relative_to(store).as_posix())
+        st = os.stat(root)
+        who = lambda s: [s.st_mode & 0o7777, name(pwd.getpwuid, s.st_uid), name(grp.getgrgid, s.st_gid)]
+        yield str(rel), who(st), None
+        for f in sorted(files):
+            p = os.path.join(root, f)
+            if f.endswith(('.tmp', '.part')) or os.path.islink(p) or not os.path.isfile(p):
+                continue
+            try:
+                with open(p, 'rb') as h:
+                    st, data = os.fstat(h.fileno()), h.read()
+            except FileNotFoundError:   # renamed or removed this moment: the next copy has it
+                continue
+            yield str(rel / f), who(st) + [len(data), st.st_mtime_ns], data
+
+
+def name(find, number):
+    try:
+        return find(number)[0]
+    except KeyError:
+        return str(number)
+
+
+def pack(have, out):
+    """One line of JSON ({"list", "sent"}), then the bytes of each file in "sent", in that order."""
+    # shortcut: what changed is held in memory, the whole store (100 MB) the first time; stream it when stores pass 1 GB
+    rows, sent, blobs = {}, [], []
+    for path, row, data in saves(STORE):
+        rows[path] = row
+        if data is not None and have.get(path) != row:
+            sent.append(path)
+            blobs.append(data)
+    if len(rows) < 2:
+        sys.exit('d1-guardians-copy: the store is empty: nothing was sent')
+    out.write(json.dumps({'list': rows, 'sent': sent}).encode() + b'\n')
+    for b in blobs:
+        out.write(b)
+    out.flush()
+
+
+def copies():
+    return sorted(p for p in COPIES.glob('2*T*') if (p / 'list.json').is_file())
+
+
+def newest():
+    return (copies() or [None])[-1]
+
+
+def have():
+    last = newest()
+    return json.loads((last / 'list.json').read_text()) if last else {}
+
+
+def whole(path, data):
+    if not path.endswith(('.json', '.json.prev')):
+        return True
+    try:
+        json.loads(data)
+        return True
+    except ValueError:
+        return False
+
+
+def receive(src):
+    head = json.loads(src.readline())
+    rows, sent, last = head['list'], set(head['sent']), newest()
+    for p in rows:
+        if PurePosixPath(p).is_absolute() or '..' in PurePosixPath(p).parts:
+            sys.exit('d1-guardians-copy: a path outside the store was refused')
+    new = COPIES / '.new'
+    shutil.rmtree(new, ignore_errors=True)
+    old, odd = have(), 0
+    for p, row in rows.items():
+        if len(row) == 3:
+            (new / 'files' / p).mkdir(mode=0o700, parents=True, exist_ok=True)
+    for p in head['sent'] + [p for p, row in rows.items() if len(row) > 3 and p not in sent]:
+        to = new / 'files' / p
+        if p in sent:
+            data = src.read(rows[p][3])
+            if len(data) != rows[p][3]:
+                sys.exit('d1-guardians-copy: the connection ended early: the copy before stays')
+            if whole(p, data):
+                to.write_bytes(data)
+                continue
+            odd += 1
+            if len(old.get(p, [])) < 5:
+                rows[p] = None
+                continue
+            rows[p] = old[p]   # and so it is asked for again next time
+        os.link(last / 'files' / p, to)
+    rows = {p: r for p, r in rows.items() if r}
+    if odd:
+        print(f'd1-guardians-copy: {odd} save(s) were not whole: kept as they were', file=sys.stderr)
+    if rows != old:
+        (new / 'list.json').write_text(json.dumps(rows))
+        os.sync()
+        stamp = time.strftime('%Y%m%dT%H%M%S', time.gmtime())
+        while (COPIES / stamp).exists() or last and stamp <= last.name:   # a clock set back must not hide the new copy
+            stamp = f'{(last.name if last and stamp <= last.name else stamp)[:15]}-{time.time_ns()}'
+        new.rename(COPIES / stamp)
+    shutil.rmtree(new, ignore_errors=True)
+    (COPIES / 'synced').touch()
+    names = [p.name for p in copies()]
+    keep = set(names[-NEWEST:])
+    for width, n in ((11, HOURS), (8, DAYS)):
+        keep |= set(sorted({x[:width]: x for x in names}.values())[-n:])
+    for x in set(names) - keep:
+        shutil.rmtree(COPIES / x)
+
+
+def digest(rows):
+    """rows: (path, row, bytes). The same for a store and its copy; the times are left out."""
+    h, files, guardians = hashlib.sha256(), 0, 0
+    for path, row, data in sorted(rows, key=lambda r: r[0]):
+        h.update(json.dumps([path, row[:4], hashlib.sha256(data or b'').hexdigest()]).encode())
+        files += data is not None
+        guardians += path.startswith('together/account-') and path.endswith('.json')
+    return f'{h.hexdigest()} {files} files, {guardians} players on the shared server'
+
+
+def copy_rows():
+    last = newest() or sys.exit('d1-guardians-copy: there is no copy yet')
+    for p, row in have().items():
+        yield p, row, (last / 'files' / p).read_bytes() if len(row) > 3 else None
+
+
+def set_aside():
+    if STORE.exists():
+        to = STORE.parent / 'store-aside' / time.strftime('%Y%m%dT%H%M%S', time.gmtime())
+        to.parent.mkdir(mode=0o700, exist_ok=True)
+        os.utime(STORE)   # d1-retention counts 30 days from here
+        STORE.rename(to if not to.exists() else f'{to}-{time.time_ns()}')
+
+
+def own(path, row):
+    os.chmod(path, row[0])
+    if os.geteuid() == 0:
+        shutil.chown(path, *(int(x) if x.isdigit() else x for x in row[1:3]))
+
+
+def adopt():
+    last = newest() or sys.exit('d1-guardians-copy: there is no copy: the store stays as it is')
+    new = STORE.with_name('store.new')
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.copytree(last / 'files', new)   # copied, not linked: the servers write here
+    rows = have()
+    for p in sorted(rows, reverse=True):   # a folder after what is in it
+        own(new / p, rows[p])
+        if len(rows[p]) > 3:
+            os.utime(new / p, ns=(rows[p][4], rows[p][4]))
+    os.sync()
+    set_aside()
+    new.rename(STORE)
+
+
+def empty():
+    st = os.stat(STORE)
+    row = [st.st_mode & 0o7777, str(st.st_uid), str(st.st_gid)]
+    set_aside()
+    STORE.mkdir()
+    own(STORE, row)
+
+
+def peer(op, data=b''):
+    to = os.environ.get('D1W_PEER_SSH') or sys.exit('d1-guardians-copy: D1W_PEER_SSH is not set: the other machine does the copying')
+    r = subprocess.run(['ssh', '-C', '-i', KEY, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=10',
+                        '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=accept-new', to, op], input=data, stdout=subprocess.PIPE)
+    if r.returncode:
+        sys.exit(f'd1-guardians-copy: {op} on the other machine failed: no new copy')
+    return r.stdout
+
+
+class Sink(bytearray):
+    write = bytearray.extend
+    flush = bytearray.__len__
+
+
+def main(op, arg=None):
+    os.umask(0o077)
+    if op == 'serve':
+        op = os.environ.get('SSH_ORIGINAL_COMMAND', '')
+        if op not in ('have', 'send', 'receive', 'digest'):
+            sys.exit('d1-guardians-copy: not allowed')
+    COPIES.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = open(COPIES / 'lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    out, src = sys.stdout.buffer, sys.stdin.buffer
+    if op == 'have':
+        out.write(json.dumps(have()).encode())
+    elif op == 'send':
+        in_charge() or sys.exit('d1-guardians-copy: this machine is not in charge: it has no Guardians to give')
+        pack(json.loads(src.read()), out)
+    elif op == 'receive':
+        in_charge() and sys.exit('d1-guardians-copy: this machine is in charge: it takes no copy')
+        receive(src)
+    elif op == 'push' or op == 'sync' and in_charge():
+        data = Sink()
+        pack(json.loads(peer('have')), data)
+        peer('receive', bytes(data))
+    elif op == 'sync':
+        receive(io.BytesIO(peer('send', json.dumps(have()).encode())))
+    elif op == 'keep':
+        data = Sink()
+        pack(have(), data)
+        receive(io.BytesIO(data))
+    elif op == 'digest':
+        print(digest(saves(STORE) if arg == 'store' else copy_rows()))
+    elif op == 'adopt':
+        adopt()
+    elif op == 'aside':
+        empty()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main(*(sys.argv[1:3] or ['']))

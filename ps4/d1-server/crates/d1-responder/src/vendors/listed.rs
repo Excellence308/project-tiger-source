@@ -4,8 +4,10 @@
 //!
 //! The list of the 503 and 205 holds 50 and is full, the profile's holds 20 and is full. The account object has one of its own:
 //! field [12] of `0x808018c7`, a list of 64 `{i16 flag, u8 state}`. The client lays it over its flags in pass 5 of the full
-//! build (`0x28BC60`, 56578), whatever kind the flag is. The short build leaves it out, but a vendor's stock reads the class
-//! and the character's level too, which only the full one has. **Not seen in the game yet.**
+//! build (`0x28BC60`, 56578). The passes run from 9 down to 0: what the account keeps by itself comes after it, its licences
+//! (kind 2 of the flag table, field [14], pass 3) and what it acquired (kind 1, field [10], pass 4), so a flag of these kinds
+//! is **put out again** here and has to go into its own field. Kinds 0 and 3 stay. The short build leaves the list out, but a
+//! vendor's stock reads the class and the character's level too, which only the full one has.
 //!
 //! What goes in, by the vendors' own definitions:
 //! - **5602** and **3223**: the rank packages of Variks (Judgment's Tribute) and Petra (the Queen's Blessing), while one waits;
@@ -15,9 +17,6 @@
 //! - always, ours, as what the original asked for is in no data: **3285**, Petra takes Etheric Light as a donation; **6691 to
 //!   6694**, Zavala's SIVA Crisis bounties, and **5804**, **5810**, **5842**, **5871**, Lord Shaxx's four of one match type each (the
 //!   manifest says both lists offer all four at a time); **6929**, two Perfected Ornaments for an Age of Triumph one at Shiro-4;
-//! - always too, what came with an edition or an order nobody can buy any more (#1990), ours to give to everybody: **5022**, The Taken
-//!   King's Collector's Edition (three emotes, three shaders, three class items); **6032** to **6034**, the Rise of Iron orders' Iron
-//!   Gjallarwing, Gjallar Horn and Iron Gjallarhorn. The collections offer them by these flags;
 //! - one flag for each of Tyra Karn's three lists of Iron Lord artifacts, a new one every week. Which ones is ours. 5987 is on
 //!   for everybody already, so Memory of Felwinter is always there;
 //! - **776** and one flag for each of Xûr's Exotic Gear lists, on his weekend: a weapon, a piece of armour for each class, an
@@ -37,7 +36,7 @@ pub const FIELD: usize = 12;
 const COUNT: usize = 8;
 pub(crate) const PLACES: usize = 64;
 
-const ALWAYS: [u16; 14] = [3285, 5022, 5804, 5810, 5842, 5871, 6691, 6692, 6693, 6694, 6929, 6032, 6033, 6034];
+const ALWAYS: [u16; 10] = [3285, 5804, 5810, 5842, 5871, 6691, 6692, 6693, 6694, 6929];
 const TYRAS_ARTIFACTS: [&[u16]; 3] = [&[5986, 5990, 5992], &[5988, 5989], &[5985, 5991]];
 const XUR_PICKS: u16 = 776;
 const XUR: u8 = 5;
@@ -74,6 +73,35 @@ pub fn flags(attributes: &BTreeMap<String, Value>, rank: impl Fn(&str) -> Option
     let unix = u64::try_from(now).unwrap_or(0);
     out.extend(d1_bap::iron_banner::flags(unix).into_iter().chain(d1_bap::seasons::flags(unix)));
     out
+}
+
+/// The account's licences: field [14], 2 bits each, in the order of the flag table's kind 2 (`0x28BEC0`, `+0x5430 + sub`).
+pub const LICENCES: usize = 14;
+/// What came with an edition, an order, a code or an event outside the game, which nobody can get any more (#1990), ours to give to
+/// everybody: every licence a collection's sale asks for, and the Speaker's Frontier Shell. Left out are the expansions' (the 50
+/// have those) and the first factions' class items, whose sales the client's calendar never opens.
+const GONE: [std::ops::RangeInclusive<usize>; 12] = [
+    91..=108,  // flags 2065 to 2082: emblems, a shader
+    116..=117, // 2090, 2091: Frontier Shell, Valkyrie-O5X
+    144..=152, // 2118 to 2126: emblems
+    162..=176, // 2136 to 2150: emblems, Double Banshee, Oracle 99
+    178..=180, // 2152 to 2154
+    185..=191, // 2159 to 2165
+    193..=194, // 2167, 2168
+    216..=216, // 2666: The Inner Circle
+    239..=244, // 4145: Prayer and Pride of Nepal; 4357 to 4361: emblems
+    250..=250, // 5022: The Taken King's Collector's Edition: three emotes, three shaders, three class items
+    253..=253, // 5025: The Old Guard, S-34 Ravensteel, Be Brave
+    256..=258, // 6032 to 6034, the Rise of Iron orders': Iron Gjallarwing, Gjallar Horn, Iron Gjallarhorn
+];
+
+/// The licences' field with everything of [`GONE`].
+pub fn licences() -> anyhow::Result<Vec<u8>> {
+    let mut out = crate::acquired::empty_field(LICENCES)?;
+    for sub in GONE.into_iter().flatten() {
+        *out.get_mut(COUNT + sub).ok_or_else(|| anyhow::anyhow!("licence {sub} is past its field"))? = 2;
+    }
+    Ok(out)
 }
 
 /// The field's struct with `flags` in its list.
@@ -138,5 +166,33 @@ mod tests {
         assert_eq!(only[OFFSET..OFFSET + size], after[OFFSET..OFFSET + size]);
         assert!(only[8..OFFSET].iter().chain(&only[OFFSET + size..]).all(|b| *b == 0), "a delta says this field alone");
         assert!(image(&[1; 65]).is_err());
+        /// Field [14] and its first licence: the client reads `+0x5430`.
+        const FIRST: usize = 21544 + COUNT;
+        let account = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/vendor/account-currencies.bin")).unwrap();
+        let with = object(&crate::acquired::serve(account, LICENCES, licences()));
+        assert_eq!((FIRST, with[FIRST + 250], with[FIRST + 251], with[FIRST + 258]), (0x5430, 2, 0, 2));
+        assert_eq!((&with[..FIRST], &with[FIRST + 512..]), (&before[..FIRST], &before[FIRST + 512..]));
+    }
+
+    /// The flags of the client's own fields do nothing in the list; each licence a collection's sale asks for is given.
+    #[test]
+    fn a_licence_is_in_its_own_field_and_not_in_the_list() {
+        let rows = || crate::tables::rows(include_str!("../../../../../fixtures/56578/vendor/vendor-condition-flags.tsv"));
+        let kept: Vec<u16> = rows().filter(|r| ["1", "2"].contains(&r[1])).map(|r| r[0].parse().unwrap()).collect();
+        for day in 0..365 {
+            assert!(at(WEDNESDAY + day * 86_400).iter().all(|f| !kept.contains(f)));
+        }
+        let given: Vec<usize> = GONE.into_iter().flatten().collect();
+        let licence = |flag: &str| rows().find(|r| r[0] == flag && r[1] == "2").map(|r| r[2].parse::<usize>().unwrap());
+        // The expansions: The Dark Below to Rise of Iron.
+        let owned = ["2669", "2670", "5021", "6029"];
+        for r in crate::tables::rows(include_str!("../../../../../fixtures/56578/vendor/vendor-sale-conditions.tsv")) {
+            if !["31", "32", "33", "40", "41", "42", "43", "100"].contains(&r[0]) {
+                continue;
+            }
+            for flag in r[2].split([';', ',']).filter_map(|o| o.strip_prefix("1:")).filter(|f| !owned.contains(f)) {
+                assert!(licence(flag).is_none_or(|sub| given.contains(&sub)), "{}.{}: {flag}", r[0], r[1]);
+            }
+        }
     }
 }

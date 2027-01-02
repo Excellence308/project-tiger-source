@@ -13,6 +13,7 @@
 
 #include "d1abilities.h"
 #include "d1camera.h"
+#include "d1play.h"
 
 enum { PLACE = 0x768, STACK_PLACE = 0xB30, STACK_BACK = 0x50, AHEAD = 0x494, UP = 0x4A0, CAMERA_SIZE = 0x7A0 };
 #define DEGREE 0.017453292f
@@ -172,7 +173,7 @@ static int hud_away(void) {
 
 void d1_camera_frame(u64 cui_manager) {
     static int away;
-    int now = hud_away();
+    int now = hud_away() || d1_play_hud_off();
     if (now || away) d1_hud_show(cui_manager, !now);  // every frame: the game makes its HUD anew
     away = now;
 }

@@ -8,7 +8,7 @@ import { ServersScreen } from "./ServersScreen";
 
 afterEach(cleanup);
 
-const saved: ServersState = { servers: "hosted", thisPcWhy: "", keySaved: true, guardian: "Ada_1", renameWhy: "", resetWhy: "", notice: "", error: "" };
+const saved: ServersState = { servers: "hosted", thisPcWhy: "", guardian: "Ada_1", renameWhy: "", resetWhy: "", notice: "", error: "" };
 const none = () => undefined;
 const nav = { servers: true, onTab: none, onBack: none, onOther: none };
 const box = () => screen.getByLabelText<HTMLInputElement>("Guardian name");
@@ -64,57 +64,19 @@ describe("ServersScreen", () => {
   });
 
   it("has no name box without a Guardian, and says why a name cannot be changed", () => {
-    const why = "Save your tester key first.";
+    const why = "You choose a name the first time you play.";
     const { rerender } = render(<ServersScreen state={{ ...saved, guardian: "" }} onAction={none} nav={nav} />);
     expect(screen.queryByRole("textbox")).toBeNull();
-    rerender(<ServersScreen state={{ ...saved, keySaved: false, renameWhy: why }} onAction={none} nav={nav} />);
+    rerender(<ServersScreen state={{ ...saved, renameWhy: why }} onAction={none} nav={nav} />);
     expect([box().disabled, screen.getByText(why) !== null]).toEqual([true, true]);
   });
 
-  it("sends the key once and forgets it at once", () => {
+  it("signs in with Discord, and no word of a key is on the page", () => {
     const onAction = vi.fn();
-    const none_yet: ServersState = { ...saved, keySaved: false };
-    const keyBox = () => screen.getByLabelText<HTMLInputElement>("Tester key");
-    const { container, rerender } = render(<ServersScreen state={none_yet} onAction={onAction} nav={nav} />);
-    expect([keyBox().type, button("Save key").disabled]).toEqual(["password", true]);
-    fireEvent.change(keyBox(), { target: { value: "d1t_abc" } });
-    expect(button("Display").disabled).toBe(true);
-    fireEvent.click(button("Save key"));
-    fireEvent.keyDown(keyBox(), { key: "Enter" });  // empty now: nothing more is sent
-    expect(onAction.mock.calls).toEqual([[{ type: "settings/save-key", payload: { key: "d1t_abc" } }]]);
-    expect([keyBox().value, container.innerHTML.includes("d1t_abc")]).toEqual(["", false]);
-    rerender(<ServersScreen state={{ ...none_yet, error: "That key is too short." }} onAction={onAction} nav={nav} />);
-    expect([status(), keyBox().value]).toEqual(["That key is too short.", ""]);
-    expect(document.activeElement).toBe(keyBox());
-    fireEvent.change(keyBox(), { target: { value: "d1t_abcd" } });
-    fireEvent.click(button("Save key"));
-    rerender(<ServersScreen state={{ ...saved, notice: "Your key is saved." }} onAction={onAction} nav={nav} />);
-    expect([screen.queryByLabelText("Tester key"), status()]).toEqual([null, "Your key is saved."]);
-    expect(document.activeElement).toBe(button("Change key..."));
-  });
-
-  it("changes a saved key: Enter saves the key and not the name, a refused one leaves the box, Cancel closes it", () => {
-    const onAction = vi.fn();
-    const { rerender } = render(<ServersScreen state={saved} onAction={onAction} nav={nav} />);
-    fireEvent.change(box(), { target: { value: "Bob" } });
-    fireEvent.click(button("Change key..."));
-    const keyBox = screen.getByLabelText<HTMLInputElement>("Tester key");
-    fireEvent.change(keyBox, { target: { value: "d1t_abc" } });
-    expect(fireEvent.keyDown(keyBox, { key: "Enter" })).toBe(false);  // the form is not submitted
-    expect(onAction.mock.calls).toEqual([[{ type: "settings/save-key", payload: { key: "d1t_abc" } }]]);
-    rerender(<ServersScreen state={{ ...saved, error: "That key is too short." }} onAction={onAction} nav={nav} />);
-    expect([screen.queryByLabelText("Tester key") !== null, box().value]).toEqual([true, "Bob"]);
-    expect(document.activeElement).toBe(screen.getByLabelText("Tester key"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Cancel" })[0]);
-    expect([screen.queryByLabelText("Tester key"), document.activeElement]).toEqual([null, button("Change key...")]);
-    fireEvent.click(button("Change key..."));
-    fireEvent.change(screen.getByLabelText("Tester key"), { target: { value: "d1t_abcd" } });
-    fireEvent.click(button("Save key"));
-    rerender(<ServersScreen state={{ ...saved, guardian: "", notice: "Your key is saved." }} onAction={onAction} nav={nav} />);
-    expect([screen.queryByRole("textbox"), document.activeElement]).toEqual([null, button("Change key...")]);  // another key: no name yet
-    button("Back").focus();
-    rerender(<ServersScreen state={{ ...saved, servers: "local", notice: "Saved." }} onAction={onAction} nav={nav} />);
-    expect(document.activeElement).toBe(button("Back"));  // an answer that is not about the key leaves the focus alone
+    const { container } = render(<ServersScreen state={saved} onAction={onAction} nav={nav} />);
+    fireEvent.click(button("Sign in with Discord"));
+    expect(onAction.mock.calls).toEqual([[{ type: "settings/sign-in" }]]);
+    expect(container.textContent).not.toMatch(/\bkey\b/i);
   });
 
   it("starts the chosen Guardian over, and only after Are you sure", () => {
@@ -128,26 +90,21 @@ describe("ServersScreen", () => {
     fireEvent.click(button("Start over on This PC..."));
     fireEvent.click(button("Start over"));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    fireEvent.click(guardian("Test servers"));
-    fireEvent.click(button("Start over on the Test servers..."));
-    expect(screen.getByRole("alertdialog").textContent).toMatch(/on the Test servers start again.*An operator can undo/);
+    fireEvent.click(guardian("Our servers"));
+    fireEvent.click(button("Start over on Our servers..."));
+    expect(screen.getByRole("alertdialog").textContent).toMatch(/on Our servers start again.*An operator can undo/);
     expect(document.activeElement).toBe(button("Keep my Guardian"));
     fireEvent.click(button("Start over"));
     rerender(<ServersScreen state={{ ...saved, error: "A game of yours is still connected." }} onAction={onAction} nav={nav} />);
     expect(status()).toBe("A game of yours is still connected.");
-    for (const [name, where] of [["Our servers", "Our servers"], ["Modded servers", "the Modded servers"], ["This PC, Test", "This PC, Test"], ["This PC, Modded", "This PC, Modded"]]) {
-      fireEvent.click(guardian(name));
-      fireEvent.click(button(`Start over on ${where}...`));
-      fireEvent.click(button("Start over"));
-    }
-    expect(onAction.mock.calls).toEqual(["this-pc", "test", "ours", "modded", "test-this-pc", "modded-this-pc"].map((server) => [{ type: "settings/start-over", payload: { confirmed: true, server } }]));
+    expect(onAction.mock.calls).toEqual(["this-pc", "ours"].map((server) => [{ type: "settings/start-over", payload: { confirmed: true, server } }]));
   });
 
   it("says why a Guardian cannot be chosen, and offers nothing while a game runs", () => {
-    const { rerender } = render(<ServersScreen state={{ ...saved, keySaved: false, thisPcWhy: "This PC needs Windows." }} onAction={none} nav={nav} />);
-    expect(["Our servers", "Test servers", "Modded servers", "This PC", "This PC, Test", "This PC, Modded"].map((name) => guardian(name).disabled)).toEqual([false, true, true, true, true, true]);
+    const { rerender } = render(<ServersScreen state={{ ...saved, thisPcWhy: "This PC needs Windows." }} onAction={none} nav={nav} />);
+    expect(["Our servers", "This PC"].map((name) => guardian(name).disabled)).toEqual([false, true]);
     const row = within(screen.getByRole("group", { name: "New Guardian" }));
-    for (const why of ["The Test and Modded servers need your tester key.", "This PC needs Windows."]) expect(row.getAllByText(why).length).toBe(1);
+    expect(row.getAllByText("This PC needs Windows.").length).toBe(1);
     rerender(<ServersScreen state={{ ...saved, resetWhy: "Close the game first." }} onAction={none} nav={nav} />);
     expect([button("Start over on Our servers...").disabled, screen.getByText("Close the game first.") !== null]).toEqual([true, true]);
   });

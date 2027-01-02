@@ -1,0 +1,11 @@
+# What it does without a game: modrun mods/harder-enemies mods/harder-enemies/events.txt
+expect damage dealt 75%, taken 150%
+where world
+set how "Worse every minute"
+expect damage dealt 100%, taken 100%
+at 190
+frame
+expect damage dealt 91%, taken 145%
+expect Enemies hit for 145%
+off
+expect damage dealt 100%, taken 100%

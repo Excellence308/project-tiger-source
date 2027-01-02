@@ -52,6 +52,20 @@ export function armTriggerWaits(text) {
   return out.join("\n");
 }
 
+// A thread that waits on one spot after another arms them all in front of the first wait: a client fires a trigger only while it is armed, so
+// a party that had run through the next spot while the fight before it went on was never seen there, and the step waited for ever. A fire
+// is kept until the next reset(). Ours. An arm with a comment of its own stays where it is.
+export function armChains(text) {
+  return text.split(/^(?=\S)/m).map((block) => {
+    if (!/^(?:script|def) /.test(block)) return block;
+    const arms = [...block.matchAll(/^    (\w+)\.reset\(\)\n(?=    sleep_until\(\1\.is_triggered\(\)\))/gm)];
+    if (arms.length < 2) return block;
+    const later = arms.slice(1).map((m) => m[0]);
+    for (const l of later) if (block.split(l).length !== 2) return block; // armed more than once: it wants another fire
+    return later.reduce((b, l) => b.replace(l, ""), block).replace(arms[0][0], arms[0][0] + later.join(""));
+  }).join("");
+}
+
 // An objective class that binds `_player_trigger` arms it first in announce() (rule 1, but in front of the wait
 // for the incoming line, which is ours: whoever runs through the spot while it plays has arrived).
 export function armObjectiveClass(text) {
@@ -80,7 +94,7 @@ export function armPolledTriggers(text) {
   return `${text.replace(/\n*$/, "\n")}\n# read in a def, so armed once here\n@startup()\nscript arm_polled_triggers():\n${names.map((n) => `    ${n}.reset()\n`).join("")}`;
 }
 
-export const armScript = (text) => armPolledTriggers(armTriggerWaits(armObjectiveClass(text)));
+export const armScript = (text) => armPolledTriggers(armChains(armTriggerWaits(armObjectiveClass(text))));
 
 export const isScriptFile = (file) => /\.(es|esp|esu)$/.test(file);
 

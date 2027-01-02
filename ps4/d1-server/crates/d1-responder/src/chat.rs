@@ -1372,7 +1372,7 @@ static SECRET: OnceLock<Option<String>> = OnceLock::new();
 
 /// Whose connection a web API request came over (`None`: nobody's word).
 #[derive(Debug, Clone)]
-struct Seated(Option<String>);
+pub(crate) struct Seated(pub(crate) Option<String>);
 
 /// The relay's first line on the web API's seat port; anything else is not the relay.
 async fn read_seat(stream: &mut tokio::net::TcpStream, secret: &str) -> Option<Seated> {
@@ -1390,7 +1390,7 @@ async fn read_seat(stream: &mut tokio::net::TcpStream, secret: &str) -> Option<S
     Some(Seated(name.map(str::to_owned)))
 }
 
-struct SeatListener(tokio::sync::mpsc::Receiver<(tokio::net::TcpStream, Seated)>);
+pub(crate) struct SeatListener(tokio::sync::mpsc::Receiver<(tokio::net::TcpStream, Seated)>);
 
 impl axum::serve::Listener for SeatListener {
     type Io = tokio::net::TcpStream;
@@ -1412,6 +1412,27 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Seat
     fn connect_info(stream: axum::serve::IncomingStream<'_, SeatListener>) -> Self {
         stream.remote_addr().clone()
     }
+}
+
+/// The connections of `listener` that begin with the relay's line.
+pub(crate) fn seat_listener(listener: tokio::net::TcpListener, secret: String) -> SeatListener {
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            let (tx, secret) = (tx.clone(), secret.clone());
+            tokio::spawn(async move {
+                let line = tokio::time::timeout(Duration::from_secs(10), read_seat(&mut stream, &secret));
+                if let Ok(Some(seat)) = line.await {
+                    let _ = tx.send((stream, seat)).await;
+                }
+            });
+        }
+    });
+    SeatListener(rx)
 }
 
 /// `D1_CHAT_SEAT_BIND`: the web API once more, where the relay says whose each connection is, so that the sessions a
@@ -1436,23 +1457,7 @@ pub fn serve_web_seat(app: axum::Router) {
             Ok(l) => l,
             Err(e) => return warn!("⛔ chat: cannot bind {addr}: {e}"),
         };
-        let (tx, rx) = tokio::sync::mpsc::channel(16);
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                };
-                let (tx, secret) = (tx.clone(), secret.clone());
-                tokio::spawn(async move {
-                    let line = tokio::time::timeout(Duration::from_secs(10), read_seat(&mut stream, &secret));
-                    if let Ok(Some(seat)) = line.await {
-                        let _ = tx.send((stream, seat)).await;
-                    }
-                });
-            }
-        });
-        let _ = axum::serve(SeatListener(rx), app.into_make_service_with_connect_info::<Seated>()).await;
+        let _ = axum::serve(seat_listener(listener, secret), app.into_make_service_with_connect_info::<Seated>()).await;
     });
 }
 

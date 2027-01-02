@@ -1,0 +1,17 @@
+{
+    "id": "stopwatch",
+    "name": "Stopwatch",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Times your runs: one key starts, stops and clears it. It can also start by itself as soon as you arrive.",
+    "group": "HUD and information",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "this-pc"],
+    "settings": [
+        { "key": "key", "type": "key", "label": "Start, stop, clear", "default": "p" },
+        { "key": "arrive", "type": "bool", "label": "Start when I arrive somewhere", "default": false }
+    ]
+}

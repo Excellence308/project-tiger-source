@@ -4,7 +4,7 @@
  * block says so: `fly` (he hovers and follows the stick) or a new number in `go` (one move to `to`). Every handle is looked up
  * again on every tick and checked the way the game checks it; without a Guardian in the world nothing is written.
  *
- * Moving means what the emulator's own "Teleport forward" (its Test server menu) does: the unit's transform (+0xC0, +0xE0)
+ * Moving means what the emulator's own "Teleport forward" (This PC's test teleport) does: the unit's transform (+0xC0, +0xE0)
  * and its rigid body (+0x1C0, velocity +0x230) go together.
  *
  *   gcc -O2 -mavx -ffreestanding -fPIC -fno-stack-protector -fcf-protection=none -fno-asynchronous-unwind-tables -mno-red-zone

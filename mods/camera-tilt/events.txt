@@ -1,0 +1,40 @@
+# What it does without a game: modrun mods/camera-tilt mods/camera-tilt/events.txt
+where world
+body 0 0 0 0 0 0 10
+at 2
+frame
+at 2.05
+body 0 0 0 0 0 0 20
+frame
+expect tilt -
+at 2.1
+frame
+at 9
+frame
+at 9.1
+frame
+at 9.2
+frame
+at 9.3
+frame
+at 9.4
+frame
+at 9.5
+frame
+at 9.6
+frame
+at 9.7
+frame
+at 9.8
+frame
+at 9.9
+frame
+at 10
+frame
+expect tilt 0
+set way "Upside down"
+frame
+expect tilt 180
+where orbit
+frame
+expect tilt 0

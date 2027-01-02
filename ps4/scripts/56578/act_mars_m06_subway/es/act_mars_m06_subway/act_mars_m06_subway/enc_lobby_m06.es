@@ -287,6 +287,7 @@ script lane_s_press():
 
 script lane_s_rear():
     pt_s_back_spawn.reset()
+    pt_n_plat_spawn.reset()
     sleep_until(pt_s_back_spawn.is_triggered())
     sleep(1)
     sq_s_back_support1.set_task("0xD1A64DC8")
@@ -297,7 +298,6 @@ script lane_s_rear():
     carry_mark(sq_s_back_support2)
     sq_s_back_support2.place()
     placed_sq_s_back_support2 = true
-    pt_n_plat_spawn.reset()
     sleep_until(pt_n_plat_spawn.is_triggered())
     sq_s_back_support1.set_task("0x2B95E7DD")
     sq_s_back_support2.set_task("0x2B95E7DD")

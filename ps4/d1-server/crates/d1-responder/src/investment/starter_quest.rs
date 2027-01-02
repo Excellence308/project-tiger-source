@@ -604,7 +604,6 @@ fn offered_late(s: &Snapshot, now: u64) -> Vec<Vec<u16>> {
         (vec![5099, 5100], COURT_OF_ORYX, regicide),
         (vec![5104], 0x6b20_67f5, is_done(s, 0x2add_f94e)),     // Lost and Found, after The Vanguard's Hand
         (vec![6291], 0x2614_73d0, iron_tomb),                   // We Found a Rifle
-        (vec![1164], JOLLY_HOLLIDAY, super::counts::has(s, "last_word")),
         (vec![5173], TWO_GUARDIANS, starter_line(s.class_type).is_some_and(|l| is_done(s, l))),
     ];
     let mut out: Vec<_> = of.into_iter().filter(|(_, line, due)| *due && open(*line)).map(|f| f.0).collect();

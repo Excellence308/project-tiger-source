@@ -96,8 +96,8 @@ type ClientAction =
 
 ### Strict Secret Boundary
 - **Relay URL (`wss://...`):** NEVER crosses the bridge into JS. `d1_hosted::fetchRelay` keeps it in C++ memory only and passes it to `Start-D1Session.ps1`'s child environment block.
-- **Tester key (`d1t_...`):** Moves in one direction only (`setup/save-key`, `settings/save` if edited) on explicit submit/paste. The React component immediately clears its controlled input/clipboard buffer on send; C++ parses, validates, atomically writes `tester-key.txt`, and wipes temporary strings with `SecureZeroMemory`.
-- **What C++ sends back to JS:** Only `keyPresent: boolean`, `keyMasked: string` (all but last 4 chars masked as bullets), and pre-redacted plain-word status/failure text (`hosted.cpp`, `diag.cpp`).
+- **This PC's secret (`d1t_...`):** Never crosses the bridge in either direction. The page only asks for "Sign in with Discord" (`settings/sign-in`).
+- **What C++ sends back to JS:** Only pre-redacted plain-word status/failure text (`hosted.cpp`, `diag.cpp`).
 
 ### Threading & State Updates
 - All C++ background threads (`runCheckWorker`, `runUpdateWorker`, `setup_wizard` jobs, relay fetch, report packager/uploader) post lightweight Win32 `WM_APP + N` messages to the UI thread (`destiny_main.cpp`), just as today.

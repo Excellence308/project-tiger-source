@@ -16,7 +16,7 @@ test('new commands answer ephemerally with real channel mentions, and fall back 
  assert.ok(reply('known').content.includes('<#555555555555555555>'));
  assert.ok(reply('rules').content.includes('bring your own game'));
  const setup=reply('setup');
- assert.ok(setup.content.includes('update 01.33 (build 56578)')&&setup.content.includes('mission-status')&&setup.content.includes('/tester-key')&&setup.content.includes('Set up everything')&&setup.content.includes('Paste'));
+ assert.ok(setup.content.includes('update 01.33 (build 56578)')&&setup.content.includes('mission-status')&&setup.content.includes('with no key')&&!setup.content.includes('/tester-key')&&setup.content.includes('Set up everything'));
  assert.equal(setup.components[0].components[0].url,'https://github.com/p3n1cillin/project-tiger-source/releases/latest');
  assert.ok(commandReply('known',[],[]).data.content.includes('#known-issues'));
  assert.deepEqual(reply('known').allowed_mentions,{parse:[]});

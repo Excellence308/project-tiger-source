@@ -1,6 +1,6 @@
 # Mission sandbox
 
-**Click "Mission sandbox" in the launcher** (Test server, Test tools).
+**Click "Mission sandbox" in the launcher** (This PC, Tools).
 
 A page on your own computer that runs a mission's real scripts against a simulated player: watch it in 3D or on a flat
 map, take it apart into steps, change it, play it again, export it as a mod. No game is running. What you see is what
@@ -108,7 +108,7 @@ player stood.
 ## Watch a running game
 
 **With the launcher:** play a mission in a **This PC** session, open the Mission sandbox and switch **Live** on. It finds the
-session by itself, and its buttons act in the game. Our servers and Test servers can't be watched.
+session by itself, and its buttons act in the game. Our servers can't be watched.
 
 **From a checkout:** on the computer that runs the servers, start them with `D1_SCRIPTS_STATE=<folder>` (off by default) and the sandbox
 with `--state <folder>`, then switch **Live** on:
@@ -164,7 +164,7 @@ A move is a move in the script's order, within one phase: no script can set wher
 that an encounter script places cannot be taken out on its own, only the call that starts the encounter.
 
 **Export as mod** writes `<user data>/ProjectTiger/mods/<name>/` (`mod.json` and the mission's scripts) for your own
-This PC or local Test server. To play it there, start the server with `D1_SCRIPTS_MOD=<that folder>` in its
+This PC. To play it there, start the server with `D1_SCRIPTS_MOD=<that folder>` in its
 environment (mission scripts on, as for any scripted activity): the mod's world then runs the mod's scripts, every other
 world its own. The script host says so in its log; a missing or broken mod leaves the normal scripts and says why.
 Shared hosted sets never load a mod. Not yet tried in a running game.

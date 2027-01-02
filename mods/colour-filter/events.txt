@@ -1,0 +1,11 @@
+# What it does without a game: modrun mods/colour-filter mods/colour-filter/events.txt
+where orbit
+frame
+absent rect
+where world
+frame
+expect rect 0 0 1920 1080 ff993326
+set filter "Rose"
+set strength 50
+frame
+expect ff55997f

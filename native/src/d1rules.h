@@ -5,7 +5,7 @@
 #include <math.h>
 #include <string.h>
 
-// The test teleport is a Test server feature: the launchers leave D1_TELEPORT unset anywhere else.
+// The test teleport is for This PC only: the launchers leave D1_TELEPORT unset anywhere else.
 static inline int d1_teleport_allowed(const char* env) { return env && !strcmp(env, "1"); }
 
 // The system language for sceSystemServiceParamGetInt: the launchers' D1_LAUNCHER_LANGUAGE, one of the ids
@@ -17,13 +17,11 @@ static inline int d1_language(const char* env) {
     return 1;
 }
 
-// Which servers these are, for mods that don't run on all of them: "our", "test" or "this-pc". D1_MODS_SERVER goes first, then what the
+// Which servers these are, for mods that don't run on all of them: "our" or "this-pc". D1_MODS_SERVER goes first, then what the
 // launchers say (D1_LAUNCHER_SERVERS). Our servers unless something says otherwise, so a mod that isn't for them never runs there by mistake.
-// The Modded servers take what the Test servers do.
 static inline const char* d1_mods_server(const char* own, const char* launcher) {
-    if (own && *own) return own;
-    if (launcher && (!strcmp(launcher, "this-pc") || !strcmp(launcher, "test-this-pc") || !strcmp(launcher, "modded-this-pc"))) return "this-pc";
-    return launcher && (!strcmp(launcher, "test") || !strcmp(launcher, "modded")) ? "test" : "our";
+    const char* say = own && *own ? own : launcher;
+    return say && !strcmp(say, "this-pc") ? "this-pc" : "our";
 }
 
 // Frame-rate rules that hold with and without interpolation.

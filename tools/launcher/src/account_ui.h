@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - the Guardian name dialog of the hosted servers: "Create your Guardian" (a name and the start choice, shown when the servers
-// have no account for this tester key yet) and "Change your Guardian name" (Settings, Servers). It is drawn over the screen behind it (like a
+// have no account for this PC yet) and "Change your Guardian name" (Settings, Servers). It is drawn over the screen behind it (like a
 // message, see d1ui::setOverlayOpen). The dialog asks nothing of the network: it hands the tester's choice to the main window (takeSubmit),
 // which makes the request and calls setError / close with the answer. See d1l/account.h for the rules.
 #pragma once

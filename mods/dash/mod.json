@@ -1,0 +1,18 @@
+{
+    "id": "dash",
+    "name": "Dash",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "A quick burst in the direction you are going, on the ground or in the air, for every class.",
+    "group": "Movement",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "dash", "type": "key", "label": "Dash", "default": "left_alt" },
+        { "key": "strength", "type": "number", "label": "Strength (metres a second)", "min": 6, "max": 30, "step": 2, "default": 16 },
+        { "key": "wait", "type": "number", "label": "Seconds between two", "min": 0, "max": 10, "step": 0.5, "default": 2 }
+    ]
+}

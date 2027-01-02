@@ -1,0 +1,16 @@
+{
+    "id": "low-gravity",
+    "name": "Low gravity",
+    "version": "1.0.0",
+    "author": "Project Tiger contributors",
+    "description": "Jump as on the Moon, float like a feather, or feel twice as heavy.",
+    "group": "Movement",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["this-pc"],
+    "settings": [
+        { "key": "pull", "type": "choice", "label": "Gravity", "options": ["Feather", "Moon", "Half", "Twice as heavy"], "default": "Moon" }
+    ]
+}

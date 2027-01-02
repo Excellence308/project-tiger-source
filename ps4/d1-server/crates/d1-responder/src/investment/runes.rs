@@ -8,6 +8,8 @@
 //! their own, in stacks. Which rune opens which statue is in the items as well (the flag each gives whoever holds it), so the
 //! client offers the statue only to somebody who has one.
 //!
+//! A victory also brings the first of the week's three Dreadnaught bounties ([`BOUNTIES`]), and each one turned in the next.
+//!
 //! Known of the original: a Stolen Rune comes from the first tier and an Antiquated one from the second, "a chance". Ours:
 //! how good the chance is, and that everybody who took part has their rune charged, not the summoner alone.
 
@@ -18,6 +20,41 @@ use super::store_io;
 pub const CHARGED: [(u32, u32, u32, u32); 2] = [(2_620_224_196, 342_707_700, 3, 1), (2_906_158_273, 342_707_703, 3, 2)];
 /// Out of 1000 (ours): that somebody without an uncharged rune finds one, and for the summoner.
 const FOUND: [u32; 2] = [500, 1000];
+
+/// The Dreadnaught's sixteen bounties, by what they pay: 250, 500 and 750 reputation with Crota's Bane, the last the Challenges of
+/// the Court. No vendor of the build has them. Known of the original (Destiny Wiki, "Bounty"): one sequence a week, the first for
+/// taking part in the Court, each next one for the one before. Ours: that a sequence has one of each, and which.
+const BOUNTIES: [std::ops::RangeInclusive<u16>; 3] = [8052..=8058, 8059..=8064, 8065..=8067];
+/// The week the last sequence began in.
+const SEQUENCE: &str = "investment.court_bounties";
+
+/// One of the sequence's `step`, unless the character already has one of any step.
+fn bounty(s: &mut Snapshot, step: usize, template: &[u8]) -> Option<String> {
+    let of: Vec<u16> = BOUNTIES.get(step)?.clone().collect();
+    if BOUNTIES.into_iter().flatten().any(|c| !s.instances_of(c).is_empty()) {
+        return None;
+    }
+    let one = of[(s.minted.first()? % of.len() as u64) as usize];
+    Some(super::starter_quest::new_step(s, one, template).map_or_else(|e| format!("no Dreadnaught bounty: {e}"), |_| format!("the Dreadnaught bounty {one}")))
+}
+
+/// The week's first bounty, for who took part in a victory. With no room for it, the next victory brings it.
+fn first_bounty(s: &mut Snapshot, week: u64, template: &[u8]) -> Option<String> {
+    if s.attribute(SEQUENCE).and_then(|w| w.as_u64()) == Some(week) {
+        return None;
+    }
+    let note = bounty(s, 0, template)?;
+    if BOUNTIES[0].clone().any(|c| !s.instances_of(c).is_empty()) {
+        s.set_attribute(SEQUENCE, week.into());
+    }
+    Some(note)
+}
+
+/// The sequence's next bounty, when `content` of it was turned in.
+pub(super) fn next_bounty(s: &mut Snapshot, content: u16, template: &[u8]) -> Option<String> {
+    let step = BOUNTIES.iter().position(|b| b.contains(&content))?;
+    bounty(s, step + 1, template)
+}
 
 fn content(hash: u32) -> Result<u16, String> {
     crate::content::item_index(hash).ok_or_else(|| format!("item {hash} is not in this build"))
@@ -56,7 +93,7 @@ fn change(held: &[u32], edit: impl FnOnce(&mut Snapshot) -> Result<Option<String
     let profile = own.ok_or_else(|| anyhow::anyhow!("the store has no decoded profile"))?;
     let s = Snapshot { profile, ..Default::default() };
     let instances: Vec<u64> = held.iter().filter_map(|h| crate::content::item_index(*h)).flat_map(|c| s.instances_of(c)).collect();
-    let before = store_io::load(&instances, 1)?;
+    let before = store_io::load(&instances, 2)?; // a rune and a bounty
     let mut after = before.clone();
     let Some(note) = edit(&mut after).map_err(anyhow::Error::msg)? else { return Ok(None) };
     let committed = store_io::commit(&before, &after, &note)?;
@@ -76,10 +113,12 @@ pub fn spend(item: u32, n: u32) -> anyhow::Result<String> {
 pub fn won(tier: u32, summoner: bool, rng: &mut crate::rewards::Rng) -> anyhow::Result<Option<String>> {
     let found = rng.chance(FOUND[usize::from(summoner)]);
     let held: Vec<u32> = CHARGED.iter().filter(|r| r.3 == tier).map(|r| r.0).collect();
-    if held.is_empty() {
-        return Ok(None); // the last tier charges nothing
-    }
-    change(&held, |s| charge(s, tier, found, &store_io::template()))
+    let week = super::allegiance::week_of(crate::player_store::unix_now());
+    change(&held, |s| {
+        let template = store_io::template();
+        let notes: Vec<String> = charge(s, tier, found, &template)?.into_iter().chain(first_bounty(s, week, &template)).collect();
+        Ok((!notes.is_empty()).then(|| notes.join("; ")))
+    })
 }
 
 #[cfg(test)]
@@ -102,6 +141,30 @@ mod tests {
             // Each asks for the rune it becomes: its objective's hash is that item's, and so many of it.
             assert_eq!(crate::tables::tables().bounties.get(&content(empty).unwrap()).map(|b| b.objectives.clone()).unwrap_or(vec![(full, need)]), [(full, need)]);
         }
+    }
+
+    #[test]
+    fn a_week_has_one_sequence_of_three_bounties() {
+        let bounties = &crate::tables::tables().bounties;
+        for (step, pays) in [250, 500, 750].into_iter().enumerate() {
+            assert!(BOUNTIES[step].clone().all(|c| bounties[&c].rewards.iter().any(|r| r.1 == pays)), "{step}");
+        }
+        let blank = vec![0u8; el::BYTES];
+        let mut s = snapshot();
+        s.minted = (0xD100_0000_0000_0901..0xD100_0000_0000_0909).collect();
+        let held = |s: &Snapshot| BOUNTIES.into_iter().flatten().filter(|c| !s.instances_of(*c).is_empty()).collect::<Vec<u16>>();
+        assert!(first_bounty(&mut s, 7, &blank).is_some());
+        for step in BOUNTIES {
+            let [one] = held(&s)[..] else { panic!("{:?}", held(&s)) };
+            assert!(step.contains(&one));
+            assert_eq!(first_bounty(&mut s, 8, &blank), None, "one at a time");
+            let instance = s.instances_of(one)[0];
+            let item = d1_bap::investment_ops::ItemSelector { instanced: true, instance, index: one as i16 };
+            crate::investment::bounties::turn_in(&mut s, item, None, &blank).unwrap();
+        }
+        assert!(held(&s).is_empty());
+        assert_eq!(first_bounty(&mut s, 7, &blank), None, "one sequence a week");
+        assert!(first_bounty(&mut s, 8, &blank).is_some());
     }
 
     #[test]

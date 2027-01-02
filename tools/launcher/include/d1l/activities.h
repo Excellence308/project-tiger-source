@@ -46,7 +46,7 @@ const char* kindHeading(std::string_view kind);  // "Story", "Strikes", "Raids"
 
 // Why this activity cannot be started ("" = it can): only the mission1 session carries one, only on our servers, and the index must be in
 // the list. 0 means no activity and is always fine. The same rule Start-D1Session.ps1 applies.
-std::string activityProblem(const std::vector<Activity>& list, Session session, bool hosted, int index);
+std::string activityProblem(const std::vector<Activity>& list, Session session, int index);
 
 // The words the launcher keeps with the session in a report: "mission1" or "mission1 activity 168".
 std::string sessionWithActivity(Session session, int index);

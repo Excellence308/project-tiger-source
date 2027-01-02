@@ -81,14 +81,14 @@ def begin_catacombs():
 # The squads in the order one run of the live capture shows them activate; the triggers are read from the names (ours).
 script sc_catacombs():
     pt_hall.reset()
+    pt_pit.reset()
+    pt_foyer.reset()
     sleep_until(pt_hall.is_triggered())
     place_squads([sq_hall_goblin_a, sq_hall_goblin_b, sq_hall_goblin_c], [])
     place_squads([sq_hall_anchor_minotaur, sq_hall_anchor_harpy], [])
-    pt_pit.reset()
     sleep_until(pt_pit.is_triggered())
     place_squads([sq_pit_harpy_a, sq_pit_harpy_b, sq_pit_harpy_c], [])
     place_squads([sq_pit_cloud], [])
-    pt_foyer.reset()
     sleep_until(pt_foyer.is_triggered())
     place_squads([sq_foyer_minotaur_a, sq_foyer_goblin_b, sq_foyer_hobgoblin], [])
 

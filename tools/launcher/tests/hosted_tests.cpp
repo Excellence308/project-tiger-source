@@ -85,37 +85,31 @@ int main() {
         EXPECT(p.ok && p.key == kKey);  // raised; the prefix stays d1t_
         p = parseTesterKey("D1T_" + kKey.substr(4));
         EXPECT(p.ok && p.key == kKey);
-        EXPECT(parseTesterKey("").problem == KeyProblem::Empty);
-        EXPECT(parseTesterKey(" \"\" ").problem == KeyProblem::Empty);
-        EXPECT(parseTesterKey("hello world").problem == KeyProblem::WrongStart);
-        EXPECT(parseTesterKey("d1x_" + kKey.substr(4)).problem == KeyProblem::WrongStart);
-        EXPECT(parseTesterKey("d1t_0123").problem == KeyProblem::TooShort);
-        EXPECT(parseTesterKey("d1").problem == KeyProblem::TooShort);
-        EXPECT(parseTesterKey(kKey + "0").problem == KeyProblem::TooLong);
-        EXPECT(parseTesterKey(std::string(100000, 'd')).problem == KeyProblem::TooLong);  // not looked at any further
-        EXPECT(parseTesterKey("d1t_" + std::string(100000, '0')).problem == KeyProblem::TooLong);
-        EXPECT(parseTesterKey("d1t_0123456789ABCDEFGHJKMNPQRSTVWXYI").problem == KeyProblem::BadCharacter);  // I is not Crockford
-        EXPECT(parseTesterKey("d1t_0123456789ABCDEFGHJKMNPQRSTVWXYO").problem == KeyProblem::BadCharacter);
-        EXPECT(parseTesterKey("d1t_0123456789ABCDEF GHJKMNPQRSTVWXY").problem == KeyProblem::BadCharacter);  // a blank inside
-        EXPECT(parseTesterKey("d1t_0123456789ABCDEFGHJKMNPQRSTVWX\nZ").problem == KeyProblem::BadCharacter);
-        for (const KeyProblem kp : {KeyProblem::Empty, KeyProblem::WrongStart, KeyProblem::TooShort, KeyProblem::TooLong, KeyProblem::BadCharacter}) {
-            const std::string text = keyProblemText(kp);
-            EXPECT(!text.empty() && !has(text, "!") && !has(text, "relay") && !has(text, "VPS") && !has(text, "hosted"));
+        for (const std::string& bad : {std::string(), std::string(" \"\" "), std::string("hello world"), "d1x_" + kKey.substr(4), std::string("d1t_0123"), std::string("d1"), kKey + "0",
+                                       std::string(100000, 'd'), "d1t_" + std::string(100000, '0'), std::string("d1t_0123456789ABCDEFGHJKMNPQRSTVWXYI"),  // I is not Crockford
+                                       std::string("d1t_0123456789ABCDEFGHJKMNPQRSTVWXYO"), std::string("d1t_0123456789ABCDEF GHJKMNPQRSTVWXY"), std::string("d1t_0123456789ABCDEFGHJKMNPQRSTVWX\nZ")}) {
+            EXPECT(!parseTesterKey(bad).ok && parseTesterKey(bad).key.empty());
         }
-        EXPECT(keyProblemText(KeyProblem::None).empty());
     }
 
-    // --- masking and the file.
+    // --- the file, and the answer to the first Play of a PC.
     {
-        const std::string masked = maskKey(kKey);
-        EXPECT(codePoints(masked) == kKeyLength);
-        EXPECT(masked.size() >= 4 && masked.substr(masked.size() - 4) == "WXYZ");
-        EXPECT(!has(masked, "d1t_") && !has(masked, "0123") && !has(masked, "ABCD"));
-        EXPECT(maskKey("short").empty() && maskKey("").empty());
         EXPECT(keyFileText(kKey) == kKey + "\n");
         EXPECT(parseKeyFile(keyFileText(kKey)).ok && parseKeyFile(keyFileText(kKey)).key == kKey);
         EXPECT(parseKeyFile("\xEF\xBB\xBF" + kKey + "\r\nsecond line").ok);
         EXPECT(!parseKeyFile("").ok && !parseKeyFile("\n").ok && !parseKeyFile("nonsense\n").ok);
+        std::string key;
+        EXPECT(parseNewKey(200, "{\"key\":\"" + kKey + "\",\"tester\":\"t01234567\"}", "", key).result == RelayResult::Ok && key == kKey);
+        key.clear();
+        for (const char* bad : {"", "{}", "[]", "{\"key\":7}", "{\"key\":\"d1t_short\"}"}) EXPECT(parseNewKey(200, bad, "", key).result == RelayResult::Unknown && key.empty());
+        EXPECT(parseNewKey(0, "", "", key).result == RelayResult::Unreachable && parseNewKey(503, "", "", key).result == RelayResult::Paused);
+        const RelayAnswer many = parseNewKey(429, "{\"message\":\"Too many.\"}", "3600", key);
+        EXPECT(many.result == RelayResult::TooMany && many.message == "Too many." && key.empty());
+        EXPECT(relayDialog(parseNewKey(403, "{\"error\":\"refused\",\"message\":\"Ask us.\"}", "", key)).whoAreYou);
+        RelayAnswer unsaved;  // the key could not be kept: this PC's own words
+        unsaved.result = RelayResult::Unknown;
+        unsaved.message = "No room.";
+        EXPECT(relayDialog(unsaved).text == "No room.");
     }
 
     // --- the address: shape.
@@ -184,15 +178,15 @@ int main() {
         a = parseRelayAnswer(401, "{\"error\":\"key_invalid\",\"message\":\"Your key has expired.\"}", "");
         EXPECT(a.result == RelayResult::KeyRefused && a.message == "Your key has expired.");
         RelayDialog d = relayDialog(a);
-        EXPECT(d.openKeyBox && d.text == "Your key has expired." && !d.title.empty());
+        EXPECT(d.whoAreYou && has(d.text, "Your key has expired.") && !d.title.empty());
         a = parseRelayAnswer(403, "{\"error\":\"role_missing\"}", "");
         EXPECT(a.result == RelayResult::KeyRefused && a.message.empty());
         d = relayDialog(a);
-        EXPECT(d.openKeyBox && has(d.text, "/tester-key"));
+        EXPECT(d.whoAreYou && has(d.text, "Start new") && !has(d.text, "key"));
         a = parseRelayAnswer(429, "{\"message\":\"Slow down.\"}", "120");
         EXPECT(a.result == RelayResult::TooMany && a.retryAfterMinutes == 2);
         d = relayDialog(a);
-        EXPECT(!d.openKeyBox && has(d.text, "Slow down.") && has(d.text, "2 minutes"));
+        EXPECT(!d.whoAreYou && has(d.text, "Slow down.") && has(d.text, "2 minutes"));
         EXPECT(parseRelayAnswer(429, "", "61").retryAfterMinutes == 2);
         EXPECT(parseRelayAnswer(429, "", "60").retryAfterMinutes == 1);
         EXPECT(parseRelayAnswer(429, "", "1").retryAfterMinutes == 1);
@@ -204,7 +198,7 @@ int main() {
         EXPECT(has(relayDialog(parseRelayAnswer(429, "", "60")).text, "1 minute.") && !has(relayDialog(parseRelayAnswer(429, "", "60")).text, "1 minutes"));
         EXPECT(has(relayDialog(parseRelayAnswer(429, "", "")).text, "a little while"));
         a = parseRelayAnswer(503, "{\"error\":\"paused\",\"message\":\"Back at six.\"}", "");
-        EXPECT(a.result == RelayResult::Paused && relayDialog(a).text == "Back at six." && !relayDialog(a).openKeyBox);
+        EXPECT(a.result == RelayResult::Paused && relayDialog(a).text == "Back at six." && !relayDialog(a).whoAreYou);
         EXPECT(!relayDialog(parseRelayAnswer(503, "", "")).text.empty());
         a = parseRelayAnswer(500, "{\"message\":\"oops\"}", "");
         EXPECT(a.result == RelayResult::Unknown && has(relayDialog(a).text, "status 500") && relayDialog(a).text.find("oops") == std::string::npos);
@@ -246,23 +240,25 @@ int main() {
            retryKindForExit(77) == RetryKind::None && retryKindForExit(0xC0000005ul) == RetryKind::None);
     EXPECT(nextRetry(RetryKind::Full, 0).retry && nextRetry(RetryKind::Full, 0).waitSeconds == 30);
     EXPECT(nextRetry(RetryKind::Full, 100000).retry && nextRetry(RetryKind::Full, 100000).waitSeconds == 30);  // until Cancel
-    for (int done = 0; done < 12; ++done) EXPECT(nextRetry(RetryKind::KeyNew, done).retry && nextRetry(RetryKind::KeyNew, done).waitSeconds == 15);
-    EXPECT(!nextRetry(RetryKind::KeyNew, 12).retry && !nextRetry(RetryKind::KeyNew, 13).retry);  // 12 x 15 s = 3 minutes, then the key dialog
+    for (int done = 0; done < 36; ++done) EXPECT(nextRetry(RetryKind::KeyNew, done).retry && nextRetry(RetryKind::KeyNew, done).waitSeconds == 5);
+    EXPECT(!nextRetry(RetryKind::KeyNew, 36).retry && !nextRetry(RetryKind::KeyNew, 37).retry);  // 36 x 5 s = 3 minutes, then "Who is playing?"
     EXPECT(!nextRetry(RetryKind::None, 0).retry);
     EXPECT(secondsLeft(30, 0) == 30 && secondsLeft(30, 1) == 30 && secondsLeft(30, 999) == 30 && secondsLeft(30, 1000) == 29);
     EXPECT(secondsLeft(30, 29001) == 1 && secondsLeft(30, 30000) == 0 && secondsLeft(30, 99999) == 0 && secondsLeft(15, -5) == 15);
     EXPECT(retryText(RetryKind::Full, 30) == "The servers are full or being updated right now. Trying again in 30 s\xE2\x80\xA6");
     EXPECT(retryText(RetryKind::KeyNew, 15) ==
-           "Your key is new, and the servers need about a minute to learn it. Trying again in 15 s\xE2\x80\xA6");
+           "The servers are getting ready for you. The first time this can take a minute. Trying again in 15 s\xE2\x80\xA6");
     EXPECT(has(retryText(RetryKind::Full, -3), "in 0 s"));
     EXPECT(hostedWaitDetail(5, false).empty() && hostedWaitDetail(kHostedSlowSeconds - 1, false).empty());
     EXPECT(has(hostedWaitDetail(kHostedSlowSeconds, false), "up to 5 minutes") && has(hostedWaitDetail(200, false), "Waiting for our servers"));
     EXPECT(hostedWaitDetail(200, true).empty());
-    EXPECT(!retryTitle(RetryKind::Full).empty() && !keyNewGaveUpText().empty());
-    EXPECT(!has(retryText(RetryKind::Full, 5) + retryText(RetryKind::KeyNew, 5) + keyNewGaveUpText(), "!"));
+    EXPECT(!retryTitle(RetryKind::Full).empty() && has(retryTitle(RetryKind::KeyNew), "Getting ready"));
+    EXPECT(!has(retryText(RetryKind::Full, 5) + retryText(RetryKind::KeyNew, 5), "!"));
 
     // --- the boot's "still preparing its graphics" line on the start screen.
     EXPECT(graphicsWaitDetail("2026-12-24T10:00:00Z emulator started\n").empty());
+    EXPECT(nobodyAnswersDetail("2027-01-02T10:00:00Z servers ready (local)\n").empty());
+    EXPECT(has(nobodyAnswersDetail("2027-01-02T10:00:00Z waiting for our servers or a player's PC\n"), "You get in by yourself"));
     EXPECT(graphicsWaitDetail("2026-12-24T10:02:00Z the emulator is still preparing its graphics\n") ==
           "The game is still preparing its graphics. This can take a few minutes.");
 
@@ -313,54 +309,35 @@ int main() {
         old.push_back(chk("manifest", false));
         EXPECT(extraButtonsFor(old).prepareData);
         EXPECT(extraButtonsFor({}).prepareData == false);
-        // Counts: the number of checks returned, plus one for the key.
-        CheckCount n = countChecks(list, true, true);
-        EXPECT(n.total == 9 && n.passed == 9);
-        n = countChecks(list, true, false);
-        EXPECT(n.total == 9 && n.passed == 8);
-        n = countChecks(list, false, false);
+        CheckCount n = countChecks(list);
         EXPECT(n.total == 8 && n.passed == 8);
         list[1] = chk("game", false);
-        n = countChecks(list, true, true);
-        EXPECT(n.total == 9 && n.passed == 8);
-        n = countChecks({}, true, true);
+        n = countChecks(list);
+        EXPECT(n.total == 8 && n.passed == 7);
+        n = countChecks({});
         EXPECT(n.total == 0 && n.passed == 0);
         list = hostedList();
-        // The three steps.
-        std::vector<StepMark> steps = hostedSteps(list, false);
-        EXPECT(steps.size() == 3 && steps[0].name == "Find your game" && steps[1].name == "Your tester key" && steps[2].name == "Check everything");
-        EXPECT(steps[0].done && !steps[1].done && !steps[2].done);
-        steps = hostedSteps(list, true);
-        EXPECT(steps[0].done && steps[1].done && steps[2].done);
-        steps = hostedSteps({}, true);
-        EXPECT(!steps[0].done && steps[1].done && !steps[2].done);
-        // The next step, with the key as a step of its own.
-        EXPECT(nextStepFor(list, true, false) == NextStep::Play);
-        EXPECT(nextStepFor(list, true, true) == NextStep::EnterKey);
-        EXPECT(nextStepFor({}, true, true) == NextStep::Unknown);
+        // The two steps: nobody is asked for a key.
+        std::vector<StepMark> steps = hostedSteps(list);
+        EXPECT(steps.size() == 2 && steps[0].name == "Find your game" && steps[1].name == "Check everything");
+        EXPECT(steps[0].done && steps[1].done);
+        steps = hostedSteps({});
+        EXPECT(!steps[0].done && !steps[1].done);
+        EXPECT(nextStepFor(list, true) == NextStep::Play && nextStepFor(list, false) == NextStep::InstallPowerShell);
         std::vector<CheckResult> noGame = list;
         noGame[1] = chk("game", false);
-        EXPECT(nextStepFor(noGame, true, true) == NextStep::FindGame);  // the game comes before the key
         std::vector<CheckResult> noRelay = list;
         noRelay[7] = chk("relay", false);
-        EXPECT(nextStepFor(noRelay, true, false) == NextStep::FixRelease);
-        EXPECT(nextStepFor(noRelay, true, true) == NextStep::EnterKey);
-        EXPECT(nextStepFor(list, false, true) == NextStep::InstallPowerShell);
-        EXPECT(nextStepFor(list, true) == NextStep::Play);  // the two-argument form is unchanged
-        EXPECT(nextStepLabel(NextStep::EnterKey) == "Add your tester key" && !nextStepHint(NextStep::EnterKey).empty());
-        // The guided run stops for the key where Play would be next.
+        EXPECT(nextStepFor(noRelay, true) == NextStep::FixRelease);
         GuidedProgress tried;
         tried.findTried = tried.checked = true;
-        EXPECT(guidedNext(list, true, true, tried, true) == GuidedDo::NeedsKey);
-        EXPECT(guidedNext(list, true, true, tried, false) == GuidedDo::Done);
         EXPECT(guidedNext(list, true, true, tried) == GuidedDo::Done);
-        EXPECT(guidedNext(noGame, true, true, tried, true) == GuidedDo::NeedsGame);
-        // Labels: the relay check is a plain row, the key too; an unknown id is returned as it is.
+        EXPECT(guidedNext(noGame, true, true, tried) == GuidedDo::NeedsGame);
+        // Labels: the relay check is a plain row; an unknown id is returned as it is.
         EXPECT(plainCheckLabel("relay") == "Server connection program");
-        EXPECT(plainCheckLabel(kKeyCheckId) == "Your tester key");
         EXPECT(plainCheckLabel("something_new") == "something_new");
-        EXPECT(!plainProblem("relay").empty() && !plainProblem(kKeyCheckId).empty());
-        EXPECT(fixActionFor("relay") == FixAction::None && fixActionFor(kKeyCheckId) == FixAction::SignIn);
+        EXPECT(!plainProblem("relay").empty());
+        EXPECT(fixActionFor("relay") == FixAction::None);
         // The script's first line names the mode; the checks after it are as before.
         const std::string out = "{\"servers\":\"hosted\"}\n{\"check\":\"pwsh\",\"ok\":true,\"detail\":\"7\",\"fix\":\"\"}\n"
                                 "{\"check\":\"relay\",\"ok\":false,\"detail\":\"missing\",\"fix\":\"download again\"}\n";
@@ -417,7 +394,7 @@ int main() {
         EXPECT(sessionEndKind(ready + newer, "") == SessionEnd::Replaced);
         EXPECT(has(sessionEndedText(ready + newer, ""), "newer session from this PC"));
         EXPECT(sessionEndKind(ready + "d1-relay: refused: unknown key\n", "") == SessionEnd::UnknownKey);
-        EXPECT(has(sessionEndedText(SessionEnd::UnknownKey), "no longer accept your tester key") && has(sessionEndedText(SessionEnd::UnknownKey), "Discord"));
+        EXPECT(has(sessionEndedText(SessionEnd::UnknownKey), "no longer know the Guardian on this PC") && has(sessionEndedText(SessionEnd::UnknownKey), "Discord"));
         EXPECT(sessionEndKind(ready + "d1-relay: reconnecting\n" + "d1-relay: refused: server full\n", "") == SessionEnd::ServerFull);
         EXPECT(has(sessionEndedText(SessionEnd::ServerFull), "were full") && has(sessionEndedText(SessionEnd::ServerFull), "wait for a place"));
         EXPECT(sessionEndKind(ready + "d1-relay: refused: something else\n", "") == SessionEnd::Other);
@@ -456,19 +433,6 @@ int main() {
     // --- This PC under Wine: off, with the one line.
     EXPECT(std::string(thisPcBlockedReason(false)).empty());
     EXPECT(std::string(thisPcBlockedReason(true)) == "This PC needs Windows. On Linux, play on Our servers.");
-
-    // --- the clipboard key: taken once per clipboard content, only while the box is open and no key is saved.
-    {
-        EXPECT(shouldTakeClipboardKey(true, false, 7, 0, kKey));
-        EXPECT(shouldTakeClipboardKey(true, false, 7, 6, "  `" + kKey + "`" "\n"));  // as a Paste would accept it
-        EXPECT(!shouldTakeClipboardKey(true, false, 7, 7, kKey));                  // the same clipboard was already examined
-        EXPECT(!shouldTakeClipboardKey(true, false, 0, 0, kKey));                  // the clipboard could not be asked
-        EXPECT(!shouldTakeClipboardKey(true, false, 8, 7, "not a key"));
-        EXPECT(!shouldTakeClipboardKey(true, false, 8, 7, ""));
-        EXPECT(!shouldTakeClipboardKey(true, false, 8, 7, kKey.substr(0, 20)));
-        EXPECT(!shouldTakeClipboardKey(true, true, 8, 7, kKey));                   // a key is already saved
-        EXPECT(!shouldTakeClipboardKey(false, false, 8, 7, kKey));                 // the key box is not showing
-    }
 
     // --- your own local servers (D1_LOCAL_RELAY_URL): no value changes nothing; a loopback address is used as it is; anything else is refused.
     {
@@ -624,23 +588,21 @@ int main() {
         }
     }
 
-    {  // "Start over" on a hosted server
-        EXPECT(guardianResetBody("ours") == "{\"server\":\"ours\"}" && guardianResetBody("test") == "{\"server\":\"test\"}");
-        EXPECT(guardianResetAsk("test").find("on the Test servers start again") != std::string::npos);
-        EXPECT(guardianResetBody("modded") == "{\"server\":\"modded\"}" && guardianWhere("elsewhere").empty());
-        EXPECT(guardianResetAsk("modded-this-pc").find("Every Guardian you have on This PC, Modded, with the vault") == 0);
-        const ResetResult ok = guardianResetAnswer("ours", 200, "{\"result\":\"ok\"}");
+    {  // "Start over" on Our servers
+        EXPECT(guardianResetAsk("ours").find("on Our servers start again") != std::string::npos && guardianWhere("elsewhere").empty());
+        EXPECT(guardianResetAsk("this-pc").find("Every Guardian you have on This PC, with the vault") == 0);
+        const ResetResult ok = guardianResetAnswer(200, "{\"result\":\"ok\"}");
         EXPECT(ok.done && ok.text.find("Our servers") != std::string::npos);
         for (const int status : {200, 403, 404, 405, 426}) {
-            const ResetResult r = guardianResetAnswer("ours", status, "Method Not Allowed");
+            const ResetResult r = guardianResetAnswer(status, "Method Not Allowed");
             EXPECT(!r.done && r.text == "Starting over is not available on this server yet.");
         }
-        EXPECT(guardianResetAnswer("test", 0, "").text.find("Can't reach the Test servers") == 0);
-        EXPECT(guardianResetAnswer("test", 409, "{\"result\":\"session_open\"}").text.find("still connected") != std::string::npos);
-        EXPECT(guardianResetAnswer("ours", 429, "{\"result\":\"already_reset\",\"retry\":3601}").text.find("Try again in 2 hours.") != std::string::npos);
-        EXPECT(guardianResetAnswer("ours", 401, "{\"result\":\"key_refused\"}").text.find("tester key") != std::string::npos);
-        EXPECT(guardianResetAnswer("ours", 500, "{\"result\":\"failed\"}").text.find("unchanged") != std::string::npos);
-        EXPECT(guardianResetAnswer("ours", 502, "").text.find("status 502") != std::string::npos);
+        EXPECT(guardianResetAnswer(0, "").text.find("Can't reach Our servers") == 0);
+        EXPECT(guardianResetAnswer(409, "{\"result\":\"session_open\"}").text.find("still connected") != std::string::npos);
+        EXPECT(guardianResetAnswer(429, "{\"result\":\"already_reset\",\"retry\":3601}").text.find("Try again in 2 hours.") != std::string::npos);
+        EXPECT(guardianResetAnswer(401, "{\"result\":\"key_refused\"}").text == kUnknownGuardianText);
+        EXPECT(guardianResetAnswer(500, "{\"result\":\"failed\"}").text.find("unchanged") != std::string::npos);
+        EXPECT(guardianResetAnswer(502, "").text.find("status 502") != std::string::npos);
     }
 
     if (failures) {

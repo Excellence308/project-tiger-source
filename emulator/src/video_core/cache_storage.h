@@ -100,6 +100,9 @@ public:
     /// Returns the cache's files (none when it is an archive) and sets how many it holds.
     std::vector<std::filesystem::path> ListFiles(size_t& num_files);
 
+    /// Deletes what is saved, all but the profile. False: some of it is still there.
+    bool Clear();
+
     void ForEachBlob(BlobType type, const std::function<void(std::vector<u8>&& data)>& func);
 
 private:

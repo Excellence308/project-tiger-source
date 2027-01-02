@@ -17,6 +17,9 @@ void d1_log(const char* fmt, ...) { (void)fmt; }
 static int g_mapped;  // test_hooks_off maps a synthetic image
 Module* d1_module_by_addr(u64 a) { static Module m; (void)a; return g_mapped ? &m : NULL; }
 int d1_flip_immediate(void) { return 1; }
+void d1_play_input(u64 slots) { (void)slots; }
+float d1_play_zoom(void) { return 1; }
+void d1_play_tilt(u64 camera) { (void)camera; }
 int d1_tele_tick(void) { return 0; }
 void d1_tele_note_tick_hook(void) {}
 static u64 g_tracked[64];

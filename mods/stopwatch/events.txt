@@ -1,0 +1,22 @@
+# What it does without a game: modrun mods/stopwatch mods/stopwatch/events.txt
+where world
+frame
+absent text
+at 10
+key p
+at 75.25
+frame
+expect "01:05.2"
+key p
+at 99
+frame
+expect "01:05.2"
+key p
+frame
+absent text
+set arrive true
+where loading
+where world
+at 101
+frame
+expect "00:02.0"

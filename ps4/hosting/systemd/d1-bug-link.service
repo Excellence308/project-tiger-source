@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Which sessions and logs belong to a report
+[Service]
+Type=oneshot
+# D1_SITE_INTERNAL_API=<site>/api/internal/
+EnvironmentFile=/etc/d1-relay/site.env
+EnvironmentFile=-/etc/d1-relay/world.env
+ExecStart=/srv/d1/slots/d1-bug-link

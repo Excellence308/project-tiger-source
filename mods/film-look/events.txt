@@ -1,0 +1,14 @@
+# What it does without a game: modrun mods/film-look mods/film-look/events.txt
+where world
+frame
+absent rect
+key h
+frame
+expect hud 0
+expect rect 0 0 1920 138 000000ff
+set bars "Square"
+frame
+expect rect 0 0 420 1080 000000ff
+where orbit
+frame
+expect hud 1

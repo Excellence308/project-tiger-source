@@ -33,7 +33,7 @@ def cpp_contract(source):
         return set(re.findall(var + r'\s*!=\s*"([^"]+)"', line))
     return {"action": values(r'kind\s*==\s*"([^"]+)"'),
             "mode": values(r'mode->asString\(\)\s*!=\s*"([^"]+)"'),
-            "session": clause('s != "orbit"', 's') | values(r's\s*==\s*"([^"]+)"\s*&&\s*act.target'),
+            "session": values(r'session->asString\(\)\s*!=\s*"([^"]+)"'),
             "target": clause('t != "settings"', 't'), "external": clause('t != "discord"', 't'),
             "friend": clause('o != "refresh"', 'o')}
 
@@ -185,6 +185,7 @@ def server_knobs(path):
 # Where the servers and This PC differ on purpose. A new difference fails: make it the same, or say why here.
 SERVER_DIFFERENCES = {
     "where things are on that computer": "D1_BUILDS D1_STAGING D1_PYTHON D1_ORACLE_WORKDIR D1_AH_SENSOR_CACHE D1_UPLOAD_DIR D1_CHARACTER_TRANSCRIPT_DIR D1_AH_WORLD_TABLE",
+    "the talent tool's folders there, and it never downloads on a server": "D1_FIXTURES D1_DIM_MANIFEST_DIR D1_ITEM_MANAGER_DATA D1_ITEM_MANAGER_NO_FETCH",
     "Start-D1ContainedBoot.ps1 gives This PC the same value": "D1_BUILD D1_503_SOID D1_ACCOUNT_SOID D1_CHARACTER_SOID D1_CHARACTER_LIFECYCLE D1_PUSH_AFTER_206 D1_PUSH_AT D1_PUSH_CHARACTER D1_PUSH_FAMILY",
     "only many players need it": "D1_MM_START_WAIT_S",
     "a running server takes up a new week from it, This PC gets the weeks with its release": "D1_LIVE_WEEKS",
@@ -212,6 +213,13 @@ class Parity(unittest.TestCase):
         self.assertEqual(sorted(named - differ), [], "no longer different: take it off the list")
         self.assertEqual(here["D1_CHARACTER_SELECT"], re.search(r"D1_CHARACTER_SELECT=(\S+)", run)[1])
 
+    def test_every_launcher_tells_the_relay_client_where_to_ask_for_a_new_address(self):
+        self.assertIn('std::env::var("D1_LAUNCHER_RELAY_API")', read("ps4/d1-server/crates/d1-relay/src/main.rs"))
+        self.assertIn('L"D1_LAUNCHER_RELAY_API", app.localPlay ? std::wstring() : widen(d1l::kRelayEndpoint)', read("tools/launcher/src/destiny_main.cpp"))
+        for script in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
+            self.assertIn('fetch_relay_url "$keyfile")"; ask="$RELAY_API"; fi', read(script))
+            self.assertEqual(read(script).count('D1_LAUNCHER_RELAY_API="$ask"'), 1, script)
+
     def test_gui_choices_and_backend_readers(self):
         args = [read(path) for path in ("linux/d1-launcher.py", "tools/launcher/src/destiny_settings.cpp", "linux/d1-linux.sh", "macos/d1-mac.sh")]
         self.assertEqual(enum_errors(*args), [])
@@ -223,26 +231,27 @@ class Parity(unittest.TestCase):
 
     def test_start_over_offers_the_same_guardians_everywhere(self):
         import re as _re
-        unix = {"ours", "test", "modded", "this-pc", "test-this-pc", "modded-this-pc"}
+        unix = {"ours", "this-pc"}
         bridge = read("linux/d1_ui_bridge.py")
         self.assertEqual(set(_re.findall(r'"([^"]+)"', _re.search(r'^MODES = \((.*?)\)', bridge, _re.M)[1])), unix)
-        self.assertIn("\nGUARDIANS = MODES", bridge)
-        cpp = read("tools/launcher/src/hosted.cpp").split("std::string guardianWhere(", 1)[1].split("\n}", 1)[0]
-        self.assertEqual(set(_re.findall(r'server == "([^"]+)"', cpp)), unix, "Windows")
-        ts = _re.search(r'export type GuardianServer = (.*?);', read("tools/launcher/ui/src/bridge/messages.ts"))[1]
+        ts = _re.search(r'export type PlayMode = (.*?);', read("tools/launcher/ui/src/bridge/messages.ts"))[1]
         self.assertEqual(set(_re.findall(r'"([^"]+)"', ts)), unix, "the Servers page")
         page = read("tools/launcher/ui/src/screens/ServersScreen.tsx")
-        self.assertEqual(set(_re.findall(r'\{ value: "([^"]+)", label: "[^"]+", where:', page)), unix)
+        self.assertEqual(set(_re.findall(r'\{ value: "([^"]+)", label: "[^"]+" \}', page.split("const GUARDIANS", 1)[1].split("];", 1)[0])), unix)
         qt = read("linux/d1-launcher.py")
-        for name, pair in (("GUARDIAN_SERVERS = {", r'"([\w-]+)": "'), ("HOME_MODES = (", r'\("([\w-]+)", "')):
-            self.assertEqual(set(_re.findall(pair, qt.split("\n" + name, 1)[1].split("\n\n", 1)[0])), unix, "the Linux and macOS " + name)
+        self.assertEqual(set(_re.findall(r'\("([\w-]+)", "', qt.split("\nHOME_MODES = (", 1)[1].split("\n\n", 1)[0])), unix, "the Linux and macOS HOME_MODES")
         imgui = read("tools/launcher/src/destiny_settings.cpp")
         self.assertEqual(len(_re.findall(r'offer\("##startover', imgui)), len(unix), "the Windows settings screen")
+
+    def test_the_wait_for_servers_that_do_not_answer_is_one_line_everywhere(self):
+        line = "Our servers don't answer. You get in by yourself as soon as they, or another player's PC, can take you."
+        for path in ("linux/d1-linux.sh", "macos/d1-mac.sh", "linux/d1-launcher.py", "tools/launcher/src/hosted.cpp", "tools/ps4_setup/Start-D1ContainedBoot.ps1"):
+            self.assertIn(line, read(path), path)
+        self.assertIn('"d1-relay: waiting"', read("ps4/d1-server/crates/d1-relay/src/client.rs"))
 
     def test_shared_actions_and_options(self):
         src = read("linux/d1_ui_bridge.py")
         unix = unix_contract(src)
-        unix["session"].update(re.findall(r'\(p\["session"\], p\["mode"\]\) != \("([^"]+)"', src))
         win = cpp_contract(read("tools/launcher/src/ui_bridge.cpp"))
         # Payloads contain semicolons; follow all discriminated-union arms instead.
         ui = re.search(r'export type ClientAction\s*=\s*(.*?);\s*\n\s*\n', read("tools/launcher/ui/src/bridge/messages.ts"), re.S)[1]
@@ -310,7 +319,7 @@ class Parity(unittest.TestCase):
         self.assertEqual(linux - mac, {"serve"}, "Linux-only shell commands")   # a Mac does not run the servers for others
         self.assertEqual(mac - linux, {"tune"}, "macOS-only shell commands")
         win = set(re.findall(r'_wcsicmp\(argv\[i\], L"(--[\w-]+)"', read("tools/launcher/src/destiny_main.cpp")))
-        self.assertEqual(win, set("--report --dry-run --snapshot --terms --size --scale --orbit --mission1 --tower --activity --test".split()), "Review new or removed Windows-only command-line options")
+        self.assertEqual(win, set("--report --dry-run --snapshot --terms --size --scale --orbit --mission1 --tower --activity".split()), "Review new or removed Windows-only command-line options")
 
 
 if __name__ == "__main__":

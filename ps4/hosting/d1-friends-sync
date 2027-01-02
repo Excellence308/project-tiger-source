@@ -5,16 +5,15 @@
    `<nameA>\t<nameB>` (Guardian names as in the relay's keys.json). Written only when valid and different, with write-new + mv;
    a failed or odd answer keeps the last good file.
 2. The same with the clans (/api/internal/clans) into clans.tsv, `<id>\t<name>\t<tag>\t<member>,<member>,...` a line.
-3. Push who has a live set right now (/api/internal/presence): open sessions of the dashboard's metrics.db mapped to Guardian
-   accounts through /srv/d1-relay/keys.json. A failed push changes nothing (the site counts a list older than 150 s as offline)."""
-import json, os, re, sqlite3, sys, time, urllib.request, grp
+3. Push who plays right now (/api/internal/presence): the relay's open sessions (d1_sessions.py) mapped to Guardian accounts through /srv/d1-relay/keys.json. A failed push changes nothing (the site counts a list older than 150 s as offline)."""
+import json, os, re, sys, urllib.request, grp
+import d1_sessions
 # The site's internal API root (ends in /api/internal/), from d1-friends-sync.service's EnvironmentFile.
 BASE = os.environ.get('D1_SITE_INTERNAL_API', '')
 if not BASE.endswith('/'):
     sys.exit('d1-friends-sync: D1_SITE_INTERNAL_API is not set')
 TSV = '/srv/d1/private/friends.tsv'
 KEYS = '/srv/d1-relay/keys.json'
-DB = '/var/lib/d1-dashboard/metrics.db'
 token = open('/etc/d1-relay/keys-feed.token').read().strip()
 H = {'Authorization': 'Bearer ' + token, 'User-Agent': 'd1-friends-sync'}
 CLANS = '/srv/d1/private/clans.tsv'
@@ -64,8 +63,7 @@ except Exception as e:
 
 try:
     accounts = {k['tester']: k['account'] for k in json.load(open(KEYS))['keys'] if k.get('account')}
-    c = sqlite3.connect(f'file:{DB}?mode=ro', uri=True, timeout=5)
-    live = {r[0] for r in c.execute('SELECT DISTINCT tester FROM sessions WHERE ended IS NULL AND started > ?', (time.time() - 86400,))}
+    live = {s['tester'] for s in d1_sessions.playing()}
     call('presence', {'accounts': sorted({accounts[t] for t in live if t in accounts})})
 except Exception as e:
     print(f'presence push failed: {type(e).__name__}', file=sys.stderr)

@@ -34,8 +34,9 @@
         if (!m.main.split('/').every(p => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(p)))
             fail('Its "main" points outside its folder.');
         if (!Array.isArray(m.servers) || !m.servers.length ||
-            !m.servers.every(s => s === 'our' || s === 'test' || s === 'this-pc'))
-            fail('Its "servers" must list "our", "test" or "this-pc".');
+            !m.servers.every(s => s === 'our' || s === 'this-pc'))
+            fail('Its "servers" must list "our" or "this-pc".');
+        if (m.group !== undefined && (typeof m.group !== 'string' || m.group.length > 31)) fail('Its "group" must be text, at most 31 characters.');
         const settings = m.settings === undefined ? [] : m.settings;
         if (!Array.isArray(settings) || settings.length > 32) fail('Its "settings" must be a list of at most 32.');
         const seen = new Set();
@@ -51,8 +52,8 @@
                                          Number.isFinite(s.step) && s.step > 0 && s.min <= s.max)) bad();
             if (!valid(s, s.default)) bad();
         }
-        return JSON.stringify({ name: m.name, version: m.version, author: m.author, description: m.description,
-                                main: m.main, here: m.servers.includes(server), settings: JSON.stringify(settings) });
+        return JSON.stringify({ name: m.name, version: m.version, author: m.author, description: m.description, group: m.group || '',
+                                main: m.main, here: server === 'this-pc' || m.servers.includes(server), settings: JSON.stringify(settings) });
     }
 
     function state(text) {

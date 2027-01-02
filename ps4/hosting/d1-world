@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""d1-world - is this machine Our servers? (README.md, "Two machines"; docs/ARCHITECTURE.md, "When something fails"). As root.
+
+  tick          every 30 s (d1-world.timer): look at the website's record and do what decide() says
+  who           the machine in the record (nothing: there is no record yet)
+  claim         the first record: this machine, which is open already
+  give NAME     a planned move (ps4/hosting/move): NAME is in charge from now on
+  peer          does the other machine answer: open, closed (its front alone) or gone
+
+The record and the addresses come from the website (website/worker/world.mjs, with the token of the keys feed), this machine's name
+from D1W_MACHINE (/etc/d1-relay/world.env). While HOLD exists the record is renewed and nothing else happens. No address is printed."""
+import fcntl, json, os, subprocess, sys, time, urllib.error, urllib.request
+from pathlib import Path
+
+ME = os.environ.get('D1W_MACHINE', '')
+STATE = Path(os.environ.get('D1W_STATE', '/var/lib/d1-world/state.json'))
+HOLD = Path(os.environ.get('D1W_HOLD', '/run/d1-world.hold'))
+COPIES = Path(os.environ.get('D1W_COPIES', '/srv/d1-copies'))
+TOKEN = Path(os.environ.get('D1W_TOKEN_FILE', '/etc/d1-relay/keys-feed.token'))
+COPY = [sys.executable, str(Path(__file__).resolve().with_name('d1-guardians-copy'))]
+HEALTH = os.environ.get('D1W_HEALTH', 'http://127.0.0.1:8475/healthz')
+# These tell the website what goes on here, or restart sets, so they run on the machine in charge only.
+TIMERS = ('d1-friends-sync.timer', 'd1-guardians-sync.timer', 'd1-recycle-idle.timer', 'd1-status-push.timer')
+OLD_COPY = 600   # seconds the copy may be older than the end of the record
+
+
+def decide(me, rec, here, relay_up, peer_up, copied_before_end):
+    """What to do now. rec: the website's record; {} there is none, None the website does not answer. here: {"epoch", "open"}, what this
+    machine last was. peer_up: a function (asked only when it matters). copied_before_end: seconds from the newest copy to the
+    end of the record, None without a copy. No clock of ours is compared with anybody else's."""
+    if rec is None:   # nothing changes hands; after a restart the machine in charge opens again, unless the other one is open
+        return 'start' if here['open'] and not relay_up and not peer_up() else 'wait'
+    if not rec or rec['epoch'] < here['epoch']:
+        return 'wait'
+    good_copy = copied_before_end is not None and copied_before_end < OLD_COPY
+    if rec['machine'] == me:
+        if here['open'] and rec['epoch'] == here['epoch']:
+            return 'renew' if relay_up else 'start'
+        return 'take over' if good_copy or here.get('claimed') == rec['epoch'] else 'no good copy'
+    if here['open']:
+        return 'step down'
+    if relay_up:
+        return 'stop'
+    if rec['left'] > 0 or peer_up():
+        return 'wait'
+    return 'claim' if good_copy else 'no good copy'
+
+
+def load():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {'epoch': 0, 'open': False}
+
+
+def save(here):
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    new = STATE.with_suffix('.new')
+    new.write_text(json.dumps(here))
+    new.replace(STATE)
+
+
+def site(here, body=None):
+    """(True if the website did it, the record or None when it does not answer). Keeps the addresses for when it doesn't."""
+    req = urllib.request.Request(os.environ['D1_SITE_INTERNAL_API'] + 'world', method='PUT' if body else 'GET', data=body and json.dumps(body).encode(),
+                                 headers={'Authorization': 'Bearer ' + TOKEN.read_text().strip(), 'User-Agent': 'd1-world'})
+    try:
+        try:
+            status, r = 200, urllib.request.urlopen(req, timeout=15)
+        except urllib.error.HTTPError as e:
+            status, r = e.code, e
+        got = json.load(r)
+        if status not in (200, 409):
+            raise ValueError(f"{status} {got.get('error')}")
+    except (OSError, ValueError, AttributeError) as e:
+        print(f'd1-world: the website did not answer with a record ({e if type(e) is ValueError else type(e).__name__})', file=sys.stderr)
+        return False, None
+    if here.get('addresses') != got['addresses']:
+        here['addresses'] = got['addresses']
+        save(here)
+    return status == 200, got['record'] or {}
+
+
+def answers(url):
+    """open, closed (something answers, the relay behind it does not) or gone."""
+    try:
+        urllib.request.urlopen(url.replace('wss:', 'https:', 1), timeout=10).close()
+    except urllib.error.HTTPError as e:
+        return 'closed' if e.code >= 500 else 'open'
+    except OSError:
+        return 'gone'
+    return 'open'
+
+
+def peers(here):
+    return [answers(u) for m, u in here.get('addresses', {}).items() if m != ME]
+
+
+def peer_up(here):
+    for _ in range(3):   # one lost connection is no failed machine
+        if 'open' in peers(here):
+            return True
+        time.sleep(float(os.environ.get('D1W_RETRY', '5')))
+    return False
+
+
+def systemctl(*a):
+    subprocess.run(['systemctl', *a], check=True)
+
+
+def timers(on):
+    for t in TIMERS:
+        if subprocess.run(['systemctl', 'cat', t], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            systemctl('enable' if on else 'disable', '--now', t)
+
+
+def copied_before_end(rec):
+    try:
+        return time.time() - (COPIES / 'synced').stat().st_mtime + rec.get('left', 0)
+    except OSError:
+        return None
+
+
+def tick():
+    here = load()
+    _, rec = site(here)
+    relay_up = answers(HEALTH) == 'open'
+    do = decide(ME, rec, here, relay_up, lambda: peer_up(here), copied_before_end(rec or {}))
+    if HOLD.exists():
+        mine = rec and rec['machine'] == ME and here['open'] and rec['epoch'] == here['epoch']
+        do = 'renew' if mine else 'on hold'
+    if do == 'claim':
+        done, rec = site(here, {'do': 'claim', 'machine': ME, 'epoch': rec['epoch']})
+        if not done or not rec:
+            return print('d1-world: the record ran out, but it was not ours to take')
+        here['claimed'] = rec['epoch']
+        save(here)
+        do = 'take over'
+    if do == 'renew':
+        site(here, {'do': 'renew', 'machine': ME, 'epoch': here['epoch']})
+        return
+    if do == 'start':
+        systemctl('start', 'd1-relay.service')
+    elif do == 'take over':
+        systemctl('stop', 'd1-relay.service')
+        subprocess.run([*COPY, 'adopt'], check=True)
+        here.update(epoch=rec['epoch'], open=True)
+        save(here)
+        systemctl('start', 'd1-relay.service')
+        timers(True)
+    elif do == 'step down':
+        systemctl('stop', 'd1-relay.service')
+        timers(False)
+        subprocess.run([*COPY, 'aside'], check=True)
+        here.update(epoch=rec['epoch'], open=False)
+        save(here)
+    elif do == 'stop':
+        systemctl('stop', 'd1-relay.service')
+    if do != 'wait':
+        print(f'd1-world: {do}')
+
+
+def main(op='', to=None):
+    if op not in ('tick', 'who', 'claim', 'give', 'peer') or (op == 'give') != bool(to):
+        sys.exit(__doc__)
+    ME or sys.exit('d1-world: D1W_MACHINE is not set (/etc/d1-relay/world.env)')
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = open(STATE.with_name('lock'), 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if op == 'tick':
+        return tick()
+    here = load()
+    _, rec = site(here)
+    rec is None and sys.exit(1)
+    if op == 'who':
+        print(rec.get('machine', ''))
+    elif op == 'peer':
+        print(*peers(here) or ['no address'])
+    elif op == 'claim':
+        answers(HEALTH) == 'open' or sys.exit('d1-world: the relay does not run here: the first record is for the machine that is open')
+        done, rec = site(here, {'do': 'claim', 'machine': ME, 'epoch': 0})
+        done or sys.exit('d1-world: there is a record already')
+        here.update(epoch=rec['epoch'], open=True)
+        save(here)
+        systemctl('disable', 'd1-relay.service')   # after a restart d1-world opens it, once the record says so
+    else:
+        here['open'] or sys.exit('d1-world: this machine is not in charge')
+        done, _ = site(here, {'do': 'give', 'machine': ME, 'epoch': here['epoch'], 'to': to})
+        done or sys.exit('d1-world: the record did not change')
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:3])

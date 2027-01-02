@@ -36,6 +36,7 @@ int d1_mouse_refresh_angles(u64 g, float* y, float* p) { (void)g; (void)y; (void
 int d1_render_cap(void) { return 0; }
 int d1_rate_current(void) { return 0; }
 int d1_ui_open(void) { return 0; }
+void d1_play_tick(void) {}
 void d1_teleport(float metres, char* status, int n);
 int d1_teleport_on(void);
 
@@ -171,7 +172,7 @@ static void test_on_thread_teleport(void) {
     assert(strstr(st, "disabled") != NULL);
     assert(d1_tele_tick() == 0);
 
-    // 2. Enabled on Test servers (D1_TELEPORT=1): invalid distances are rejected without queueing.
+    // 2. Enabled on This PC (D1_TELEPORT=1): invalid distances are rejected without queueing.
     assert(!setenv("D1_TELEPORT", "1", 1));
     assert(d1_teleport_on());
     d1_teleport(NAN, st, sizeof st);

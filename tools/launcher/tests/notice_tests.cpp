@@ -157,14 +157,6 @@ void envAdditions() {
            (Pairs{{"D1_NOTICE_FILE", "N.txt"}, {"D1_MARK_FILE", "M.tsv"}, {"D1_REPORT_REQUEST", ""}, {"D1_REPORT_RESULT", ""}, {"D1_ITEMS_URL", ""}, {"D1_LAUNCHER_SERVERS", "ours"}}));
     EXPECT(d1l::sessionEnvAdditions(true, false, "N.txt", "M.tsv", "http://127.0.0.1:50123") ==
            (Pairs{{"D1_NOTICE_FILE", "N.txt"}, {"D1_MARK_FILE", "M.tsv"}, {"D1_REPORT_REQUEST", ""}, {"D1_REPORT_RESULT", ""}, {"D1_ITEMS_URL", ""}, {"D1_LAUNCHER_SERVERS", "ours"}}));  // Our servers: no item manager
-    EXPECT(d1l::sessionEnvAdditions(true, false, "N.txt", "M.tsv", "http://127.0.0.1:50123", "", "", "test")[4].second == "http://127.0.0.1:50123");
-    EXPECT(d1l::sessionEnvAdditions(true, false, "N.txt", "M.tsv", "", "", "", "test").back().second == "test");
-    EXPECT(d1l::sessionEnvAdditions(false, false, "N.txt", "M.tsv", "", "", "", "test").back().second == "test-this-pc");
-    // the Modded servers: no item manager online, This PC's own on this PC
-    EXPECT(d1l::sessionEnvAdditions(true, false, "N.txt", "M.tsv", "http://127.0.0.1:50123", "", "", "modded")[4].second.empty());
-    EXPECT(d1l::sessionEnvAdditions(true, false, "N.txt", "M.tsv", "", "", "", "modded").back().second == "modded");
-    EXPECT(d1l::sessionEnvAdditions(false, false, "N.txt", "M.tsv", "", "", "", "modded").back().second == "modded-this-pc");
-    EXPECT(d1l::sessionEnvAdditions(false, false, "N.txt", "M.tsv", "http://127.0.0.1:50123", "", "", "test")[4].second == "http://127.0.0.1:50123");
     // This PC: its own item manager; removed without one (never the shell's)
     EXPECT(d1l::sessionEnvAdditions(false, false, "N.txt", "M.tsv", "http://127.0.0.1:50123") ==
            (Pairs{{"D1_NOTICE_FILE", "N.txt"}, {"D1_MARK_FILE", "M.tsv"}, {"D1_REPORT_REQUEST", ""}, {"D1_REPORT_RESULT", ""}, {"D1_ITEMS_URL", "http://127.0.0.1:50123"}, {"D1_LAUNCHER_SERVERS", "this-pc"}}));

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Mission scripts for a This PC session, on Windows, Linux and macOS.
 
-    d1-this-pc-scripts.py --node NODE --run FOLDER --game GAME [--update UPDATE] [--oracle D1-ORACLE --eboot ELF] --out PROFILE
+    d1-this-pc-scripts.py --node NODE --run FOLDER --game GAME [--update UPDATE] [--oracle D1-ORACLE --eboot ELF] [--activity INDEX] --out PROFILE
 
 Reads the mission rows from the player's own copy when they are not there yet (tools/script-host/tools/launch.mjs --prepare:
 the Mission sandbox's folder, one copy for both), then writes PROFILE: the [server] and [sidecar] lines that go after
@@ -13,6 +13,9 @@ makes them, and what our servers keep in sessions/base.env comes from ps4/profil
 With --oracle and --eboot (Windows and macOS; d1-linux.sh does the same itself) it also reads what the patrols' beacons, chests and
 material nodes need (lab/script-runner/tools/worldexport.py), once, beside the game: no start waits for it. Without it a patrol has its
 enemies only.
+
+With --activity the game starts in that story mission, strike or raid (the launcher's Missions & strikes), as a dev key's picked mission does on
+our servers: ps4/hosting/d1-activity-env makes the values, and a ready-made Guardian plays it. The player's own are not loaded or changed.
 
 Exit 3 with one line "Mission scripts: off ..." when anything is missing: the session then plays on session-base.env alone.
 """
@@ -26,6 +29,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+HOSTING = REPO / 'ps4' / 'hosting'
 SCRIPT_KEYS = re.compile(r'D1_AH_SCRIPTS\w*|D1_SCRIPTS_DIR(_FOR)?|D1_TIGER_DIR|D1_BUNDLES_DIR')
 # The bridge's other [server] knobs, which session-base.env has off with it.
 ALSO = ('D1_AH_OBJECTIVE_INCOMING_MODE', 'D1_AH_HARD_WIPE', 'D1_AH_HARD_WIPE_EVERYWHERE', 'D1_AH_PUBLIC_AMBIENT')
@@ -69,28 +73,44 @@ def prepare(node, game, update):
     return got
 
 
-def hosted_overlay(node, run, got):
+def hosted_overlay(node, run, got, tool, *rest):
     env = {k: v for k, v in os.environ.items() if not k.startswith('D1H_')}
     env.update(D1H_REPO=str(REPO), D1H_NODE=str(node), D1H_TIGER=got['tiger'], D1H_BUNDLES=got['bundles'])
-    tool = REPO / 'ps4' / 'hosting' / 'd1-orbit-env'
-    r = subprocess.run([sys.executable, '-X', 'utf8', '-I', str(tool), str(REPO), str(run), os.devnull],
+    r = subprocess.run([sys.executable, '-X', 'utf8', '-I', str(HOSTING / tool), str(REPO), str(run), *rest],
                        capture_output=True, encoding='utf-8', errors='replace', env=env)
     if r.returncode:
-        raise Off((r.stderr.strip().splitlines() or ['d1-orbit-env failed'])[-1])
+        raise Off((r.stderr.strip().splitlines() or [f'{tool} failed'])[-1])
     return dict(line.split('=', 1) for line in r.stdout.splitlines())
 
 
-def knobs(node, run, got):
+def ready_made_guardian():
+    """The Guardian a picked mission is played with: only a new one, who has not finished A Guardian Rises, is sent into a mission by the game
+    at sign-in. Armed and in a full set, as in ps4/hosting/d1-set-run (pick-arm, mission-gear), and with no player store."""
+    c = '${FIXTURES}/characters'
+    gear, grant = f'{c}/roster-mission-gear', f'{c}/grants/profile-mission-gear-th.bin'
+    return {**dict.fromkeys(('D1_STORE', 'D1_STORE_CONTROL', 'D1_CREATE_IF_NEW', 'D1_CHARACTER_SELECT', 'D1_CHARACTER_USER_DATA', 'D1_GUARDIANS',
+                             'D1_AH_SENSOR_AUTHORITY_ACTIVITIES', 'D1_AH_UNARMED_UNTIL_PHASE'), ''),
+            'D1_MP_ONE_PLAYER': '1', 'D1_SHARED_GEAR_LIGHT': '385', 'D1_PROFILE_FILE': grant, 'D1_INVENTORY': f'{c}/inventory-mission-gear',
+            'D1_ROSTER_DIR': gear, 'D1_LOOT_GRANT_ROSTER': gear, 'D1_LOOT_GRANT_AT_SIGNIN': '0x827dbaf0',
+            'D1_LOOT_GRANT': f'0x827dbaf0=0xd100000000000401:{c}/grants/khvostov-3598.bin|{grant}'}
+
+
+def knobs(node, run, got, activity=0):
     """{(section, key): value}: values may hold the profile's own ${PLACEHOLDERS}."""
     out = {(s, k): v for (s, k), v in full_game().items()
            if s == 'sidecar' or (s == 'server' and (k.startswith('D1_AH_SCRIPTS') or k in ALSO))}
-    for k, v in hosted_overlay(node, run, got).items():
-        if SCRIPT_KEYS.fullmatch(k):
-            out['server' if k.startswith('D1_AH_SCRIPTS') else 'sidecar', k] = v
+    pick = ('d1-activity-env', str(activity), str(HOSTING / 'sessions' / 'mission1.env')) if activity else ('d1-orbit-env', os.devnull)
+    for k, v in hosted_overlay(node, run, got, *pick).items():
+        script = SCRIPT_KEYS.fullmatch(k)
+        if script or activity:
+            out['sidecar' if script and not k.startswith('D1_AH_SCRIPTS') else 'server', k] = v
     # Quoted: a player's folder can have a blank in its path.
     out['server', 'D1_AH_SCRIPTS_SIDECAR'] = f'"{node}" "{REPO / "tools" / "script-host" / "src" / "sidecar.mjs"}"'
     # A Guardian Rises plays on its step list, as on our servers (new_guardian_env in ps4/hosting/d1-set-run).
-    out['server', 'D1_AH_SCRIPTS_SKIP'] = '164'
+    if activity:
+        out.update({('server', k): v for k, v in ready_made_guardian().items()})
+    else:
+        out['server', 'D1_AH_SCRIPTS_SKIP'] = '164'
     # The game's F10 > Tester shows where the mission is and moves it on. These servers are the player's own.
     out['server', 'D1_SANDBOX'] = '1'
     out['sidecar', 'D1_SCRIPTS_STATE'] = out['emulator', 'D1_MISSION_STATE'] = '${RUN}/mission-state'
@@ -127,6 +147,7 @@ def main(argv=None):
     ap.add_argument('--update', default='')
     ap.add_argument('--oracle', default='')
     ap.add_argument('--eboot', default='')
+    ap.add_argument('--activity', type=int, default=0)
     ap.add_argument('--out', type=Path, required=True)
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(errors='backslashreplace')
@@ -134,7 +155,7 @@ def main(argv=None):
         a.out.unlink(missing_ok=True)
         a.run.mkdir(parents=True, exist_ok=True)
         got = prepare(a.node, a.game, a.update)
-        values = knobs(a.node, a.run, got)
+        values = knobs(a.node, a.run, got, a.activity)
         if a.oracle and a.eboot:
             values['server', 'D1_AH_PUBLIC_PATROL_CONTENT'] = patrols(a.oracle, a.eboot, a.game, a.update, got['bundles'], a.run)
         lines = ['# Generated by tools/ps4_setup/d1-this-pc-scripts.py: the mission scripts, with our servers\' values.']

@@ -361,6 +361,10 @@ fn get(state: &mut State, req: &Req) -> Resp {
                 return Ok(Resp::raw(200, kind, &data, &extra));
             }
         }
+        if path == "/tim" || path == "/tim/" {
+            // not built here: this page does the same
+            return Ok(Resp::raw(302, "text/plain", b"", &[("Location", "/")]));
+        }
         if platform::handles(path) {
             let out = platform::get(state, path);
             return Ok(Resp::json(200, &out));
