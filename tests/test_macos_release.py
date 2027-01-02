@@ -69,7 +69,7 @@ class StaticTests(unittest.TestCase):
 
     def test_starter_never_prints_the_key(self):
         text = PLAY.read_text(encoding="utf-8")
-        self.assertIn('python3 -I "$WHO" "$KEY" sign-in', text)          # d1_identity.py keeps it, and never prints it (test_identity.py)
+        self.assertIn('python3 -I "$WHO" "$KEY" account', text)          # d1_identity.py keeps it, and never prints it (test_identity.py)
         self.assertIn("com.apple.quarantine", text)
         self.assertNotRegex(text, r'(cat|echo|say)[^\n]*\$KEY\b')
 

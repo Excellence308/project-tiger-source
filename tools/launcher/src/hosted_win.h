@@ -22,10 +22,12 @@ std::wstring keyFilePath();
 
 // The saved key for a request ("" when none). The caller wipes the string after use (wipe()).
 std::string loadKey();
+bool haveKey();
 // The key this PC plays with: the saved one, else a new one from the website, saved before it is used (blocking; use a worker thread).
 // Anything but Ok leaves `key` empty.
 d1l::RelayAnswer ownKey(std::string& key);
-// "Start new": the saved key is set aside (tester-key-before.txt), so the next ownKey() gets another. False when it could not be moved.
+// "Start new": the saved key is set aside (tester-key-before.txt; one that is there already gets a name of its own), so the next ownKey() gets
+// another. False when it could not be moved.
 bool setKeyAside();
 // Replaces the key file atomically (a temporary file beside it, then a rename), readable by this Windows user only. `key` must have the
 // shape parseTesterKey gives. False with `error` (plain words, never the key) when it could not be kept.
@@ -52,16 +54,9 @@ bool saveServers(d1l::Servers mode, std::string& error);
 // always checked, redirects are not followed, the answer is read up to d1l::kRelayBodyMax bytes. A failure to connect is status 0.
 d1l::RelayAnswer fetchRelay(const std::string& key);
 
-// Sign in with Discord: a worker thread asks the website for a link (this PC's key goes along, so that its Guardian becomes the account's),
-// opens the browser and polls until a key, a stop answer, cancelSignIn() or the time limit. The key it gets is saved. `message` is posted
-// to `window` at each change; only the code to compare and plain sentences leave the worker.
-struct SignIn {
-    enum class Phase { Idle, Starting, Waiting, Stopped, Done } phase = Phase::Idle;
-    std::string code, text;  // Waiting: the code; Stopped: why
-};
-void startSignIn(HWND window, UINT message);
-SignIn signIn();
-void cancelSignIn();
+// The Project Tiger account (blocking; use a worker thread; the same request rules as fetchRelay). The key file follows the answer before this
+// returns: signing in keeps this PC's own Guardian's key beside it, signing out brings that one back.
+d1l::LoginAnswer login(d1l::LoginOp op, const std::string& name = {}, const std::string& password = {});
 
 // "Start over" on Our servers: blocking; use a worker thread; the same request rules as fetchRelay, on the
 // relay's own address.

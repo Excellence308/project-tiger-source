@@ -183,7 +183,7 @@ export type ClientAction =
   | { type: "settings/get-keys" }
   | { type: "settings/save-keys"; payload: { keys: Record<string, string> } }  // every action
   | { type: "settings/get-servers" }
-  | { type: "settings/sign-in" }  // Discord, in the browser; the host shows the code and says how it went
+  | { type: "settings/sign-in" }  // the Project Tiger account: the host has a window of its own for it, so no password comes here
   | { type: "settings/set-servers"; payload: { servers: "hosted" | "local" } }
   | { type: "settings/rename-guardian"; payload: { name: string } }
   | { type: "settings/start-over"; payload: { confirmed: true; server: GuardianServer } }  // only after the page's own "are you sure"

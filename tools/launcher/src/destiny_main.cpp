@@ -112,7 +112,7 @@ constexpr UINT kMsgRelay = WM_APP + 2;    // the request for the servers' addres
 constexpr UINT kMsgFriends = WM_APP + 4;  // a friends or clan request of the web home finished (siteReplies)
 constexpr UINT kMsgAccount = WM_APP + 3;  // the request for the account (GET, or the PUT of the Guardian dialog) finished (wParam: which, lParam: 1 for a PUT)
 constexpr UINT kMsgCleaning = WM_APP + 6;   // old session folders are being removed (wParam 1) or done (0)
-constexpr UINT kMsgSignIn = WM_APP + 9;     // the Discord sign-in went on (d1_hosted::signIn())
+constexpr UINT kMsgSignIn = WM_APP + 9;     // an answer about the Project Tiger account (loginDone)
 constexpr UINT kMsgReset = WM_APP + 7;      // a "start over" on a hosted server was answered (resetReply)
 constexpr UINT kMsgLanguages = WM_APP + 5;  // the scan of the game's packages finished (languagesReply)
 
@@ -198,9 +198,13 @@ struct App {
     d1l::RelayAnswer identityAnswer;      // ... not Ok: this PC could not get a key, and accountAnswer says nothing
     unsigned accountAnswerGen = 0;
     unsigned accountKeyChanges = 0;       // d1_hosted::keyChanges() when the request that counts was made
-    bool whoDialog = false;        // the dialog on screen asks who is playing (button 6: sign in with Discord, 7: start new)
-    bool signInDialog = false;     // the dialog on screen is the sign-in's: any button ends it
-    bool signInForPlay = false;    // ... and the Play that asked goes on when it is done
+    bool whoDialog = false;        // the dialog on screen asks who is playing (button 6: sign in, 7: start new)
+    bool loginDialog = false;      // the dialog on screen is about the Project Tiger account (button 8: copy the code, 9: sign out, 10: the website)
+    bool signInForPlay = false;    // the Play that asked goes on when the sign-in is done
+    std::string recoveryCode;      // on screen until "I wrote it down"
+    std::atomic<unsigned> loginGen{0};  // which request about the account counts
+    d1l::LoginAnswer loginAnswer;  // the answer of request loginGen (relayLock)
+    bool signOutAsked = false;     // pressed: done after the frame
     bool startNewAsked = false, signInAsked = false;  // pressed: done after the frame
     bool pageRename = false;       // the PUT under way is the Servers page's: its answer goes there, not to the ImGui dialog
     std::string startOverAsked;    // the "Start over on ...?" confirm is on screen, for this Guardian (button 5 does it)
@@ -518,7 +522,7 @@ void showChoice(bool home) {
 void fail(const std::wstring& text, bool offerReport = false, const char* id = "start-failed", const char* title = "Destiny could not start") {
     d1_events::write(L"dialog shown: " + widen(title) + L", text id " + widen(id) + (offerReport ? L", offers a crash report" : L""));
     app.crashOffered = offerReport;
-    app.whoDialog = app.signInDialog = false;
+    app.whoDialog = app.loginDialog = false;
     std::vector<d1ui::ModalButton> buttons;
     if (offerReport) buttons.push_back({"Send a crash report…", 2, false});  // opens the dialog: nothing is sent before Send there
     buttons.push_back({"OK", 1, true});
@@ -1995,47 +1999,94 @@ void showRelayDialog(const d1l::RelayDialog& d) {
     app.crashOffered = false;
     app.whoDialog = d.whoAreYou;
     std::vector<d1ui::ModalButton> buttons;
-    if (d.whoAreYou) buttons = {{"Close", 1, false}, {"Start new", 7, false}, {"Sign in with Discord", 6, true}};
+    if (d.whoAreYou) buttons = {{"Close", 1, false}, {"Start new", 7, false}, {"Sign in", 6, true}};
     else buttons = {{"OK", 1, true}};
     d1ui::modalShow(d.title, d.text, buttons, d1ui::ModalKind::Problem, false);
     invalidate();
 }
 
-// The Discord sign-in, step by step (kMsgSignIn), on whichever screen is up.
-void showSignIn() {
-    const d1_hosted::SignIn now = d1_hosted::signIn();
-    using P = d1_hosted::SignIn::Phase;
-    if (now.phase == P::Idle) return;  // cancelled meanwhile
-    const bool over = now.phase == P::Stopped || now.phase == P::Done;
-    if (now.phase == P::Done) {
-        d1l_settings::refreshAccount();
-        logEvent(L"signed in with Discord");
-    }
-    if (over) d1_hosted::cancelSignIn();
-#ifdef D1L_WEBVIEW_UI
-    if (over && app.webUi) postServersPage(now.phase == P::Done ? "You are signed in." : "", now.text);
-#endif
-    if (now.phase == P::Done && std::exchange(app.signInForPlay, false)) {
-        d1ui::modalClose();
-        app.signInDialog = false;
-        start(app.session, app.activity);
-        invalidate();
-        return;
-    }
-    app.signInDialog = !over;
-    d1ui::modalShow("Sign in with Discord",
-                    now.phase == P::Starting  ? "Asking the website for a sign-in link\xE2\x80\xA6"
-                    : now.phase == P::Waiting ? "Your browser is open. Go on there only if it shows the same code:\n\n" + now.code
-                    : now.phase == P::Done    ? "You are signed in. The next Play is with your account's Guardian."
-                                              : now.text,
-                    {over ? d1ui::ModalButton{"OK", 1, true} : d1ui::ModalButton{"Cancel", 1, false}});
+// A message about the Project Tiger account.
+void loginMessage(const std::string& text, std::vector<d1ui::ModalButton> buttons = {{"OK", 1, true}}) {
+    app.loginDialog = true;
+    d1ui::modalShow(d1l::kLoginTitle, text, std::move(buttons));
     invalidate();
 }
 
+void showRecoveryCode() {
+    loginMessage(std::string(d1l::kLoginCode) + "\n\n" + app.recoveryCode + "\n\n" + d1l::kLoginLost, {{"Copy the code", 8, false}, {"I wrote it down", 1, true}});
+}
+
+// One request about the account on a worker thread; kMsgSignIn brings the answer to loginDone.
+void loginRequest(d1l::LoginOp op, std::string name = {}, std::string password = {}) {
+    const unsigned gen = ++app.loginGen;
+    std::thread([gen, op, window = app.window, name = std::move(name), password = std::move(password)]() mutable {
+        d1l::LoginAnswer answer = d1_hosted::login(op, name, password);
+        d1_hosted::wipe(password);
+        {
+            std::lock_guard<std::mutex> g(app.relayLock);
+            app.loginAnswer = std::move(answer);
+        }
+        PostMessageW(window, kMsgSignIn, gen, static_cast<LPARAM>(op));
+    }).detach();
+}
+
+void loginDone(unsigned gen, d1l::LoginOp op) {
+    d1l::LoginAnswer a;
+    {
+        std::lock_guard<std::mutex> g(app.relayLock);
+        a = std::exchange(app.loginAnswer, {});
+    }
+    using Op = d1l::LoginOp;
+    const bool ok = a.error.empty(), signedIn = op == Op::SignIn || op == Op::Create;
+    if (ok && op != Op::Look) {  // also when the window was closed meanwhile: the key file has changed
+        d1l_settings::refreshAccount();
+        logEvent(op == Op::SignOut ? L"Project Tiger account: signed out" : op == Op::Create ? L"Project Tiger account: created" : L"Project Tiger account: signed in");
+#ifdef D1L_WEBVIEW_UI
+        if (app.webUi) postServersPage(signedIn ? "You are signed in." : "You are signed out.", "");
+#endif
+    }
+    if (gen != app.loginGen.load() && op != Op::Create) return;  // a new account's code is shown whatever happened meanwhile
+    if (signedIn) {
+        if (!ok) {
+            if (d1l_account::isOpen()) d1l_account::setError(a.error);
+            invalidate();
+            return;
+        }
+        if (d1l_account::isOpen()) d1l_account::close();
+        const bool play = std::exchange(app.signInForPlay, false) && app.phase == Phase::Choose;
+        if (op == Op::Create) {
+            app.recoveryCode = std::move(a.recovery);
+            showRecoveryCode();
+        } else if (play) {
+            start(app.session, app.activity);
+        } else {
+            loginMessage(d1l::kLoginDone);
+        }
+        invalidate();
+        return;
+    }
+    d1ui::modalClose();  // "Asking the website"
+    if (!ok) loginMessage(a.error);
+    else if (op == Op::SignOut) loginMessage(d1_hosted::haveKey() ? d1l::kLoginOutBack : d1l::kLoginOutNew);
+    else if (!a.name.empty()) loginMessage("Signed in as " + a.name + ".\n\n" + d1l::kLoginManage, {{"Sign out", 9, false}, {"Open the website", 10, false}, {"Close", 1, true}});
+    else d1l_account::open(d1l_account::Mode::SignIn);
+    invalidate();
+}
+
+// "Project Tiger account": who is signed in decides what it shows. A Play whose Guardian the servers don't know goes straight to the name and password.
 void signInNow(bool forPlay) {
+    if (localServersActive()) {  // no account request of any kind while D1_LOCAL_RELAY_URL is in use
+        loginMessage("Not available while you play on your own local servers.");
+        return;
+    }
     app.signInForPlay = forPlay;
-    d1_hosted::startSignIn(app.window, kMsgSignIn);
-    showSignIn();
+    if (forPlay) {
+        d1l_account::open(d1l_account::Mode::SignIn);
+    } else {
+        loginRequest(d1l::LoginOp::Look);
+        loginMessage("Asking the website\xE2\x80\xA6", {{"Cancel", 1, false}});
+    }
+    invalidate();
 }
 
 // The address request ended (kMsgRelay).
@@ -3067,8 +3118,18 @@ void renderFrame() {
     if (const int pressed = d1ui::modalDraw(size); pressed != 0) {
         if (pressed == 2 && app.crashOffered) app.openCrashReport = true;
         if (app.whoDialog && (pressed == 6 || pressed == 7)) (pressed == 6 ? app.signInAsked : app.startNewAsked) = true;
-        if (app.signInDialog) d1_hosted::cancelSignIn();
-        app.whoDialog = app.signInDialog = false;
+        if (app.loginDialog) {
+            if (pressed == 8) {
+                ImGui::SetClipboardText(app.recoveryCode.c_str());
+            } else {
+                d1_hosted::wipe(app.recoveryCode);
+                ++app.loginGen;  // Cancel: the answer on its way counts for nothing
+            }
+            if (pressed == 9) app.signOutAsked = true;
+            if (pressed == 10) ShellExecuteW(nullptr, L"open", widen(d1l::kLoginWebsite).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        app.whoDialog = app.loginDialog = false;
+        if (!app.recoveryCode.empty()) showRecoveryCode();  // copied: it stays until it is written down
         if (pressed == 5 && app.startOverAsked == "this-pc") {  // "Start over on ...?" confirmed
             std::string error;
             const std::string done = startOverThisPc(error);
@@ -3170,7 +3231,16 @@ void runPending() {
             invalidate();
         }
     }
-    if (d1l_account::Submit sub; d1l_account::takeSubmit(sub)) {  // Create / Save name was pressed: the request is made off the UI thread
+    if (d1l_account::takeForgot()) ShellExecuteW(nullptr, L"open", widen(d1l::kLoginWebsite).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (std::exchange(app.signOutAsked, false)) {
+        loginRequest(d1l::LoginOp::SignOut);
+        loginMessage("Asking the website\xE2\x80\xA6", {{"Close", 1, false}});
+    }
+    if (d1l_account::Submit sub; !d1l_account::takeSubmit(sub)) {
+    } else if (sub.mode == d1l_account::Mode::SignIn) {
+        loginRequest(sub.newAccount ? d1l::LoginOp::Create : d1l::LoginOp::SignIn, sub.name, std::move(sub.password));
+        invalidate();
+    } else {  // Create / Save name was pressed: the request is made off the UI thread
         app.pageRename = false;
         accountRequest(true, sub.name, sub.start);
         invalidate();
@@ -3288,7 +3358,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         relayDone(static_cast<unsigned>(wp));
         invalidate();
         return 0;
-    case kMsgSignIn: showSignIn(); return 0;
+    case kMsgSignIn: loginDone(static_cast<unsigned>(wp), static_cast<d1l::LoginOp>(lp)); return 0;
     case kMsgReset: {
         d1l::ResetResult r;
         {

@@ -338,6 +338,9 @@ std::vector<Shot> screens() {
     guardian("account-create-taken", d1l_account::Mode::Create, "SampleGuardian", "That name is taken.", false, 0);
     guardian("account-create-busy", d1l_account::Mode::Create, "SampleGuardian", "", true, 0);
     guardian("account-rename", d1l_account::Mode::Rename, "SampleGuardian", "", false, 0);
+    guardian("account-sign-in", d1l_account::Mode::SignIn, "SampleName", "", false, 0);
+    guardian("account-sign-in-wrong", d1l_account::Mode::SignIn, "SampleName", "That name and password don't belong together.", false, 0);
+    guardian("account-sign-in-busy", d1l_account::Mode::SignIn, "SampleName", "", true, 0);
     list.push_back({"modal-who-is-playing", [](ImVec2 size) {  // the servers do not know this PC's Guardian
                         bool animating = false;
                         d1ui::HomeState st;
@@ -348,7 +351,7 @@ std::vector<Shot> screens() {
                         d1l::RelayAnswer a;
                         a.result = d1l::RelayResult::KeyRefused;
                                         const d1l::RelayDialog d = d1l::relayDialog(a);
-                        d1ui::modalShow(d.title, d.text, {{"Close", 1, false}, {"Start new", 7, false}, {"Sign in with Discord", 6, true}}, d1ui::ModalKind::Problem, false);
+                        d1ui::modalShow(d.title, d.text, {{"Close", 1, false}, {"Start new", 7, false}, {"Sign in", 6, true}}, d1ui::ModalKind::Problem, false);
                         d1ui::modalDraw(size);
                     }});
     list.push_back({"starting-servers-full", [](ImVec2 size) {

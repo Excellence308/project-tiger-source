@@ -473,47 +473,8 @@ RelayAnswer parseRelayAnswer(int status, std::string_view body, std::string_view
     }
 }
 
-// --- sign in with Discord ---------------------------------------------------------------------------------------------------------
-bool linkUrlOk(std::string_view link) {
-    const std::string_view prefix = kLinkOpenPrefix;
-    if (link.size() <= prefix.size() || link.size() > kLinkUrlMax || link.substr(0, prefix.size()) != prefix) return false;
-    for (const char c : link) {
-        const unsigned char u = static_cast<unsigned char>(c);
-        if (u <= 0x20 || u >= 0x7F || c == '"' || c == '\'' || c == '`' || c == '\\') return false;
-    }
-    return true;
-}
-
-bool linkCodeOk(std::string_view code) {
-    if (code.size() != 9 || code[4] != '-') return false;
-    for (std::size_t i = 0; i < 9; ++i) {
-        if (i == 4) continue;
-        const char c = code[i];
-        const bool ok = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z' && c != 'I' && c != 'L' && c != 'O' && c != 'U');
-        if (!ok) return false;
-    }
-    return true;
-}
-
-bool linkPollTokenOk(std::string_view token) {
-    if (token.size() != 43) return false;
-    for (const char c : token) {
-        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) return false;
-    }
-    return true;
-}
-
+// --- the Project Tiger account -------------------------------------------------------------------------------------------------------
 namespace {
-int retryAfterSecondsOf(std::string_view header) {
-    header = trimBlanks(header);
-    if (header.empty() || header.size() > 7) return 0;
-    long long seconds = 0;
-    for (const char c : header) {
-        if (c < '0' || c > '9') return 0;
-        seconds = seconds * 10 + (c - '0');
-    }
-    return static_cast<int>(std::min<long long>(seconds, kLinkMaxRetryAfterSeconds));
-}
 bool linkJson(std::string_view body, Json& json) {
     std::string err;
     return body.size() <= kRelayBodyMax && Json::parse(body, json, err) && json.isObject();
@@ -522,111 +483,34 @@ std::string jsonText(const Json& json, const char* name) {
     const Json* v = json.find(name);
     return v && v->isString() ? v->asString() : std::string();
 }
-// A JSON number's whole value; -1 when it is missing or not a number.
-long long jsonWhole(const Json& json, const char* name) {
-    const Json* v = json.find(name);
-    if (!v || v->type() != Json::Type::Number) return -1;
-    return v->asInt(-1);
-}
 }  // namespace
 
-LinkStart parseLinkStart(int status, std::string_view body, std::string_view retryAfter) {
-    LinkStart a;
-    a.status = status;
-    if (status <= 0) return a;
+LoginAnswer parseLogin(LoginOp op, int status, std::string_view body) {
+    LoginAnswer a;
+    if (status <= 0) {
+        a.error = "Destiny could not reach the website. Check your internet connection and try again.";
+        return a;
+    }
     Json json;
     const bool parsed = linkJson(body, json);
-    if (parsed && status != 200) a.message = cleanServerMessage(jsonText(json, "message"));
-    a.result = LinkStartResult::Unknown;
-    switch (status) {
-    case 200: {
-        if (!parsed) return a;
-        const std::string code = jsonText(json, "code"), link = jsonText(json, "link"), poll = jsonText(json, "poll");
-        const long long interval = jsonWhole(json, "interval"), expires = jsonWhole(json, "expires_in");
-        if (!linkCodeOk(code) || !linkUrlOk(link) || !linkPollTokenOk(poll) || interval < 1 || expires < 1) return a;
-        a.result = LinkStartResult::Ok;
-        a.code = code;
-        a.link = link;
-        a.poll = poll;
-        a.intervalSeconds = static_cast<int>(std::clamp<long long>(interval, kLinkMinIntervalSeconds, kLinkMaxIntervalSeconds));
-        a.expiresSeconds = static_cast<int>(std::min<long long>(expires, kLinkMaxExpiresSeconds));
-        return a;
+    if (parsed && status == 401 && jsonText(json, "error") == "key_invalid" && (op == LoginOp::Look || op == LoginOp::SignOut)) return a;  // the servers do not know this PC: not signed in
+    if (parsed && status == 200) {
+        const Json* kept = json.find("kept");
+        a.name = cleanServerMessage(jsonText(json, "name"));
+        a.kept = kept && kept->asBool();
+        a.key = op == LoginOp::SignIn ? parseTesterKey(jsonText(json, "key")).key : std::string();
+        a.recovery = op == LoginOp::Create ? cleanServerMessage(jsonText(json, "recovery")) : std::string();
+        if ((op != LoginOp::SignIn || !a.key.empty()) && (op != LoginOp::Create || !a.recovery.empty())) return a;
+        a = {};
+    } else if (parsed) {
+        a.error = cleanServerMessage(jsonText(json, "message"));
     }
-    case 429:
-        a.result = LinkStartResult::RateLimited;
-        a.retryAfterSeconds = retryAfterSecondsOf(retryAfter);
-        return a;
-    case 503: a.result = LinkStartResult::Paused; return a;
-    default: return a;
-    }
+    if (a.error.empty()) a.error = "The website gave an answer Destiny does not understand (status " + std::to_string(status) + "). Try again in a little while.";
+    return a;
 }
 
-LinkPoll parseLinkPoll(int status, std::string_view body, std::string_view retryAfter) {
-    LinkPoll a;
-    a.status = status;
-    if (status <= 0) return a;
-    Json json;
-    const bool parsed = linkJson(body, json);
-    if (parsed && status != 200 && status != 202) a.message = cleanServerMessage(jsonText(json, "message"));
-    a.result = LinkPollResult::Unknown;
-    const std::string error = parsed ? jsonText(json, "error") : std::string();
-    switch (status) {
-    case 202:
-        if (parsed && jsonText(json, "status") == "pending") a.result = LinkPollResult::Pending;
-        return a;
-    case 200: {
-        if (!parsed) return a;
-        const KeyParse p = parseTesterKey(jsonText(json, "key"));
-        if (p.ok) {
-            a.result = LinkPollResult::Key;
-            a.key = p.key;
-        }
-        return a;
-    }
-    case 403:
-        if (error == "role_missing") a.result = LinkPollResult::RoleMissing;
-        else if (error == "declined") a.result = LinkPollResult::Declined;
-        return a;
-    case 410:
-        if (error == "expired") a.result = LinkPollResult::Expired;
-        return a;
-    case 429:
-        if (error == "limited") {
-            a.result = LinkPollResult::Limited;
-        } else if (error == "rate_limited") {
-            a.result = LinkPollResult::RateLimited;
-            a.retryAfterSeconds = retryAfterSecondsOf(retryAfter);
-        }
-        return a;
-    case 503:
-        if (error == "paused") a.result = LinkPollResult::Paused;
-        return a;
-    default: return a;
-    }
-}
-
-std::string linkStartText(const LinkStart& s) {
-    switch (s.result) {
-    case LinkStartResult::Ok: return {};
-    case LinkStartResult::RateLimited: return "Too many sign-in attempts just now. Wait a minute and try again.";
-    case LinkStartResult::Paused: return "Signing in with Discord is switched off right now. You can play without it.";
-    case LinkStartResult::Unreachable: return "Destiny could not reach the website. Check your internet connection and try again.";
-    case LinkStartResult::Unknown: return "The website did not give a sign-in link. Try again.";
-    }
-    return {};
-}
-
-std::string linkStopText(const LinkPoll& p) {
-    switch (p.result) {
-    case LinkPollResult::RoleMissing: return "This Discord account could not be signed in.";
-    case LinkPollResult::Declined: return "You pressed \"Not me\" on the website, so nothing was changed.";
-    case LinkPollResult::Expired: return "The sign-in ran out of time. Press Sign in with Discord to start again.";
-    case LinkPollResult::Limited: return "You have signed in 3 times in the last 24 hours. Try again tomorrow.";
-    case LinkPollResult::Paused: return "Signing in with Discord is switched off right now. You can play without it.";
-    case LinkPollResult::Unknown: return "The website gave an answer Destiny did not understand. Try again.";
-    case LinkPollResult::Unreachable: return "Destiny lost the connection to the website. Try again.";
-    default: return {};
-    }
+std::string loginBody(std::string_view name, std::string_view password) {
+    return "{\"name\":" + Json::string(std::string(name)).dump(0) + ",\"password\":" + Json::string(std::string(password)).dump(0) + "}";
 }
 
 std::string guardianWhere(std::string_view server) {
@@ -687,7 +571,7 @@ RelayDialog relayDialog(const RelayAnswer& a) {
     case RelayResult::KeyRefused:
         d.title = "Who is playing?";
         d.text = (!a.message.empty() ? a.message : std::string("Our servers do not know the Guardian on this PC.")) +
-                 "\n\nSign in with Discord brings back the Guardian of your account. Start new makes a new one and deletes nothing.";
+                 "\n\n" + kLoginChoice;
         d.whoAreYou = true;
         break;
     case RelayResult::TooMany:

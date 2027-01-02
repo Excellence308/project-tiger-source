@@ -96,7 +96,7 @@ type ClientAction =
 
 ### Strict Secret Boundary
 - **Relay URL (`wss://...`):** NEVER crosses the bridge into JS. `d1_hosted::fetchRelay` keeps it in C++ memory only and passes it to `Start-D1Session.ps1`'s child environment block.
-- **This PC's secret (`d1t_...`):** Never crosses the bridge in either direction. The page only asks for "Sign in with Discord" (`settings/sign-in`).
+- **This PC's secret (`d1t_...`):** Never crosses the bridge in either direction. The page only asks for the "Project Tiger account" window (`settings/sign-in`), which is the host's own: its name, password and recovery code never cross the bridge either.
 - **What C++ sends back to JS:** Only pre-redacted plain-word status/failure text (`hosted.cpp`, `diag.cpp`).
 
 ### Threading & State Updates

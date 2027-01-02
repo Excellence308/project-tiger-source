@@ -66,7 +66,7 @@ struct State {
     int servers = 0;           // 0 our servers (D1_SERVERS=hosted), 1 this PC (local)
     bool termsReadRequest = false;      // "Read" on the Tester terms row was pressed
     bool termsWithdrawRequest = false;  // "Withdraw" was pressed (the caller confirms first)
-    bool signInRequest = false;  // "Sign in with Discord" was pressed
+    bool signInRequest = false;  // "Project Tiger account" was pressed
     std::string guardian, started;  // the saved account as shown (account.json): the name and "Started: fresh" ("" when none)
     bool renameRequest = false;     // "Change name..." was pressed
     std::string startOverRequest;  // "Start over" was pressed for this Guardian (the caller confirms first)
@@ -477,10 +477,10 @@ float serversPage(ImDrawList* dl, ImVec2 min, ImVec2) {
     y += S(44);
     const float h = S(kRowH), fx = x + S(kLabelW), fw = S(420), cy = y + h * 0.5f;
     drawTextMid(dl, fonts.inter600, ds::body - 1, x, cy, colour::text, "Play on another PC");
-    if (button("##signindiscord", ImVec2(fx, cy - S(ds::medium) * 0.5f), ImVec2(S(200), S(ds::medium)), "Sign in with Discord", ButtonKind::Outline).pressed && !s.preview) {
+    if (button("##projecttigeraccount", ImVec2(fx, cy - S(ds::medium) * 0.5f), ImVec2(S(220), S(ds::medium)), "Project Tiger account\xE2\x80\xA6", ButtonKind::Outline).pressed && !s.preview) {
         s.signInRequest = true;
     }
-    drawTextMid(dl, fonts.inter400, ds::caption, fx + S(212), cy, colour::muted, "Brings your Guardian to another PC, and for friends and clans.");
+    drawTextMid(dl, fonts.inter400, ds::caption, fx + S(232), cy, colour::muted, "To play your Guardian on another PC too. Nobody needs one to play.");
     y += S(kRowH);
     if (s.servers == 0) {  // the Guardian of our servers: the name (read only here) and the button that opens the dialog
         const float gcy = y + h * 0.5f;

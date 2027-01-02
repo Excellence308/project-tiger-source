@@ -13,7 +13,7 @@ const stub={type:'ESModule',path:fileURLToPath(new URL('./clans-stub.mjs',import
 const mf=new Miniflare(convertV4MiniflareOptions({modules:[stub],scriptPath:stub.path,d1Databases:['DB'],compatibilityDate:'2026-10-05'}));
 const DB=await mf.getD1Database('DB');
 await DB.prepare('CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)').run();
-for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql','0031_friends.sql','0032_clans.sql'])
+for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql','0039_player_logins.sql','0031_friends.sql','0032_clans.sql'])
  for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).replace(/^--.*$/gm,'').split(';').filter(v=>v.trim()))await DB.prepare(sql).run();
 
 const T0=Date.parse('2027-01-01T12:00:00Z');
@@ -87,7 +87,7 @@ test('/clan does the same for the Guardian of the member’s key, and only they 
  const r=(await slash(cy,'create',[{name:'name',value:"Cy's Crew"},{name:'tag',value:'CY'}])).data;
  assert.match(r.content,/\*\*Cy's Crew\*\* \[CY\], open to all, 1 member\nCy_C \(founder\)/);
  assert.deepEqual([r.flags,r.allowed_mentions],[64,{parse:[]}]);
- assert.match((await slash({user:'555555555555555555'},'show')).data.content,/Sign in with Discord/);
+ assert.match((await slash({user:'555555555555555555'},'show')).data.content,/doesn’t know which Guardian is yours/);
 });
 
 test('an account that is gone leaves its clan',async()=>{

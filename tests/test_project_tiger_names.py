@@ -54,8 +54,11 @@ ALLOWED = {
     'website/ASSET_LICENSES.md': ['d1reimagined-mark-1024.png'],
     'website/worker/discord-updates.mjs': ['D1Reimagined-tester-', "'D1Reimagined'"],
     'website/worker/index.mjs': ['-d1reimagined.*.workers.dev'],
+    # a name no player can take
+    'website/worker/player-accounts.mjs': ['|d1reimagined/'],
     'website/worker/releases.mjs': ['D1Reimagined-*'],
     'website/worker/tester-account.mjs': ["'d1reimagined'"],
+    'website/tests/player-accounts.test.mjs': ["'d1reimagined'"],
     'website/tests/bug-triage.test.mjs': ['D1Reimagined-report.zip'],
     'website/tests/releases.test.mjs': ['D1Reimagined-tester-'],
     'website/tests/reports.test.mjs': ['live-data-d1reimagined.'],

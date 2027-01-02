@@ -80,5 +80,5 @@ export async function testerAccount(request,env,{now=Date.now(),load=fetch}={}){
 /** The Guardian of the tester key a Discord member holds, {account,name}, or null. */
 export const accountOfMember=(env,user)=>env.DB.prepare('SELECT a.account,a.name FROM tester_keys k JOIN tester_accounts a ON a.tester=k.tester WHERE k.discord_user=? AND k.revoked_at IS NULL ORDER BY k.issued_at DESC LIMIT 1').bind(user).first();
 
-// Accounts of testers who have no key left (all revoked and pruned) go with them.
-export const pruneTesterAccounts=env=>env.DB.prepare('DELETE FROM tester_accounts WHERE tester NOT IN (SELECT tester FROM tester_keys)').run();
+// Accounts of testers who have no key left (all revoked and pruned) go with them, unless a Project Tiger account keeps them.
+export const pruneTesterAccounts=env=>env.DB.prepare('DELETE FROM tester_accounts WHERE tester NOT IN (SELECT tester FROM tester_keys) AND tester NOT IN (SELECT tester FROM player_logins)').run();

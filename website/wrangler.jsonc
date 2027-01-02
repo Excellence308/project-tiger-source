@@ -45,6 +45,8 @@
     // New players a day on our servers (POST /api/tester/new, asked by the launcher at the first Play). "0" switches new ones off;
     // everybody who plays already plays on.
     "TESTER_NEW_PER_DAY": "500",
+    // Project Tiger accounts (worker/player-accounts.mjs) are on while the Worker secret ACCOUNT_PEPPER is set (32 characters or more). Never
+    // change it: no password and no recovery code would fit any more.
     // Same for the update jobs in worker/discord-updates.mjs (dev digest, progress, releases, polls), switched separately. Live since 5 Dec 2026.
     "DISCORD_UPDATES_DRY_RUN": "0",
     // 22 Dec (owner): no release is announced by itself. "." skips every tag (remembered as seen, silent).

@@ -4,8 +4,8 @@
 //  - POST /api/tester/new -> 200 {"key","tester"}: the launcher's own at the first Play, for anybody. It is who you are, not a
 //    permission. 403 refused (a banned player's address), 429 rate_limited (Retry-After), 503 paused. At most 5 an hour from one
 //    address and TESTER_NEW_PER_DAY a day in all; "0" there switches new ones off. Every answer but 200 carries "message".
-//  - Sign in with Discord (tester-link.mjs) ties it to a Discord account, or brings that account's Guardian to this PC.
-//  - /tester-key: says that no key is needed.
+//  - A Project Tiger account (player-accounts.mjs) brings its Guardian to another PC, which gets a key of its own for the same tester id.
+//  - /tester-key: a key for launchers up to 0.1.49, always for the same tester id. It is also how the bot knows a Discord member's Guardian.
 //  - /revoke-tester-key user: or tester: (staff: Manage Server): switches every key of that player off.
 //  - GET /api/internal/tester-keys (Bearer TESTER_KEYS_TOKEN): the active keys in the relay's keys.json format,
 //    {"keys":[{"key_sha256","tester"[,"account","name","start"]}]} (the account fields when the tester has one).
@@ -23,7 +23,7 @@ const newTesterId=()=>'t'+base32(crypto.getRandomValues(new Uint8Array(5))).toLo
 export const testerKeyCommands=[
  {name:'tester-key',description:'A key, if your launcher still asks for one',dm_permission:false},
  {name:'revoke-tester-key',description:'Staff: sign a player out of our servers on every PC',dm_permission:false,default_member_permissions:'32',
-  options:[{type:6,name:'user',description:'The player, when they signed in with Discord',required:false},
+  options:[{type:6,name:'user',description:'The player, when their tester id is known',required:false},
            {type:3,name:'tester',description:'Or their tester id from the dashboard or a report (t…)',required:false,max_length:16}]},
  {name:'tester-info',description:'Staff: who holds a tester id, or which tester id a member has',dm_permission:false,default_member_permissions:'32',
   options:[{type:3,name:'tester',description:'Tester id from the dashboard or a report (t…)',required:false,max_length:16},
@@ -39,7 +39,7 @@ export async function testersAt(env,at){
  const {results=[]}=await env.DB.prepare('SELECT u.tester,u.at,k.discord_user FROM tester_key_uses u LEFT JOIN (SELECT DISTINCT tester,discord_user FROM tester_keys) k ON k.tester=u.tester WHERE u.at BETWEEN ? AND ? ORDER BY u.at').bind(new Date(t-180000).toISOString(),new Date(t+180000).toISOString()).all();
  if(!results.length)return `Nobody pressed Play between ${new Date(t-180000).toISOString().slice(11,16)} and ${new Date(t+180000).toISOString().slice(11,16)} UTC.`;
  return [`Play pressed within 3 minutes of ${m[1]} ${m[2]}:${m[3]} UTC:`,
-  ...results.slice(0,15).map(r=>`- ${r.at.slice(11,19)}: \`${r.tester}\` ${/^\d{17,20}$/.test(r.discord_user||'')?`<@${r.discord_user}>`:'(no Discord sign-in)'}`)].join('\n');
+  ...results.slice(0,15).map(r=>`- ${r.at.slice(11,19)}: \`${r.tester}\` ${/^\d{17,20}$/.test(r.discord_user||'')?`<@${r.discord_user}>`:'(Discord member not known)'}`)].join('\n');
 }
 
 export async function testerInfo(env,{tester,user}){
@@ -48,7 +48,7 @@ export async function testerInfo(env,{tester,user}){
   ?await env.DB.prepare('SELECT tester,discord_user,issued_at,revoked_at,role_ok_at FROM tester_keys WHERE tester=? ORDER BY issued_at DESC').bind(tester).all()
   :await env.DB.prepare('SELECT tester,discord_user,issued_at,revoked_at,role_ok_at FROM tester_keys WHERE discord_user=? ORDER BY issued_at DESC').bind(user).all();
  if(!results.length)return tester?`Nobody has tester id \`${tester}\`. Switched-off ones are deleted after 30 days.`:`<@${user}> has never signed in on our servers.`;
- const who=/^\d{17,20}$/.test(results[0].discord_user)?`<@${results[0].discord_user}> (id ${results[0].discord_user})`:'somebody who has not signed in with Discord';
+ const who=/^\d{17,20}$/.test(results[0].discord_user)?`<@${results[0].discord_user}> (id ${results[0].discord_user})`:'somebody whose Discord account is not known';
  const day=t=>t?t.slice(0,16).replace('T',' ')+' UTC':'-';
  return [`Tester id \`${results[0].tester}\` belongs to ${who}.`,
   ...results.slice(0,5).map(r=>`- PC added ${day(r.issued_at)}: ${r.revoked_at?'switched off '+day(r.revoked_at):'**active**'}; Discord last checked ${day(r.role_ok_at)}`),
@@ -64,7 +64,7 @@ async function lastUses(env,tester){
 const say=(content)=>({type:4,data:{content,flags:EPHEMERAL,allowed_mentions:{parse:[]}}});
 
 const answer=(status,body,headers={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers}});
-const QUIET='quiet:';
+export const QUIET='quiet:';// discord_user of a player whose Discord account is not known
 // The address as a keyed hash: no address is stored, and without the secret none can be looked up. An IPv6 home is its first four groups.
 export const seenFrom=(env,request)=>{const ip=request.headers.get('cf-connecting-ip')||'unknown';return sha256(`d1-seen|${env.TESTER_KEYS_TOKEN||''}|${ip.includes(':')?ip.split(':').slice(0,4).join(':'):ip}`).then(h=>h.slice(0,24));};
 
@@ -77,35 +77,26 @@ export async function testerNew(request,env,{now=Date.now()}={}){
  const from=await seenFrom(env,request),hour=Math.floor(now/3600000);
  const full=async(bucket,most)=>(await env.DB.prepare('INSERT INTO rate_limits(bucket,count) VALUES(?,1) ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count').bind(bucket).first()).count>most;
  if(await full(`tnw:${hour}:${from}`,5)){note('rate_limited');return answer(429,{error:'rate_limited',message:'Too many tries from here. Wait an hour and press Play again.'},{'Retry-After':String(3600-Math.floor(now/1000)%3600)});}
- if(await env.DB.prepare('SELECT 1 FROM tester_keys WHERE seen_from=? AND revoked_at IS NOT NULL LIMIT 1').bind(from).first()){note('refused');return answer(403,{error:'refused',message:'A new player can’t be added from here right now. Sign in with Discord, or ask in our Discord.'});}
- if(await full(`tnw:${hour-hour%24}:all`,perDay)){note('day_full');return answer(429,{error:'rate_limited',message:'So many new players today that we stopped for now. Sign in with Discord, or try again tomorrow.'},{'Retry-After':String((24-hour%24)*3600)});}
+ if(await env.DB.prepare('SELECT 1 FROM tester_keys WHERE seen_from=? AND revoked_at IS NOT NULL AND signed_out_at IS NULL LIMIT 1').bind(from).first()){note('refused');return answer(403,{error:'refused',message:'A new player can’t be added from here right now. Sign in to your Project Tiger account, or ask in our Discord.'});}
+ if(await full(`tnw:${hour-hour%24}:all`,perDay)){note('day_full');return answer(429,{error:'rate_limited',message:'So many new players today that we stopped for now. Sign in to your Project Tiger account, or try again tomorrow.'},{'Retry-After':String((24-hour%24)*3600)});}
  const key=newKey(),tester=newTesterId();
  await env.DB.prepare('INSERT INTO tester_keys(key_sha256,tester,discord_user,issued_at,seen_from) VALUES(?,?,?,?,?)').bind(await sha256(key),tester,QUIET+tester,new Date(now).toISOString(),from).run();
  note('ok');
  return answer(200,{key,tester});
 }
 
-// The tester id behind a launcher's key while no Discord account holds it, else null.
-export const quietTester=async(env,key)=>(await env.DB.prepare(`SELECT tester FROM tester_keys WHERE key_sha256=? AND revoked_at IS NULL AND discord_user LIKE '${QUIET}%'`).bind(await sha256(key)).first())?.tester||null;
-
-// A key for this Discord account; the ones on the player's other PCs stay. `quiet`: the tester id of the launcher that signs in. It
-// becomes the account's own unless the account has a Guardian already; then that one wins and the quiet one stays stored.
-export async function issueKey(env,discordUser,now=Date.now(),quiet=null){
+// A key for this Discord account; the ones on the player's other PCs stay.
+export async function issueKey(env,discordUser,now=Date.now()){
  const rows=(await env.DB.prepare('SELECT k.tester,k.issued_at,a.account FROM tester_keys k LEFT JOIN tester_accounts a ON a.tester=k.tester WHERE k.discord_user=? ORDER BY k.issued_at DESC').bind(discordUser).all()).results||[];
  if(rows.filter(r=>Date.parse(r.issued_at)>now-DAY).length>=DAILY_LIMIT)return {limited:true};
- const mine=rows.find(r=>r.account)||(quiet?null:rows[0]),tester=mine?.tester||quiet||newTesterId(),key=newKey(),at=new Date(now).toISOString();
- await env.DB.batch([
-  ...(mine?[]:[env.DB.prepare('UPDATE tester_keys SET tester=? WHERE discord_user=?').bind(tester,discordUser),
-   env.DB.prepare('UPDATE tester_keys SET discord_user=?,role_ok_at=? WHERE tester=? AND discord_user=?').bind(discordUser,at,tester,QUIET+tester)]),
-  // The sign-in just checked the Discord account, so the key starts with a confirmed one (role_ok_at).
-  env.DB.prepare('INSERT INTO tester_keys(key_sha256,tester,discord_user,issued_at,role_ok_at) VALUES(?,?,?,?,?)').bind(await sha256(key),tester,discordUser,at,at),
- ]);
+ const tester=(rows.find(r=>r.account)||rows[0])?.tester||newTesterId(),key=newKey(),at=new Date(now).toISOString();
+ await env.DB.prepare('INSERT INTO tester_keys(key_sha256,tester,discord_user,issued_at,role_ok_at) VALUES(?,?,?,?,?)').bind(await sha256(key),tester,discordUser,at,at).run();
  return {key,tester};
 }
 
-// `who`: a Discord user id, or a tester id.
+// `who`: a Discord user id, or a tester id. PCs the player signed out themselves count as switched off by staff from now on (barred()).
 export async function revokeKeys(env,who,now=Date.now()){
- const r=await env.DB.prepare('UPDATE tester_keys SET revoked_at=? WHERE (discord_user=? OR tester=?) AND revoked_at IS NULL').bind(new Date(now).toISOString(),who,who).run();
+ const r=await env.DB.prepare('UPDATE tester_keys SET revoked_at=?,signed_out_at=NULL WHERE (discord_user=? OR tester=?) AND (revoked_at IS NULL OR signed_out_at IS NOT NULL)').bind(new Date(now).toISOString(),who,who).run();
  return r?.meta?.changes||0;
 }
 
@@ -120,7 +111,7 @@ export async function testerKeyInteraction(interaction,env,{now=Date.now()}={}){
   if(!/^(\d{17,20}|t[0-9a-z]{8})$/.test(target))return say('Choose a member or give a tester id.');
   const who=target[0]==='t'?`\`${target}\``:`<@${target}>`;
   const n=await revokeKeys(env,target,now);
-  return say(n?`Signed ${who} out on ${n} PC${n===1?'':'s'}. It takes about a minute. No new player can start from the address they last played from for 30 days; to keep a Discord account out, ban it.`:`${who} is not signed in anywhere.`);
+  return say(n?`Signed ${who} out on ${n} PC${n===1?'':'s'}. It takes about a minute. For 30 days their Project Tiger account can’t sign in and no new player can start from the address they last played from; to keep a Discord account out, ban it.`:`${who} is not signed in anywhere.`);
  }
  if(interaction.data?.name==='tester-info'){
   // Hidden from members without Manage Server by Discord, and checked again here.
@@ -152,5 +143,6 @@ export const pruneTesterKeys=async(env,now=Date.now())=>{
  await env.DB.prepare('DELETE FROM tester_key_uses WHERE at < ?').bind(new Date(now-30*DAY).toISOString()).run().catch(()=>{});
  // Nothing of where somebody played from is kept longer than that.
  await env.DB.prepare('UPDATE tester_keys SET seen_from=NULL WHERE revoked_at IS NULL AND issued_at < ? AND tester NOT IN (SELECT tester FROM tester_key_uses)').bind(new Date(now-30*DAY).toISOString()).run().catch(()=>{});
- return env.DB.prepare('DELETE FROM tester_keys WHERE revoked_at IS NOT NULL AND revoked_at < ?').bind(new Date(now-30*DAY).toISOString()).run();
+ // A Discord member who signed out of an account everywhere keeps the one row that says which tester id is theirs (/tester-key).
+ return env.DB.prepare(`DELETE FROM tester_keys WHERE revoked_at IS NOT NULL AND revoked_at < ? AND NOT (signed_out_at IS NOT NULL AND discord_user NOT LIKE '${QUIET}%' AND tester IN (SELECT tester FROM player_logins))`).bind(new Date(now-30*DAY).toISOString()).run();
 };

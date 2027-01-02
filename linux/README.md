@@ -275,7 +275,7 @@ where a new Guardian starts is up to the game and the servers), the "What works 
 - **Options** (Display, Controls, Servers, Advanced) writes `~/.config/ProjectTiger/linux.env`. Display: render size, window mode, frame rate target,
   Keep game speed with its lowest frame rate, the frame counter, the 60 Hz option and the **Test teleport** (testing only; the switch names your key, F1 by default: a Teleport forward
   button in the game's settings panel (F10 unless you changed it), for getting past stuck doors while testing missions; it sets `D1_TELEPORT=1`). Controls: the PC layout, keyboard prompts, invert Y and the mouse
-  sensitivities. Servers: Our servers or This PC, where Play starts on This PC (Orbit, Mission 1), **Sign in with Discord** (your Guardian on another PC, friends, clans) and your Guardian name.
+  sensitivities. Servers: Our servers or This PC, where Play starts on This PC (Orbit, Mission 1), **Project Tiger account** (a name and a password, never needed to play: your Guardian on another PC, and the website's players' pages) and your Guardian name.
   On This PC the game's own character creation always opens at
   sign-in until a Guardian exists (race, gender, class: Titan, Hunter or Warlock, and the look), and the Guardian is saved between sessions with its class's
   starting gear (the responder's `D1_CREATE_IF_NEW`, set by `d1-linux.sh` for every This PC run; the old "Guardian on This PC" choice and

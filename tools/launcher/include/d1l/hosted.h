@@ -59,49 +59,35 @@ bool relayUrlOk(std::string_view url);
 // kServerMessageMax characters (with "..." when it was longer).
 std::string cleanServerMessage(std::string_view raw);
 
-// --- sign in with Discord (your Guardian on another PC) ----------------------------------------------------------------
-// POST kLinkEndpoint (no body; this PC's key, when there is one, as the Bearer token: it becomes the account's) starts a link; the launcher opens `link` in the browser and polls kLinkPollEndpoint with the poll token as a
-// Bearer token. The poll token and the key are secrets: never logged, shown, written (but the key into tester-key.txt) or put in a report.
+// --- the Project Tiger account (your Guardian on another PC) -------------------------------------------------------------
+// A name and a password, never needed to play. kLoginEndpoint: GET (who is signed in), POST /create, /sign-in and /sign-out, this PC's key
+// as the Bearer token (website/worker/player-accounts.mjs has the contract). Name, password, recovery code and key are never logged, written
+// (but the key into tester-key.txt) or put in a report.
 constexpr const char* kNewEndpoint = "https://d1reimagined.com/api/tester/new";
-constexpr const char* kLinkEndpoint = "https://d1reimagined.com/api/tester/link";
-constexpr const char* kLinkPollEndpoint = "https://d1reimagined.com/api/tester/link/poll";
-constexpr const char* kLinkOpenPrefix = "https://d1reimagined.com/api/tester/link/open?c=";
-constexpr std::size_t kLinkUrlMax = 300;
-constexpr int kLinkMinIntervalSeconds = 2;
-constexpr int kLinkMaxIntervalSeconds = 60;
-constexpr int kLinkMaxExpiresSeconds = 900;
-constexpr int kLinkMaxRetryAfterSeconds = 300;
-// The exact prefix, at most kLinkUrlMax characters, something after the prefix, only printable ASCII without blanks, quotes or backslash.
-bool linkUrlOk(std::string_view link);
-// 4 + "-" + 4 characters of 0-9 A-Z without I, L, O, U.
-bool linkCodeOk(std::string_view code);
-// 43 characters of A-Z a-z 0-9 _ -.
-bool linkPollTokenOk(std::string_view token);
-enum class LinkStartResult { Ok, RateLimited, Paused, Unreachable, Unknown };
-struct LinkStart {
-    LinkStartResult result = LinkStartResult::Unreachable;
-    int status = 0;
-    std::string code, link, poll;  // Ok only; poll is a secret
-    int intervalSeconds = 0;       // Ok: clamped to kLinkMinIntervalSeconds..kLinkMaxIntervalSeconds
-    int expiresSeconds = 0;        // Ok: at most kLinkMaxExpiresSeconds
-    int retryAfterSeconds = 0;     // RateLimited: Retry-After (0 when none)
-    std::string message;           // the server's "message", cleaned
+constexpr const char* kLoginEndpoint = "https://d1reimagined.com/api/account";
+// The words, the same as in linux/d1_identity.py (tests/test_identity.py compares them).
+constexpr const char* kLoginTitle = "Project Tiger account";
+constexpr const char* kLoginAbout = "You need no account to play. With one you can play your Guardian on another PC and use the players' pages on the website.";
+constexpr const char* kLoginOther = "Create account is for the Guardian on this PC. Sign in brings your account's Guardian here: another Guardian that this PC has stays stored, and is back when you sign out.";
+constexpr const char* kLoginCode = "Your account is made. This is its recovery code, for when you forget the password. It is shown only now, so write it down:";
+constexpr const char* kLoginLost = "If you lose both the password and the recovery code, nobody can get into the account any more, not even we.";
+constexpr const char* kLoginDone = "You are signed in. The next Play is with your account's Guardian.";
+constexpr const char* kLoginManage = "Change the password, sign out on all PCs or delete the account on the website.";
+constexpr const char* kLoginOutBack = "You are signed out. The Guardian this PC had before is back.";
+constexpr const char* kLoginOutNew = "You are signed out. The next Play here starts a new Guardian. Sign in again to get yours back.";
+constexpr const char* kLoginWebsite = "https://d1reimagined.com/account";
+constexpr const char* kLoginChoice = "Sign in brings back the Guardian of your Project Tiger account. Start new makes a new one and deletes nothing.";
+enum class LoginOp { Look, Create, SignIn, SignOut };
+struct LoginAnswer {
+    std::string error;     // why not, one plain sentence; "" when it worked
+    std::string name;      // who is signed in, "" for nobody
+    std::string key;       // SignIn: this PC's own key for the account's Guardian; a secret
+    std::string recovery;  // Create: shown once; a secret
+    bool kept = false;     // SignIn: the key this PC had still has a Guardian of its own
 };
-// `status` 0 = no connection. 200 needs valid code, link, poll, interval and expires_in (else Unknown).
-LinkStart parseLinkStart(int status, std::string_view body, std::string_view retryAfter);
-enum class LinkPollResult { Pending, Key, RoleMissing, Declined, Expired, Limited, RateLimited, Paused, Unreachable, Unknown };
-struct LinkPoll {
-    LinkPollResult result = LinkPollResult::Unreachable;
-    int status = 0;
-    std::string key;            // Key only: as parseTesterKey stores it; a secret
-    int retryAfterSeconds = 0;  // RateLimited: seconds to wait (Retry-After, at most kLinkMaxRetryAfterSeconds; 0 when none)
-    std::string message;
-};
-LinkPoll parseLinkPoll(int status, std::string_view body, std::string_view retryAfter);
-// One plain sentence for a start that did not give a link, and for a poll that ended without a key. Fixed words (the server's message,
-// when there is one, is added by the caller); "" for Ok, Pending, Key and RateLimited of a poll.
-std::string linkStartText(const LinkStart& s);
-std::string linkStopText(const LinkPoll& p);
+// `status` 0 = no connection. An answer without what the request is for (the key, the code) is an error.
+LoginAnswer parseLogin(LoginOp op, int status, std::string_view body);
+std::string loginBody(std::string_view name, std::string_view password);
 
 // --- your own local servers (D1_LOCAL_RELAY_URL) ------------------------------------------------------------------------------
 // launcher.env D1_LOCAL_RELAY_URL=<address> points Play at a relay the tester runs on this PC (the local servers kit) instead of the
@@ -153,7 +139,7 @@ struct RelayAnswer {
 RelayAnswer parseRelayAnswer(int status, std::string_view body, std::string_view retryAfter);
 // The answer of kNewEndpoint (POST, nothing sent): Ok puts the key in `key`; anything else reads as parseRelayAnswer does.
 RelayAnswer parseNewKey(int status, std::string_view body, std::string_view retryAfter, std::string& key);
-// The dialog for a refusal: `whoAreYou` says it offers "Sign in with Discord" and "Start new" (the servers do not know this PC's Guardian).
+// The dialog for a refusal: `whoAreYou` says it offers "Sign in" and "Start new" (the servers do not know this PC's Guardian).
 // Ok has no dialog (empty text).
 constexpr const char* kUnknownGuardianText = "Our servers do not know the Guardian on this PC. Press Play to sign in or to start new.";
 struct RelayDialog {

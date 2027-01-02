@@ -70,7 +70,7 @@ while true; do
     say "  1) Play on our servers"
     say "  2) First-time setup (once): prepare, network, emulator settings"
     say "  3) Set the game folder"
-    say "  4) Sign in with Discord (only to bring your Guardian from another PC)"
+    say "  4) Project Tiger account (only to play your Guardian on another PC too)"
     say "  5) Start new: another Guardian on this Mac"
     say "  6) Status"
     say "  q) Quit"
@@ -79,7 +79,7 @@ while true; do
         1) play together ;;
         2) need_setup && { "$SH" prepare hosted && "$SH" net-up && "$SH" config; }; pause ;;
         3) set_game; pause ;;
-        4) python3 -I "$WHO" "$KEY" sign-in; pause ;;
+        4) python3 -I "$WHO" "$KEY" account; pause ;;
         5) python3 -I "$WHO" "$KEY" new; pause ;;
         6) "$SH" status; pause ;;
         q|Q) exit 0 ;;

@@ -11,7 +11,7 @@ const stub={type:'ESModule',path:fileURLToPath(new URL('./tester-keys-stub.mjs',
 const mf=new Miniflare(convertV4MiniflareOptions({modules:[stub],scriptPath:stub.path,d1Databases:['DB'],compatibilityDate:'2026-10-05'}));
 const DB=await mf.getD1Database('DB');
 await DB.prepare('CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)').run();
-for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql'])for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).split(';').filter(v=>v.replace(/--.*$/gm,'').trim()))await DB.prepare(sql).run();
+for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql','0039_player_logins.sql'])for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).split(';').filter(v=>v.replace(/--.*$/gm,'').trim()))await DB.prepare(sql).run();
 const HOME='100000000000000001',env={DB,DISCORD_GUILD_ID:HOME,TESTER_HOSTED_ENABLED:'1',TESTER_NEW_PER_DAY:'500',TESTER_KEYS_TOKEN:'feed'};
 const ALICE='111111111111111111',BOB='222222222222222222',T0=Date.parse('2026-12-07T12:00:00Z');
 const ask=(user,{roles=[SCOUT_ROLE_FALLBACK],name='tester-key',permissions='0',options}={},now=T0)=>testerKeyInteraction({guild_id:HOME,member:{user:{id:user},roles,permissions},data:{name,options}},env,{now});

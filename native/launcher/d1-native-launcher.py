@@ -3750,7 +3750,7 @@ class Launcher(QMainWindow, d1_identity.Window if d1_identity else object):
             b = QPushButton("Change name...")
             b.clicked.connect(self.on_rename)
             gl.addWidget(b)
-            b = QPushButton("Sign in with Discord")
+            b = QPushButton("Project Tiger account...")
             b.clicked.connect(lambda: self.sign_in())
             gl.addWidget(b)
             label_row(form, "Guardian", gh)

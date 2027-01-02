@@ -71,10 +71,10 @@ describe("ServersScreen", () => {
     expect([box().disabled, screen.getByText(why) !== null]).toEqual([true, true]);
   });
 
-  it("signs in with Discord, and no word of a key is on the page", () => {
+  it("opens the Project Tiger account, and no word of a key is on the page", () => {
     const onAction = vi.fn();
     const { container } = render(<ServersScreen state={saved} onAction={onAction} nav={nav} />);
-    fireEvent.click(button("Sign in with Discord"));
+    fireEvent.click(button("Project Tiger account…"));
     expect(onAction.mock.calls).toEqual([[{ type: "settings/sign-in" }]]);
     expect(container.textContent).not.toMatch(/\bkey\b/i);
   });

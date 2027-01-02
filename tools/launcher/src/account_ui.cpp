@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "d1l/account.h"
+#include "d1l/hosted.h"
 #include "ui_controls.h"
 #include "ui_draw.h"
 
@@ -24,6 +25,8 @@ struct State {
     bool open = false;
     Mode mode = Mode::Create;
     char name[kBox] = "";
+    char password[520] = "";  // SignIn: 128 characters, up to 4 bytes each
+    bool newAccount = false, forgot = false;
     std::string current;  // Rename: the name now (saving the same one changes nothing)
     int start = 0;        // 0 fresh, 1 geared
     std::string error;    // the server's words about the name in the box
@@ -83,6 +86,8 @@ void close() {
     s.open = false;
     s.busy = false;
     std::memset(s.name, 0, sizeof s.name);
+    volatile char* p = s.password;  // volatile: really wiped
+    for (size_t i = 0; i < sizeof s.password; ++i) p[i] = 0;
     setOverlayOpen(false);
 }
 
@@ -91,6 +96,8 @@ bool takeSubmit(Submit& out) {
     s.submit = false;
     out.mode = s.mode;
     out.name = s.name;
+    out.password = s.password;
+    out.newAccount = s.newAccount;
     out.start = s.mode == Mode::Create ? (s.start == 0 ? d1l::kStartFresh : d1l::kStartGeared) : "";
     return true;
 }
@@ -98,6 +105,12 @@ bool takeSubmit(Submit& out) {
 bool takeCancel() {
     const bool asked = s.cancel;
     s.cancel = false;
+    return asked;
+}
+
+bool takeForgot() {
+    const bool asked = s.forgot;
+    s.forgot = false;
     return asked;
 }
 
@@ -120,8 +133,78 @@ void preview(Mode mode, const std::string& name, const std::string& error, bool 
     setOverlayOpen(true);
 }
 
+namespace {
+
+// The Project Tiger account: a name, a password, and what signing in and creating one do.
+bool drawSignIn(ImVec2 size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(0, 0), size, colour::scrim);
+    const bool live = !messageOpen() && !s.busy;
+    const float pad = S(32), cardW = std::min(S(720), size.x - S(48)), innerW = cardW - 2 * pad, fieldH = S(ds::medium), btnH = S(ds::medium);
+    const float cardH = pad + S(48) + S(56) + 2 * (S(20) + fieldH + S(14)) + S(44) + S(64) + S(16) + btnH + pad;
+    const ImVec2 min(std::floor((size.x - cardW) * 0.5f), std::floor((size.y - cardH) * 0.5f)), max(min.x + cardW, min.y + cardH);
+    drawShadow(dl, min, max, S(ds::rPanel), 0.5f);
+    dl->AddRectFilled(min, max, IM_COL32(0x12, 0x1a, 0x30, 255), S(ds::rPanel));
+    dl->AddRect(min, max, colour::borderStrong, S(ds::rPanel), 0, S(1));
+    const float x = min.x + pad;
+    float y = min.y + pad;
+    drawTextMid(dl, fonts.sg700, ds::heading, x, y + S(20), colour::text, d1l::kLoginTitle);
+    y += S(48);
+    drawParagraph(dl, fonts.inter400, ds::bodySm, ImVec2(x, y), colour::secondary, d1l::kLoginAbout, innerW, Align::Left, 1.4f);
+    y += S(56);
+    bool enter = false;
+    const auto box = [&](const char* id, const char* title, char* text, size_t room, ImGuiInputTextFlags flags) {
+        drawTextMid(dl, fonts.inter600, ds::caption, x, y + S(10), colour::muted, title);
+        y += S(20);
+        if (textField(id, ImVec2(x, y), innerW, text, room, live, false, nullptr, flags)) s.error.clear();
+        enter = enter || (ImGui::IsItemActive() && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)));
+        y += fieldH + S(14);
+    };
+    if (live && !s.preview && s.focusBox) {
+        ImGui::SetKeyboardFocusHere();
+        s.focusBox = false;
+    }
+    box("##loginname", "ACCOUNT NAME", s.name, sizeof s.name, 0);
+    box("##loginpassword", "PASSWORD, AT LEAST 10 CHARACTERS", s.password, sizeof s.password, ImGuiInputTextFlags_Password);
+    drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(x, y), colour::warnText, s.error.c_str(), innerW, Align::Left, 1.35f);
+    y += S(44);
+    drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(x, y), colour::muted, d1l::kLoginOther, innerW, Align::Left, 1.4f);
+
+    const float by = max.y - pad - btnH;
+    const bool filled = s.name[0] != '\0' && s.password[0] != '\0';
+    float right = max.x - pad;
+    const auto press = [&](const char* label, ButtonKind kind, bool enabled) {
+        const float w = std::max(S(100), buttonWidth(label, btnH));
+        right -= w;
+        const bool pressed = button((std::string("##login") + label).c_str(), ImVec2(right, by), ImVec2(w, btnH), label, kind, enabled && live).pressed;
+        right -= S(12);
+        return pressed && !s.preview;
+    };
+    const bool signIn = press("Sign in", ButtonKind::Primary, filled), create = press("Create account", ButtonKind::Outline, filled);
+    bool cancel = press("Close", ButtonKind::Outline, true);
+    if (s.busy) {
+        drawSpinner(dl, ImVec2(x + S(12), by + btnH * 0.5f), S(10), colour::gold, S(2));
+        drawTextMid(dl, fonts.inter400, ds::bodySm, x + S(34), by + btnH * 0.5f, colour::secondary, "Asking the website\xE2\x80\xA6");
+    } else if (right = x + std::max(S(100), buttonWidth("Forgot password?", btnH)); press("Forgot password?", ButtonKind::Outline, true)) {
+        s.forgot = true;
+    }
+    if (live && ImGui::GetFrameCount() > s.openedFrame) cancel = cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if ((signIn || create || (enter && live && filled)) && !s.preview) {
+        s.newAccount = create;
+        s.busy = s.submit = true;
+        s.error.clear();
+    } else if (cancel && !s.preview) {
+        s.cancel = true;
+        close();
+    }
+    return s.busy;
+}
+
+}  // namespace
+
 bool draw(ImVec2 size) {
     if (!s.open) return false;
+    if (s.mode == Mode::SignIn) return drawSignIn(size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(0, 0), size, colour::scrim);
     const bool create = s.mode == Mode::Create;

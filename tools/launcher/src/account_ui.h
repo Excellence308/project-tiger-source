@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - the Guardian name dialog of the hosted servers: "Create your Guardian" (a name and the start choice, shown when the servers
-// have no account for this PC yet) and "Change your Guardian name" (Settings, Servers). It is drawn over the screen behind it (like a
+// have no account for this PC yet), "Change your Guardian name" (Settings, Servers) and the Project Tiger account's name and password. It is drawn over the screen behind it (like a
 // message, see d1ui::setOverlayOpen). The dialog asks nothing of the network: it hands the tester's choice to the main window (takeSubmit),
 // which makes the request and calls setError / close with the answer. See d1l/account.h for the rules.
 #pragma once
@@ -13,12 +13,14 @@
 
 namespace d1l_account {
 
-enum class Mode { Create, Rename };
+enum class Mode { Create, Rename, SignIn };
 
 struct Submit {
     Mode mode = Mode::Create;
     std::string name;
     std::string start;  // "fresh" or "geared" for Create, "" for Rename
+    std::string password;      // SignIn only; the caller wipes it
+    bool newAccount = false;   // SignIn: "Create account" was pressed
 };
 
 // Opens the dialog. `currentName` fills the box for a rename (Create starts empty).
@@ -30,6 +32,8 @@ bool draw(ImVec2 size);
 bool takeSubmit(Submit& out);
 // True once after Cancel (or Esc): the dialog is closed.
 bool takeCancel();
+// True once after "Forgot password?" (SignIn): the dialog stays.
+bool takeForgot();
 // The server refused: shown under the box (its own cleaned words); the dialog stays and is no longer busy.
 void setError(const std::string& message);
 void close();

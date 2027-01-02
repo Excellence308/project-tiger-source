@@ -38,14 +38,15 @@ no network setup, no game-data preparation and no PowerShell install (`bin\pwsh`
    (`d1_hosted::ownKey`), saved before it is used in `%LOCALAPPDATA%\ProjectTiger\tester-key.txt` (one line, UTF-8, readable by this
    Windows user only, replaced atomically). It says who plays, not what they may do. It is never logged, shown, put in a report (it is
    in the report redaction), on a command line or in the environment. When the servers do not know it, the launcher asks **Who is
-   playing?**: **Sign in with Discord**, or **Start new** (the old file becomes `tester-key-before.txt`).
-   **Sign in with Discord** (there, and Settings > Servers) is for a Guardian on another PC, friends and clans:
-   `POST https://d1reimagined.com/api/tester/link` (the PC's own secret as Bearer, so that its Guardian becomes the account's when the
-   account has none) gives a code, a link and a poll token; the launcher opens the link in the browser only when it starts with
-   `https://d1reimagined.com/api/tester/link/open?c=` (at most 300 characters, no blanks, quotes or control characters;
-   `d1l::linkUrlOk`), shows the code to compare with the web page, and polls `GET .../link/poll` (the token as Bearer) on a worker
-   thread every `interval` seconds (at least 2) for at most `expires_in` (at most 900), honouring Retry-After. **Cancel** and every stop
-   answer end it with one plain sentence (`d1l::parseLinkStart`, `parseLinkPoll`, `hosted_win.cpp`).
+   playing?**: **Sign in**, or **Start new** (the old file becomes `tester-key-before.txt`; one that is there already gets a name of its own).
+   **Project Tiger account** (Settings > Servers) is a name and a password, never needed to play, for a Guardian on another PC and the
+   website's players' pages. The window is the launcher's own (ImGui; `d1l_account::Mode::SignIn`), also over the web UI, so the password never
+   crosses the bridge. `https://d1reimagined.com/api/account` (`d1_hosted::login`, this PC's secret as Bearer):
+   `GET` says who is signed in; `POST /create` makes the account of this PC's Guardian and answers with the recovery code, shown once;
+   `POST /sign-in` gives this PC a secret of its own for the account's Guardian, and with `"kept":true` the secret it had goes to
+   `tester-key-before.txt`; `POST /sign-out` switches this PC's secret off, and the one before comes back. Changing the password, the
+   recovery code, signing out on all PCs and deleting the account are on `https://d1reimagined.com/account`. The full contract is in
+   `website/worker/player-accounts.mjs`.
 3. The checks are the list `d1-tester-setup.ps1 -Json` returns (first line `{"servers":"hosted"}`; without it the mode is the
    launcher's own rule). Nothing else is listed or offered: **Prepare data** and **Set up network** appear only when the list has
    a `manifest`/`eboot_elf` or `network` check (an older emulator), and an id the launcher does not know is shown as a plain row
@@ -63,7 +64,7 @@ no network setup, no game-data preparation and no PowerShell install (`bin\pwsh`
    Cancel. Exit code 76 (a PC the VPS has not learned yet): "Getting ready…", every 5 s for at most 3 minutes, then **Who is playing?**. Neither is a
    crash: no error dialog and no crash-report offer (`d1l::nextRetry`). Cancel during a countdown returns to Home at once.
 6. **Settings > Servers** (tester release): "Our servers (recommended)" or "This PC", written as `D1_SERVERS` in `launcher.env`;
-   "This PC" needs prepared game data (the steps below) and changes nothing in Windows. The tab also has **Sign in with Discord**.
+   "This PC" needs prepared game data (the steps below) and changes nothing in Windows. The tab also has **Project Tiger account**.
    Our servers are multiplayer only, as the original game is: every Play on Our servers (Home tiles, `--orbit` / `--mission1` / `--tower`,
    the Missions & strikes list) starts the session `together`, the shared server set where testers invite each other from the game's own
    roster. The relay client's `d1-relay: peer address=10.78.0.<n>

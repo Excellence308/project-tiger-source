@@ -3720,7 +3720,7 @@ class Launcher(QMainWindow, d1_identity.Window):
 
     def ui_sign_in(self, act):
         why = self.sign_in()
-        self.say("sign-in with Discord: " + ("not done" if why else "done"))
+        self.say("Project Tiger account, sign-in: " + ("not done" if why else "done"))
         self.ui_get_servers(notice="" if why else "You are signed in.")
 
     def ui_set_servers(self, act):
@@ -4145,7 +4145,7 @@ class Launcher(QMainWindow, d1_identity.Window):
             b = QPushButton("Change name...")
             b.clicked.connect(self.on_rename)
             gl.addWidget(b)
-            b = QPushButton("Sign in with Discord")
+            b = QPushButton("Project Tiger account...")
             b.clicked.connect(lambda: self.sign_in())
             gl.addWidget(b)
             label_row(form, "Guardian", gh)

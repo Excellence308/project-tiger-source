@@ -55,8 +55,8 @@ export function ServersScreen({ state, onAction, nav }: ServersScreenProps) {
           </p>
           <section aria-label="Play on another PC" className="mb-5">
             <h2 className="mb-2 text-sm font-semibold">Play on another PC</h2>
-            <Button variant="outline" onClick={() => onAction({ type: "settings/sign-in" })}>Sign in with Discord</Button>
-            <p className="mt-1 text-xs text-muted">Brings your Guardian to another PC, and for friends and clans. You can play without it.</p>
+            <Button variant="outline" onClick={() => onAction({ type: "settings/sign-in" })}>Project Tiger account…</Button>
+            <p className="mt-1 text-xs text-muted">To play your Guardian on another PC too. Nobody needs one to play.</p>
           </section>
           <div className="mb-5">
             <label htmlFor="guardian" className="mb-2 block text-sm font-semibold">Guardian name</label>

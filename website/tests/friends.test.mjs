@@ -13,7 +13,7 @@ const stub={type:'ESModule',path:fileURLToPath(new URL('./friends-stub.mjs',impo
 const mf=new Miniflare(convertV4MiniflareOptions({modules:[stub],scriptPath:stub.path,d1Databases:['DB'],compatibilityDate:'2026-10-05'}));
 const DB=await mf.getD1Database('DB');
 await DB.prepare('CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)').run();
-for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql','0031_friends.sql','0036_friend_asks.sql'])
+for(const m of ['0018_tester_keys.sql','0019_tester_key_role_check.sql','0020_tester_key_uses.sql','0022_tester_accounts.sql','0030_tester_links.sql','0037_quiet_identity.sql','0039_player_logins.sql','0031_friends.sql','0036_friend_asks.sql'])
  for(const sql of (await readFile(new URL('../migrations/'+m,import.meta.url),'utf8')).replace(/^--.*$/gm,'').split(';').filter(v=>v.trim()))await DB.prepare(sql).run();
 
 const T0=Date.parse('2026-12-20T12:00:00Z');
@@ -101,7 +101,7 @@ test('/friends does the same on the same list, and only who typed it sees it',as
  assert.match((await slash(dee,'add',{name:'Eve_F'})).content,/^You are friends now/);
  for(const o of [{},{member:eve.user,name:'Eve_F'}])assert.match((await slash(dee,'add',o)).content,/one of the two/);
  assert.match((await slash(dee,'add',{member:dee.user})).content,/That is you/);
- assert.match((await slash({user:user()},'list')).content,/Sign in with Discord/);
+ assert.match((await slash({user:user()},'list')).content,/doesn’t know which Guardian is yours/);
 });
 
 test('who is asked by Discord member stays unnamed until they accept, and the answer never tells whether they play',async()=>{

@@ -6,7 +6,6 @@
 #include "hosted_win.h"
 #include "d1l/folders.h"
 
-#include <shellapi.h>
 #include <sddl.h>
 #include <winhttp.h>
 
@@ -14,7 +13,6 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
-#include <thread>
 
 #include "d1l/session.h"
 #include "d1l/ui_bridge.h"
@@ -94,6 +92,13 @@ std::string loadKey() {
     const d1l::KeyParse p = d1l::parseKeyFile(bytes);
     wipe(bytes);
     return p.ok ? p.key : std::string();
+}
+
+bool haveKey() {
+    std::string key = loadKey();
+    const bool any = !key.empty();
+    wipe(key);
+    return any;
 }
 
 void wipe(std::string& secret) {
@@ -306,109 +311,57 @@ d1l::RelayAnswer ownKey(std::string& key) {
     return answer;
 }
 
+namespace {
+std::wstring keyBeforePath() { return keyFolder() + L"\\tester-key-before.txt"; }
+bool moveKey(const std::wstring& from, const std::wstring& to) { return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH) != 0; }
+bool isThere(const std::wstring& file) { return GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES; }
+}  // namespace
+
 bool setKeyAside() {
     const std::wstring file = keyFilePath();
-    if (file.empty() || !MoveFileExW(file.c_str(), (keyFolder() + L"\\tester-key-before.txt").c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return false;
+    if (file.empty()) return false;
+    const std::wstring before = keyBeforePath();
+    if (isThere(before) && !moveKey(before, keyFolder() + L"\\tester-key-before-" + std::to_wstring(std::chrono::system_clock::now().time_since_epoch().count()) + L".txt")) return false;
+    if (!moveKey(file, before)) return false;
     forgetAccount();
     return true;
 }
 
-namespace {
-
-struct SignInState {
-    std::mutex lock;
-    SignIn now;
-    std::atomic<unsigned> gen{0};  // the worker that holds the current value is the live one; Cancel and a new start change it
-};
-SignInState& signInState() {
-    static SignInState* s = new SignInState;  // leaked on purpose: a worker may outlive the window
-    return *s;
-}
-
-void signInWorker(unsigned gen, HWND window, UINT message) {
-    SignInState& s = signInState();
-    const auto live = [&] { return s.gen.load() == gen; };
-    const auto set = [&](SignIn::Phase p, std::string text, std::string code = {}) {
-        {
-            std::lock_guard<std::mutex> g(s.lock);
-            if (!live()) return;
-            s.now = {p, std::move(code), std::move(text)};
-        }
-        PostMessageW(window, message, 0, 0);
-    };
-    const auto withMessage = [](std::string sentence, const std::string& more) { return more.empty() ? sentence : sentence + " " + more; };
+d1l::LoginAnswer login(d1l::LoginOp op, const std::string& name, const std::string& password) {
+    using Op = d1l::LoginOp;
+    d1l::LoginAnswer out;
     std::string key = loadKey();
-    HttpAnswer a = siteRequest(L"POST", d1l::kLinkEndpoint, key, {});
-    wipe(key);
-    const d1l::LinkStart start = d1l::parseLinkStart(a.status, a.body, a.retryAfter);
+    if (op == Op::Create && key.empty()) {  // the account is for the Guardian of this PC, also before its first Play
+        if (const d1l::RelayAnswer own = ownKey(key); own.result != d1l::RelayResult::Ok) {
+            out.error = d1l::relayDialog(own).text;
+            return out;
+        }
+    }
+    if (key.empty() && op != Op::SignIn) return out;  // nobody is signed in
+    const bool sends = op == Op::Create || op == Op::SignIn;
+    std::string body = sends ? d1l::loginBody(name, password) : std::string();
+    const char* const path = op == Op::Create ? "/create" : op == Op::SignIn ? "/sign-in" : op == Op::SignOut ? "/sign-out" : "";
+    HttpAnswer a = siteRequest(op == Op::Look ? L"GET" : L"POST", (std::string(d1l::kLoginEndpoint) + path).c_str(), key, body);
+    wipe(body);
+    out = d1l::parseLogin(op, a.status, a.body);
     wipe(a.body);
-    if (!live()) return;
-    if (start.result != d1l::LinkStartResult::Ok) return set(SignIn::Phase::Stopped, withMessage(d1l::linkStartText(start), start.message));
-    if (!d1l::linkUrlOk(start.link) || reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", widen(start.link).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
-        return set(SignIn::Phase::Stopped, "Destiny could not open your browser.");
-    }
-    set(SignIn::Phase::Waiting, {}, start.code);
-    std::string poll = start.poll;
-    using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::seconds(start.expiresSeconds);
-    int lost = 0, wait = start.intervalSeconds;
-    while (live()) {
-        const auto until = Clock::now() + std::chrono::seconds(wait);  // in slices, so Cancel is quick
-        while (live() && Clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (!live()) break;
-        d1l::LinkPoll p;
-        if (Clock::now() >= deadline) {
-            p.result = d1l::LinkPollResult::Expired;
+    if (out.error.empty() && op == Op::SignIn && out.key != key) {
+        const bool aside = out.kept && !key.empty();  // this PC's own Guardian: kept for the sign-out
+        if (aside && !setKeyAside()) out.error = "Destiny could not keep your sign-in on this PC.";
+        else if (!saveKey(out.key, out.error) && aside) moveKey(keyBeforePath(), keyFilePath());
+    } else if (out.error.empty() && op == Op::SignOut) {
+        const std::wstring file = keyFilePath();
+        const bool back = isThere(keyBeforePath());
+        if (back ? MoveFileExW(keyBeforePath().c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) : DeleteFileW(file.c_str())) {
+            ++keyChangeCount;
+            forgetAccount();
         } else {
-            a = siteRequest(L"GET", d1l::kLinkPollEndpoint, poll, {});
-            p = d1l::parseLinkPoll(a.status, a.body, a.retryAfter);
-            wipe(a.body);
-        }
-        wait = start.intervalSeconds;
-        if (p.result == d1l::LinkPollResult::Pending) {
-            lost = 0;
-        } else if (p.result == d1l::LinkPollResult::RateLimited) {
-            lost = 0;
-            wait = std::max(wait, p.retryAfterSeconds);
-        } else if (p.result == d1l::LinkPollResult::Unreachable && ++lost < 3) {
-            // a dropped connection or two: try again at the next interval
-        } else if (p.result == d1l::LinkPollResult::Key) {
-            std::string why;
-            const bool kept = live() && saveKey(p.key, why);
-            wipe(p.key);
-            set(kept ? SignIn::Phase::Done : SignIn::Phase::Stopped, why);
-            break;
-        } else {
-            set(SignIn::Phase::Stopped, withMessage(d1l::linkStopText(p), p.message));
-            break;
+            out.error = "Destiny could not keep your sign-in on this PC.";
         }
     }
-    wipe(poll);
-}
-
-}  // namespace
-
-void startSignIn(HWND window, UINT message) {
-    SignInState& s = signInState();
-    const unsigned gen = ++s.gen;
-    {
-        std::lock_guard<std::mutex> g(s.lock);
-        s.now = {SignIn::Phase::Starting, {}, {}};
-    }
-    std::thread(signInWorker, gen, window, message).detach();
-}
-
-SignIn signIn() {
-    SignInState& s = signInState();
-    std::lock_guard<std::mutex> g(s.lock);
-    return s.now;
-}
-
-void cancelSignIn() {
-    SignInState& s = signInState();
-    ++s.gen;
-    std::lock_guard<std::mutex> g(s.lock);
-    s.now = {};
+    wipe(out.key);
+    wipe(key);
+    return out;
 }
 
 std::string friendsMessage(const std::string& key, const std::string& op, const std::string& name) {

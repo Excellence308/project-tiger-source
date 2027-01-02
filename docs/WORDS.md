@@ -22,6 +22,9 @@ docs use these names and say the same thing. Change it here first, then there.
 ## Playing
 
 - **Press Play.** Nothing to set up, no key, no code, no network setting. Playing together happens by itself.
+- **Project Tiger account:** a name and a password, no email, never needed to play. It keeps your Guardian for another PC and opens the players' pages on
+  the website. Made in the launcher (Options > Servers), looked after on d1reimagined.com/account. Say "sign in", never "sign in with Discord": Discord is the
+  community, not an account. The **recovery code** sets a new password once; if both are lost, nobody can get in.
 - **Your own copy:** you need your own PS4 dump of Destiny, update 01.33. We never provide game files.
 - **Native** runs the game without an emulator; **emulator** runs it in our shadPS4 fork. The same game and the same servers.
 - **Mods** are extras, all off until you switch them on (F10 > Mods, native version). All of them on This PC; those that give nobody an advantage on Our servers too.
@@ -36,5 +39,5 @@ docs use these names and say the same thing. Change it here first, then there.
 - "Should be fixed, tell us if not", until a tester has seen it work. No dates.
 - "Tester build", not "release" or "beta", in texts for players. The complete game is not playable yet.
 
-Not out yet: the choice of two, TIM on Our servers, playing without a key and "Send report" as the only
+Not out yet: the choice of two, TIM on Our servers, playing without a key, Project Tiger accounts and "Send report" as the only
 name of that button. Don't announce one before it is out, and take it off this line when it is.

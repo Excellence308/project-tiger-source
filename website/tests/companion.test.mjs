@@ -9,6 +9,7 @@ import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import worker from '../worker/index.mjs';
 import {testerAccount} from '../worker/tester-account.mjs';
 import {issueKey,revokeKeys} from '../worker/tester-keys.mjs';
+import {createLogin} from '../worker/player-accounts.mjs';
 import {pruneWebSessions} from '../worker/web-session.mjs';
 import {zoneOf} from '../worker/companion.mjs';
 import {eventsFrom} from '../worker/patrol-events.mjs';
@@ -23,58 +24,78 @@ for(const m of (await readdir(new URL('../migrations/',import.meta.url))).sort()
 
 const ORIGIN='https://d1reimagined.com';
 const ASSETS={async fetch(request){const path=new URL(request.url).pathname;try{return new Response(await readFile(new URL('../public'+path,import.meta.url)),{headers:{'Content-Type':'text/html'}});}catch{return new Response('not found',{status:404});}}};
-const env={DB,ASSETS,TESTER_HOSTED_ENABLED:'1',DISCORD_BOT_TOKEN:'bot',DISCORD_GUILD_ID:'100000000000000001',DISCORD_CLIENT_ID:'555',DISCORD_CLIENT_SECRET:'shh'};
-// Discord: the code "good<user>" signs in as that user; who is in `left` is not in the server.
-const left=new Set(),realFetch=globalThis.fetch,realLog=console.log,logged=[];
-globalThis.fetch=async(url,init={})=>{
- if(!String(url).startsWith('https://discord.com/'))return realFetch(url,init);
- if(String(url).endsWith('/oauth2/token')){assert.equal(init.body.get('redirect_uri'),ORIGIN+'/api/tester/link/callback');const c=init.body.get('code');return c.startsWith('good')?Response.json({access_token:'at'+c.slice(4)}):new Response('{}',{status:400});}
- if(String(url).endsWith('/users/@me'))return Response.json({id:init.headers.Authorization.slice(9)});
- return left.has(String(url).split('/members/')[1])?new Response('{"code":10007}',{status:404}):Response.json({roles:[]});
-};
+const env={DB,ASSETS,TESTER_HOSTED_ENABLED:'1',DISCORD_BOT_TOKEN:'bot',DISCORD_GUILD_ID:'100000000000000001',ACCOUNT_PEPPER:'p'.repeat(64)};
+const realLog=console.log,logged=[];
 console.log=line=>logged.push(String(line));
-after(async()=>{globalThis.fetch=realFetch;console.log=realLog;await mf.dispose();});
+after(async()=>{console.log=realLog;await mf.dispose();});
 
 let n=0;
 const call=(path,{method='GET',cookie='',origin,body,host='d1reimagined.com'}={})=>worker.fetch(new Request(`https://${host}${path}`,{method,redirect:'manual',body:body&&new URLSearchParams(body),
  headers:{'CF-Connecting-IP':'198.51.100.'+(++n%250),...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin}:{})}}),env,{waitUntil(){}});
 const cookies=r=>Object.fromEntries(r.headers.getSetCookie().map(c=>[c.split('=')[0],c]));
 const value=c=>c.split(';')[0];
-const begin=async()=>{const r=await call('/api/web/signin?to=clans');return {r,state:new URL(r.headers.get('location')).searchParams.get('state'),cookie:value(cookies(r)['__Host-pt_signin'])};};
-const finish=(user,{state,cookie})=>call(`/api/tester/link/callback?code=good${user}&state=${state}`,{cookie});
 const user=()=>'5555555555555'+String(++n).padStart(5,'0');
+const PASSWORD='a long pass phrase';
+const signIn=(name,password=PASSWORD,{origin=ORIGIN,to='clans',...extra}={})=>call('/account?to='+encodeURIComponent(to),{method:'POST',origin,body:{action:'sign-in',name,password},...extra});
 async function player(name){
- const id=user();
- if(name){const {key}=await issueKey(env,id);assert.equal((await testerAccount(new Request(ORIGIN+'/api/tester/account',{method:'PUT',headers:{Authorization:'Bearer '+key},body:JSON.stringify({name,start:'fresh'})}),env)).status,200);}
- const r=await finish(id,await begin());assert.equal(r.status,303);assert.equal(r.headers.get('location'),'/clans');
+ const id=user(),{key,tester}=await issueKey(env,id),login='Acc'+String(++n);
+ if(name)assert.equal((await testerAccount(new Request(ORIGIN+'/api/tester/account',{method:'PUT',headers:{Authorization:'Bearer '+key},body:JSON.stringify({name,start:'fresh'})}),env)).status,200);
+ const {recovery}=await createLogin(env,tester,login,PASSWORD);assert.ok(recovery);
+ const r=await signIn(login);assert.equal(r.status,303);assert.equal(r.headers.get('location'),'/clans');
  const cookie=value(cookies(r)['__Host-pt_session']);
  const page=async(path='/clans')=>(await call(path,{cookie})).text();
  const csrf=(await page()).match(/name="csrf" value="([0-9a-f]{64})"/)[1];
- return {id,cookie,csrf,page,post:(body,path='/clans',extra={})=>call(path,{method:'POST',cookie,origin:ORIGIN,body:{csrf,...body},...extra})};
+ return {id,key,tester,login,recovery,cookie,csrf,page,post:(body,path='/clans',extra={})=>call(path,{method:'POST',cookie,origin:ORIGIN,body:{csrf,...body},...extra})};
 }
 const refused=async r=>({status:r.status,text:(await r.text()).match(/role="alert">([^<]*)</)?.[1]});
 
-test('sign-in: our own state in a cookie of this browser, Discord’s one address, and only hashes kept',async()=>{
- const b=await begin(),to=new URL(b.r.headers.get('location'));
- assert.equal(b.r.status,303);assert.equal(to.origin+to.pathname,'https://discord.com/oauth2/authorize');
- assert.deepEqual([to.searchParams.get('scope'),to.searchParams.get('redirect_uri')],['identify',ORIGIN+'/api/tester/link/callback']);
- const id=user(),r=await finish(id,b),set=cookies(r);
- assert.match(set['__Host-pt_session'],/^__Host-pt_session=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax$/);
- assert.match(set['__Host-pt_signin'],/Max-Age=0/);
- const row=await DB.prepare('SELECT * FROM web_sessions WHERE discord_user=?').bind(id).first();
- assert.match(row.token_sha256,/^[0-9a-f]{64}$/);assert.ok(!JSON.stringify(row).includes(value(set['__Host-pt_session']).split('=')[1]));
- assert.ok(!logged.join().includes(id));
+test('sign-in: a cookie for this browser only, hashes in the table, nothing in the log',async()=>{
+ const p=await player('Sign_W'),r=await signIn(p.login.toUpperCase(),PASSWORD,{to:'//evil.example'}),set=cookies(r)['__Host-pt_session'];
+ assert.equal(r.headers.get('location'),'/account','only our own pages');
+ assert.match(set,/^__Host-pt_session=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax$/);
+ const rows=JSON.stringify([(await DB.prepare('SELECT * FROM player_sessions').all()).results,(await DB.prepare('SELECT * FROM player_logins').all()).results,(await DB.prepare('SELECT * FROM rate_limits').all()).results]);
+ for(const secret of [value(set).split('=')[1],PASSWORD,p.recovery,'198.51.100.'])assert.ok(!rows.includes(secret));
+ for(const secret of [p.login,PASSWORD,p.recovery,p.tester,'198.51.100.'])assert.ok(!logged.join().includes(secret));
 });
 
-test('sign-in: a link from someone else, a cancelled one and somebody outside the server get nowhere',async()=>{
- const mine=await begin(),other=await begin();
- for(const cookie of ['',other.cookie])assert.equal((await finish(user(),{state:mine.state,cookie})).status,400);
- assert.equal((await call(`/api/tester/link/callback?error=access_denied&state=${mine.state}`,{cookie:mine.cookie})).status,400);
- const gone=user();left.add(gone);const r=await finish(gone,await begin());
- assert.equal(r.status,403);assert.equal(cookies(r)['__Host-pt_session'],undefined);
- assert.equal((await call('/api/web/signin?to=//evil.example')).status,404);
- assert.equal((await call('/api/web/signin?to=clans',{host:'x.workers.dev'})).status,404);
- assert.equal((await call('/api/tester/link/callback?state=whatever&code=x')).status,410,'the launcher’s sign-in still answers its own');
+test('sign-in: wrong, unknown, from another site, on a preview host and switched off',async()=>{
+ const p=await player('Wrong_W'),wrong=await refused(await signIn(p.login,'not the password')),unknown=await refused(await signIn('Nobody_Here','not the password'));
+ assert.deepEqual(wrong,unknown);assert.equal(wrong.status,401);
+ for(const origin of ['https://evil.example',''])assert.equal((await signIn(p.login,PASSWORD,{origin})).status,403);
+ assert.equal((await signIn(p.login,PASSWORD,{host:'x.workers.dev'})).status,405);
+ const html=await (await call('/account?to=%22%3E%3Cscript%3E')).text();assert.ok(!html.includes('"><script>'));
+ env.ACCOUNT_PEPPER='';
+ try{assert.equal((await refused(await signIn(p.login))).status,503);assert.ok(!(await p.page()).includes('Wrong_W'));}finally{env.ACCOUNT_PEPPER='p'.repeat(64);}
+});
+
+test('the account page: password, recovery code, signed out everywhere, deleted',async()=>{
+ const p=await player('Page_W'),post=body=>p.post(body,'/account'),NEXT='another long phrase';
+ for(const body of [{action:'change',password:PASSWORD,new:NEXT},{action:'sign-out-all'},{action:'delete',password:PASSWORD}]){
+  assert.equal((await p.post({...body,csrf:'x'},'/account')).status,403);assert.equal((await p.post(body,'/account',{origin:'https://evil.example'})).status,403);
+  assert.equal((await p.post(body,'/account',{cookie:''})).status,401);
+ }
+ assert.equal((await refused(await post({action:'change',password:'not the password',new:NEXT}))).text,'That is not your password.');
+ assert.equal((await refused(await post({action:'change',password:PASSWORD,new:'short'}))).status,400);
+ const other=value(cookies(await signIn(p.login))['__Host-pt_session']);
+ assert.equal((await post({action:'change',password:PASSWORD,new:NEXT})).headers.get('location'),'/account?done=change');
+ assert.ok((await p.page()).includes(p.login),'this browser stays signed in');assert.ok(!(await (await call('/clans',{cookie:other})).text()).includes(p.login),'the others do not');
+ assert.equal((await signIn(p.login)).status,401);
+ // The recovery code, once.
+ const reset=(code,password=PASSWORD)=>call('/account',{method:'POST',origin:ORIGIN,body:{action:'reset',name:p.login,code,new:password}});
+ assert.equal((await reset('AAAAA-AAAAA')).status,401);
+ const r=await reset(' '+p.recovery.toLowerCase().replaceAll('-',' ').replaceAll('0','o')),html=await r.text();
+ assert.equal(r.status,200);assert.match(r.headers.get('cache-control'),/no-store/);
+ const code=html.match(/<strong>([0-9A-Z]{5}(?:-[0-9A-Z]{1,5}){5})<\/strong>/)[1];assert.notEqual(code,p.recovery);
+ assert.equal((await reset(p.recovery)).status,401,'used');
+ assert.ok(!(await p.page()).includes(p.login),'signed out');
+ const live=()=>DB.prepare('SELECT COUNT(*) n FROM tester_keys WHERE tester=? AND revoked_at IS NULL').bind(p.tester).first('n');
+ assert.equal(await live(),0,'the PCs too');
+ const again=value(cookies(await signIn(p.login))['__Host-pt_session']),csrf=(await (await call('/account',{cookie:again})).text()).match(/name="csrf" value="([0-9a-f]{64})"/)[1];
+ const gone=await call('/account',{method:'POST',cookie:again,origin:ORIGIN,body:{csrf,action:'delete',password:PASSWORD}});
+ assert.equal(gone.headers.get('location'),'/account?done=delete');
+ assert.equal(await DB.prepare('SELECT 1 FROM player_logins WHERE tester=?').bind(p.tester).first(),null);
+ assert.ok(await DB.prepare('SELECT 1 FROM tester_accounts WHERE tester=?').bind(p.tester).first(),'the Guardian stays');
+ assert.equal((await signIn(p.login)).status,401);
 });
 
 test('clans: made, joined, closed, invited, put out and left from the page',async()=>{
@@ -96,7 +117,7 @@ test('clans: made, joined, closed, invited, put out and left from the page',asyn
  assert.equal((await refused(await ana.post({action:'rename',name:'x'}))).status,400);
  // Signed out: the clan, and nobody's name.
  const open=await (await call('/clans')).text();
- assert.ok(open.includes('Ana&#39;s &amp; Co')&&open.includes('Sign in with Discord')&&!open.includes('Ana_W')&&!open.includes('<form'));
+ assert.ok(open.includes('Ana&#39;s &amp; Co')&&open.includes('href="/account?to=clans"')&&!open.includes('Ana_W')&&!open.includes('<form'));
 });
 
 test('what a player typed is text, never markup',async()=>{
@@ -122,17 +143,17 @@ test('no Guardian, a revoked key, signing out and the end of the day',async()=>{
  const none=await player();
  assert.match(await none.page(),/no Guardian on our servers yet/);
  assert.equal((await refused(await none.post({action:'create',name:'Nobody',tag:'N'}))).status,403);
- const p=await player('Gone_W');assert.ok((await p.page()).includes('Gone_W'));
- await revokeKeys(env,p.id);assert.ok(!(await p.page()).includes('Gone_W'));
- assert.equal((await call('/api/web/signout',{method:'POST',cookie:p.cookie,origin:ORIGIN,body:{csrf:'x'}})).status,403);
- const out=await p.post({},'/api/web/signout');
+ const p=await player('Gone_W');assert.ok((await p.page()).includes(p.login));
+ await revokeKeys(env,p.id);assert.ok(!(await p.page()).includes(p.login));assert.equal((await signIn(p.login)).status,403,'staff signed them out');await issueKey(env,p.id);
+ assert.equal((await call('/account',{method:'POST',cookie:p.cookie,origin:ORIGIN,body:{action:'sign-out',csrf:'x'}})).status,403);
+ const out=await p.post({action:'sign-out'},'/account');
  assert.equal(out.status,303);assert.match(cookies(out)['__Host-pt_session'],/Max-Age=0/);
- assert.match(await p.page(),/Sign in with Discord/);
+ assert.match(await p.page(),/href="\/account\?to=clans"/);
  const late=await player('Late_W');
- await DB.prepare('UPDATE web_sessions SET expires_at=? WHERE discord_user=?').bind('2020-01-01T00:00:00.000Z',late.id).run();
- assert.match(await late.page(),/Sign in with Discord/);
+ await DB.prepare('UPDATE player_sessions SET expires_at=? WHERE login=?').bind('2020-01-01T00:00:00.000Z',late.login.toLowerCase()).run();
+ assert.match(await late.page(),/href="\/account\?to=clans"/);
  await pruneWebSessions(env);
- assert.equal(await DB.prepare('SELECT 1 FROM web_sessions WHERE discord_user=?').bind(late.id).first(),null);
+ assert.equal(await DB.prepare('SELECT 1 FROM player_sessions WHERE login=?').bind(late.login.toLowerCase()).first(),null);
 });
 
 test('the week: its dates and the events the servers have, in the visitor’s time',async()=>{

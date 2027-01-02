@@ -2,14 +2,15 @@
 # SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Who plays on this PC: the secret the servers know it by, kept in the tester-key file. Nobody is asked for it: the first Play gets one
-from the website. "Sign in with Discord" brings an account's Guardian here instead. The same rules as the Windows launcher
+from the website. A Project Tiger account (a name and a password, never needed to play) brings its Guardian here instead. The same rules as the Windows launcher
 (tools/launcher/src/hosted.cpp, hosted_win.cpp); used by both Python launchers, d1-linux.sh, d1-mac.sh and Play-macOS.command.
 
   d1_identity.py FILE           make sure FILE holds one (an existing one is left alone)
-  d1_identity.py FILE sign-in   sign in with Discord
+  d1_identity.py FILE account   the Project Tiger account: sign in, create one, sign out
   d1_identity.py FILE new       start new: the old file is kept beside it
 
 The secret is never printed."""
+import getpass
 import json
 import os
 import re
@@ -24,7 +25,18 @@ from pathlib import Path
 API = os.environ.get("D1_TESTER_API") or "https://d1reimagined.com/api/tester"
 UNKNOWN = "Our servers do not know the Guardian on this PC."
 PRESS_PLAY = UNKNOWN + " Press Play to sign in or to start new."
-CHOICE = "Sign in with Discord brings back the Guardian of your account. Start new makes a new one and deletes nothing."
+CHOICE = "Sign in brings back the Guardian of your Project Tiger account. Start new makes a new one and deletes nothing."
+# The account window's words, the same as tools/launcher/include/d1l/hosted.h has (tests/test_identity.py compares them).
+TITLE = "Project Tiger account"
+ABOUT = "You need no account to play. With one you can play your Guardian on another PC and use the players' pages on the website."
+OTHER = "Create account is for the Guardian on this PC. Sign in brings your account's Guardian here: another Guardian that this PC has stays stored, and is back when you sign out."
+CODE = "Your account is made. This is its recovery code, for when you forget the password. It is shown only now, so write it down:"
+LOST = "If you lose both the password and the recovery code, nobody can get into the account any more, not even we."
+SIGNED_IN = "You are signed in. The next Play is with your account's Guardian."
+MANAGE = "Change the password, sign out on all PCs or delete the account on the website."
+OUT_BACK = "You are signed out. The Guardian this PC had before is back."
+OUT_NEW = "You are signed out. The next Play here starts a new Guardian. Sign in again to get yours back."
+WEBSITE = "https://d1reimagined.com/account"
 NO_ROOM = "Destiny could not keep your sign-in on this PC."
 OFFLINE = "Destiny could not reach the website. Check your internet connection and try again."
 _one = threading.Lock()                  # two requests at the same moment must not make two players
@@ -61,9 +73,12 @@ def store(file, key):
 
 
 def set_aside(file):
-    file = Path(file)
+    """The file becomes tester-key-before.txt. One that is there already keeps its content under a name of its own: no Guardian gets lost."""
+    file, before = Path(file), Path(file).with_name("tester-key-before.txt")
     if file.is_file():
-        os.replace(file, file.with_name("tester-key-before.txt"))
+        if before.is_file():
+            os.replace(before, before.with_name(f"tester-key-before-{time.time_ns()}.txt"))
+        os.replace(file, before)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -71,24 +86,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None                      # the secret goes to this one address only
 
 
-def _ask(method, path, key=""):
-    """(status, the answer as a dict, Retry-After in seconds); status 0 is no answer."""
+def _ask(method, url, key="", send=None):
+    """(status, the answer as a dict); status 0 is no answer. `send` goes out as JSON."""
     headers = {"Accept": "application/json", "User-Agent": "ProjectTigerLinuxLauncher"}
     if key:
         headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(API + path, data=b"" if method == "POST" else None, method=method, headers=headers)
+    if send:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=json.dumps(send).encode() if send else b"" if method == "POST" else None, method=method, headers=headers)
     try:
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=15) as r:
-            status, raw, wait = r.status, r.read(65537), r.headers.get("Retry-After", "")
+            status, raw = r.status, r.read(65537)
     except urllib.error.HTTPError as e:
-        status, raw, wait = e.code, e.read(65537), e.headers.get("Retry-After", "")
+        status, raw = e.code, e.read(65537)
     except (urllib.error.URLError, OSError, ValueError):
-        return 0, {}, 0
+        return 0, {}
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError:
         data = {}
-    return status, data if isinstance(data, dict) else {}, int(wait) if re.fullmatch(r"[0-9]{1,6}", wait or "") else 0
+    return status, data if isinstance(data, dict) else {}
 
 
 def _said(data):
@@ -97,16 +114,20 @@ def _said(data):
     return " ".join("".join(c for c in s if unicodedata.category(c)[0] != "C").split())[:300]
 
 
+def _why(status, data):
+    return _said(data) or (OFFLINE if not status else f"The website gave an answer Destiny does not understand (status {status}). Try again in a little while.")
+
+
 def own(file):
     """(the secret this PC plays with, 200, ""): the saved one, else a new one, saved before it is used; ("", HTTP status, why not) otherwise."""
     with _one:
         key = read(file)
         if key:
             return key, 200, ""
-        status, data, _ = _ask("POST", "/new")
+        status, data = _ask("POST", API + "/new")
         key = clean_key(data.get("key", "")) if status == 200 else ""
         if not key:
-            return "", status, _said(data) or (OFFLINE if not status else f"The website gave an answer Destiny does not understand (status {status}). Try again in a little while.")
+            return "", status, _why(status, data)
         try:
             store(file, key)
         except OSError:
@@ -114,65 +135,41 @@ def own(file):
         return key, 200, ""
 
 
-class SignIn:
-    """One sign-in with Discord, in a thread of its own: `link` and `code` once the website gave them, `finished` with `error` ("" when the
-    new secret is saved). `cancelled` ends it."""
-
-    def __init__(self, file):
-        self.file, self.link, self.code, self.error, self.finished, self.cancelled = file, "", "", "", False, False
-        threading.Thread(target=self._run, daemon=True).start()
-
-    def _run(self):
-        try:
-            self.error = self._steps()
-        except Exception:                # whatever it was, the window must not wait for ever
-            self.error = "The sign-in did not work. Try again."
-        self.finished = True
-
-    def _steps(self):
-        # this PC's own secret goes along, so that its Guardian becomes the account's when the account has none
-        status, d, _ = _ask("POST", "/link", read(self.file))
-        if status != 200:
-            return _said(d) or {0: OFFLINE, 429: "Too many sign-in attempts just now. Wait a minute and try again.",
-                                503: "Signing in with Discord is switched off right now. You can play without it."}.get(status, "The website did not give a sign-in link. Try again.")
-        code, link, poll, every, expires = (d.get(k) for k in ("code", "link", "poll", "interval", "expires_in"))
-        if not (isinstance(code, str) and re.fullmatch(r"[0-9A-Z]{4}-[0-9A-Z]{4}", code) and isinstance(link, str)
-                and re.fullmatch(r"https://d1reimagined\.com/api/tester/link/open\?c=[A-Za-z0-9_%.-]{1,250}", link)
-                and isinstance(poll, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", poll) and isinstance(every, int) and isinstance(expires, int)):
-            return "The website did not give a sign-in link. Try again."
-        self.code, self.link = code, link
-        every, end, lost = min(max(every, 2), 30), time.monotonic() + min(expires, 900), 0
-        wait = every
-        while not self.cancelled:
-            until = time.monotonic() + wait
-            while time.monotonic() < until and not self.cancelled:
-                time.sleep(0.1)
-            if self.cancelled:
-                break
-            if time.monotonic() >= end:
-                return "The sign-in ran out of time. Press Sign in with Discord to start again."
-            status, d, retry = _ask("GET", "/link/poll", poll)
-            wait, key = every, clean_key(d.get("key", "")) if status == 200 else ""
-            if key:
-                if not self.cancelled:
-                    try:
-                        store(self.file, key)
-                    except OSError:
-                        return NO_ROOM
-                return ""
-            if status == 202:
-                lost = 0
-            elif status == 429 and d.get("error") == "rate_limited":
-                wait = max(every, retry)
-            elif status == 0:
-                lost += 1
-                if lost >= 3:
-                    return "Destiny lost the connection to the website. Try again."
+def account(file, op="", name="", password=""):
+    """One request about the Project Tiger account: "" (who is signed in), "create", "sign-in" or "sign-out". (why not, the answer): the
+    answer has `name` (None: nobody), and after "create" the `recovery` code. The file follows before this returns."""
+    file = Path(file)
+    key, why = read(file), ""
+    if op == "create" and not key:
+        key, _, why = own(file)          # the account is for the Guardian of this PC, also before its first Play
+    if why or not (key or op == "sign-in"):
+        return why, {"name": None}
+    status, d = _ask("POST" if op else "GET", API.removesuffix("/tester") + "/account" + (op and "/" + op), key,
+                     {"name": name, "password": password} if op in ("create", "sign-in") else None)
+    if status == 401 and d.get("error") == "key_invalid" and op in ("", "sign-out"):
+        return "", {"name": None}        # the servers don't know this PC: not signed in
+    new = clean_key(d.get("key", "")) if op == "sign-in" else ""
+    if status != 200 or (op == "sign-in" and not new) or (op == "create" and not re.fullmatch(r"[0-9A-Z-]{20,40}", str(d.get("recovery", "")))):
+        return _why(status, d), {}
+    before = file.with_name("tester-key-before.txt")
+    try:
+        if new and new != key:
+            if d.get("kept") is True:    # this PC's own Guardian: kept for the sign-out
+                set_aside(file)
+            try:
+                store(file, new)
+            except OSError:
+                if not file.exists() and before.exists():
+                    os.replace(before, file)
+                raise
+        elif op == "sign-out":
+            if before.is_file():
+                os.replace(before, file)
             else:
-                return _said(d) or {"declined": "You pressed \"Not me\" on the website, so nothing was changed.",
-                                    "expired": "The sign-in ran out of time. Press Sign in with Discord to start again.",
-                                    "limited": "You have signed in 3 times in the last 24 hours. Try again tomorrow."}.get(d.get("error"), "The sign-in did not work. Try again.")
-        return "Cancelled."
+                file.unlink(missing_ok=True)
+    except OSError:
+        return NO_ROOM, {}
+    return "", d
 
 
 class Window:
@@ -184,12 +181,12 @@ class Window:
         box = QMessageBox(self)
         box.setWindowTitle("Who is playing?")
         box.setText((message or UNKNOWN) + "\n\n" + CHOICE)
-        sign = box.addButton("Sign in with Discord", QMessageBox.ButtonRole.AcceptRole)
+        sign = box.addButton("Sign in", QMessageBox.ButtonRole.AcceptRole)
         new = box.addButton("Start new", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is sign:
-            if not self.sign_in():
+            if not self.sign_in(ask_first=False):
                 again()
         elif box.clickedButton() is new:
             try:
@@ -200,42 +197,137 @@ class Window:
             self.identity_changed()
             again()
 
-    def sign_in(self):
-        """Sign in with Discord, in the browser, with a small window that shows the code; "" when signed in, else why not."""
-        from PyQt6.QtCore import QTimer, QUrl
+    def sign_in(self, ask_first=True):
+        """The Project Tiger account window: sign in, create an account, or sign out; "" when this PC was signed in, else why not."""
+        from PyQt6.QtCore import QEventLoop, QTimer, QUrl
         from PyQt6.QtGui import QDesktopServices
-        from PyQt6.QtWidgets import QMessageBox
-        box = QMessageBox(self)
-        box.setWindowTitle("Sign in with Discord")
-        box.setText("Asking the website for a sign-in link...")
-        box.setStandardButtons(QMessageBox.StandardButton.Cancel)
-        run, shown = SignIn(self.identity_file), []
+        from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout
+        Role, website = QDialogButtonBox.ButtonRole, lambda: QDesktopServices.openUrl(QUrl(WEBSITE))
+        box = QDialog(self)
+        box.setWindowTitle(TITLE)
+        box.setMinimumWidth(560)
+        page, outcome = QVBoxLayout(box), ["Cancelled."]
 
-        def look():
-            if run.finished:
+        def label(text):
+            one = QLabel(text)
+            one.setWordWrap(True)
+            page.addWidget(one)
+            return one
+
+        def ask(*args):
+            """account() in a thread, so that the window goes on drawing."""
+            answer, loop, timer = [], QEventLoop(), QTimer()
+
+            def run():
+                try:
+                    answer.append(account(self.identity_file, *args))
+                except Exception:        # whatever it was, the window must not wait for ever
+                    answer.append(("That did not work. Try again.", {}))
+            box.setEnabled(False)
+            threading.Thread(target=run, daemon=True).start()
+            timer.timeout.connect(lambda: answer and loop.quit())
+            timer.start(50)
+            loop.exec()
+            box.setEnabled(True)
+            return answer[0]
+
+        def tell(text, copy=""):
+            note = QMessageBox(self)
+            note.setWindowTitle(TITLE)
+            note.setText(text)
+            copied = note.addButton("Copy the code", QMessageBox.ButtonRole.ActionRole) if copy else None
+            note.addButton("I wrote it down" if copy else "OK", QMessageBox.ButtonRole.AcceptRole)
+            note.exec()
+            if copied and note.clickedButton() is copied:
+                QApplication.clipboard().setText(copy)
+                tell(text, copy)
+
+        why, now = ask() if ask_first else ("", {})
+        if why:
+            QMessageBox.warning(self, TITLE, why)
+            return why
+        buttons = QDialogButtonBox()
+        if now.get("name"):
+            label(f"Signed in as {now['name']}.\n\n{MANAGE}")
+
+            def leave():
+                why, _ = ask("sign-out")
+                if why:
+                    QMessageBox.warning(box, TITLE, why)
+                    return
                 box.accept()
-            elif run.code and not shown:
-                shown.append(1)
-                box.setText("Your browser is open. Go on there only if it shows the same code:\n\n" + run.code)
-                QDesktopServices.openUrl(QUrl(run.link))
-        timer = QTimer(box)
-        timer.timeout.connect(look)
-        timer.start(200)
-        box.exec()
-        timer.stop()
-        if not run.finished:
-            run.cancelled = True
-            return "Cancelled."
-        if run.error:
-            QMessageBox.warning(self, "Sign in with Discord", run.error)
+                self.identity_changed()
+                tell(OUT_BACK if read(self.identity_file) else OUT_NEW)
+            buttons.addButton("Sign out", Role.ActionRole).clicked.connect(leave)
+            buttons.addButton("Open the website", Role.ActionRole).clicked.connect(website)
         else:
-            self.identity_changed()
+            label(ABOUT)
+            form, name, password = QFormLayout(), QLineEdit(), QLineEdit()
+            name.setMaxLength(16)
+            password.setMaxLength(128)
+            password.setEchoMode(QLineEdit.EchoMode.Password)
+            form.addRow("Account name", name)
+            form.addRow("Password, at least 10 characters", password)
+            page.addLayout(form)
+            problem = label("")
+            label(OTHER)
+
+            def go(op):
+                if not (name.text().strip() and password.text()):
+                    problem.setText("Type the account name and the password.")
+                    return
+                problem.setText("Asking the website...")
+                why, d = ask(op, name.text().strip(), password.text())
+                problem.setText(why)
+                if why:
+                    return
+                password.clear()
+                outcome[0] = ""
+                box.accept()
+                self.identity_changed()
+                if op == "create":
+                    tell(f"{CODE}\n\n{d['recovery']}\n\n{LOST}", d["recovery"])
+                elif ask_first:
+                    tell(SIGNED_IN)
+            first = buttons.addButton("Sign in", Role.AcceptRole)
+            first.setDefault(True)
+            first.clicked.connect(lambda: go("sign-in"))
+            buttons.addButton("Create account", Role.ActionRole).clicked.connect(lambda: go("create"))
+            buttons.addButton("Forgot password?", Role.ActionRole).clicked.connect(website)
+        close = buttons.addButton("Close", Role.RejectRole)
+        close.clicked.connect(box.reject)
+        close.setDefault(bool(now.get("name")))      # Enter never signs anybody out
+        page.addWidget(buttons)
+        box.exec()
+        if not outcome[0]:
             self.set_banner("You are signed in.", "ok")
-        return run.error
+        return outcome[0]
+
+
+def _account_menu(file):
+    """The same in a terminal (Play-macOS.command)."""
+    why, now = account(file)
+    if why:
+        print(why)
+        return 1
+    if now.get("name"):
+        print(f"Signed in as {now['name']}. {MANAGE}\n{WEBSITE}")
+        if input("Sign out on this PC? (y/n) ").strip().lower() != "y":
+            return 0
+        why, _ = account(file, "sign-out")
+        print(why or (OUT_BACK if read(file) else OUT_NEW))
+        return 1 if why else 0
+    print(f"{ABOUT}\n{OTHER}\nForgot your password? {WEBSITE}\n")
+    op = {"s": "sign-in", "c": "create"}.get(input("(s)ign in, (c)reate an account, or Enter to go back: ").strip().lower())
+    if not op:
+        return 0
+    why, d = account(file, op, input("Account name: ").strip(), getpass.getpass("Password, at least 10 characters: "))
+    print(why or (f"{CODE}\n\n  {d['recovery']}\n\n{LOST}" if op == "create" else SIGNED_IN))
+    return 1 if why else 0
 
 
 def main(args):
-    if not args or len(args) > 2 or args[1:] not in ([], ["sign-in"], ["new"]):
+    if not args or len(args) > 2 or args[1:] not in ([], ["account"], ["new"]):
         print(__doc__, file=sys.stderr)
         return 2
     file, what = Path(args[0]), args[1:]
@@ -243,18 +335,11 @@ def main(args):
         set_aside(file)
         print("The next Play starts with a new Guardian.")
         return 0
-    if what == ["sign-in"]:
-        import webbrowser
-        run = SignIn(file)
-        shown = False
-        while not run.finished:
-            if run.code and not shown:
-                shown = True
-                print(f"Your browser opens. Go on there only if it shows the same code: {run.code}\nNo browser? Open {run.link}", flush=True)
-                webbrowser.open(run.link)
-            time.sleep(0.2)
-        print(run.error or "You are signed in.")
-        return 1 if run.error else 0
+    if what == ["account"]:
+        try:
+            return _account_menu(file)
+        except (EOFError, KeyboardInterrupt):
+            return 1
     if file.is_file() and file.read_text(errors="replace").strip():
         return 0
     key, _, why = own(file)

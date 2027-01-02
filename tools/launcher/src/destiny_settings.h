@@ -20,7 +20,7 @@ namespace d1l_settings {
 // its own length only (destiny_main.cpp), and puts the originals back. Everything applies at the next start.
 void open();
 bool isOpen();
-// True once after "Sign in with Discord" (Servers tab) was pressed.
+// True once after "Project Tiger account" (Servers tab) was pressed.
 bool takeSignInRequest();
 // The tester terms (Servers tab, tester release): the caller tells the screen whether they are accepted (and which version) before it opens and
 // after every change; the screen shows Read and Withdraw (Withdraw only while accepted). Each take...() is true once after its button was pressed:

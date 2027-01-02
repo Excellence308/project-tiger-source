@@ -4,7 +4,7 @@ import {test,expect} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {mkdir} from 'node:fs/promises';
 const output=process.env.D1_QA_OUTPUT||'test-results/qa';
-const publicPages=['/','/project','/progress','/roadmap','/about','/community','/week','/clans','/mods','/collaborate','/press','/support','/privacy.html','/terms.html','/copyright','/security','/emulation','/es','/pt-br','/de','/fr'];
+const publicPages=['/','/project','/progress','/roadmap','/about','/community','/week','/clans','/account','/mods','/collaborate','/press','/support','/privacy.html','/terms.html','/copyright','/security','/emulation','/es','/pt-br','/de','/fr'];
 const retiredPattern=/href="\/(?:members|sign-in|request-membership)\b|Member access|Request membership|invitation-only/i;
 // HTTPS browser semantics, with every project request fulfilled by isolated loopback fixtures.
 async function localTransport(context){await context.route('https://d1reimagined.com/**',async route=>{
@@ -34,7 +34,7 @@ test('responsive layouts fit every target width without clipped content',async({
  const widths=testInfo.project.name==='chromium'?[320,375,430,600,768,1024,1280,1440,1920]:[375,768,1440];await mkdir(output,{recursive:true});
  for(const width of widths){
   await page.setViewportSize({width,height:width<600?812:1000});
-  for(const path of ['/','/project','/progress','/roadmap','/about','/community','/week','/clans']){
+  for(const path of ['/','/project','/progress','/roadmap','/about','/community','/week','/clans','/account']){
    await page.goto(path);
    if(process.env.QA_DEBUG&&width===320)console.log(JSON.stringify(await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().right>innerWidth).map(e=>({tag:e.tagName,class:e.className,right:e.getBoundingClientRect().right,width:e.getBoundingClientRect().width})).slice(0,20)}))));
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${path} at ${width}`).toBe(true);

@@ -9,9 +9,9 @@ import json
 import os
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("d1_identity_test", ROOT / "linux" / "d1_identity.py")
@@ -27,7 +27,8 @@ class Identity(unittest.TestCase):
 
         class Site(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                test.seen.append((self.command, self.path, self.headers.get("Authorization", "")))
+                sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                test.seen.append((self.command, self.path, self.headers.get("Authorization", ""), *([json.loads(sent)] if sent else [])))
                 status, body = test.answers.pop(0)
                 self.send_response(status)
                 self.end_headers()
@@ -45,7 +46,7 @@ class Identity(unittest.TestCase):
         self.file = Path(tmp.name) / "conf" / "tester-key.txt"
         before = I.API
         self.addCleanup(setattr, I, "API", before)
-        I.API = f"http://127.0.0.1:{site.server_port}"
+        I.API = f"http://127.0.0.1:{site.server_port}/tester"
 
     def run_main(self, *args):
         out = io.StringIO()
@@ -62,7 +63,7 @@ class Identity(unittest.TestCase):
             self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(I.own(self.file), (KEY, 200, ""))
         self.assertEqual(self.run_main(), (0, ""))
-        self.assertEqual(self.seen, [("POST", "/new", "")])                 # once: the saved one is used from then on
+        self.assertEqual(self.seen, [("POST", "/tester/new", "")])                 # once: the saved one is used from then on
         self.assertEqual([p.name for p in self.file.parent.iterdir()], [self.file.name])
 
     def test_a_refusal_is_the_websites_sentence_and_saves_nothing(self):
@@ -75,31 +76,80 @@ class Identity(unittest.TestCase):
         I.API = "http://127.0.0.1:9"
         self.assertEqual(I.own(self.file), ("", 0, I.OFFLINE))
 
-    def sign_in(self, *answers):
-        link = {"code": "ABCD-2345", "link": "https://d1reimagined.com/api/tester/link/open?c=x", "poll": "p" * 43, "interval": 2, "expires_in": 600}
-        self.answers = [(200, link), *answers]
-        run, until = I.SignIn(self.file), time.monotonic() + 20
-        while not run.finished and time.monotonic() < until:
-            time.sleep(0.05)
-        return run
+    LOGIN = {"name": "Ada_Acc", "password": "a long pass phrase"}
 
-    def test_signing_in_sends_this_pcs_own_secret_and_saves_the_accounts(self):
-        I.store(self.file, KEY)
-        run = self.sign_in((202, {"status": "pending"}), (200, {"key": OTHER}))
-        self.assertEqual((run.error, run.code, I.read(self.file)), ("", "ABCD-2345", OTHER))
-        self.assertEqual([(m, p, a) for m, p, a in self.seen],
-                         [("POST", "/link", "Bearer " + KEY), ("GET", "/link/poll", "Bearer " + "p" * 43), ("GET", "/link/poll", "Bearer " + "p" * 43)])
+    def account(self, op, *answers):
+        self.answers = list(answers)
+        return I.account(self.file, op, *(self.LOGIN.values() if op in ("create", "sign-in") else ()))
 
-    def test_not_me_and_a_strange_link_leave_the_guardian_alone(self):
+    def kept(self):
+        return sorted(I.read(p) for p in self.file.parent.glob("tester-key-before*.txt"))
+
+    def test_creating_an_account_is_for_the_guardian_of_this_pc(self):
+        made = {"name": "Ada_Acc", "recovery": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F"}
+        self.assertEqual(self.account("create", (200, {"key": KEY, "tester": "t01234567"}), (200, made)), ("", made))
+        self.assertEqual(self.seen, [("POST", "/tester/new", ""), ("POST", "/account/create", "Bearer " + KEY, self.LOGIN)])
+        self.assertEqual(I.read(self.file), KEY)
+        self.assertEqual(self.account("create", (409, {"error": "taken", "message": "That name is taken."}))[0], "That name is taken.")
+        self.assertIn("does not understand", self.account("create", (200, {"name": "Ada_Acc"}))[0])
+
+    def test_signing_in_keeps_this_pcs_own_guardian_and_signing_out_brings_it_back(self):
         I.store(self.file, KEY)
-        self.assertIn("Not me", self.sign_in((403, {"error": "declined"})).error)
-        self.answers = [(200, {"code": "ABCD-2345", "link": "https://example.com/", "poll": "p" * 43, "interval": 2, "expires_in": 600})]
-        run = I.SignIn(self.file)
-        until = time.monotonic() + 10
-        while not run.finished and time.monotonic() < until:
-            time.sleep(0.05)
-        self.assertEqual((run.link, I.read(self.file)), ("", KEY))
-        self.assertTrue(run.error)
+        self.assertEqual(self.account("sign-in", (200, {"name": "Ada_Acc", "key": OTHER, "kept": True}))[0], "")
+        self.assertEqual((self.seen, I.read(self.file), self.kept()), ([("POST", "/account/sign-in", "Bearer " + KEY, self.LOGIN)], OTHER, [KEY]))
+        self.assertEqual(self.account("", (200, {"name": "Ada_Acc"})), ("", {"name": "Ada_Acc"}))
+        self.assertEqual(self.account("sign-out", (200, {"name": None}))[0], "")
+        self.assertEqual((I.read(self.file), self.kept()), (KEY, []))
+
+    def test_a_key_that_is_kept_never_replaces_another_one(self):
+        I.store(self.file, KEY)
+        I.set_aside(self.file)
+        I.store(self.file, OTHER)
+        third = KEY[:-1] + "7"
+        self.assertEqual(self.account("sign-in", (200, {"name": "Ada_Acc", "key": third, "kept": True}))[0], "")
+        self.assertEqual((I.read(self.file), self.kept()), (third, sorted([KEY, OTHER])))
+
+    def test_a_dead_key_and_a_pc_without_one(self):
+        self.assertEqual(self.account("sign-in", (200, {"name": "Ada_Acc", "key": OTHER, "kept": False}))[0], "")
+        self.assertEqual((self.seen[0][2], I.read(self.file), self.kept()), ("", OTHER, []))
+        self.assertEqual(self.account("", (401, {"error": "key_invalid", "message": "x"})), ("", {"name": None}))
+        self.assertEqual(self.account("sign-out", (200, {"name": None}))[0], "")
+        self.assertFalse(self.file.exists())
+        self.assertEqual(I.account(self.file), ("", {"name": None}))         # nothing is asked, and no key is made by looking
+
+    def test_what_goes_wrong_leaves_the_guardian_alone(self):
+        I.store(self.file, KEY)
+        for status, body, words in ((401, {"error": "wrong", "message": "Don't belong together."}, "belong together"), (503, {"message": "Not yet."}, "Not yet."),
+                                    (200, {"name": "Ada_Acc", "key": "d1t_short"}, "does not understand"), (302, {}, "status 302")):
+            self.assertIn(words, self.account("sign-in", (status, body))[0])
+        before = I.store
+        self.addCleanup(setattr, I, "store", before)
+        I.store = lambda *a: (_ for _ in ()).throw(OSError("full"))
+        self.assertEqual(self.account("sign-in", (200, {"name": "Ada_Acc", "key": OTHER, "kept": True}))[0], I.NO_ROOM)
+        self.assertEqual((I.read(self.file), self.kept()), (KEY, []))
+        I.API = "http://127.0.0.1:9/tester"
+        self.assertEqual(self.account("sign-in")[0], I.OFFLINE)
+
+    def test_the_terminal_menu(self):
+        said = {"name": "Ada_Acc", "key": OTHER, "kept": False}
+        with patch("builtins.input", side_effect=["s", "Ada_Acc"]), patch.object(I.getpass, "getpass", return_value=self.LOGIN["password"]):
+            self.answers = [(200, said)]
+            code, out = self.run_main("account")
+        self.assertEqual((code, self.seen[-1][3]), (0, self.LOGIN))
+        self.assertIn(I.SIGNED_IN, out)
+        self.assertNotIn(self.LOGIN["password"], out)
+        with patch("builtins.input", side_effect=["y"]):
+            self.answers = [(200, {"name": "Ada_Acc"}), (200, {"name": None})]
+            self.assertIn(I.OUT_NEW, self.run_main("account")[1])
+
+    def test_the_words_are_the_same_on_windows(self):
+        header = (ROOT / "tools/launcher/include/d1l/hosted.h").read_text(encoding="utf-8")
+        for py, cpp in (("TITLE", "kLoginTitle"), ("ABOUT", "kLoginAbout"), ("OTHER", "kLoginOther"), ("CODE", "kLoginCode"), ("LOST", "kLoginLost"), ("SIGNED_IN", "kLoginDone"),
+                        ("MANAGE", "kLoginManage"), ("OUT_BACK", "kLoginOutBack"), ("OUT_NEW", "kLoginOutNew"), ("WEBSITE", "kLoginWebsite"), ("CHOICE", "kLoginChoice")):
+            self.assertIn(f'{cpp} = "{getattr(I, py)}";', header)
+        for name in ("linux/d1-launcher.py", "linux/d1_identity.py", "native/launcher/d1-native-launcher.py", "macos/Play-macOS.command", "tools/launcher/src/hosted.cpp",
+                     "tools/launcher/src/destiny_main.cpp", "tools/launcher/src/destiny_settings.cpp", "tools/launcher/src/account_ui.cpp", "tools/launcher/ui/src/screens/ServersScreen.tsx"):
+            self.assertNotRegex((ROOT / name).read_text(encoding="utf-8"), "(?i)sign.?in with discord", name)
 
     def test_start_new_keeps_the_old_one_beside_it(self):
         I.store(self.file, KEY)

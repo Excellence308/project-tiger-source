@@ -105,7 +105,7 @@ export async function friendsInteraction(interaction,env,{now=Date.now()}={}){
  const say=content=>({type:4,data:{content:content.slice(0,1990),flags:EPHEMERAL,allowed_mentions:{parse:[]}}});
  const user=String(interaction.member?.user?.id||interaction.user?.id||''),sub=interaction.data?.options?.[0];
  const me=(await accountOfMember(env,user))?.account;
- if(!me)return say('You need a Guardian on our servers first: play there once, then press Sign in with Discord in the launcher.');
+ if(!me)return say('The bot doesn’t know which Guardian is yours. Friends are in the launcher.');
  const action=sub?.name==='add'?'request':sub?.name,opt=k=>String(sub?.options?.find(o=>o.name===k)?.value||'');
  let target;
  if(action==='request'||DONE[action]){

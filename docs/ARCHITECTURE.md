@@ -12,7 +12,8 @@ Two places to play, one set of server programs, one set of rules for both.
 | Item manager (gives items), tester tools | no | yes |
 | Needs the internet | yes | no |
 
-There are no keys, codes or server lists. The launcher has these two choices and **Play**. Windows, Linux and Mac work the same, and
+There are no keys, codes or server lists. The launcher has these two choices and **Play**. A Project Tiger account (a name and a password) is there for
+who wants their Guardian on a second PC; nobody is asked for one. Windows, Linux and Mac work the same, and
 where one can't do something yet, the launcher says so.
 
 ```mermaid

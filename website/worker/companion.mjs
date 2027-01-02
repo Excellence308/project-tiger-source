@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The players' pages: /clans, /week, /guardian and /fireteams. scripts/build.mjs makes each page with an empty <div data-companion>, filled here
+// The players' pages: /clans, /week, /guardian, /fireteams and /account. scripts/build.mjs makes each page with an empty <div data-companion>, filled here
 // for whoever asks. Plain HTML and forms, so they work without a script: a form posts to its own page, which answers
 // with a redirect (?done=) or with itself and what went wrong.
 // Signed out, no page shows a player's name. Everything a player typed goes through escape().
@@ -10,7 +10,7 @@ import {guardiansOf} from './guardians.mjs';
 import {fireteams,fireteamAction,ACTIVITY_MAX,NOTE_MAX,MOST_WANTED} from './fireteams.mjs';
 import {eventsFrom} from './patrol-events.mjs';
 import {overLimit} from './tester-relay.mjs';
-import {webSession,webForm} from './web-session.mjs';
+import {webSession,webForm,accountForm} from './web-session.mjs';
 
 const PER_SESSION_HOUR=120,PER_IP_HOUR=600,EVENT_HOURS=2;
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -19,7 +19,7 @@ const CLAN_ACTIONS=new Set(['create','join','leave','invite','kick','open','clos
 const form=(s,path,action,inner)=>`<form class="web-form" method="post" action="${path}"><input type="hidden" name="csrf" value="${s.csrf}"><input type="hidden" name="action" value="${action}">${inner}</form>`;
 const button=(text,primary)=>`<button class="button${primary?' primary':' sm'}">${text}</button>`;
 const hidden=(name,value)=>`<input type="hidden" name="${name}" value="${escape(value)}">`;
-const field=(id,label,attributes)=>`<label for="${id}">${label}</label><input id="${id}" name="${id}" required autocomplete="off" ${attributes}>`;
+const field=(id,label,attributes,name=id,autocomplete='off')=>`<label for="${id}">${label}</label><input id="${id}" name="${name}" required autocomplete="${autocomplete}" ${attributes}>`;
 const table=(heads,rows,label)=>`<div class="ledger" role="region" aria-label="${label}" tabindex="0"><table><thead><tr>${heads.map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(([first,...rest])=>`<tr><th scope="row">${first}</th>${rest.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 
 // The visitor's own time zone, as Cloudflare knows it for the connection. Not stored.
@@ -30,11 +30,11 @@ export function zoneOf(request){
 const time=(at,zone,options)=>`<time datetime="${new Date(at).toISOString()}">${new Intl.DateTimeFormat('en-GB',{timeZone:zone,...options}).format(at)}</time>`;
 const CLOCK={hour:'2-digit',minute:'2-digit'},DAY={weekday:'long',day:'numeric',month:'long',...CLOCK};
 
-const signInBar=(s,page)=>!s?`<div class="actions"><a class="button primary" href="/api/web/signin?to=${page}" rel="nofollow">Sign in with Discord</a></div><p class="caption">For members of the project’s Discord server. It asks Discord for your user id only and sets a sign-in cookie for 24 hours (<a href="/privacy.html">privacy</a>).</p>`
- :`<form class="web-form web-who" method="post" action="/api/web/signout">${hidden('csrf',s.csrf)}<span>${s.me?`Signed in as <strong>${escape(s.me.name)}</strong>`:'Signed in'}</span>${button('Sign out')}</form>${s.me?'':'<p class="notice">You have no Guardian on our servers yet. Open the launcher, choose Our servers and press Play once, then reload this page.</p>'}`;
+const signInBar=(s,page)=>!s?`<div class="actions"><a class="button primary" href="/account?to=${page}" rel="nofollow">Sign in</a></div><p class="caption">With your Project Tiger account.</p>`
+ :`<form class="web-form web-who" method="post" action="/account">${hidden('csrf',s.csrf)}${hidden('action','sign-out')}<span>Signed in as <strong>${escape(s.name)}</strong></span>${button('Sign out')}</form>${s.me?'':'<p class="notice">You have no Guardian on our servers yet. Open the launcher, choose Our servers and press Play once, then reload this page.</p>'}`;
 
 const clans={
- done:{create:'Your clan is there.',join:'You’re in.',leave:'You left your clan.',invite:'Invited. They join from this page, the launcher or Discord.',kick:'Done.',open:'Anyone can join your clan now.',close:'Your clan is by invitation now.',signout:'You are signed out.'},
+ done:{create:'Your clan is there.',join:'You’re in.',leave:'You left your clan.',invite:'Invited. They join from this page, the launcher or Discord.',kick:'Done.',open:'Anyone can join your clan now.',close:'Your clan is by invitation now.'},
  async act(env,s,fields,{now}){
   const action=fields.get('action');
   if(!CLAN_ACTIONS.has(action))return 'That request was not understood.';
@@ -112,17 +112,40 @@ const teams={
  }
 };
 
-const pages={'/clans':clans,'/week':week,'/guardian':guardian,'/fireteams':teams};
+// The Project Tiger account itself (web-session.mjs does what its forms ask). Accounts are made in the launcher, which knows the Guardian.
+const LOST='<p>If you lose both the password and the recovery code, nobody can get into the account any more, not even we.</p>';
+const password=(id,label,name,isNew)=>field(id,label,`type="password" maxlength="128"${isNew?' minlength="10"':''}`,name,isNew?'new-password':'current-password');
+const loginName=id=>field(id,'Account name','maxlength="16" autocapitalize="none" spellcheck="false"','name','username');
+const account={
+ noindex:true,
+ done:{'sign-out':'You are signed out.','sign-out-all':'You are signed out on all PCs and in all browsers.',change:'Your password is changed.','delete':'Your account is deleted. Your Guardian stays stored, and PCs that are signed in play on with it.'},
+ view(env,s,{to}){
+  if(!s)return `<form class="web-form" method="post" action="/account${to?'?to='+encodeURIComponent(to):''}">${hidden('action','sign-in')}${loginName('name')}${password('password','Password','password')}${button('Sign in',true)}</form>`+
+   `<p class="caption">This sets a sign-in cookie for 24 hours (<a href="/privacy.html">privacy</a>).</p>`+
+   `<h2>No account yet?</h2><p>You need none to play. An account keeps your Guardian so that you can play it on another PC, and opens the players’ pages here. Make one in the launcher: Options, Servers, Project Tiger account (not there? Update the launcher). It is a name and a password, nothing else.</p>`+
+   `<details><summary>Forgot your password?</summary><p>Use the recovery code you got with your account. You are then signed out everywhere.</p>${LOST}<form class="web-form" method="post" action="/account">${hidden('action','reset')}${loginName('reset-name')}${field('code','Recovery code','maxlength="40" autocapitalize="characters" spellcheck="false"')}${password('reset-new','New password, at least 10 characters','new',true)}${button('Set the new password',true)}</form></details>`;
+  return `<h2>Change your password</h2>${form(s,'/account','change',password('password','Password now','password')+password('new','New password, at least 10 characters','new',true)+button('Change it',true))}`+
+   `<h2>Sign out on all PCs</h2>${form(s,'/account','sign-out-all','<p>Every PC and browser has to sign in again. A game that is running may lose its connection.</p>'+button('Sign out on all PCs'))}`+
+   `<h2>Delete your account</h2><details><summary>Delete it</summary>${form(s,'/account','delete','<p>The name and the password are deleted at once. Your Guardian stays stored, and PCs that are signed in play on with it. On any other PC you can’t get it back.</p>'+password('delete-password','Password','password')+button('Delete my account'))}</details>`;
+ }
+};
+const recovered=r=>`<p class="notice" role="status">The new password is set, ${escape(r.name)}. This is your new recovery code. It is shown only now and the old one no longer works, so write it down:</p><p class="lead"><strong>${escape(r.recovery)}</strong></p>${LOST}<div class="actions"><a class="button primary" href="/account">Sign in</a></div>`;
+
+const pages={'/account':account,'/clans':clans,'/week':week,'/guardian':guardian,'/fireteams':teams};
 export const isCompanion=path=>Object.hasOwn(pages,path);
 
 const text=(status,message)=>new Response(message,{status,headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'}});
 export async function companion(request,env,{now=Date.now()}={}){
  const url=new URL(request.url),path=url.pathname,page=pages[path],post=request.method==='POST';
  const real=url.hostname==='d1reimagined.com';// preview hosts run on the real database: nobody is signed in there
- if(!['GET','HEAD'].includes(request.method)&&!(post&&page.act&&real))return text(405,'This page does not take that.');
- const s=page.act&&real?await webSession(request,env,now):null,zone=zoneOf(request),ip=request.headers.get('cf-connecting-ip')||'unknown';
- let status=200,wrong='';
- if(post){
+ if(!['GET','HEAD'].includes(request.method)&&!(post&&(page.act||page===account)&&real))return text(405,'This page does not take that.');
+ const own=page===account,s=(page.act||own)&&real?await webSession(request,env,now):null,zone=zoneOf(request),ip=request.headers.get('cf-connecting-ip')||'unknown';
+ let status=200,wrong='',once='';
+ if(post&&own){
+  const r=await accountForm(request,env,s,now);
+  if(r instanceof Response)return r;
+  if(r.recovery)once=recovered(r);else [status,wrong]=[r.status,r.message];
+ }else if(post){
   const fields=s&&await webForm(request,s);
   if(!s)[status,wrong]=[401,'You are not signed in any more. Sign in again.'];
   else if(!fields)[status,wrong]=[403,'That did not come from this page. Try again.'];
@@ -135,9 +158,9 @@ export async function companion(request,env,{now=Date.now()}={}){
   }
  }
  const done=url.searchParams.get('done'),said=wrong?`<p class="notice" role="alert">${escape(wrong)}</p>`:page.done&&Object.hasOwn(page.done,done||'')?`<p class="notice" role="status">${page.done[done]}</p>`:'';
- const body=said+(page.act&&real?signInBar(s,path.slice(1)):'')+await page.view(env,s,{now,zone});
+ const body=once||said+(page.act&&real||own&&s?signInBar(s,path.slice(1)):'')+await page.view(env,s,{now,zone,to:url.searchParams.get('to')||''});
  const asset=await env.ASSETS.fetch(new Request(new URL(path+'/index.html',url),{headers:{Accept:'text/html'}}));
  if(!asset.ok)return asset;
  const html=(await asset.text()).replace('<div data-companion></div>',()=>`<div data-companion>${body}</div>`);
- return new Response(request.method==='HEAD'?null:html,{status,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':page.act?'private, no-store':'private, max-age=60',...page.noindex?{'X-Robots-Tag':'noindex'}:{}}});
+ return new Response(request.method==='HEAD'?null:html,{status,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':page.act||own?'private, no-store':'private, max-age=60',...page.noindex?{'X-Robots-Tag':'noindex'}:{}}});
 }

@@ -18,7 +18,7 @@ import {relayAddress,countStart} from './world.mjs';
 
 const MIN=60000,ROLE_FRESH=5*MIN,ROLE_GRACE=24*60*MIN,PER_KEY_HOUR=30,PER_IP_HOUR=120;
 const KEY_RE=/^d1t_[0-9A-HJKMNP-TV-Z]{32}$/;
-const UNKNOWN='Our servers don’t know the Guardian on this PC. Sign in with Discord to get yours back, or start a new one.';
+const UNKNOWN='Our servers don’t know the Guardian on this PC. Sign in to your Project Tiger account to get yours back, or start a new one.';
 const SNOWFLAKE=/^\d{17,20}$/;
 
 const answer=(status,body,headers={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers}});
@@ -31,7 +31,7 @@ export async function overLimit(env,ip,keyHash,now,{bucket='trl',perKey=PER_KEY_
  const rows=await env.DB.batch(buckets.map(([b])=>env.DB.prepare('INSERT INTO rate_limits(bucket,count) VALUES(?,1) ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count').bind(b)));
  return rows.some((r,i)=>(r.results?.[0]?.count||0)>buckets[i][1])?3600-Math.floor(now/1000)%3600:0;
 }
-export const pruneRelayLimits=(env,now=Date.now())=>env.DB.batch(['trl','tnw','tac','tln','tlp','tfr','tcl','wsi','wfo','wft'].map(b=>env.DB.prepare(`DELETE FROM rate_limits WHERE bucket LIKE '${b}:%' AND bucket < ?`).bind(`${b}:${Math.floor(now/3600000)-48}`)));
+export const pruneRelayLimits=(env,now=Date.now())=>env.DB.batch(['trl','tnw','tac','pai','pak','pan','tfr','tcl','wfo','wft'].map(b=>env.DB.prepare(`DELETE FROM rate_limits WHERE bucket LIKE '${b}:%' AND bucket < ?`).bind(`${b}:${Math.floor(now/3600000)-48}`)));
 
 // 'ok' | 'missing' | 'unknown' (Discord unreachable or refused for a reason that says nothing about the member).
 export async function scoutRole(env,user,load){
@@ -74,7 +74,7 @@ export async function authorizeTester(request,env,{now=Date.now(),load=fetch,buc
  if(!keyHash){note('key_invalid');return {response:answer(401,{error:'key_invalid',message:UNKNOWN})};}
  const row=await env.DB.prepare('SELECT key_sha256,tester,discord_user,role_ok_at FROM tester_keys WHERE key_sha256=? AND revoked_at IS NULL').bind(keyHash).first();
  if(!row){note('key_invalid');return {response:answer(401,{error:'key_invalid',message:UNKNOWN})};}
- // Who never signed in with Discord has no account to check.
+ // Most players' Discord account is not known: nothing to check.
  if(SNOWFLAKE.test(row.discord_user)){
   const last=Date.parse(row.role_ok_at||'')||0;
   if(now-last>ROLE_FRESH){
@@ -83,7 +83,7 @@ export async function authorizeTester(request,env,{now=Date.now(),load=fetch,buc
    else if(role==='missing'){
     await env.DB.prepare('UPDATE tester_keys SET revoked_at=? WHERE discord_user=? AND revoked_at IS NULL').bind(new Date(now).toISOString(),row.discord_user).run();
     note('role_missing');
-    return {response:answer(403,{error:'role_missing',message:'Your Discord account isn’t in the Project Tiger Discord. Join it and sign in again, or ask there.'})};
+    return {response:answer(403,{error:'role_missing',message:'Your Discord account isn’t in the Project Tiger Discord. Join it and try again, or ask there.'})};
    }
    else if(now-last>ROLE_GRACE){note('role_unchecked');return {response:answer(503,{error:'paused',message:'We couldn’t check your Discord account just now. Try again in a few minutes.'})};}
   }
